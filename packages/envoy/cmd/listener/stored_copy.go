@@ -151,18 +151,23 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 // an in-process refusal of a send nothing answered) may be the one this request's first send
 // stored, so that error is bus.ErrUnacknowledged too (mayBeOwnUnread), and its 503 says
 // maybe_stored as every answer that may have stored the message does (mayHaveStored).
-func publishHeld(ctx context.Context, reader storedReader, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
+func publishHeld(ctx context.Context, reader storedReader, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope, judge func(contracts.Envelope, uint64, time.Time) error) (duplicate bool, err error) {
 	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) { return publish(ctx, *item) })
 	record.charge.published(ack, err)
 	if err != nil || !ack.Duplicate {
 		return false, err
 	}
-	held, _, err := storedCopy(ctx, reader, item.Topic, *item, ack.Sequence)
+	held, storedAt, err := storedCopy(ctx, reader, item.Topic, *item, ack.Sequence)
 	if err != nil {
 		if ack.Resent {
 			return false, mayBeOwnUnread{err}
 		}
 		return false, err
+	}
+	if judge != nil {
+		if err := judge(held, ack.Sequence, storedAt); err != nil {
+			return false, err
+		}
 	}
 	return record.answerStored(item, held, sender), nil
 }

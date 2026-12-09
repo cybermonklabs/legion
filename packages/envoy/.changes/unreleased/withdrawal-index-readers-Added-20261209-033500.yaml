@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Role-frame readers recognize validated exact withdrawal facts without scanning a kept lane.
+  Prompt duplicate lookup adds at most two read-only requests, preserves original frame identity,
+  and keeps malformed or unreadable withdrawal state unsettled rather than confirming delivery.
+  The listener also provides explicit read-only withdrawal-index audit and supplied-set bootstrap
+  commands, which do not run at serving startup or enable new steady-state withdrawal decisions.
+time: 2026-12-09T03:35:00Z
+custom:
+  Issue: withdrawal-index-readers

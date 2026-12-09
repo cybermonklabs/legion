@@ -1570,7 +1570,7 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		if err != nil {
 			return err
 		}
-		withdrawn, err := lateFrameWithdrawn(ctx, cfg, frame, seq, storedAt, role)
+		withdrawn, err := roleFrameWithdrawn(ctx, cfg, frame, seq, storedAt, role)
 		if err != nil || !withdrawn {
 			return err
 		}

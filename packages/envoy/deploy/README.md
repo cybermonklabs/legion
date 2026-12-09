@@ -18,6 +18,48 @@ message to a session that no store of the listener knows still goes, since Dispa
 on the session's subject itself (`queueForUnknownSession`). See
 [Dispatch's identity at the Envoy listener](#dispatchs-identity-at-the-envoy-listener).
 
+## Withdrawal-index operator modes
+
+Deploy the withdrawal-index readers everywhere that can reach the notification stream before enabling a prompt-withdrawal writer.
+The reader release does not enable that writer.
+Keep the readers deployed while indexed frames can remain within the stream's duplicate window, including after a writer rollback.
+
+`envoy-listener withdrawal-index audit` connects with the normal NATS settings and credentials but does not start an HTTP server, acquire a listener lease, reconcile the stream, open buckets, create consumers or register sessions.
+Its connection name begins `envoy-withdrawal-index audit`, not `envoy-listener`.
+It reads retained legacy marks and index facts through a recorded stream sequence cut and prints one JSON audit.
+`complete: true` means every selected read succeeded and the stream identity remained the same.
+`evidence` distinguishes missing facts, indexed withdrawals, obsolete marks whose validated past original sequence is absent, and conflicting or unreadable state.
+A timeout is unknown, not obsolete.
+`missing` contains the exact proposed metadata write set as `frames` and `count`.
+Audit writes nothing, even when the set is nonempty.
+
+After reviewing the complete audit, supply only the approved pairs:
+
+```json
+{"frames":[{"role":"ACME.lead-reviewer","frame_sequence":42}],"count":1}
+```
+
+Run `envoy-listener withdrawal-index bootstrap --write-set <path>` only for that set.
+Missing input, invalid roles or sequences, duplicates and a count mismatch authorize no writes.
+An empty approved set needs no bootstrap.
+The command validates the complete retained-state audit and re-reads each selected legacy mark, original frame and existing fact before writing.
+It never makes a new withdrawal decision, copies a user message, or changes or deletes an original record.
+An identical existing fact is a no-op; a conflict refuses the run, including a fact another writer placed between the read and write.
+Newly missing facts outside the supplied set remain untouched.
+The metadata id is derived from the legacy mark and differs from the steady-state mark/copy arbitration id.
+After a lost acknowledgement or a process restart, run the same supplied set again, then run a new read-only audit.
+Partial output or a nonzero exit is not a complete audit or a confirmed bootstrap.
+
+The exact subject is `notifications.envoy.kept.withdrawn.<role>.<original-stream-sequence>`.
+The role uses its validated kept-lane claim key, including an explicit project where the claim key requires one.
+Facts retain the original role, key, event identity and server store time.
+An ordinary duplicate adds one filtered stream-info lookup when absent, or that lookup and one full stored-message read when present; no scan, publish or process-local absence cache settles it.
+Kept forwards and the existing late-frame arbitration do not use the prompt lookup.
+Malformed or contradictory facts stay unsettled: HTTP answers `503 maybe_stored`, and consumers retain their retry/negative-ack ownership.
+An index-winning acknowledgement is not replacement delivery.
+The index is already retained by `notifications.envoy.kept.>` and remains excluded from ordinary subscriptions, the one-hour role-copy walk and the legacy-subject purge.
+Project classification gives no session publication, registration or consumer permission.
+
 ## Host configuration lives in `compose/.env`
 
 Docker Compose reads `compose/.env` next to the compose files on every

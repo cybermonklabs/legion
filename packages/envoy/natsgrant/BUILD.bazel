@@ -31,9 +31,11 @@ go_test(
         "room_subjects_test.go",
         "session_fixture_test.go",
         "task_bucket_test.go",
+        "withdrawal_index_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/session-grant.json",  # keep
+        "//packages/envoy:tree",  # keep
     ],
     # Under --config=natslive its live tests start NATS containers through testcontainers.
     tags = [
@@ -43,6 +45,9 @@ go_test(
     deps = [
         ":natsgrant",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/ciphertoken/ciphertokentest",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

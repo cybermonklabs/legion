@@ -133,10 +133,27 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   },
   {
     family: "notifications.envoy.kept.>",
-    read: (rest) =>
-      rest[0] === "role" || rest[0] === "cursor"
-        ? { project: roleLaneProject(rest.slice(1)) }
-        : { project: NO_PROJECT },
+    read: (rest) => {
+      if (rest[0] === "role" || rest[0] === "cursor") {
+        return { project: roleLaneProject(rest.slice(1)) };
+      }
+      if (rest[0] === "withdrawn" && (rest.length === 3 || rest.length === 4)) {
+        const sequence = rest[rest.length - 1] ?? "";
+        const roleTokens = rest.slice(1, -1);
+        const role = roleTokens.join(".");
+        const parsed = parseRoleClaimKey(role);
+        if (
+          /^[1-9][0-9]*$/.test(sequence) &&
+          (sequence.length < 20 ||
+            (sequence.length === 20 && sequence <= "18446744073709551615")) &&
+          /^[a-z0-9][a-z0-9_-]*$/.test(parsed.role) &&
+          roleClaimKey(parsed.project, parsed.role) === role
+        ) {
+          return { project: roleLaneProject(roleTokens) };
+        }
+      }
+      return { project: NO_PROJECT };
+    },
   },
   // Where a deleted session consumer stopped, which names a session and no project.
   { family: "notifications.envoy.resume.>", read: none },

@@ -84,6 +84,69 @@ func (c *Client) LastStoredMessage(ctx context.Context, subject string) (StoredM
 // when it holds no messages. Filtered stream info distinguishes an empty subject from a failed
 // read without sending a message request that JetStream would count as an error.
 func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64, error) {
+	total, err := c.storedSubjectCount(ctx, subject)
+	if err != nil || total == 0 {
+		return 0, err
+	}
+	type sequenceOnly struct {
+		Sequence uint64 `json:"seq"`
+	}
+	last, err := requestStoredMessage[sequenceOnly](ctx, c, lastStoredMessageRequest{LastFor: subject, NoHeader: true})
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		// Retention can remove the last matching message after the info read.
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if last.Sequence == 0 {
+		return 0, fmt.Errorf("bus: the stored-message answer from %s holds no valid sequence", Stream)
+	}
+	return last.Sequence, nil
+}
+
+// ExactStoredMessage reads the one message the notification stream holds on subject, a literal
+// subject with no wildcard, in at most two requests: a filtered STREAM.INFO, which answers absence
+// alone, and, only when the subject holds a message, one complete STREAM.MSG.GET of its newest
+// message (storedMessage). found is false only after that first read answered, validated, that the
+// subject holds nothing. A subject the info names whose message retention removed before the read
+// is absence too. Every other answer is the read's error, never absence: a failed or unvalidated
+// info read, a refused subject and a GET that failed or named another subject. It is the read of the
+// listener's withdrawal index (cmd/listener/role_withdrawal_index.go), whose subject names one
+// role's one original frame, so it never composes LastStoredSequence, whose sequence-only GET a
+// complete read would follow with a third request.
+func (c *Client) ExactStoredMessage(ctx context.Context, subject string) (StoredMessage, bool, error) {
+	if err := checkSubject(subject); err != nil {
+		return StoredMessage{}, false, err
+	}
+	if strings.ContainsAny(subject, "*>") {
+		return StoredMessage{}, false, fmt.Errorf("bus: an exact stored-message read takes a literal subject, not %q", subject)
+	}
+	total, err := c.storedSubjectCount(ctx, subject)
+	if err != nil || total == 0 {
+		return StoredMessage{}, false, err
+	}
+	if total != 1 {
+		return StoredMessage{}, false, fmt.Errorf("bus: exact subject %s matched %d subjects", subject, total)
+	}
+	stored, err := c.storedMessage(ctx, lastStoredMessageRequest{LastFor: subject})
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return StoredMessage{}, false, nil
+	}
+	if err != nil {
+		return StoredMessage{}, false, err
+	}
+	if stored.Subject != subject || stored.Sequence == 0 {
+		return StoredMessage{}, false, fmt.Errorf("bus: the stored-message answer for %s names sequence %d of %q", subject, stored.Sequence, stored.Subject)
+	}
+	return stored, true, nil
+}
+
+// storedSubjectCount is how many subjects the stream holds messages on that subject matches, read
+// with one filtered STREAM.INFO. It distinguishes an empty subject from a failed read without
+// sending a message request that JetStream would count as an error, and it validates the answer:
+// one that does not decode, carries an API error or names no nonnegative total is an error.
+func (c *Client) storedSubjectCount(ctx context.Context, subject string) (int, error) {
 	// The server reports the total number of matching subjects even past the last page.
 	// Skip the subject list, which can otherwise hold up to 100,000 entries in one reply.
 	request := struct {
@@ -111,24 +174,7 @@ func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64
 	if info.Total == nil || *info.Total < 0 {
 		return 0, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
 	}
-	if *info.Total == 0 {
-		return 0, nil
-	}
-	type sequenceOnly struct {
-		Sequence uint64 `json:"seq"`
-	}
-	last, err := requestStoredMessage[sequenceOnly](ctx, c, lastStoredMessageRequest{LastFor: subject, NoHeader: true})
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		// Retention can remove the last matching message after the info read.
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	if last.Sequence == 0 {
-		return 0, fmt.Errorf("bus: the stored-message answer from %s holds no valid sequence", Stream)
-	}
-	return last.Sequence, nil
+	return *info.Total, nil
 }
 
 // KeptRoleClaimWindow is how long one walk's claim of a kept copy holds that role's kept lane
