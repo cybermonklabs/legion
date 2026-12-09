@@ -24,6 +24,8 @@ For a negative control, set `DISPATCH_COUNT_FILTERS_BINARY` to the absolute path
 The existing `envoy-session-stall` job runs two Bazel targets of `packages/envoy/scripts/BUILD.bazel` in its step **Run the reached session-stall suites with Bazel**: `count_filters_typecheck` typechecks this program, and `count_filters` runs `run.ts`.
 The step fails when one fails and prints the log of each target that failed; the job keeps each target's `test.log`.
 Both targets hold the imported web rules and what they import (`//packages/dispatch:count_filters_reads`), so a change to them selects the same job.
+The `envoy-go-checks` unit excludes `count_filters` because it has no test Postgres.
+It excludes `count_filters_typecheck` because `envoy-session-stall` already runs that check.
 
 ## Seed, reads and verdict
 

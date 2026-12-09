@@ -4,7 +4,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { ownDatabase } from "@legion/test-fixtures/postgres";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { Subprocess } from "bun";
-import { dispatchServerEnvironment } from "./dispatch-child-environment";
+import { type DispatchIdentity, dispatchServerEnvironment } from "./dispatch-child-environment";
 import {
   awaitReady,
   buildGoBinaries,
@@ -65,7 +65,7 @@ export interface DispatchStackOptions {
    */
   readonly work: string;
   /** Header identity by default; cookie-dev-signin mints real cookies at the dev sign-in route. */
-  readonly identity?: "header" | "cookie-dev-signin";
+  readonly identity?: DispatchIdentity;
   /** An existing Dispatch binary, for a negative control; absent, builds this checkout. */
   readonly binary?: string;
   /**
@@ -112,9 +112,9 @@ export function testDatabaseServer(): string {
  * The server runs with NATS off and with trusted header identity (`X-Dispatch-User`) by default.
  * `identity: "cookie-dev-signin"` instead enables cookie identity, loopback-only dev sign-in and
  * insecure cookies for the stack's plain HTTP origin. Nothing of the caller's Dispatch, Envoy or
- * NATS environment reaches it: the child receives `dispatchServerEnvironment`, that identity
- * choice and `options.env`. It serves on a socket the stack holds from the choice of its port
- * (`DISPATCH_LISTEN_FD`, {@link startOnHeldPort}),
+ * NATS environment reaches it: the child receives `dispatchServerEnvironment`'s result, built
+ * with that identity choice, and `options.env`. It serves on a socket the stack holds from
+ * the choice of its port (`DISPATCH_LISTEN_FD`, {@link startOnHeldPort}),
  * so no other program can take the port before it serves.
  *
  * The stack works in `options.work`; `stop` leaves that directory for the caller to remove.
@@ -152,33 +152,20 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     const home = path.join(work, "home");
     mkdirSync(home);
     const log = path.join(work, "dispatch.log");
-    const cookieIdentity = options.identity === "cookie-dev-signin";
     const started = await startOnHeldPort(
       "dispatch",
       "DISPATCH_LISTEN_FD",
       options.portChosen,
       (port) => {
-        const headerIdentity = dispatchServerEnvironment({
+        const settings = dispatchServerEnvironment({
           path: SHELL_PATH,
           home,
           databaseUrl: database.url,
           token,
           port,
           webDist: WEB_DIST,
+          identity: options.identity,
         });
-        // Cookie identity takes the trusted header's place: the dev sign-in route mints the cookies.
-        const settings: Record<string, string> = cookieIdentity
-          ? {
-              ...Object.fromEntries(
-                Object.entries(headerIdentity).filter(
-                  ([name]) => name !== "DISPATCH_IDENTITY_HEADER_TRUSTED"
-                )
-              ),
-              DISPATCH_IDENTITY: "cookie",
-              DISPATCH_DEV_SIGNIN: "1",
-              DISPATCH_INSECURE_COOKIE: "1",
-            }
-          : headerIdentity;
         for (const [name, value] of Object.entries(options.env ?? {})) {
           if (name in settings && name !== "DISPATCH_SERVER_URL") {
             throw new Error(
