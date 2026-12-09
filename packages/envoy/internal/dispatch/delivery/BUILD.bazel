@@ -228,12 +228,6 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:README.md",  # keep
-        # GitHub's captured compare answers, which the deploy attribution tests serve.
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-ahead.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-behind.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-diverged.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-identical.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-not-available.json",  # keep
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     embed = [":delivery"],
@@ -250,7 +244,6 @@ go_test(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
-        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/mergewindow",

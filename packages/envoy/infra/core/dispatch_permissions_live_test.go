@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -273,7 +272,7 @@ func startDispatch(t *testing.T, binary, databaseURL, natsURL, seed, githubURL s
 	t.Helper()
 	home := t.TempDir()
 	held := cmdtest.HoldPort(t)
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	cmd := exec.Command(binary)
 	cmd.Dir = home
 	cmd.Env = []string{

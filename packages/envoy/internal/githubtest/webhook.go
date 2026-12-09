@@ -1,6 +1,4 @@
-// Package githubapptest is an httptest stand-in for the GitHub App webhook delivery API: the
-// delivery log GitHub keeps for an App's webhook, its paged listing, and its redelivery request.
-package githubapptest
+package githubtest
 
 import (
 	"crypto"
@@ -23,10 +21,16 @@ import (
 	"time"
 )
 
-// Key returns a fresh RSA key and its PEM, the credential an App client under test signs with.
+// appKey is the one App key Key answers every caller, generated once per test binary on first
+// use: generating a 2048-bit key costs 70-200 ms, more on a loaded runner, and no caller needs a
+// key of its own. A test only reads the key once it is made, and rsa.PrivateKey signs safely from
+// many goroutines, so parallel tests share it.
+var appKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
+
+// Key returns the test binary's RSA key and its PEM, the credential an App client under test signs with.
 func Key(t testing.TB) (*rsa.PrivateKey, string) {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := appKey()
 	if err != nil {
 		t.Fatalf("generate App key: %v", err)
 	}
@@ -198,10 +202,21 @@ func (w *Webhook) limited(rw http.ResponseWriter, r *http.Request) bool {
 	if !found {
 		return false
 	}
+	primary := current.header.Get("X-RateLimit-Remaining") == "0"
+	secondary := current.status == http.StatusForbidden && !primary
 	for name, values := range current.header {
+		if secondary && strings.EqualFold(name, "Retry-After") {
+			continue // WriteSecondaryLimit writes this header.
+		}
 		rw.Header()[name] = values
 	}
-	http.Error(rw, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, current.status)
+	if secondary {
+		WriteSecondaryLimit(rw, current.header.Get("Retry-After"))
+	} else if primary {
+		http.Error(rw, `{"message":"API rate limit exceeded for installation ID 7."}`, current.status)
+	} else {
+		http.Error(rw, `{`+secondaryLimitMessage+`}`, current.status)
+	}
 	return true
 }
 

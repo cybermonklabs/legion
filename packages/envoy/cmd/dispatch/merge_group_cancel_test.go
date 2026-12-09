@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
 	"fmt"
 	"maps"
 	"slices"
@@ -11,10 +13,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -323,8 +325,11 @@ func TestMergeGroupCancelOffWithoutThePrimaryAppKey(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
-	primaryKey, _ := githubapptest.Key(t)
-	cancelKey, cancelPEM := githubapptest.Key(t)
+	primaryKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelKey, cancelPEM := githubtest.Key(t)
 	github := startGroupCancelGitHub(t, &primaryKey.PublicKey, &cancelKey.PublicKey)
 	due := mergecancel.Delivery{
 		Key: "github." + eventB.delivery, GUID: eventB.delivery, Repo: groupCancelRepo, Workflow: groupCancelWorkflow,

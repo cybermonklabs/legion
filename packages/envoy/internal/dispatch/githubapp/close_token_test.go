@@ -34,7 +34,7 @@ type closeMintBody struct {
 func closeMintClient(t *testing.T, granted map[string]string, response map[string]any) (*Client, func() []closeMintBody) {
 	t.Helper()
 	server, mints := closeMintGitHub(t, granted, response)
-	_, pem := testKeyPEM(t)
+	_, pem := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pem}, server.URL, WithHTTPClient(server.Client()))
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +46,7 @@ func closeMintClient(t *testing.T, granted map[string]string, response map[strin
 func cancelMintClient(t *testing.T, granted map[string]string, response map[string]any) (*CancelClient, func() []closeMintBody) {
 	t.Helper()
 	server, mints := closeMintGitHub(t, granted, response)
-	_, pem := testKeyPEM(t)
+	_, pem := githubtest.Key(t)
 	cancel, err := NewCancelClient(&auth.AppConfig{ID: 4242, ClientID: "Iv1.cancelclient", PEM: pem}, server.URL, WithHTTPClient(server.Client()))
 	if err != nil {
 		t.Fatal(err)
@@ -189,12 +189,14 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	// ListInstallationRepositoriesByID mint indirectly, and a new method might do the same.
 	nonMinters := map[string]bool{
 		"AppIdentity": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
-		"CommitCheckRuns": true, "CommitCheckSuites": true, "CommitOnBranch": true, "CommitStatuses": true,
+		"BranchRuleChecks": true, "CommitCheckRuns": true, "CommitCheckSuites": true, "CommitOnBranch": true, "CommitStatuses": true,
 		"CreateCheckRun": true, "CreateIssueComment": true, "DefaultBranch": true, "Deliveries": true, "DeliveryPermissions": true,
 		"Dir": true, "DirFiles": true, "File": true, "GraphQL": true, "HasCommit": true,
 		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
+		"ListWorkflowRunArtifacts": true, "ListWorkflowRunAttemptJobs": true, "ListWorkflowRunJobs": true, "ListWorkflowRuns": true,
 		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true,
-		"ReadInstallations": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
+		"ReadInstallations": true, "ReadListPages": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
+		"PullRequestCommitMessages": true, "ScanCommitCheckRuns": true,
 		"Ref": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true, "TokenScope": true, "UpdateCheckRunOutput": true,
 	}
 	minting := []struct {
@@ -259,6 +261,11 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 				err = fmt.Errorf("the run read answered %d", status)
 			}
 			return err
+		}},
+		{"ReadListPages", cancelRead, func(ctx context.Context, c *CancelClient) error {
+			return c.ReadListPages(ctx, "acme", "web", "/repos/acme/web/actions/runs/5", 10, nil, func([]byte, int) (bool, error) {
+				return false, nil
+			})
 		}},
 		{"ForceCancel", cancelWrite, func(ctx context.Context, c *CancelClient) error {
 			status, err := c.ForceCancel(ctx, "acme", "web", 5)

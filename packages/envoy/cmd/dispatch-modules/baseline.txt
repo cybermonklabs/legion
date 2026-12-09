@@ -27,6 +27,7 @@ internal/dispatch/docs internal/dispatch/pmdoc/pmdoctest/crafted dispatch-test-s
 internal/dispatch/embedqueue internal/dispatch/model dispatch-module-order-search INFRA-7510
 internal/dispatch/events internal/dispatch/model dispatch-module-order-platform INFRA-7487
 internal/dispatch/githubapi internal/dispatch/api dispatch-module-order-github INFRA-7487
+internal/dispatch/githubapi internal/dispatch/refs dispatch-module-order-github INFRA-7487
 internal/dispatch/githubapp internal/dispatch/auth dispatch-module-order-github INFRA-7487
 internal/dispatch/graphcensus internal/dispatch/asks dispatch-module-order-graph INFRA-7499
 internal/dispatch/graphcensus internal/dispatch/model dispatch-module-order-graph INFRA-7499

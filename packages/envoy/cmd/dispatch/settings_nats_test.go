@@ -14,9 +14,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -87,7 +87,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("after the refused start at ENVOY_NATS_REPLICAS=3 the stream is %+v (%v), want none created", info, err)
 		}
 		client := startDispatchStream(t, []string{url}, nil)
-		key, pemText := githubapptest.Key(t)
+		key, pemText := githubtest.Key(t)
 		app := &auth.AppConfig{ClientID: replicasTestClientID, PEM: pemText}
 		// The sweep's App client and redeliver-webhooks both read the GitHub rate limits
 		// every process shares, so each needs the database that holds them.
@@ -99,7 +99,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if _, err := sweeper.Open(t.Context()); err == nil || !strings.Contains(err.Error(), "ENVOY_NATS_REPLICAS=3: ") {
 			t.Errorf("the redelivery bucket at ENVOY_NATS_REPLICAS=3 on one server: err = %v, want the server's refusal naming the setting", err)
 		}
-		github := githubapptest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
+		github := githubtest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
 		for value, want := range map[string]string{"3": "ENVOY_NATS_REPLICAS=3: ", "6": `invalid ENVOY_NATS_REPLICAS "6"`} {
 			var stdout, stderr bytes.Buffer
 			code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{

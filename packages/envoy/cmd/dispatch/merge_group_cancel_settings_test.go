@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -100,7 +99,7 @@ func cancelAppSigns(t *testing.T, values map[string]string, public *rsa.PublicKe
 // any list beside DISPATCH_NATS_DISABLED=1. The list is read apart from the merge window's.
 func TestMergeGroupCancelsSetting(t *testing.T) {
 	t.Parallel()
-	_, pem := githubapptest.Key(t)
+	_, pem := githubtest.Key(t)
 	for _, row := range []struct {
 		name, value string
 		overrides   map[string]string
@@ -154,7 +153,7 @@ func TestMergeGroupCancelsSetting(t *testing.T) {
 // App builds no cancel client; with an entry it builds one.
 func TestCancelSettingsRefusePartialCredentials(t *testing.T) {
 	t.Parallel()
-	_, pem := githubapptest.Key(t)
+	_, pem := githubtest.Key(t)
 	encoded := base64.StdEncoding.EncodeToString([]byte(pem))
 	// PEM armour around bytes that are no key, built here rather than written out, since a PEM
 	// header in an added line reads to the push's leak check as a key.
@@ -242,7 +241,7 @@ func TestCancelSettingsRefusePartialCredentials(t *testing.T) {
 // asks nothing of it.
 func TestCancelCredentialsRespectDevSignInFence(t *testing.T) {
 	t.Parallel()
-	_, pem := githubapptest.Key(t)
+	_, pem := githubtest.Key(t)
 	withKey := cancelEnvironment(pem, map[string]string{"DISPATCH_MERGE_GROUP_CANCELS": "acme/widgets/ci.yaml"})
 	keyAlone := cancelEnvironment(pem, nil)
 	with := func(values map[string]string, overrides map[string]string) map[string]string {

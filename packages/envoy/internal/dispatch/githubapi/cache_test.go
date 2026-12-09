@@ -276,8 +276,8 @@ func TestProxyCacheStillChecksTheInstallation(t *testing.T) {
 		t.Fatalf("refused mint with a cached body: status %d, want 502", got.Code)
 	}
 	got := cacheRequest(client, cache, path)
-	if got.Code != 503 || errorCode(t, got) != "GITHUB_TOKEN_UNAVAILABLE" || len(fake.seen()) != 1 {
-		t.Fatalf("removed installation with a cached body: status %d body %s, %d reads; want 503 and 1 read", got.Code, got.Body.String(), len(fake.seen()))
+	if got.Code != 404 || errorCode(t, got) != "GITHUB_APP_NOT_INSTALLED" || len(fake.seen()) != 1 {
+		t.Fatalf("removed installation with a cached body: status %d body %s, %d reads; want 404 and 1 read", got.Code, got.Body.String(), len(fake.seen()))
 	}
 }
 

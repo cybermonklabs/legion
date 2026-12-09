@@ -23,8 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -89,8 +89,8 @@ func (g gitHubTexts) inLine(line, what string) []sighting {
 
 // failText records a failed attempt GitHub made of the delivery texts names, which the receiver
 // answered with code, ago before now.
-func (h *harness) failText(texts gitHubTexts, code int, ago time.Duration) githubapptest.Delivery {
-	return h.webhook.Record(githubapptest.Attempt{GUID: texts.guid, Event: texts.event, Payload: []byte(`{}`)}, texts.action, 7, code, h.clock.Now().Add(-ago))
+func (h *harness) failText(texts gitHubTexts, code int, ago time.Duration) githubtest.Delivery {
+	return h.webhook.Record(githubtest.Attempt{GUID: texts.guid, Event: texts.event, Payload: []byte(`{}`)}, texts.action, 7, code, h.clock.Now().Add(-ago))
 }
 
 // linesOf is every line of the sweep's log that carries msg.
@@ -284,7 +284,7 @@ func (r refusingCall) Delete(key string, opts ...natsgo.DeleteOpt) error {
 // clock (DefaultPubRetryWait and DefaultPubRetryAttempts in js.go).
 func (h *harness) sealBucketOnRedelivery(status int) {
 	ctx := testwait.Context(h.t)
-	h.webhook.SetRedeliver(func(githubapptest.Attempt) int {
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int {
 		js := h.state.Streams()
 		stream, err := js.Stream(ctx, "KV_"+h.state.Bucket())
 		if err != nil {
@@ -444,7 +444,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 			if got := outcome(h.sweep(redeliver.Options{}), texts.guid); got != redeliver.RequestRefused {
 				t.Fatalf("the first sweep's outcome %q, want %q", got, redeliver.RequestRefused)
 			}
-			h.webhook.Record(githubapptest.Attempt{GUID: texts.guid, Event: texts.event, Payload: []byte(`{}`)}, texts.action, 7, http.StatusOK, h.clock.Now())
+			h.webhook.Record(githubtest.Attempt{GUID: texts.guid, Event: texts.event, Payload: []byte(`{}`)}, texts.action, 7, http.StatusOK, h.clock.Now())
 			h.clock.Advance(redeliver.Interval)
 			if got := outcome(h.sweep(redeliver.Options{}), texts.guid); got != redeliver.Delivered {
 				t.Fatalf("the second sweep's outcome %q, want %q", got, redeliver.Delivered)
@@ -643,7 +643,7 @@ func TestASweepLeavesOutADeliveryWhoseGUIDTheBucketCannotKey(t *testing.T) {
 			tc.check(t, h, tc.guid)
 			ordinary := h.fail("guid-ordinary", http.StatusServiceUnavailable, 2*time.Minute)
 			// Newer than the ordinary delivery, so the listing returns it first.
-			h.webhook.Record(githubapptest.Attempt{GUID: tc.guid, Event: "pull_request_review", Payload: []byte(`{}`)}, "submitted", 7, http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
+			h.webhook.Record(githubtest.Attempt{GUID: tc.guid, Event: "pull_request_review", Payload: []byte(`{}`)}, "submitted", 7, http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
 
 			report, err := h.sweeper().Sweep(context.Background(), redeliver.Options{})
 			if err != nil {
@@ -697,8 +697,8 @@ var longNextLink = "/app/hook/deliveries?per_page=100&cursor=" + strings.Repeat(
 // verifies, and the key newHarness signs with is newHarness's own.
 func (h *harness) inFrontOfGitHub(front func(w http.ResponseWriter, r *http.Request, fake http.Handler)) string {
 	h.t.Helper()
-	key, pemText := githubapptest.Key(h.t)
-	h.webhook = githubapptest.NewWebhook(h.t, &key.PublicKey, clientID, nil)
+	key, pemText := githubtest.Key(h.t)
+	h.webhook = githubtest.NewWebhook(h.t, &key.PublicKey, clientID, nil)
 	h.webhook.SetClock(h.clock.Now)
 	origin, err := url.Parse(h.webhook.URL())
 	if err != nil {
@@ -736,7 +736,7 @@ func refuseLargely(t *testing.T, w http.ResponseWriter, status int) {
 // (githubapp.ShownErr).
 var undecodableDeliveredAt = strings.Repeat("v", 100_000)
 
-// listingOf is a page of the listing, with the fields GitHub writes (githubapptest's Delivery),
+// listingOf is a page of the listing, with the fields GitHub writes (githubtest.Delivery),
 // whose one delivery has deliveredAt as its delivered_at.
 func listingOf(deliveredAt string) string {
 	return `[{"id":17,"guid":"guid-undecodable","delivered_at":"` + deliveredAt +

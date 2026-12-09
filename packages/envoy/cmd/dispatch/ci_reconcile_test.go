@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -56,7 +55,7 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	_, natsURL := testnats.Start(t)
 	makeCIStateBucket(t, natsURL)
 	github := startCIReconcileGitHub(t)
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 
 	bucket := ciStateBucket(t, natsURL)
 	key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
@@ -246,7 +245,7 @@ func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 				"id": 12, "name": "tester", "head_sha": ciReconcileHeadSHA,
 				"status": "completed", "conclusion": "success",
 				"completed_at": "2026-01-02T03:04:06Z",
-				"app":          map[string]any{"id": ciReconcileReviewerApp},
+				"app":          map[string]any{"id": json.Number(ciReconcileReviewerApp)},
 			},
 		}})
 	})

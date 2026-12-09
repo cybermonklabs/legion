@@ -50,17 +50,22 @@
 // lost, or one opened before the App was installed, has no row or no head move, so no pass takes
 // that head up until the pull request's next event.
 //
-// An object read from GitHub maps through contracts.GithubCIObservation, the mapping the webhook's
-// own body goes through, so a read over a run the listener already recorded changes nothing,
-// except to restore App metadata an earlier writer dropped. Restoring only that metadata writes
-// the record without re-arming the head or changing its quiet period. Reads write with a cistore
-// writer, which binds the listener's bucket and creates none (cistore.OpenWriter), so one record
-// per head is shared by both processes.
+// A check run or check suite read from GitHub maps through githubCheckRunObservation or
+// githubCheckSuiteObservation (heads.go) into contracts.NormalizeCIObservation, the normalization
+// the webhook's own mapping, contracts.GithubCIObservation, ends in. Both mappings take each field
+// they read of a check from the same field, and the typed ones write an id in decimal
+// (restGitHubID) and a time in RFC 3339 (restGitHubTime), which for GitHub's ids and its
+// whole-second UTC times is the text the webhook's mapping writes. So a read over a run the
+// listener already recorded, which GitHub still holds as it was, changes nothing, except to
+// restore App metadata an earlier writer dropped. Restoring only that metadata writes the record
+// without re-arming the head or changing its quiet period. Reads write with a cistore writer,
+// which binds the listener's bucket and creates none (cistore.OpenWriter), so one record per head
+// is shared by both processes.
 //
 // Where the token a read holds for a repository holds Commit statuses, it reads the commit
 // statuses of the head as well. Each status in success, failure or error is mapped through
-// contracts.GithubStatusObservation and recorded, and a pending one is not. GitHub refusing a
-// head's statuses costs that head its statuses alone.
+// githubRepoStatusObservation into contracts.NormalizeStatusObservation and recorded, and a
+// pending one is not. GitHub refusing a head's statuses costs that head its statuses alone.
 //
 // GitHub budgets the App, not a process, so a pass reads as GitHub asks a poller to: serially, one
 // request after another, with RequestPace between two of them; and the shared rate limits every
@@ -300,7 +305,7 @@ func (r *Reconciler) limited(ctx context.Context, under ...string) *stop {
 }
 
 // stopAt is the stop a GitHub error ends the pass at, and nil for every other error.
-// githubapp.Client.request records GitHub's own limit in the shared ledger itself, so the pass
+// githubapp.Client.recordRESTLimit records GitHub's own limit in the shared ledger, so the pass
 // records nothing here; scope is what the request was budgeted under, which a limit GitHub
 // answered with rather than one already held does not carry. The stop ends the limit's wait after
 // the Reconciler's clock (clock), the clock a test sets, so the end the pass line names is a

@@ -1,6 +1,10 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"maps"
 	"slices"
@@ -12,9 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -173,8 +177,13 @@ func startGroupCancelRun(t *testing.T, enabled bool, names ...string) *groupCanc
 	dispatchSlots.reserve(t, len(names))
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
-	primaryKey, primaryPEM := githubapptest.Key(t)
-	cancelKey, cancelPEM := githubapptest.Key(t)
+	// Keep the Apps' keys distinct so a JWT signed with the other App's key is refused.
+	primaryKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	primaryPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(primaryKey)}))
+	cancelKey, cancelPEM := githubtest.Key(t)
 	github := startGroupCancelGitHub(t, &primaryKey.PublicKey, &cancelKey.PublicKey)
 	binary := cmdtest.BuildStamped(t, "envoy-dispatch-merge-group-cancel", groupCancelCommit)
 	run := &groupCancelHarness{github: github, database: database, names: names, processes: map[string]*dispatchProcess{}}

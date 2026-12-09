@@ -467,7 +467,7 @@ go_test(
             "//packages/envoy/internal/cipher/enroll",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/store/storetest",
-            "//packages/envoy/internal/dispatch/githubapp/githubapptest",
+            "//packages/envoy/internal/githubtest",
             "@com_github_jackc_pgx_v5//:pgx",
         ],
         "@rules_go//go/platform:darwin": [
@@ -489,7 +489,7 @@ go_test(
             "//packages/envoy/internal/cipher/enroll",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/store/storetest",
-            "//packages/envoy/internal/dispatch/githubapp/githubapptest",
+            "//packages/envoy/internal/githubtest",
             "@com_github_jackc_pgx_v5//:pgx",
         ],
         "@rules_go//go/platform:netbsd": [

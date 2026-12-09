@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -333,7 +332,7 @@ func (f *fakeGitHub) authLocked(r *http.Request) string {
 	case !ok:
 		return "none"
 	case strings.Count(bearer, ".") == 2:
-		issuer, verified := githubapptest.JWTIssuer(bearer, f.public)
+		issuer, verified := githubtest.JWTIssuer(bearer, f.public)
 		switch {
 		case !verified:
 			return "a JWT the cancel App's key did not sign"
