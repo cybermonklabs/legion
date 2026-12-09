@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "migrations",
+    srcs = ["embed.go"],
+    # The migrations by the package's own //go:embed pattern (*.up.sql), so a new migration needs
+    # no line here. `# keep`: Gazelle leaves the glob as it is.
+    embedsrcs = glob(["*.up.sql"]),  # keep
+    importpath = "github.com/sjawhar/legion/daemon/internal/store/migrations",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/envoy/migrationid"],
+)
+
+go_test(
+    name = "migrations_test",
+    srcs = [
+        "embed_test.go",
+        "next_number_test.go",
+        "outbox_kind_check_test.go",
+        "way_back_test.go",
+    ],
+    embed = [":migrations"],
+    deps = ["//packages/envoy/migrationid"],
+)
