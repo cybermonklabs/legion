@@ -1,0 +1,3 @@
+# ctl-lane: cut label-use instructions in prompts and local repository guidance; externally loaded role text needs final binding.
+patch controls/patches/forward-lane.patch
+patch controls/patches/forward-lane-docs.patch

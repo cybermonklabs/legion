@@ -1,0 +1,37 @@
+diff --git a/packages/pi-legion/src/tools.ts b/packages/pi-legion/src/tools.ts
+--- a/packages/pi-legion/src/tools.ts
++++ b/packages/pi-legion/src/tools.ts
+@@ -1130,4 +1130,3 @@
+         "(CHILD_UNDER_ACCEPTED_PARENT, naming the ancestor), since the head that ancestor's last step passed cannot carry work released " +
+-        "under it now: wait for the ancestor to close, then release it, where that ancestor is not the tree's root, or, while the " +
+-        "ancestor is in merging, ask its merger, and no role in the retro, to take it back so that the child can start. " +
++        "under it now: wait for the ancestor to close, then release it, where that ancestor is not the tree's root. " +
+         "A release_children that names a child of another Dispatch project is refused whole and writes nothing " +
+diff --git a/skills/legion-plan-review/references/task-lifecycle.md b/skills/legion-plan-review/references/task-lifecycle.md
+--- a/skills/legion-plan-review/references/task-lifecycle.md
++++ b/skills/legion-plan-review/references/task-lifecycle.md
+@@ -35,4 +35,2 @@
+ Release before accepting an ancestor.
+-If an accepted ancestor prevents release, use its authorized take-back procedure.
+-Fix and CI holds still restrict that move under `skill://legion-pr-state/references/fix-work.md`.
+ `ISSUE_NOT_OWNED` identifies a move owned by another architect, not loss of your issue's planning ownership.
+@@ -85,4 +83,3 @@
+ A parent held before retro needs the named children completed or ended before that hold clears.
+-An accepted ancestor that must permit a child follows the existing authorized take-back procedure.
+-The retro itself returns no work. Ask the phase's authorized agent, or use the permitted later release.
++The retro itself returns no work. Use the permitted later release.
+ 
+diff --git a/skills/legion-pr-state/references/fix-work.md b/skills/legion-pr-state/references/fix-work.md
+--- a/skills/legion-pr-state/references/fix-work.md
++++ b/skills/legion-pr-state/references/fix-work.md
+@@ -83,3 +83,2 @@
+ Opening a missing PR after the final implementation step need not clear either hold.
+-An accepted ancestor held here can move back for a child only as its hold permits.
+ A task that takes no fix gets neither of these new holds.
+diff --git a/docs/site/src/content/docs/legion/concepts.md b/docs/site/src/content/docs/legion/concepts.md
+--- a/docs/site/src/content/docs/legion/concepts.md
++++ b/docs/site/src/content/docs/legion/concepts.md
+@@ -854,3 +854,2 @@
+ A design change that makes the head stale still sends it back under the design gate's rule.
+-The architect can also ask the merger to return an accepted ancestor so a child can start.
+ The return reason names its cause and every adjacent defect, instead of sending those defects to `report_defect`.

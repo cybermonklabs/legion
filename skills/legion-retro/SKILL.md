@@ -9,7 +9,7 @@ Report what the change left, and record what it taught. The retro returns no wor
 
 **Done when:**
 - each defect that you found is recorded with `report_defect` or sent to the architect as step 6 says
-- the learnings that passed a cross-check, the declined bot threads and the runs still going are one comment on the issue
+- the learnings that passed a cross-check, the declined bot threads, the failed CI checks and the runs still going are one comment on the issue
 - your `handoff_complete` rates the plan
 
 With a pull request, the last step starts merger and retro together. Enabled no-PR work starts retro alone. Retro has no phase. An older run can retain retro before merge. Follow the assigned retro in its existing session, including after close. `<issue>` is `LEGION_ISSUE`. Run each applicable step below.
@@ -31,7 +31,7 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
 5. **Cross-check the learnings.** Give `task(agent="fresh-reader")` the issue, the body, the diff and your points. Ask it to show each point wrong, or true of this issue alone. Ask it also to name a reusable learning that you missed. Then read its answer, and the answer of step 2, with `wait`. Drop each point that it shows to be wrong or true only here.
 6. **Report each defect** as `skill://legion-retro/references/report-defects.md` says: read it before your first report. It says what you report, where each report goes, the fields of the call, and what its answer or refusal means. While the issue is open, beside the merge too, each defect goes to `report_defect`, and the issue's next change carries it: the report starts no change. After a close, or a merge into another issue's branch, your task names the root architect's topic instead.
    Never call `request_backward_move`, and do not wait for an architect's answer.
-7. **Record the learnings** as one comment on the issue, with the declined threads and the runs still going of step 3. Where the deployment's instructions name another destination for learnings, send the learnings there too. With nothing to record, write no comment. Use `dispatch comment --help` for the write. Give each point this form, and after the points add `## Declined threads` and `## Runs still going` where step 3 names any:
+7. **Record the learnings** as one comment on the issue, with the declined threads and the runs still going of step 3, and the failed CI checks of step 1. Where the deployment's instructions name another destination for learnings, send the learnings there too. With no learnings, declined threads, failed CI checks or runs still going, write no comment. Use `dispatch comment --help` for the write. Give each point this form, and after the points add `## Declined threads`, `## Failed CI checks` and `## Runs still going` where steps 1 and 3 name any:
 
    ```md
    ## Retro learnings

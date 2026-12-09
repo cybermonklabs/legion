@@ -27,8 +27,9 @@ These steps follow the steps above.
 
 ## Working with Legion
 
-- **Your `test` handoff** uses the head you tested and recorded results at. After neutral cleanup, use the cleanup head where you recorded carries. Never substitute a newer PR head that you did not assess. It adds three fields:
+- **Your `test` handoff** uses the head you tested and recorded results at. After neutral cleanup, use the cleanup head where you recorded carries. Never substitute a newer PR head that you did not assess.
   If enabled work has no pull request, read `skill://legion-pr-state/references/no-pull-request.md` before choosing that head.
+  It adds three fields:
   - `implementerProof`: `{verdict: "verified" | "rejected", how}`, your judgment of the implementer's results at that head. A result or a body with a gap that its author could close is `rejected`.
   - `failures`: each `{check, evidence}`. A finding that is about no check names the requirement or the test in `check`.
   - `failed`: the number of `failures`.

@@ -1,0 +1,2 @@
+# ctl-word-tests: cut word-test rules in prompts, agents, docs and local repository roles; externally loaded role text needs final binding.
+patch controls/patches/forward-word-tests.patch

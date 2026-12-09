@@ -1,0 +1,2 @@
+# ctl-return-names: remove only the sentence requiring the merger's return reason to name defects.
+patch controls/patches/forward-return-names.patch

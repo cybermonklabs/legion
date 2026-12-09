@@ -1,0 +1,21 @@
+diff --git a/skills/legion-retro/SKILL.md b/skills/legion-retro/SKILL.md
+--- a/skills/legion-retro/SKILL.md
++++ b/skills/legion-retro/SKILL.md
+@@ -25,3 +25,3 @@
+ 2. **Start the goal check where no acceptance step exists.** Give `task(agent="goal-red-team")` the goal, requirements, plan and work evidence. Use the body and diff with a PR, else the task, reports and default-branch diff. Read its answer with `wait` in step 5.
+-3. **Answer bot threads only with a PR and no reviewer step.** Report a needed fix through step 6, reply and resolve its thread. Otherwise reply `Declined: <reason>` and resolve it. Name each declined node ID and reason in step 7. Also list unconcluded runs with the read time. Retro waits for none of them.
++3. **Answer bot threads only with a PR and no reviewer step.** Reply `Declined: <reason>` on a thread that needs no fix and resolve it. Name each declined node ID and reason in step 7. Also list unconcluded runs with the read time. Retro waits for none of them.
+ 4. **List the learnings.** Write what this issue taught that no skill says yet. It can be a constraint that the spec did not state, or a choice between two working options. It can also be an approach that failed, or reusable code.
+diff --git a/skills/legion-retro/references/report-defects.md b/skills/legion-retro/references/report-defects.md
+--- a/skills/legion-retro/references/report-defects.md
++++ b/skills/legion-retro/references/report-defects.md
+@@ -16,3 +16,3 @@
+ 
+-- a defect that you see in the work, such as a bot thread that needs a fix, with the thread's URL
++- a defect that you see in the work
+ 
+@@ -35,4 +35,2 @@
+ 
+-3. On a bot thread that you reported, reply `Reported as defect <id>: <one line>` with the id of the answer, and resolve the thread with GitHub's `resolveReviewThread`.
+-
+ 4. `DEFECT_ISSUE_CLOSED` is no failed step: the issue closed meanwhile.

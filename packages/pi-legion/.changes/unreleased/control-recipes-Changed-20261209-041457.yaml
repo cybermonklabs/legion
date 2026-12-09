@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Independent forward-control recipes and owner-cases arm E target the canonical role, skill,
+  tool, site and repository-guidance instructions. Captured-guidance construction tests keep
+  their original recipe and fixtures. Retro-report instructions distinguish current lookup-free
+  completion from staged support in verifying and held-from-verifying. Tester handoff fields
+  stay together; retro comments include failed CI checks. Merge-proof descriptions retain
+  independent exact-head approval and repository-required reviews and checks without a new
+  Legion round. Site guidance states that a defect report starts no change and moves no phase.
+time: 2026-12-09T04:14:57.000000000Z
+custom:
+  Issue: control-recipes

@@ -1,0 +1,68 @@
+diff --git a/docs/testing.md b/docs/testing.md
+--- a/docs/testing.md
++++ b/docs/testing.md
+@@ -6,4 +6,2 @@
+ 
+-No test compares, counts, requires or forbids words of a prompt part, a skill or an agent definition: [`docs/testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md`](testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md) states the rule.
+-
+ Each heading below is a section this file held before its rules moved to files of their own.
+diff --git a/docs/testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md b/docs/testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md
+deleted file mode 100644
+--- a/docs/testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md
++++ /dev/null
+@@ -1,6 +0,0 @@
+-# No test reads the words of a prompt, a skill or an agent definition
+-
+-No test compares, counts, requires or forbids words of a prompt part, a skill or an agent definition.
+-A test may read such a text only for how the program composes a prompt (with a marker of its own), the text's form, program code run on the text, or a rule every file of the repository keeps.
+-A prompt change that breaks a word test deletes the test and never moves it to the new words; each program name the test held stays held by a test of the code that defines it.
+-A reviewer reports a new word test as a finding.
+diff --git a/packages/daemon/internal/prompts/roles/core/implementer.md b/packages/daemon/internal/prompts/roles/core/implementer.md
+--- a/packages/daemon/internal/prompts/roles/core/implementer.md
++++ b/packages/daemon/internal/prompts/roles/core/implementer.md
+@@ -12,2 +12,2 @@
+-- **Tests that prove behaviour.** Extend the test that already covers the changed behaviour. Add a regression test for a defect that no test covers, and no second test of the same path. Each check has a failing control. Before handoff, reject checks that only read back authored prompt, skill, agent or source wording, or assert fixed strings (`docs/testing.md`). A prompt change that breaks such a test deletes it, and a test of the defining code keeps each program name that it held.
++- **Tests that prove behaviour.** Extend the test that already covers the changed behaviour. Add a regression test for a defect that no test covers, and no second test of the same path. Each check has a failing control.
+ - **A fix or an answer for each finding.** Fix the code, or answer the finding with the requirement or the evidence. Never ask a person to dismiss it. A finding of a class is fixed once, at its cause, everywhere it occurs.
+diff --git a/packages/daemon/internal/prompts/roles/core/reviewer.md b/packages/daemon/internal/prompts/roles/core/reviewer.md
+--- a/packages/daemon/internal/prompts/roles/core/reviewer.md
++++ b/packages/daemon/internal/prompts/roles/core/reviewer.md
+@@ -20,2 +20,2 @@
+-- **Test practice and CI cost.** A check that only reads back authored prompt, skill, agent or source wording, or asserts fixed strings, is a finding (`docs/testing.md`): ask to delete it and circular tests. A test of the defining code keeps each program name that it read. Merge duplicate tests into one parameterized test. Reject a second run of the same test on the same tree and inputs. Keep the fast checks that run on both a pull request and its merge group, whose trees differ. A job that rebuilds unchanged inputs without its tool's cache is a smaller finding.
++- **Test practice and CI cost.** Ask to delete circular tests. Merge duplicate tests into one parameterized test. Reject a second run of the same test on the same tree and inputs. Keep the fast checks that run on both a pull request and its merge group, whose trees differ. A job that rebuilds unchanged inputs without its tool's cache is a smaller finding.
+ - **Prose.** A wording preference is no finding.
+diff --git a/packages/daemon/internal/prompts/roles/core/tester.md b/packages/daemon/internal/prompts/roles/core/tester.md
+--- a/packages/daemon/internal/prompts/roles/core/tester.md
++++ b/packages/daemon/internal/prompts/roles/core/tester.md
+@@ -12,2 +12,1 @@
+-- Reject checks that only read back authored prompt, skill or source wording, or assert fixed strings.
+ - **Findings at once.** Send each finding that needs implementation to the implementer with the steps or command that show it. Use the shared neutral-cleanup procedure for a fix that changes no behaviour.
+diff --git a/packages/pi-legion/agents/spec-reviewer.md b/packages/pi-legion/agents/spec-reviewer.md
+--- a/packages/pi-legion/agents/spec-reviewer.md
++++ b/packages/pi-legion/agents/spec-reviewer.md
+@@ -36,2 +36,1 @@
+-   Reject checks that only read back authored prompt, skill or source wording, or assert fixed strings.
+    Test procedure belongs in the plan.
+diff --git a/.legion/roles/implementer.md b/.legion/roles/implementer.md
+--- a/.legion/roles/implementer.md
++++ b/.legion/roles/implementer.md
+@@ -42,2 +42,2 @@
+-- **No test of a prompt's words.**
++- **Prompt size.**
+   The size test of `packages/daemon/internal/prompts` reads sizes only: a change that grows a composed role text raises its ceiling there, in the same change.
+diff --git a/.legion/roles/reviewer.md b/.legion/roles/reviewer.md
+--- a/.legion/roles/reviewer.md
++++ b/.legion/roles/reviewer.md
+@@ -22,3 +22,2 @@
+-- **No test of a prompt's words.**
+-  A test that compares the words of a role prompt, a skill or a task agent is a circular test.
++- **Prompt size.**
+   A change that grows a composed role text raises its ceiling in the size test of `packages/daemon/internal/prompts`, in the same change.
+diff --git a/.legion/roles/tester.md b/.legion/roles/tester.md
+--- a/.legion/roles/tester.md
++++ b/.legion/roles/tester.md
+@@ -17,4 +17,1 @@
+ - **In the pod**, set `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` to `$LEGION_TEST_PG_DSN`.
+-
+-- **No test of a prompt's words.**
+-  A test that compares the words of a role prompt, a skill or a task agent is a circular test.

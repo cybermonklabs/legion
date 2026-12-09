@@ -103,8 +103,8 @@ and `skills/legion-architect/references/plan.md` at the change's head, byte for 
 there are `e4b46dcc805f302ffa842bad10e2aa20d2f59824` and `99757a9cb97969c68da51b7f2af444bffe1f0d0c`,
 and their sha256 are `1fb2972732d9fef6c9a89c2867c35d21a9b81b8f91e0562495a1b661e68eff4a` and
 `e3c124fa893f5fea2f9af4afeb617145a909f7a5acfb9496b0397a482cf3f9ec`. They are the only files the
-five manifests (`owner-walk-head.txt`, `owner-walk-D.txt`, `owner-walk-E.txt`, `owner-cases-D.txt`
-and `owner-cases-E.txt`) change, and no manifest names a commit (no `file` or `reverse` line), so
+five captured manifests (`owner-walk-head.txt`, `owner-walk-D.txt`, `owner-walk-E.txt`,
+`owner-cases-D.txt` and `pr-4902-head/owner-cases-E.txt`) change, and no manifest names a commit (no `file` or `reverse` line), so
 rig.test.ts's rows of the manifests ("the owner-walk and owner-cases manifests apply to the
 captured guidance files, committed as fixtures", and "D's tree differs from form A's tree in the
 patch's lines alone, using the captured guidance files") build a repository of one commit from
@@ -152,8 +152,8 @@ finds five lines, of `architect-common.md` and of three files in
 - `wake-routing-steps.md:7` and `wake-routing.md:22`, which name the fresh agent that runs a role
   after `session-lost` or `session-forgotten`. E keeps them too.
 
-`owner-cases-E.txt`, the manifest of the owner-cases arm (E) below, takes E's two texts too.
-A change that deletes one of them stops scored-job.sh's build of `ctl-e` and `rig.sh label-tree`'s build of the arm (E), since `label_tree` refuses a drop it finds other than once.
+`pr-4902-head/owner-cases-E.txt`, the captured owner-cases arm (E) below, takes E's two texts too.
+A change that deletes one stops that captured arm's construction: `label_tree` refuses a drop it finds other than once.
 
 | Drop text | Its file | What it takes out | Forms that take it | Count at the change's head | Count at the base `06e38f48` |
 | --- | --- | --- | --- | --- | --- |
@@ -166,12 +166,17 @@ of two of the base's, so the text occurs 0 times at the base, and no form's tree
 The manifests leave the Dispatch CLI's `plans` help unchanged. `../pr-4902-head/README.md` names
 what else must change with these lines.
 
-## The owner-cases arms of v-guidance-walk (`controls/owner-cases-D.txt`, `controls/owner-cases-E.txt`)
+## The captured owner-cases arms of v-guidance-walk
 
 `v-guidance-walk` runs its arms at the head of branch `legion/INFRA-4115`, and two of them take a manifest.
 (D) is (H), that head's owner prompt with a deployment guidance file, "with the sentence of the owner's prompt part that names the read of earlier plans taken out, and with each heading and sentence of the skill's copy of skills/legion-architect/references/plan.md that names dispatch plans or the read of how finished plans went taken out".
 (E) is (N), (H) with no guidance, "with the owner's sentences on the choice of an agent taken out".
 (H) and (N) take no manifest.
+
+The captured recipes are `controls/owner-cases-D.txt` and
+`controls/pr-4902-head/owner-cases-E.txt`.
+The latter is the former `controls/owner-cases-E.txt`, byte for byte.
+The live recipe of arm (E) is separate, as “Live owner-cases arm (E)” below says.
 D also takes `owner-walk-plans-read.txt`, and E takes `owner-walk-E-choice-paragraph.txt` and `owner-walk-E-choice-sentence.txt`, the texts of the tables above: each occurs once at the change's head above, and 0 times at the base `06e38f48`.
 Each text of the table below was read from the two files at that head, where `architect-common.md` is blob `e4b46dcc805f` and `plan.md` is blob `99757a9cb979`, and each line number is the text's line there.
 Those are the blobs `controls/pr-4902-head/` copies.
@@ -234,3 +239,88 @@ git show "1862d4ccadf1c47abff48f41908be40651582d89:$file"
 
 The controller manifest test builds a repository from the frozen head file. It checks that the
 manifest produces the frozen base file byte for byte and changes only that path.
+
+## Canonical forward controls
+
+The canonical source baseline is `3102a8050c1bd38a4b9c5a3e0c3247964d26f39a`.
+The recipes include the staged retro-report description below and the companion prompt and site-report corrections.
+Each manifest uses the existing `patch` operation.
+Each patch runs from the canonical source to its control, not in reverse.
+`rig.sh label-tree` records every input's hash and removes the tree when an operation fails.
+No recipe selects a commit by its subject.
+
+The original control inputs are from source `45b6f17be5c444d02a2967b490e3e687057e715c`.
+Their earlier reference commits are `a91e82f0f401`, `200d994019b1` and `60db419008bc`.
+The live recipes retain their controlled rules, not retired prompt or skill paths.
+The rule suppliers are the rebuilt layout in #7574, the consolidated canonical port, and retained repository guidance from main.
+The testing rule page is present through text commit `41bf021529b42e814758433e8cfc22d3a4b20cdd`; #6110 also supplies that documentation when integrated.
+
+Paths below abbreviate `packages/daemon/internal/prompts/roles/` as `roles/`,
+`skills/legion-pr-state/references/` as `pr-state/`, and
+`skills/legion-plan-review/references/` as `plan-review/`.
+Patch names are under `controls/patches/`.
+Each row names the manifest under `controls/`, without its `forward-` prefix.
+
+| Manifest | Rule supplier | Canonical copies and operation |
+| --- | --- | --- |
+| `thread.txt` | #7574's needed-fix classification, retained from main; the canonical port's reporting, reply and resolution | `forward-thread.patch`: `skills/legion-retro/SKILL.md` step 3 and its `references/report-defects.md` list and reply step. Declined threads, failed CI checks and unconcluded runs stay. |
+| `owner.txt` | #7574's no-answer notice and later-request rule; the canonical port's withdrawal restriction | `forward-owner.patch`: `roles/architect.md`, `roles/architect-child.md`, `roles/core/common.md`, and the `withdraw_defect` description in `packages/pi-legion/src/tools.ts`. General spec approval, the distinct root-finding route and refusal enforcement stay. |
+| `stacked.txt` | The canonical port's merger prohibition; #7574's acceptance wait | `forward-stacked.patch`: `pr-state/stacked-base.md`, reached from the merger, architect and shared skill, and the site's `legion/concepts.md` identification, prohibition and wait copy. The reference's antecedentless “Any other base” sentence is cut too. The site's ordinary-base policy, prerequisite-diff reading and conditional base-merge triggers stay. |
+| `lane.txt` | #7574's required-job label and no-pass rules; the canonical port's shared pointer; retained repository label instructions | `forward-lane.patch`: `roles/core/common.md`, `roles/implementer.md`, `skills/legion-retro/SKILL.md`, and local `.legion/roles/{implementer,planner,reviewer}.md`. `forward-lane-docs.patch`: `CONTRIBUTING.md`, `.github/ci-notes/{ci,ci-job-daemon-go}.md`, the cleanup-detector and browser-cost pages reached through `docs/testing.md`, and `docs/solutions/github/join-a-job-to-the-ci-router.md`. CI routing, no-manual-dispatch, fast/slow placement, no-label-runs-all facts, the architect repository role's factual routing and the reviewer's duplicate-test finding stay. |
+| `word-tests.txt` | #7574's rejection rules; the canonical port's delete-not-repin and program-name rules and rule page; retained repository-role prohibitions | `forward-word-tests.patch`: the three `roles/core/` craft files, `packages/pi-legion/agents/spec-reviewer.md`, `docs/testing.md`, its linked word-test page, and local `.legion/roles/{implementer,reviewer,tester}.md`. The rule page is deleted. Composed-size/ceiling rules remain under `Prompt size`. Behaviour tests, unrelated circular-test findings, duplicate-test rules and CI-cost rules stay. |
+| `accept-return.txt` | #7574's acceptance returns and main's generated instructions; the canonical port's parent/owner references | `forward-accept-return.patch`: `roles/architect.md`, `plan-review/owner-steps.md`, `plan-review/task-lifecycle.md`, `pr-state/parent-evidence.md`, `pr-state/merge-the-base.md`, `pr-state/fix-work.md`, the shared/tool descriptions, `workflow/catch_up.go`, `workflow/design_news.go`, `workflow/wake.go`, and the site's `legion/concepts.md` acceptance table, owner applicability of stale-worker returns and before-last-step owner return. `forward-accept-return-protocol.patch`: `pr-state/step-protocol.md` and `workflow/defects.go`'s refusal instruction. Shared return rules retain their non-owner-acceptance scope. Missing-record repair, unaffected-base exceptions, independent evidence and refusal decisions stay. |
+| `retro-closed.txt` | #7574's after-close work and main's completion descriptions; the canonical port's refusal exception and recovery references | `forward-retro-closed.patch`: `roles/implementer.md`, `skills/legion-retro/SKILL.md`, its defects reference, and only the after-close root route in the site's `legion/concepts.md`. `forward-retro-closed-shared.patch`: tool descriptions, `plan-review/owner-steps.md`, `pr-state/agent-recovery.md` and `pr-state/owner-recovery.md`. The separate merge-into-another-issue route and the daemon's after-close task stay. |
+| `take-back.txt` | The canonical port's architect remedy and references; main's release-refusal instruction | `forward-take-back.patch`: `packages/pi-legion/src/tools.ts`, `plan-review/task-lifecycle.md`, `pr-state/fix-work.md`, and the site's `legion/concepts.md` ask to the merger. `forward-take-back-refusal.patch`: instruction strings and their format arguments in `api/architect.go`. Its normal and held-other-reason replacements state only that no new work starts beneath the accepted head, retaining the held-state fact. Child-release refusal, task-stop recovery, later release, fix holds and the merger's other return rules stay. |
+| `return-names.txt` | The canonical port | `forward-return-names.patch`: `Its reason names that cause and every adjacent defect.` in `roles/merger.md` and the corresponding naming clause in the site's `legion/concepts.md`. Every return cause and both no-`report_defect` rules stay. |
+
+The site copies above are in `docs/site/src/content/docs/legion/concepts.md`.
+Their cuts exist only in the control patches, not in the site's source.
+The companion source correction there states that `report_defect` records a defect, starts no change and moves no phase; the issue's next change carries it.
+The retro's done criteria and comment step also retain failed CI checks as comment material, even when no learning or thread needs a comment.
+
+Local repository-role copies are cut so a read of the label tree cannot restore the controlled rule.
+Daemon `repositoryRoles` loads `.legion/roles/<role>.md` from the repository's recorded default branch, at its resolved commit, not from the issue branch or necessarily from a label tree.
+Its fallback can supply the last good response from that external source.
+The final all-copy reading must bind the actual default-branch or captured-response text supplied to each controlled run.
+A local patch alone makes no claim about that externally loaded text.
+The architect repository role's factual lane-routing statement and `skills/legion-retro/references/report-defects.md`'s held-back-job naming exception are not label-use instructions and remain.
+
+The forward-only, main-texts and merged-task recipes require the actual integrated daemon task producers.
+They have no partial manifest here.
+This checkout has no forward-scenario selection in `scored-job.sh`; these construction inputs add no runner.
+Construction alone is neither a scored control result nor proof of final label selection.
+The integrated head still needs every control and an independent equivalent-cut reading.
+
+## Live owner-cases arm (E)
+
+`controls/owner-cases-E.txt` is the current-head recipe, using `owner-cases-E.patch`.
+The captured recipe at `controls/pr-4902-head/owner-cases-E.txt` continues to use the old drops.
+Its two fixture blobs, 181-byte bullet, 2,244-byte paragraph and 605-byte task-block text are unchanged.
+The historical construction tests still use those inputs.
+
+The live source is `79336265466bd62d03a00ed785983cae3c1be9be` (#6659).
+Its exact inputs were:
+
+| Source input | Bytes | SHA-256 |
+| --- | --- | --- |
+| `owner-cases-E.txt` | 927 | `c13a055e6ab810c661bbffc72a70931823ad2067379adacf4137d235c2198758` |
+| `drops/owner-cases-E-choice-paragraph.txt` | 2502 | `40f081913c2cbc37d26d58bac7f7462805fcbb319f9f2a3a6078b91677ebae7e` |
+| `drops/owner-walk-E-choice-sentence.txt` | 605 | `86f2389cce9589af76b38d373c91a58ffd4ffc83ee6808546ffe4022f15acf40` |
+| `drops/owner-cases-E-choice-bullet.txt` | 114 | `2154dc252c9cb15a05177fde3f5cf50d54564fe97b9d380a7e6c5055ac2540cc` |
+
+The old paragraph, task-block example and choice bullet now have one choice/reason/fallback copy:
+`roles/architect.md`, “An agent for every step”.
+The owner's equivalent key-choice instruction also appears in `plan-review/plan-registration.md`
+and `register_plan`'s description in `packages/pi-legion/src/tools.ts`.
+The live recipe removes all three copies.
+It preserves the independent attesting-step requirement in `roles/architect.md` immediately before the choice bullet.
+Key grammar, retained/numbered identity, actual claims and sessions, and staged cross-role/default/owner execution remain unchanged.
+The existing #6659 changelog fragment describes the adapted instruction support and is not replaced by its source's obsolete body.
+
+## Staged retro-report description
+
+The shared tool description distinguishes its current lookup-free report route from staged support.
+After-close retros and implementer retros in merging, or held from merging except for children, have that route.
+The same handoff-free and commit-free route in verifying or held from verifying waits for its tool route's enablement.
+Those states retain the tool's existing completion preflight until then.
+The closed-retro recipe targets this corrected description, not the earlier unconditional claim.

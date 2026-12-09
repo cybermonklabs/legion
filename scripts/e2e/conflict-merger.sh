@@ -8,8 +8,9 @@
 # and asked on its own Envoy role topic to merge the base forward and resolve the conflict itself,
 # the implementer's topic takes no merge-forward message, and the architect is told once in a
 # checks-red notice naming merging and the merger. The merger's push of its merge lands, and the
-# merger is told to merge the new head once the checks that the repository requires pass, while the
-# reviewer is asked for no new review. A required check
+# merger is told that the new head needs no new Legion round. A conflict-resolving merge needs
+# independent exact-head approval; repository-required reviews and checks still govern the merge.
+# A required check
 # that settles red on the new head is told to the merger and the architect, not to the
 # implementer, and GitHub's merge moves the issue to verifying, from which the read of its checks
 # after the merge closes it, since the project runs no production check and the issue has no check

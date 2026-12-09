@@ -1,0 +1,20 @@
+diff --git a/packages/daemon/internal/workflow/defects.go b/packages/daemon/internal/workflow/defects.go
+--- a/packages/daemon/internal/workflow/defects.go
++++ b/packages/daemon/internal/workflow/defects.go
+@@ -59,4 +59,4 @@
+ 		return refused("DEFECT_BEFORE_LAST_STEP", fmt.Sprintf(
+-			"%s stands in %s, and a step of its task is still to pass: a gap found now goes back by request_backward_move, or by the owner's return in accepting. This report recorded nothing.",
++			"%s stands in %s, and a step of its task is still to pass. Outside owner acceptance, a gap found now goes back by request_backward_move. This report recorded nothing.",
+ 			issue.Key, record.StandsAt(issue))), nil
+ 	}
+diff --git a/skills/legion-pr-state/references/step-protocol.md b/skills/legion-pr-state/references/step-protocol.md
+--- a/skills/legion-pr-state/references/step-protocol.md
++++ b/skills/legion-pr-state/references/step-protocol.md
+@@ -63,5 +63,5 @@
+-Only a failure can name `return_to`, an earlier task-step place starting at 1.
++Outside owner acceptance, only a failure can name `return_to`, an earlier task-step place starting at 1.
+ `RETURN_TO_NEEDS_FAIL`, `INVALID_RETURN_TO` and `RETURN_REFUSED` record nothing.
+-Without a named target, failure returns to the first earlier implementation-type step.
++Outside owner acceptance, without a named target, failure returns to the first earlier implementation-type step.
+ With none, the supported no-implementation path stops for the owner's decision.
+ A testing-type step still needs its required check evidence. A verdict cannot manufacture a pass.

@@ -1,0 +1,33 @@
+diff --git a/packages/daemon/internal/prompts/roles/architect-child.md b/packages/daemon/internal/prompts/roles/architect-child.md
+--- a/packages/daemon/internal/prompts/roles/architect-child.md
++++ b/packages/daemon/internal/prompts/roles/architect-child.md
+@@ -9,2 +9,2 @@
+-- **Each change to what the work delivers goes up.** It goes into the root's spec through the architect above you. So does a person's later request on your issue. So does each statement of The Spec that your work adds or changes. Your spec then follows that version. An answer about how to build goes into your plan.
++- **Each change to what the work delivers goes up.** It goes into the root's spec through the architect above you. So does each statement of The Spec that your work adds or changes. Your spec then follows that version. An answer about how to build goes into your plan.
+ - **The person reads no child spec.** Send each question that only the person can answer to the architect above you, on its role topic. Send there too each request for the person to act, and your own children's questions.
+diff --git a/packages/daemon/internal/prompts/roles/architect.md b/packages/daemon/internal/prompts/roles/architect.md
+--- a/packages/daemon/internal/prompts/roles/architect.md
++++ b/packages/daemon/internal/prompts/roles/architect.md
+@@ -60,2 +60,2 @@
+-- **A person's later request goes in the spec, not in the plan.** A remark on how the person reads the work changes no requirement: answer it in its thread. When you cannot tell whether a comment asks for work, ask its author. Ask a person with an ask, and an agent in its thread.
++- A remark on how the person reads the work changes no requirement: answer it in its thread. When you cannot tell whether a comment asks for work, ask its author. Ask a person with an ask, and an agent in its thread.
+ - **Work that comes back.** Read the failed step and what was tried before. Change how the repair is done, because a new rule or a count only repeats what failed. For example, have the roles at work agree the remaining findings and resolve them at one head. Check the next outcome before you repeat advice.
+@@ -107,2 +107,1 @@
+-- **A `defect-reported` notice needs no answer.** The issue's next change carries it. Ask no role to move work back for it.
+ - **A retro finding sent to the root architect is not a `defect-reported` notice.** Put an unmet requirement to the person as one decision. A requirement that another open child of the same parent carries stays pending and goes to no one. The retro moves no work back and holds neither the merge nor the close.
+diff --git a/packages/daemon/internal/prompts/roles/core/common.md b/packages/daemon/internal/prompts/roles/core/common.md
+--- a/packages/daemon/internal/prompts/roles/core/common.md
++++ b/packages/daemon/internal/prompts/roles/core/common.md
+@@ -8,2 +8,2 @@
+-- **The agreed spec is the bar.** Review and acceptance judge its goal and requirements. Use the person's approved spec version. For a child, use the version its parent's review approved. Else use the version current when the issue first moved to `in_progress`. Shortfalls, narrower readings, new issues and unfinished children remove no requirement. Only a new spec version that the person approves does. A person's later requests go in the spec and change work only after that approval. The spec holds requirements. Plans choose how to build them, and can change while each requirement holds.
++- **The agreed spec is the bar.** Review and acceptance judge its goal and requirements. Use the person's approved spec version. For a child, use the version its parent's review approved. Else use the version current when the issue first moved to `in_progress`. Shortfalls, narrower readings, new issues and unfinished children remove no requirement. Only a new spec version that the person approves does. The spec holds requirements. Plans choose how to build them, and can change while each requirement holds.
+ - **No time, cost or attempt cap ends required work:** replan overruns, and let only a person narrow scope.
+diff --git a/packages/pi-legion/src/tools.ts b/packages/pi-legion/src/tools.ts
+--- a/packages/pi-legion/src/tools.ts
++++ b/packages/pi-legion/src/tools.ts
+@@ -984,4 +984,3 @@
+         "withdraw_defect (issue, defect, reason) is the owning architect's: it takes back a defect of an issue you own, by the id " +
+-        "report_defect answered, saying why. Withdraw one only when another open defect is the same (reason `same as <id>`), or " +
+-        "when a task that you add to the plan carries it. The daemon refuses it from any other caller (DEFECT_WITHDRAW_NOT_OWNER), for a defect it " +
++        "report_defect answered, saying why. The daemon refuses it from any other caller (DEFECT_WITHDRAW_NOT_OWNER), for a defect it " +
+         "does not hold (DEFECT_NOT_FOUND), for a check's own defect (DEFECT_IS_A_CHECK), for one a merged change carries " +

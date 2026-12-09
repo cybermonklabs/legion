@@ -3870,14 +3870,14 @@ describe("label_tree", () => {
     writeFileSync(file, text);
     return file;
   }
-  /** Each label and its manifest under controls/: owner-walk's forms in the groups' order, then
-   * the owner-cases arms (D) and (E) of v-guidance-walk. */
+  /** Captured-guidance manifests: owner-walk's forms in the groups' order, then the owner-cases
+   * arms (D) and (E). The captured E recipe is separate from its canonical-head recipe. */
   const FORM_MANIFESTS = [
     ["head", "owner-walk-head.txt"],
     ["ctl-d", "owner-walk-D.txt"],
     ["ctl-e", "owner-walk-E.txt"],
     ["arm-d", "owner-cases-D.txt"],
-    ["arm-e", "owner-cases-E.txt"],
+    ["arm-e", "pr-4902-head/owner-cases-E.txt"],
   ] as const;
 
   // Catches: a manifest that no longer applies to the head whose sentences it takes out, and a

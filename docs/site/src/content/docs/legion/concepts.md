@@ -978,8 +978,8 @@ For example, it has an eligible agent run a check, or a person approve a reworde
 A check that Dispatch computes as failed after a merge, and a production check's `fail`, start the
 next change of the same issue by themselves.
 Legion tells the owning architect at once, and no role reports them.
-A defect that a role finds after the task's last step passed starts one too: the role reports it
-with the `legion` tool's `report_defect`.
+A role reports a defect found after the task's last step passed with the `legion` tool's `report_defect`.
+The report records a defect, starts no change and moves no phase; the issue's next change carries it.
 A gap found before that goes back as any gap does, and in `accepting` by the owner's return.
 The retro moves no work back for any cause.
 Its `report_defect` findings include:

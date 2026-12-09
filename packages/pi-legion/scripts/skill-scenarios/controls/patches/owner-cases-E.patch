@@ -1,0 +1,25 @@
+diff --git a/packages/daemon/internal/prompts/roles/architect.md b/packages/daemon/internal/prompts/roles/architect.md
+--- a/packages/daemon/internal/prompts/roles/architect.md
++++ b/packages/daemon/internal/prompts/roles/architect.md
+@@ -41,3 +41,2 @@
+ - **An attesting step for each implementation task:** a tester or a reviewer whose agent made none of its commits.
+-- **An agent for every step.** Write each choice and its reason in the task's text. You work your own `acceptance:owner` step because you wrote the spec and plan it checks. For each other step, choose a fresh agent or name an earlier step's agent, of this issue or an earlier issue. The reason is what that agent knows or must not know, not its model family or what the step does or checks. A tester or reviewer needs a fresh agent that has not read the implementer's reasoning. Choose the agent that the work needs, not the agent that Legion can start. Where Legion cannot start it, or its session has ended, also write what Legion does in its place. The retro rates the plan against your choice.
+ - **Your acceptance as the goal check.** Keep the step on an issue whose child carries one of its requirements.
+diff --git a/packages/pi-legion/src/tools.ts b/packages/pi-legion/src/tools.ts
+--- a/packages/pi-legion/src/tools.ts
++++ b/packages/pi-legion/src/tools.ts
+@@ -1017,5 +1017,3 @@
+         "`planner:a implementer:a tester reviewer`, of lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes: " +
+-        "acceptance carries `owner` and no other, any other role any key but `owner` or none, " +
+-        "and a `tester` or `reviewer` step that reads the work of a task gets a key that no step of the type implementation in that task " +
+-        "holds, since an agent passes no work that it wrote: that rule is yours to keep, and Legion does not check it. This release stores " +
++        "acceptance carries `owner` and no other, any other role any key but `owner` or none. This release stores " +
+         "each key and the name of its agent, a key keeping the name " +
+diff --git a/skills/legion-plan-review/references/plan-registration.md b/skills/legion-plan-review/references/plan-registration.md
+--- a/skills/legion-plan-review/references/plan-registration.md
++++ b/skills/legion-plan-review/references/plan-registration.md
+@@ -45,4 +45,2 @@
+ Currently acceptance takes only `owner`. Other roles take no key or a key other than `owner`.
+-An attesting tester or reviewer must not use any implementation step's key for the task it judges.
+-The architect enforces this independence. A parser's acceptance does not prove it.
+ 

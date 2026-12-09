@@ -10,6 +10,10 @@ for D and `owner-walk-E.txt` for E), not guidance: do not edit them.
 `../patches/README.md` names the commits, their blobs, their sha256 and the command that extracts
 them.
 
+`owner-cases-E.txt` in this directory is the captured arm's original manifest.
+Its drop-text operands remain relative to the scenario root; its target paths are relative to the label tree.
+The live `../owner-cases-E.txt` targets canonical instructions and is not a fixture input.
+
 The manifests depend on the exact bytes of the originals. A change to
 `skills/legion-architect/references/plan.md` lines 16-25 (the task block's example, whose sentences
 E drops) or lines 95-97 ("Reading how plans went"), or to

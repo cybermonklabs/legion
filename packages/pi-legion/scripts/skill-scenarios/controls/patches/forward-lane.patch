@@ -1,0 +1,46 @@
+diff --git a/packages/daemon/internal/prompts/roles/core/common.md b/packages/daemon/internal/prompts/roles/core/common.md
+--- a/packages/daemon/internal/prompts/roles/core/common.md
++++ b/packages/daemon/internal/prompts/roles/core/common.md
+@@ -23,2 +23,2 @@
+-- **Fast tests and fast CI are yours.** A slow test or a slow CI job that you meet is yours to make fast. Use the repository's CI labels, required checks and placement of fast and slow work. A second run of the same test on the same tree and inputs proves nothing. A merge group tests a different tree from the pull request's head, so a fast check can run on both. Reuse comes from the build tool's own cache.
++- **Fast tests and fast CI are yours.** A slow test or a slow CI job that you meet is yours to make fast. Use the repository's required checks and placement of fast and slow work. A second run of the same test on the same tree and inputs proves nothing. A merge group tests a different tree from the pull request's head, so a fast check can run on both. Reuse comes from the build tool's own cache.
+ - **Claims with evidence.** A claim about how a system behaves names its evidence: the file and symbol, the test or the record. Where you have none, say that it is untested.
+diff --git a/packages/daemon/internal/prompts/roles/implementer.md b/packages/daemon/internal/prompts/roles/implementer.md
+--- a/packages/daemon/internal/prompts/roles/implementer.md
++++ b/packages/daemon/internal/prompts/roles/implementer.md
+@@ -14,2 +14,2 @@
+-7. **REQUIRED: a result for each applicable non-CI `before_merge` check.** Use section 5 of `skill://legion-pr-state` for the real surface, control, recording and later-head carries. Use its explicit per-part/head allocation while parts remain open. Claim no all-head pass from this part's evidence. CI checks remain CI's. Keep any required label for the exact CI job. Tell the architect when a check names no exact job. Copy each head's printed `Pull request line` only into its own pull-request body.
++7. **REQUIRED: a result for each applicable non-CI `before_merge` check.** Use section 5 of `skill://legion-pr-state` for the real surface, control, recording and later-head carries. Use its explicit per-part/head allocation while parts remain open. Claim no all-head pass from this part's evidence. CI checks remain CI's. Tell the architect when a check names no exact job. Copy each head's printed `Pull request line` only into its own pull-request body.
+ 8. **REQUIRED: complete when "use the change on its real surface" and step 7 pass.** Write your `implement` handoff, then call `handoff_complete`. On a refusal, fix the cause that it names, and call again.
+diff --git a/skills/legion-retro/SKILL.md b/skills/legion-retro/SKILL.md
+--- a/skills/legion-retro/SKILL.md
++++ b/skills/legion-retro/SKILL.md
+@@ -23,2 +23,2 @@
+-   - A check with `ci_check` takes its pass from CI's result. A fail, a run that concluded `skipped`, `neutral` or `cancelled`, and a job held back without its label are no pass. A failed `ci_check` is the merger's: it decides at the merge whether the base or the change broke it. Report it to no one, and name it in step 7's comment.
++   - A check with `ci_check` takes its pass from CI's result. A fail, a run that concluded `skipped`, `neutral` or `cancelled` are no pass. A failed `ci_check` is the merger's: it decides at the merge whether the base or the change broke it. Report it to no one, and name it in step 7's comment.
+    - A run that has not concluded is neither a pass nor a fail. Never wait for it: name it as step 3 says, and go on.
+diff --git a/.legion/roles/implementer.md b/.legion/roles/implementer.md
+--- a/.legion/roles/implementer.md
++++ b/.legion/roles/implementer.md
+@@ -39,3 +39,2 @@
+   A pull request runs the fast checks, and the merge queue runs a slow suite on the tree that the change lands as.
+-  Add a `lane:<output>` label only for a need that the body names: a `ci_check` that names the job, a test that only that suite runs, or that suite's failure that took the pull request out of the queue.
+ 
+diff --git a/.legion/roles/planner.md b/.legion/roles/planner.md
+--- a/.legion/roles/planner.md
++++ b/.legion/roles/planner.md
+@@ -22,4 +22,3 @@
+ - **CI lanes.**
+-  A step that needs a slow suite on the pull request names its `lane:<output>` label.
+-  Otherwise the merge queue runs that suite.
++  Slow suites run in the merge queue.
+ 
+diff --git a/.legion/roles/reviewer.md b/.legion/roles/reviewer.md
+--- a/.legion/roles/reviewer.md
++++ b/.legion/roles/reviewer.md
+@@ -9,4 +9,3 @@
+   A pull request runs the fast checks, and the merge queue runs a slow suite when the queue's generator selects it.
+-  A change that puts a slow suite on the pull request outside its `lane:<output>` label is a smaller finding.
+-  So is a job that runs the same tests twice on one tree.
++  A job that runs the same tests twice on one tree is a smaller finding.
+ 

@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/prompts/roles/merger.md b/packages/daemon/internal/prompts/roles/merger.md
+--- a/packages/daemon/internal/prompts/roles/merger.md
++++ b/packages/daemon/internal/prompts/roles/merger.md
+@@ -17,2 +17,2 @@
+-- **What moves work back.** Return a conflict whose two intents cannot both hold, a required check the change fails while the base passes, a head that approved design news makes stale, or an accepted ancestor that the architect asks you to take back so a child can start. Its reason names that cause and every adjacent defect. Send none of those defects to `report_defect`.
++- **What moves work back.** Return a conflict whose two intents cannot both hold, a required check the change fails while the base passes, a head that approved design news makes stale, or an accepted ancestor that the architect asks you to take back so a child can start. Send none of those defects to `report_defect`.
+ 
+diff --git a/docs/site/src/content/docs/legion/concepts.md b/docs/site/src/content/docs/legion/concepts.md
+--- a/docs/site/src/content/docs/legion/concepts.md
++++ b/docs/site/src/content/docs/legion/concepts.md
+@@ -856,2 +856,2 @@
+-The return reason names its cause and every adjacent defect, instead of sending those defects to `report_defect`.
++Send none of those defects to `report_defect`.
+ 

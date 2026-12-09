@@ -1,0 +1,149 @@
+diff --git a/packages/daemon/internal/prompts/roles/architect.md b/packages/daemon/internal/prompts/roles/architect.md
+--- a/packages/daemon/internal/prompts/roles/architect.md
++++ b/packages/daemon/internal/prompts/roles/architect.md
+@@ -58,2 +58,2 @@
+-- **A shortfall goes back to the work,** or to the person as one decision. A recorded agreement removes no requirement.
++- **A shortfall goes** to the person as one decision. A recorded agreement removes no requirement.
+ - Before accepting a report of work stopped short, send it to `task(agent="goal-red-team")` to assess the attempts. Read its answer with `wait`.
+@@ -75,2 +75,2 @@
+-6. **REQUIRED: accept the work against the goal.** At `accepting`, read the head once, with `skill://legion-pr-state`. Give `task(agent="goal-red-team")` the goal, each requirement, the plan, each body and the diff. For each requirement that it reports unmet, show the evidence that the head meets it, or send the work back. Accept only when each of these holds at that head:
++6. **REQUIRED: accept the work against the goal.** At `accepting`, read the head once, with `skill://legion-pr-state`. Give `task(agent="goal-red-team")` the goal, each requirement, the plan, each body and the diff. For each requirement that it reports unmet, show the evidence that the head meets it. Accept only when each of these holds at that head:
+    - Each applicable `before_merge` check has qualifying evidence under section 5 of `skill://legion-pr-state`. Apply session exclusion and self-disqualification yourself. With an explicitly assigned running fix, use only the named-check/job and sole-cause aggregate exceptions in `skill://legion-pr-state/references/fix-work.md`. Every other check and goal requirement remains required.
+@@ -82,3 +82,3 @@
+    For parent acceptance, read `skill://legion-pr-state/references/parent-evidence.md`.
+-   It defines integration proof, missing records and independent final-round routes without a refresh-only phase restart.
++   It defines integration proof and missing records.
+ 
+@@ -105,2 +105,2 @@
+-- **Acceptance.** Read the current `owner-step` task before acting, including a repeated notice. Accept only an issue you own as architect. Use `sign_off` or `request_backward_move`, with `task` when several tasks stand at that act. An enabled fresh-agent acceptance is not yours to complete. For stacked work, follow `skill://legion-pr-state/references/stacked-base.md`. Approved design news requires acceptance against that version, or a return naming the version and change.
++- **Acceptance.** Read the current `owner-step` task before acting, including a repeated notice. Accept only an issue you own as architect. Use `sign_off`, with `task` when several tasks stand at that act. An enabled fresh-agent acceptance is not yours to complete. For stacked work, follow `skill://legion-pr-state/references/stacked-base.md`. Approved design news requires acceptance against that version.
+ - **A review thread GitHub refuses to resolve.** Only the pull request's author can resolve a review thread. If GitHub refuses the implementer's `resolveReviewThread`, open a Dispatch ask with the thread URL and the refusal. Ask a person to resolve it, with the options `resolved` and `could not`.
+diff --git a/packages/daemon/internal/workflow/catch_up.go b/packages/daemon/internal/workflow/catch_up.go
+--- a/packages/daemon/internal/workflow/catch_up.go
++++ b/packages/daemon/internal/workflow/catch_up.go
+@@ -602,3 +602,3 @@
+ 	if len(awaiting) > 0 {
+-		reason += fmt.Sprintf("; in accepting, waiting for your acceptance, which no worker gives: %s (read the evidence, then sign_off or request_backward_move)", strings.Join(awaiting, ", "))
++		reason += fmt.Sprintf("; in accepting, waiting for your acceptance, which no worker gives: %s", strings.Join(awaiting, ", "))
+ 	}
+diff --git a/packages/daemon/internal/workflow/design_news.go b/packages/daemon/internal/workflow/design_news.go
+--- a/packages/daemon/internal/workflow/design_news.go
++++ b/packages/daemon/internal/workflow/design_news.go
+@@ -318,4 +318,3 @@
+ 	case phase.Accepting:
+-		return "As your prompt says, read each named section and check at the new version, then " + acceptingAnswer(issue, back) +
+-			", with a reason that names the version and the change."
++		return "As your prompt says, read each named section and check at the new version."
+ 	case phase.Planning:
+@@ -479,3 +478,3 @@
+ 	case NewsYouAnswer:
+-		return fmt.Sprintf("%s. You hold it in accepting, so you answer it yourself: read what changed, then %s.", owes, acceptingAnswer("it", member.Back))
++		return fmt.Sprintf("%s. You hold it in accepting, so read what changed.", owes)
+ 	case NewsWorkUnchanged:
+diff --git a/packages/daemon/internal/workflow/wake.go b/packages/daemon/internal/workflow/wake.go
+--- a/packages/daemon/internal/workflow/wake.go
++++ b/packages/daemon/internal/workflow/wake.go
+@@ -731,4 +731,3 @@
+ func acceptanceSettled(fact intake.PullRequestChecks, number int, issue string) string {
+-	return fmt.Sprintf("%s%d of %s: %s; %s waits in accepting for your acceptance, which no worker gives: "+
+-		"read the evidence, then sign_off or request_backward_move", acceptanceHead, number, issue, describeSettlement(fact, strconv.Quote), issue)
++	return fmt.Sprintf("%s%d of %s: %s; %s waits in accepting for your acceptance, which no worker gives", acceptanceHead, number, issue, describeSettlement(fact, strconv.Quote), issue)
+ }
+diff --git a/packages/pi-legion/src/tools.ts b/packages/pi-legion/src/tools.ts
+--- a/packages/pi-legion/src/tools.ts
++++ b/packages/pi-legion/src/tools.ts
+@@ -1087,3 +1087,3 @@
+         "proven to contain every needed child's merge. Read skill://legion-pr-state/references/parent-evidence.md through the " +
+-        "architect prompt. It defines preceding-tester, preceding-reviewer and integration-only implementation routes, independent " +
++        "architect prompt. It defines independent " +
+         "decisions, already-merged parents and placement. A carry missing only its earlier tested base is a missing record: its " +
+diff --git a/packages/pi-shared/src/legion-phase-ops.ts b/packages/pi-shared/src/legion-phase-ops.ts
+--- a/packages/pi-shared/src/legion-phase-ops.ts
++++ b/packages/pi-shared/src/legion-phase-ops.ts
+@@ -383,5 +383,4 @@
+   requestBackwardMove:
+     "request_backward_move returns an issue to an earlier phase (`to`, `reason`, `task`). A phase worker moves its own issue. " +
+-    "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task; `task` names the task when two or more stand at accepting. " +
+     "That move counts no review round: only a review that requests changes counts one. ",
+   reportDefect:
+diff --git a/skills/legion-plan-review/references/owner-steps.md b/skills/legion-plan-review/references/owner-steps.md
+--- a/skills/legion-plan-review/references/owner-steps.md
++++ b/skills/legion-plan-review/references/owner-steps.md
+@@ -51,6 +51,3 @@
+ 
+-Owner acceptance retains `sign_off` and `request_backward_move`.
+-After generalized completion is enabled, `complete_step` pass/fail can express those same decisions.
+-A failure returns to its named earlier step, else the first earlier implementation step.
+-With neither, the task stops for the owner's decision.
++Owner acceptance retains `sign_off`.
+ After a reported forward merge, use its retold head for `commit` wherever the loaded operation requires it.
+diff --git a/skills/legion-plan-review/references/task-lifecycle.md b/skills/legion-plan-review/references/task-lifecycle.md
+--- a/skills/legion-plan-review/references/task-lifecycle.md
++++ b/skills/legion-plan-review/references/task-lifecycle.md
+@@ -66,7 +66,7 @@
+ Use `sign_off` with `task` to accept one of several accepting tasks.
+-`request_backward_move` uses the same selector.
++Outside owner acceptance, `request_backward_move` uses the same selector.
+ `TASK_REQUIRED`, `TASK_NOT_AT_PHASE` and `SIGNOFF_OUTSIDE_ACCEPTING` change nothing.
+-A backward move names an earlier step. `return_to` disambiguates earlier `step` occurrences where the protocol requires it.
+-A failure without an explicit target returns to the first earlier implementation-type step.
++Outside owner acceptance, a backward move names an earlier step. `return_to` disambiguates earlier `step` occurrences where the protocol requires it.
++Outside owner acceptance, a failure without an explicit target returns to the first earlier implementation-type step.
+ With no such step, the supported no-implementation path stops for the owner's decision.
+ 
+diff --git a/skills/legion-pr-state/references/fix-work.md b/skills/legion-pr-state/references/fix-work.md
+--- a/skills/legion-pr-state/references/fix-work.md
++++ b/skills/legion-pr-state/references/fix-work.md
+@@ -88,2 +88,2 @@
+-Only the fix moves a fix-held task back. During a CI hold, the owner can return or stop it where stops are allowed.
++Only the fix moves a fix-held task back. During a CI hold, the owner can stop it where stops are allowed, or return it outside owner acceptance.
+ A task without implementation stops on an end failure or an impossible merger return instead of inventing an implementation step.
+@@ -95,2 +95,2 @@
+-Decide with the person whether to return the task or stop it where allowed.
++Decide with the person whether to stop the task where allowed, or return it outside owner acceptance.
+ A fix claim's `worker-died` means the fix ended and holds nothing. Keep its named work branches.
+diff --git a/skills/legion-pr-state/references/merge-the-base.md b/skills/legion-pr-state/references/merge-the-base.md
+--- a/skills/legion-pr-state/references/merge-the-base.md
++++ b/skills/legion-pr-state/references/merge-the-base.md
+@@ -74,7 +74,6 @@
+ 1. Needed work missing from the tested tree is missing integration proof: a parent's check whose tested base SHA lacks a needed child's merge, or names no SHA.
+-   It goes back by the architect's parent-evidence procedure.
+    A carry that left out its earlier pass's tested base SHA is a missing record instead: its deciding worker records that SHA from the earlier result.
+    A base SHA with each needed child's merge stays sufficient while later base commits carry none.
+-2. An unmet requirement, a fault in the change, a conflict the merger cannot resolve or a required check the change itself fails keeps its role's return.
++2. An unmet requirement, a fault in the change, a conflict the merger cannot resolve or a required check the change itself fails keeps its role's return outside owner acceptance.
+    A wording-only finding restarts no completed phase, and a retro finding returns no work.
+ 3. Any other merge of the base restarts no phase, before or after approval, clean or conflict-resolving.
+diff --git a/skills/legion-pr-state/references/parent-evidence.md b/skills/legion-pr-state/references/parent-evidence.md
+--- a/skills/legion-pr-state/references/parent-evidence.md
++++ b/skills/legion-pr-state/references/parent-evidence.md
+@@ -15,12 +15,3 @@
+    This repair needs no new run or phase restart.
+-3. If evidence is genuinely missing, or its tested base lacks needed child work, use `request_backward_move`.
+-   Prefer a preceding tester (`testing`), else a preceding reviewer (`reviewing`).
+-   With neither, explicitly select the step that opened the parent's pull request for needed integration.
+-   The reason names the closed children and the parent checks needing their code.
+-   Tell that agent to test a private merge of the parent head and the required base tip.
+-   Freeze the base at that round's start. Push the temporary integration merge nowhere.
+-   Record results at the original parent head with that tested base SHA.
+-4. With neither preceding attesting role, return only for required base integration to that PR-opening step.
+-   Independently decide the checks afterward at the resulting head.
+-   Implementation-author passes do not replace that acceptance evidence.
++4. Implementation-author passes do not replace acceptance evidence.
+ 5. Keep a private evidence merge distinct from a pushed issue-branch merge.
+diff --git a/docs/site/src/content/docs/legion/concepts.md b/docs/site/src/content/docs/legion/concepts.md
+--- a/docs/site/src/content/docs/legion/concepts.md
++++ b/docs/site/src/content/docs/legion/concepts.md
+@@ -212,3 +212,3 @@
+ | `reviewing` | reviewer | Reviews the pull request and submits an approval of the head, or changes requested. | review App |
+-| `accepting` | the architect | Where the issue's plan has the step `acceptance:owner`: reads each check of the issue's Verification document with its latest result, the tester's handoff and the reviewer's approval of the head where those steps come before the acceptance, and accepts the issue (on to the task's next step, or, where the acceptance is its last step, to the merge and the retro, which start together) or sends it back to an earlier step of its task. The acceptance is the step of the issue's own architect, never of an architect above it: the daemon tells that architect the acceptance as an `owner-step` notice at the move into `accepting`, and tells it again when no turn of it heard the step (see [An acceptance waits and its architect says nothing](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). The daemon refuses the acceptance while an issue beneath it is still in the workflow and not in `verifying`, and an open child moves it to `awaiting_children`. No worker holds this phase; the issue's Dispatch status stays `needs_review`. | review App |
++| `accepting` | the architect | Where the issue's plan has the step `acceptance:owner`: reads each check of the issue's Verification document with its latest result, the tester's handoff and the reviewer's approval of the head where those steps come before the acceptance, and accepts the issue (on to the task's next step, or, where the acceptance is its last step, to the merge and the retro, which start together). The acceptance is the step of the issue's own architect, never of an architect above it: the daemon tells that architect the acceptance as an `owner-step` notice at the move into `accepting`, and tells it again when no turn of it heard the step (see [An acceptance waits and its architect says nothing](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). The daemon refuses the acceptance while an issue beneath it is still in the workflow and not in `verifying`, and an open child moves it to `awaiting_children`. No worker holds this phase; the issue's Dispatch status stays `needs_review`. | review App |
+ | `retro` | implementer | Writes down what the work taught, as one comment on the issue, and brings up to date whatever the repository's instructions require the pull request description to say about the paths it changes. It commits nothing, moves no work back and holds neither the merge nor the close: the pass of the task's last step gives it to the implementer as a task with no phase, beside the merger's start, and where the task has no acceptance step it reports a requirement it finds unmet as a defect. Only an issue whose run started before the retro moved beside the merge stands in this phase, before its merge. | implement App |
+@@ -547,2 +547,2 @@
+-A worker whose work is stale moves its issue back, and a planner revises its plan instead and runs the plan review again.
++Outside owner acceptance, a worker whose work is stale moves its issue back, and a planner revises its plan instead and runs the plan review again.
+ A retro returns no task and reports the stale part with `report_defect` instead.
+@@ -983,2 +983,2 @@
+-A gap found before that goes back as any gap does, and in `accepting` by the owner's return.
++Outside owner acceptance, a gap found before that goes back as any gap does.
+ The retro moves no work back for any cause.

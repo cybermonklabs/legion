@@ -1,0 +1,3 @@
+# ctl-accept-return: remove owner-acceptance returns from canonical prompts, references and generated instructions.
+patch controls/patches/forward-accept-return.patch
+patch controls/patches/forward-accept-return-protocol.patch

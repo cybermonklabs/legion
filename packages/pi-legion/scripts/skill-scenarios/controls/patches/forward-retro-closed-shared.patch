@@ -1,0 +1,50 @@
+diff --git a/packages/pi-legion/src/tools.ts b/packages/pi-legion/src/tools.ts
+--- a/packages/pi-legion/src/tools.ts
++++ b/packages/pi-legion/src/tools.ts
+@@ -1101,3 +1101,3 @@
+         "Before done on a running child, have its worker push the work that the carrier needs. " +
+-        "Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. " +
++        "Done ends the worker's turn and the pod at once. " +
+         "Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
+diff --git a/packages/pi-shared/src/legion-phase-ops.ts b/packages/pi-shared/src/legion-phase-ops.ts
+--- a/packages/pi-shared/src/legion-phase-ops.ts
++++ b/packages/pi-shared/src/legion-phase-ops.ts
+@@ -440,3 +440,3 @@
+     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
+-    "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
++    "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
+     "architect), `verdict` pass|fail from the tester alone on a phase completion (the daemon refuses a verdict from " +
+@@ -462,3 +462,2 @@
+     "Only `check_opened_at` selects a check report. Without it, the tool prepares a phase completion unless it sends a retro report. " +
+-    "In `done`, the daemon refuses a call without `check_opened_at` unless the claim serves a retro (CHECK_LOOK_NOT_SERVED). " +
+     "In `verifying`, it refuses a call without `check_opened_at` from a claim that serves a look (CHECK_LOOK_NOT_SERVED). " +
+@@ -476,3 +475,3 @@
+     "The daemon refuses missing or invalid ratings (PLAN_RATING_REQUIRED, PLAN_RATING_INPUT), and ratings outside retro (PLAN_RATING_UNEXPECTED). " +
+-    "The report of a retro that Legion runs after the issue's close, or beside the merge while the issue stands in merging or is held from it for a reason other than children, carries `summary`, `plan_rating` and `plan_reason` and no `verdict`: " +
++    "The report of a retro that Legion runs beside the merge while the issue stands in merging or is held from it for a reason other than children, carries `summary`, `plan_rating` and `plan_reason` and no `verdict`: " +
+     "it needs no handoff and no commit, and the daemon refuses it when that retro is not open (RETRO_NOT_OPEN) or is another agent's (RETRO_AGENT_MISMATCH). " +
+diff --git a/skills/legion-plan-review/references/owner-steps.md b/skills/legion-plan-review/references/owner-steps.md
+--- a/skills/legion-plan-review/references/owner-steps.md
++++ b/skills/legion-plan-review/references/owner-steps.md
+@@ -74,3 +74,2 @@
+ A `PLAN_NOT_TAKEN` refusal can require a park decision instead of a stopped-task restart.
+-A done issue's owner retro ends at its bound. Do not stop or park it for failure.
+ Read `skill://legion-pr-state/references/owner-recovery.md` before a persistent owner-failure decision.
+@@ -95,3 +94,2 @@
+ Read `skill://legion-retro`. Report owner retro with `complete_step`, step 0, `plan_rating` and `plan_reason`.
+-The same responsibility remains after close where Legion assigns an after-close retro.
+ When that retro says to tell the architect, the owner acts on the finding itself.
+diff --git a/skills/legion-pr-state/references/agent-recovery.md b/skills/legion-pr-state/references/agent-recovery.md
+--- a/skills/legion-pr-state/references/agent-recovery.md
++++ b/skills/legion-pr-state/references/agent-recovery.md
+@@ -34,2 +34,1 @@
+ Repeated failures alone require no stop or park. A persistent cause needs the recorded decision that reference specifies.
+-A done issue's after-close owner retro is not stopped or parked for failure.
+diff --git a/skills/legion-pr-state/references/owner-recovery.md b/skills/legion-pr-state/references/owner-recovery.md
+--- a/skills/legion-pr-state/references/owner-recovery.md
++++ b/skills/legion-pr-state/references/owner-recovery.md
+@@ -16,4 +16,2 @@
+    Act only while the root remains at that step and its newest architect failure still names that cause.
+-7. Take no failure-driven stop or park action for a done issue's owner retro.
+-   Its after-close run ends at its configured bound.
+ 

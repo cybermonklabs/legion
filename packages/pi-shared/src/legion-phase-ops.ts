@@ -474,8 +474,9 @@ export function legionToolDescription(host: {
     "It refuses a pending on any other look without a wake (CHECK_WAKE_REQUIRED). A report ends no phase. " +
     `The completion that ends the retro carries \`plan_rating\` (a whole number from ${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}) and \`plan_reason\`. ` +
     "The daemon refuses missing or invalid ratings (PLAN_RATING_REQUIRED, PLAN_RATING_INPUT), and ratings outside retro (PLAN_RATING_UNEXPECTED). " +
-    "The report of a retro that Legion runs after the issue's close, or beside the merge while the issue stands in merging or verifying or is held from either, carries `summary`, `plan_rating` and `plan_reason` and no `verdict`: " +
+    "The report of a retro that Legion runs after the issue's close, or beside the merge while the issue stands in merging or is held from it for a reason other than children, carries `summary`, `plan_rating` and `plan_reason` and no `verdict`: " +
     "it needs no handoff and no commit, and the daemon refuses it when that retro is not open (RETRO_NOT_OPEN) or is another agent's (RETRO_AGENT_MISMATCH). " +
+    "The same handoff-free and commit-free route in verifying or held from verifying remains staged until its tool route is enabled. Until then, this tool uses its existing completion preflight in those states. " +
     "The daemon refuses " +
     "HANDOFF_SESSION_MISMATCH (another session wrote the record), HANDOFF_NOT_NEW (the record was already used: currently by the " +
     "role's prior phase, or by one of this agent's runs once per-agent run records are enabled. Write a new handoff for the actual " +
