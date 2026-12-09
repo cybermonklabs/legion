@@ -220,8 +220,7 @@
 # read green locally.
 #
 # Run from anywhere: .github/scripts/check-image-trigger-paths.sh
-# CI runs it in ci.yaml's lint job, which sets up Bazel for its queries, and its tests in ci.yaml's
-# test job.
+# CI runs it in ci.yaml's lint job, which sets up Bazel for its queries.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

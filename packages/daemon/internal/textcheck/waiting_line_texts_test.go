@@ -14,8 +14,6 @@ import (
 
 // These tests hold four committed extracts to the shipped texts they quote: the waiting-line
 // contract, the placement wording, the `legion state` sample and its waiting-line block.
-// internal/api's contract test and cmd/legion's count test also read their extracts.
-// The placement wording and block extracts are read here, with no product-half checker.
 // This file also checks the whole-file ban on claims of a position in the waiting line,
 // which no excerpt can prove.
 //
@@ -266,17 +264,14 @@ func TestEveryWaitingLineWordsExtractSectionIsCollapsed(t *testing.T) {
 	}
 }
 
-// The guide still prints the `legion state` sample cmd/legion's awaitingSummary is held to. That
-// test finds its rendered line in the committed copy; what keeps the copy the guide's is this.
 func TestTheAwaitingSummaryExtractIsTheGuidesWaitingLineSample(t *testing.T) {
 	sample := quotedBody(t, awaitingSummaryExtract)
 	if sample == "" {
-		t.Fatalf("%s carries nothing under its `#` header: cmd/legion's check of the sample has "+
-			"nothing to find its line in", awaitingSummaryExtract)
+		t.Fatalf("%s carries nothing under its `#` header", awaitingSummaryExtract)
 	}
 	if err := passageHeld(runningLegionGuide, shippedText(t, runningLegionGuide), sample, verbatim); err != nil {
-		t.Errorf("%s is no longer in %s (%v), which cmd/legion's TestTheShippedWordsNameTheWaitingLineCount "+
-			"reads it for:\n%s\nquote the guide's sample as it prints now, or take out the comment the "+
+		t.Errorf("%s is no longer in %s (%v):\n%s\n"+
+			"quote the guide's sample as it prints now, or take out the comment the "+
 			"failure names, in the same commit as the edit that changed it", awaitingSummaryExtract,
 			runningLegionGuide, err, sample)
 	}

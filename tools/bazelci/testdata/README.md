@@ -1,6 +1,6 @@
 # tools/bazelci/testdata
 
-The fixtures of `tools/bazelci/execlog`, `tools/bazelci/bep`, `tools/bazelci/bucket`, `tools/bazelci/cmd/bazel-cache` and `tools/bazelci/cmd/bazel-sweep`, each captured from the real program by `tools/bazelci/cmd/bazel-capture`, or, for GitHub's API (`github/`), read with `gh api`: each answer saved whole, but the compare (`github/compare-main-behind.json`), which `jq` saves without the commits it lists (below).
+The fixtures of `tools/bazelci/execlog`, `tools/bazelci/bep`, `tools/bazelci/bucket` and `tools/bazelci/cmd/bazel-cache`, each captured from the real program by `tools/bazelci/cmd/bazel-capture`, or, for GitHub's API (`github/`), read with `gh api`: each answer saved whole, but the compare (`github/compare-main-behind.json`), which `jq` saves without the commits it lists (below).
 No fixture is written by hand: each capture makes its fixture directory anew, so a file written by hand beside a capture's output would go with its next run.
 Each captured fixture directory holds `command.txt`, the exact commands that made it, setup commands included; the sections below list every command.
 

@@ -2314,9 +2314,6 @@ with no artifact covers the lost record. The one thing the pool changes for a co
 PYTHONUNBUFFERED=1, so that a Python program's lines reach the log when it prints them rather than
 when it ends and carry their own times.
 
-.github/scripts/harness-pool.test.sh, Bazel target `//.github/scripts:harness_pool_test` of the test
-job's unit, holds the pool to this.
-
 ## Why the daemon's Go suite is a job of its own
 
 The Go daemon's own suite: the plain step, the race step and the Stage 1 proof, with the
