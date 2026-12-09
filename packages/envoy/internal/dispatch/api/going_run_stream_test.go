@@ -423,6 +423,328 @@ func TestAnUnavailableAgentRunIsCreatedFailedWithItsTerminalFrame(t *testing.T) 
 	}
 }
 
+// TestEveryAgentWorkerHandoffEndsUnavailableWorkAtomically covers each production hand-off.
+// Negative control for every hand-off row: bypass queueGoingRuns' nonempty-reason branch.
+// The unavailable rows must then fail because no terminal-frame insert was attempted.
+// They also check the failed state, exact reason and finite stream. Healthy work stays claimable.
+func TestEveryAgentWorkerHandoffEndsUnavailableWorkAtomically(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{
+		"new run", "new issue", "follow-up", "continue", "approve", "revise",
+		"hello recovery", "exit recovery", "shutdown recovery", "reject on server",
+	} {
+		t.Run(path, func(t *testing.T) {
+			for _, availability := range []struct {
+				name, reason string
+				noAnswerer   bool
+			}{
+				{name: "healthy"},
+				{name: "no answerer", reason: contracts.GoingErrorNoModelConfigured, noAnswerer: true},
+				{name: "unknown quota", reason: contracts.GoingErrorAgentUnavailable + ": DISPATCH_CHAT_TOKENS_PER_MINUTE is missing or is not a positive integer"},
+				{name: "small quarter", reason: contracts.GoingErrorAgentUnavailable + ": the server quarter cannot serve its least call"},
+			} {
+				t.Run(availability.name, func(t *testing.T) {
+					ctx := t.Context()
+					handler, database, _, served := newRegisteredTestServer(t, testServerOptions{answerer: &fakeAnswerer{}})
+					served.deps.Identity = headerIdentity(database)
+					rig := goingAgentRig{goingWritesRig: goingWritesRig{mux: handler, served: served, database: database}}
+					listener := &AgentListener{s: served, instances: map[string]bool{"prior": true}, suspects: map[string]bool{}}
+					var run, parent string
+					var plan goingPlanAnswer
+					input := map[string]any{"words": "What changed?", "mode": goingModeAsk}
+					create := func(body any) (goingRun, error) {
+						response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/going/runs", body, "alice")
+						if response.Code != http.StatusCreated {
+							return goingRun{}, fmt.Errorf("create: status=%d body=%s", response.Code, response.Body.String())
+						}
+						return decodeBody[goingRun](t, response), nil
+					}
+					isPlan := path == "approve" || path == "revise" || path == "reject on server"
+					isRecovery := path == "hello recovery" || path == "exit recovery" || path == "shutdown recovery"
+					if path == "follow-up" || path == "continue" || isPlan || isRecovery {
+						started, err := create(input)
+						if err != nil {
+							t.Fatal(err)
+						}
+						run = started.ID
+						claimed, err := listener.claimOne(ctx, "prior", []string{run}, 0)
+						if err != nil || claimed == nil {
+							t.Fatalf("prepare claim = %+v, %v", claimed, err)
+						}
+						if isPlan {
+							issue := createInteractionIssue(t, handler, "DEMO", "The original title", "Context\n").Key
+							arguments, err := json.Marshal(retitle(issue, "The approved title"))
+							if err != nil {
+								t.Fatal(err)
+							}
+							result := listener.runCall(ctx, agentwire.CallRequest{
+								Run: run, LeaseToken: claimed.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindPlan,
+								Proposal: &agentwire.PlanProposal{Summary: "Retitle the issue.", Changes: []agentwire.PlanChange{
+									{Tool: "dispatch_issue_update", Arguments: arguments},
+								}},
+							})
+							if result.refusal != nil {
+								t.Fatalf("prepare plan: %v", result.refusal)
+							}
+							if _, refusal := listener.end(ctx, agentwire.EndRequest{Run: run, LeaseToken: claimed.LeaseToken, State: agentwire.StateWaiting}); refusal != nil {
+								t.Fatalf("prepare waiting run: %v", refusal)
+							}
+							response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/going/runs/"+run+"/plan", nil, "alice")
+							if response.Code != http.StatusOK {
+								t.Fatalf("read waiting plan: status=%d body=%s", response.Code, response.Body.String())
+							}
+							plan = decodeBody[goingPlanAnswer](t, response)
+						} else if !isRecovery {
+							if _, refusal := listener.end(ctx, agentwire.EndRequest{
+								Run: run, LeaseToken: claimed.LeaseToken, State: agentwire.StateStopped,
+								Reason: "BOUND: the run reached its bound", Offers: []string{agentwire.OfferContinue},
+							}); refusal != nil {
+								t.Fatalf("prepare ended run: %v", refusal)
+							}
+							parent, run = run, ""
+							input["continues"] = parent
+							if path == "continue" {
+								input["words"], input["level"] = "Continue", "deep"
+							} else {
+								input["words"] = "What about the next issue?"
+							}
+						}
+					}
+					if path == "new issue" {
+						input["kind"], input["level"] = agentwire.RunNewIssue, "fast"
+					}
+					// Preparation used an available server. The resumed paths now see the
+					// configuration of the server receiving the hand-off, not the old agent's.
+					served.deps.AgentUnavailable = availability.reason
+					if availability.noAnswerer {
+						served.deps.Answerer = nil
+					}
+					var capability struct {
+						ModelConfigured  bool   `json:"model_configured"`
+						AgentUnavailable string `json:"agent_unavailable"`
+					}
+					if err := json.Unmarshal([]byte(readGoingCapability(t, handler)), &capability); err != nil {
+						t.Fatal(err)
+					}
+					reason := capability.AgentUnavailable
+					if !capability.ModelConfigured {
+						reason = contracts.GoingErrorNoModelConfigured
+					}
+					if reason != availability.reason {
+						t.Fatalf("capability reason = %q, want %q", reason, availability.reason)
+					}
+					watch, err := database.Pool.Dedicated(ctx, "handoff-notifications")
+					if err != nil {
+						t.Fatal(err)
+					}
+					testcleanup.Add(t, func() { _ = watch.Close(context.Background()) })
+					if _, err := watch.Exec(ctx, "listen "+GoingRunsChannel); err != nil {
+						t.Fatal(err)
+					}
+					act := func() error {
+						switch path {
+						case "approve", "revise", "reject on server":
+							verb := path
+							if path == "reject on server" {
+								verb = "reject"
+							}
+							body := map[string]any{"plan": plan.Plan}
+							if path == "approve" {
+								body["version"] = plan.Version
+							} else if path == "revise" {
+								body["words"] = "Propose a smaller change."
+							}
+							response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/going/runs/"+run+"/plan/"+verb, body, "alice")
+							if response.Code != http.StatusOK {
+								return fmt.Errorf("%s: status=%d body=%s", verb, response.Code, response.Body.String())
+							}
+							answered := decodeBody[goingPlanAnswer](t, response)
+							want := "rejected"
+							if path == "approve" {
+								want = "approved"
+							}
+							if answered.State != want || len(answered.Rows) != 1 {
+								t.Fatalf("answered plan = %+v, want %s with its row", answered, want)
+							}
+						case "hello recovery":
+							answer, refusal := listener.hello(ctx, agentwire.HelloRequest{Instance: "next"})
+							if refusal != nil {
+								return refusal
+							}
+							if answer.Freed != 1 {
+								t.Fatalf("hello freed %d runs, want 1", answer.Freed)
+							}
+						case "exit recovery", "shutdown recovery":
+							stopping := path == "shutdown recovery"
+							alone, err := listener.AgentExited(ctx, stopping)
+							if err != nil {
+								return err
+							}
+							if alone != !stopping {
+								t.Fatalf("alone = %t, stopping = %t", alone, stopping)
+							}
+						default:
+							started, err := create(input)
+							if err != nil {
+								return err
+							}
+							run = started.ID
+							if parent != "" && (started.Conversation != parent || started.Continues == nil || *started.Continues != parent) {
+								t.Fatalf("follow-up = %+v, want conversation and continues %s", started, parent)
+							}
+							if path == "continue" && started.Level != "deep" {
+								t.Fatalf("Continue level = %s, want deep", started.Level)
+							}
+						}
+						return nil
+					}
+					if reason != "" {
+						// A refused terminal-frame insert must roll back the hand-off, including
+						// the plan answer, person step, grant and run creation.
+						snapshot := func() string {
+							t.Helper()
+							var held string
+							if err := database.Pool.QueryRow(ctx, `
+								select jsonb_build_object(
+								  'runs', (select jsonb_agg(to_jsonb(r) order by id) from going_runs r),
+								  'plans', (select jsonb_agg(to_jsonb(p) order by run_id, plan) from going_plans p),
+								  'rows', (select jsonb_agg(to_jsonb(r) order by run_id, plan, row) from going_plan_rows r),
+								  'steps', (select jsonb_agg(to_jsonb(s) order by run_id, step) from going_run_steps s),
+								  'frames', (select jsonb_agg(to_jsonb(e) order by run_id, sequence) from going_run_events e),
+								  'grants', (select jsonb_agg(to_jsonb(g) order by run_id) from going_run_grants g)
+								)::text
+							`).Scan(&held); err != nil {
+								t.Fatal(err)
+							}
+							return held
+						}
+						before := snapshot()
+						rig.exec(t, `
+							create function refuse_handoff_end() returns trigger language plpgsql as $$
+							begin
+							  if new.name = 'end' then raise exception 'the test refuses the terminal frame'; end if;
+							  return new;
+							end $$;
+							create trigger refuse_handoff_end before insert on going_run_events
+							  for each row execute function refuse_handoff_end()
+						`)
+						if err := act(); err == nil {
+							t.Fatal("hand-off succeeded despite its refused terminal frame")
+						}
+						if after := snapshot(); after != before {
+							t.Fatalf("refused hand-off changed its record:\nbefore %s\nafter  %s", before, after)
+						}
+						rig.exec(t, `drop trigger refuse_handoff_end on going_run_events; drop function refuse_handoff_end()`)
+					}
+					if err := act(); err != nil {
+						t.Fatal(err)
+					}
+					read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/going/runs/"+run, nil, "alice")
+					if read.Code != http.StatusOK {
+						t.Fatalf("read: status=%d body=%s", read.Code, read.Body.String())
+					}
+					stored := decodeBody[goingRun](t, read)
+					wantState, wantReason := "queued", reason
+					if reason != "" {
+						wantState = agentwire.StateFailed
+					}
+					if path == "reject on server" {
+						wantState, wantReason = agentwire.StateDone, goingPlanRejected
+					}
+					if stored.State != wantState {
+						t.Fatalf("run state = %s, want %s", stored.State, wantState)
+					}
+					if wantState == "queued" {
+						if stored.StopReason != nil || stored.FinishedAt != nil {
+							t.Fatalf("queued run has a terminal record: %+v", stored)
+						}
+					} else {
+						if stored.StopReason == nil || *stored.StopReason != wantReason || stored.FinishedAt == nil {
+							t.Fatalf("terminal run = %+v, want reason %q and finish time", stored, wantReason)
+						}
+						stream := dispatchRequest(t, handler, http.MethodGet, "/api/v1/going/runs/"+run+"/events", nil, "alice")
+						if stream.Code != http.StatusOK {
+							t.Fatalf("stream: status=%d body=%s", stream.Code, stream.Body.String())
+						}
+						var frames []goingStreamFrame
+						var frame goingStreamFrame
+						for _, line := range strings.Split(stream.Body.String(), "\n") {
+							if frame.take(line) && frame.name != "" {
+								frames = append(frames, frame)
+								frame = goingStreamFrame{}
+							}
+						}
+						if len(frames) == 0 {
+							t.Fatal("terminal stream has no frames")
+						}
+						endAt := len(frames) - 1
+						if path == "reject on server" {
+							// Rejection's existing order is end, then the rejected plan frame.
+							endAt--
+						}
+						if endAt < 0 || frames[endAt].name != agentwire.FrameEnd {
+							t.Fatalf("stream lacks its terminal frame: %s", stream.Body.String())
+						}
+						var end agentwire.EndFrame
+						if err := json.Unmarshal([]byte(frames[endAt].data), &end); err != nil || end.State != wantState || end.Reason != wantReason {
+							t.Fatalf("terminal frame = %+v, want %s %q: %v", end, wantState, wantReason, err)
+						}
+						if isPlan && path != "reject on server" && (endAt == 0 || frames[endAt-1].name != goingFramePlan) {
+							t.Fatalf("answered plan frame must precede its terminal frame: %s", stream.Body.String())
+						}
+					}
+					if isPlan && path != "reject on server" {
+						var step agentwire.PersonStep
+						var body []byte
+						if err := database.Pool.QueryRow(ctx, `select body from going_run_steps where run_id = $1::uuid and kind = $2`,
+							run, agentwire.StepPerson).Scan(&body); err != nil {
+							t.Fatal(err)
+						}
+						if err := json.Unmarshal(body, &step); err != nil || step.Plan != plan.Plan ||
+							(path == "approve" && len(step.Approved) != 1) || (path == "revise" && step.Revise != "Propose a smaller change.") {
+							t.Fatalf("person step = %+v, error %v", step, err)
+						}
+					}
+					if wantState == agentwire.StateFailed && !isPlan && !isRecovery {
+						if grants := rig.count(t, `select count(*) from going_run_grants where run_id = $1::uuid`, run); grants != 0 {
+							t.Fatalf("unavailable new run has %d worker grants, want none", grants)
+						}
+					}
+					const barrier = "handoff-notification-barrier"
+					if _, err := watch.Exec(ctx, "select pg_notify($1, $2)", GoingRunsChannel, barrier); err != nil {
+						t.Fatal(err)
+					}
+					ready := 0
+					for {
+						notification, err := watch.WaitForNotification(ctx)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if notification.Payload == barrier {
+							break
+						}
+						if notification.Payload != "ready" {
+							t.Fatalf("unexpected worker notification: %+v", notification)
+						}
+						ready++
+					}
+					wantReady := 0
+					if wantState == "queued" {
+						wantReady = 1
+					}
+					if ready != wantReady {
+						t.Fatalf("worker ready notifications = %d, want %d", ready, wantReady)
+					}
+					claimed, err := listener.claimOne(ctx, "witness", []string{run}, 0)
+					if err != nil || (claimed != nil) != (wantState == "queued") {
+						t.Fatalf("worker claim = %+v, %v, want claimable %t", claimed, err, wantState == "queued")
+					}
+				})
+			}
+		})
+	}
+}
+
 // TestTheInboxReadsAPageOfWaitingPlansInTwoRoundTrips: GET /api/v1/me/going-plans reads a page of
 // the person's waiting plans, each with its version, in two round trips however many plans the
 // page holds: the list, and every listed plan's rows in one read.

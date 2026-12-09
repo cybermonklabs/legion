@@ -5,6 +5,9 @@ body: |-
   With no valid Q, the server boots and warns once, naming the setting and the change to make.
   Its short answer uses a named deployment quota, else the largest caller ceiling, else no
   pacing. Its background agent does not start, and the capability route reports why.
+  New runs and worker hand-offs that resume existing work fail with that reason and a
+  terminal frame in the same transaction. Follow-ups and Continue have the same finite
+  outcome. An answered plan keeps its answer, and no worker is notified.
   `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` remains required for the Azure form. An available
   agent paces its model calls at floor(3Q/4), and server callers share floor(Q/4).
   `DISPATCH_CHAT_ENDPOINT` takes https or http on a cluster-local host: localhost, a loopback

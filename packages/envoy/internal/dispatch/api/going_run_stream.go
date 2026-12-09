@@ -263,7 +263,7 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run := goingNewRun{id: uuid.NewString(), login: grant.login, words: words, chip: chip, kind: input.Kind, level: level, mode: mode, line: input.Line,
-		origin: searchorigin.ForAnswerRun(r), unavailable: s.goingAgentUnavailable()}
+		origin: searchorigin.ForAnswerRun(r)}
 	run.conversation = run.id
 	var follows string
 	if continues := strings.TrimSpace(input.Continues); continues != "" {
@@ -319,14 +319,20 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if run.unavailable == "" {
+	queued, err := s.queueGoingRuns(r.Context(), tx, []string{run.id})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if queued {
 		if err := recordGoingGrant(r.Context(), tx, run.id, grant); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		// Delivered only once the queued run and its grant commit.
-		if _, err := tx.Exec(r.Context(), `select pg_notify($1, $2)`, GoingRunsChannel, "ready"); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("announce the run: %w", err))
+	} else {
+		started, err = readGoingRun(r.Context(), tx, run.id, grant.login)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
@@ -337,8 +343,8 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusCreated, started)
 }
 
-// goingAgentUnavailable is the reason a new background run cannot be worked. The capability
-// route reports the same value for a configured answerer, and model_configured for none.
+// goingAgentUnavailable is why the background agent cannot work a run. The capability route
+// reports the same value for a configured answerer, and model_configured for none.
 func (s *server) goingAgentUnavailable() string {
 	if s.deps.Answerer == nil {
 		return contracts.GoingErrorNoModelConfigured

@@ -284,7 +284,7 @@ func (state *startupState) serve() {
 			slog.Error("dispatch: find this binary to start the agent process from; its runs wait for a server process that does", "error", err)
 			agent = listening
 		} else {
-			env := agentEnvironment(boot, listening.Path(), limits, boot.TrustFile,
+			env := agentEnvironment(boot.Answerer, listening.Path(), limits, boot.TrustFile,
 				agentTestHooks{Loop: boot.AgentHooks, GrowAfter: boot.AgentGrowAfter, Procs: boot.AgentProcs, Now: boot.AgentNow})
 			supervisor = startAgentSupervisor(listening, []string{executable, "agent"}, env, limits)
 			agent = supervisor

@@ -522,7 +522,7 @@ func goingRunID(values ...string) *agentwire.Error {
 
 // hello frees, at once, every lease an earlier agent instance of this server's holds - the
 // instances that said hello before this one - and no lease of an agent of another server on the
-// same database, and makes those runs ready again, announced on GoingRunsChannel.
+// same database. queueGoingRuns makes them ready again or ends them if the agent is unavailable.
 func (a *AgentListener) hello(ctx context.Context, request agentwire.HelloRequest) (agentwire.HelloAnswer, *agentwire.Error) {
 	if request.Instance == "" {
 		return agentwire.HelloAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a hello names its instance")
@@ -539,35 +539,81 @@ func (a *AgentListener) hello(ctx context.Context, request agentwire.HelloReques
 	if len(earlier) == 0 {
 		return agentwire.HelloAnswer{}, nil
 	}
-	var freed int
-	if err := a.s.deps.Store.Pool.QueryRow(ctx, `
-		with freed as (
-			update going_runs set state = 'queued', lease_token = null, lease_owner = null, lease_ends_at = null
-			where state = 'working' and lease_owner = any($1::text[])
-			returning 1
-		)
-		select count(*) from freed
-	`, earlier).Scan(&freed); err != nil {
+	tx, err := a.s.deps.Store.Pool.Begin(ctx)
+	if err != nil {
 		return agentwire.HelloAnswer{}, goingAgentFailed(agentwire.CallHello, err)
 	}
-	if freed > 0 {
-		if err := a.s.notifyGoingRuns(ctx, "ready"); err != nil {
-			slog.Warn("dispatch: announce the runs a hello freed", "error", err)
-		}
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows, err := tx.Query(ctx, `
+		select id::text from going_runs
+		where state = 'working' and lease_owner = any($1::text[]) order by id for update
+	`, earlier)
+	if err != nil {
+		return agentwire.HelloAnswer{}, goingAgentFailed(agentwire.CallHello, err)
+	}
+	freed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return agentwire.HelloAnswer{}, goingAgentFailed(agentwire.CallHello, err)
+	}
+	if _, err := a.s.queueGoingRuns(ctx, tx, freed); err != nil {
+		return agentwire.HelloAnswer{}, goingAgentFailed(agentwire.CallHello, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return agentwire.HelloAnswer{}, goingAgentFailed(agentwire.CallHello, err)
 	}
 	a.mu.Lock()
 	for _, instance := range earlier {
 		delete(a.instances, instance)
 	}
 	a.mu.Unlock()
-	return agentwire.HelloAnswer{Freed: freed}, nil
+	return agentwire.HelloAnswer{Freed: len(freed)}, nil
 }
 
-// notifyGoingRuns announces payload on GoingRunsChannel, which wakes the waiting claims and renews
-// of every process.
-func (s *server) notifyGoingRuns(ctx context.Context, payload string) error {
-	_, err := s.deps.Store.Pool.Exec(ctx, `select pg_notify($1, $2)`, GoingRunsChannel, payload)
-	return err
+// queueGoingRuns is the shared hand-off to the agent worker. The caller holds each run's row
+// in tx. Unavailable runs fail with their terminal frames in that transaction, without a ready
+// notification. Otherwise the active runs become queued and are announced only on commit.
+// It reports whether work was handed to an available agent.
+func (s *server) queueGoingRuns(ctx context.Context, tx pgx.Tx, runs []string) (bool, error) {
+	if len(runs) == 0 {
+		return false, nil
+	}
+	if reason := s.goingAgentUnavailable(); reason != "" {
+		rows, err := tx.Query(ctx, `
+			update going_runs set state = 'failed', stop_reason = $2, finished_at = now(),
+			  lease_token = null, lease_owner = null, lease_ends_at = null
+			where id = any($1::uuid[]) and state in ('queued', 'working', 'waiting')
+			returning id::text
+		`, runs, reason)
+		if err != nil {
+			return false, fmt.Errorf("fail the unavailable runs: %w", err)
+		}
+		ended, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return false, err
+		}
+		frame, err := json.Marshal(agentwire.EndFrame{State: agentwire.StateFailed, Reason: reason, Offers: []string{}})
+		if err != nil {
+			return false, err
+		}
+		for _, run := range ended {
+			if err := appendGoingRunFrames(ctx, tx, run, []agentwire.Frame{{Name: agentwire.FrameEnd, Data: frame}}); err != nil {
+				return false, fmt.Errorf("end unavailable run %s: %w", run, err)
+			}
+		}
+		return false, nil
+	}
+	_, err := tx.Exec(ctx, `
+		with ready as (
+			update going_runs set state = 'queued', finished_at = null, stop_reason = null,
+			  lease_token = null, lease_owner = null, lease_ends_at = null
+			where id = any($1::uuid[]) and state in ('working', 'waiting')
+		)
+		select pg_notify($2, 'ready')
+	`, runs, GoingRunsChannel)
+	if err != nil {
+		return false, fmt.Errorf("make the runs ready: %w", err)
+	}
+	return true, nil
 }
 
 // claim takes one ready run for the instance, waiting up to claimWait for one, woken by each

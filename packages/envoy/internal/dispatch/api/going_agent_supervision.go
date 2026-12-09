@@ -42,9 +42,9 @@ func (a *AgentListener) SetRunSlots(slots int) {
 
 // AgentExited is the process supervisor's report that the agent process it started has exited,
 // whether it was killed or not; stopping says the server asked it to, by closing its standard
-// input. Every lease the agent's instances held is freed at once, so its runs are ready for the
-// next agent with no wait for the leases to run out, and its health is forgotten. Unless the agent
-// was stopping, a run it held alone counts one kill (going_runs.kills), and at goingRunKills it
+// input. Every lease the agent's instances held is freed at once. queueGoingRuns makes those
+// runs ready for the next agent, or ends them if unavailable, and their agent's health is forgotten.
+// Unless the agent was stopping, a run it held alone counts one kill (going_runs.kills), and at goingRunKills it
 // fails with goingRunKilledTheAgent; each other run it held is a suspect, which the next claims
 // take one at a time, alone (claimNext). It reports whether the agent held one run alone, so the
 // supervisor tells a kill a run alone caused from one it did not.
@@ -92,22 +92,14 @@ func (a *AgentListener) AgentExited(ctx context.Context, stopping bool) (bool, e
 			failed = held[0]
 		}
 	}
-	if len(held) > 0 {
-		if _, err := tx.Exec(ctx, `
-			update going_runs set state = 'queued', lease_token = null, lease_owner = null, lease_ends_at = null
-			where id = any($1::uuid[]) and state = 'working'
-		`, held); err != nil {
-			return false, fmt.Errorf("free the runs the agent held: %w", err)
-		}
-		// Delivered when the transaction commits, so a claim that wakes reads the runs freed.
-		if _, err := tx.Exec(ctx, `select pg_notify($1, 'ready')`, GoingRunsChannel); err != nil {
-			return false, fmt.Errorf("announce the runs the agent held: %w", err)
-		}
+	queued, err := a.s.queueGoingRuns(ctx, tx, held)
+	if err != nil {
+		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
-	if !stopping {
+	if !stopping && queued {
 		a.mu.Lock()
 		for _, run := range held {
 			if run != failed {

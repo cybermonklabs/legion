@@ -34,7 +34,7 @@ func TestTheCollaboratorsViewFromRoleHoldersEqualsTheRegistryView(t *testing.T) 
 	t.Parallel()
 	var golden collaboratorsParityGolden
 	readGolden(t, collaboratorsParityGoldenPath, &golden)
-	t.Logf("comparing with %s, recorded at %s with %s", collaboratorsParityGoldenPath, golden.BaseCommit, golden.RecordedBy)
+	t.Logf("comparing with %s, at %s, captured as: %s", collaboratorsParityGoldenPath, golden.BaseCommit, golden.RecordedBy)
 
 	tabled := map[string]bool{}
 	for _, c := range collaboratorsParityCases {

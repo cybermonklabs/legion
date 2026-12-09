@@ -137,6 +137,7 @@ func newDriveRig(t *testing.T) *driveWorld {
 		store:         raw,
 		tracer:        world.tracer,
 		testHooks:     true,
+		answerer:      &fakeAnswerer{},
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: world.github.serve(t),
 		envoyURL: driveListener(t, driveSessionsJSON, map[string][]string{
@@ -722,6 +723,33 @@ func (w *driveWorld) seedGoingRuns(t *testing.T) {
 func (w *driveWorld) startGoingRun(t *testing.T, words string) string {
 	t.Helper()
 	return idOf(t, "command-bar run", w.as(t, drivePerson, http.MethodPost, "/api/v1/going/runs", map[string]any{"words": words, "mode": goingModeAsk}, http.StatusCreated))
+}
+
+func TestTheReadDriveSeedsActiveRunsWithoutTerminalArtifacts(t *testing.T) {
+	t.Parallel()
+	world := newDriveRig(t)
+	world.seedGoingRuns(t)
+	for name, want := range map[string]string{
+		"planRun": "waiting", "commentWithdrawnRun": "working", "messageWithdrawnRun": "working",
+	} {
+		run := world.values[name]
+		var state string
+		var unfinished, noReason bool
+		if err := world.raw.Pool.QueryRow(t.Context(), `
+			select state, finished_at is null, stop_reason is null from going_runs where id = $1::uuid
+		`, run).Scan(&state, &unfinished, &noReason); err != nil {
+			t.Fatal(err)
+		}
+		if state != want || !unfinished || !noReason {
+			t.Errorf("%s = state %s, unfinished %t, no reason %t; want active %s", name, state, unfinished, noReason, want)
+		}
+		if frames := world.countOf(t, `select count(*) from going_run_events where run_id = $1::uuid and name = 'end'`, run); frames != 0 {
+			t.Errorf("%s has %d terminal frames before its read, want none", name, frames)
+		}
+		if grants := world.countOf(t, `select count(*) from going_run_grants where run_id = $1::uuid`, run); grants != 1 {
+			t.Errorf("%s has %d worker grants, want one", name, grants)
+		}
+	}
 }
 
 // exec runs one statement of the seed on the untraced store.

@@ -338,10 +338,7 @@ func refuseQuotaNoCallFits(cfg writingSettings, answerer answererConfig) error {
 			return err
 		}
 		charged := fmt.Sprintf("%d, the least %s %s are charged (a reply bound of %d tokens and the shortest system prompt of those calls)", least, spec.whose, spec.calls, spec.replyBound)
-		if err := weigh(asked, least, charged, ceiling, deployment); err != nil {
-			return err
-		}
-		return nil
+		return weigh(asked, least, charged, ceiling, deployment)
 	}
 	spec := rewriteDefineModelSpec
 	if err := refuse(spec, cfg.RewriteDefineModel, spec.prefix+"TOKENS_PER_MINUTE", spec.prefix+"DEPLOYMENT"); err != nil {
@@ -359,10 +356,7 @@ func refuseQuotaNoCallFits(cfg writingSettings, answerer answererConfig) error {
 	}
 	// The answerer's own ceiling and its deployment's whole quota must serve its least call.
 	charged := fmt.Sprintf("%d, the least the answerer's calls are charged (its system prompt and its search tool, and no reply bound)", answererLeastCharge)
-	if err := weigh(stated, answererLeastCharge, charged, answerer.quotaSetting(), answerer.deploymentSetting()); err != nil {
-		return err
-	}
-	return nil
+	return weigh(stated, answererLeastCharge, charged, answerer.quotaSetting(), answerer.deploymentSetting())
 }
 
 // resolveAgentAvailability leaves the agent off when the chat quota is unknown or its server
@@ -373,7 +367,9 @@ func resolveAgentAvailability(answerer answererConfig, writing writingSettings) 
 		return "", nil
 	}
 	if answerer.TokensPerMinute <= 0 {
-		return contracts.GoingErrorAgentUnavailable + ": the command bar's agent is unavailable because DISPATCH_CHAT_TOKENS_PER_MINUTE is missing or is not a positive integer. Set DISPATCH_CHAT_TOKENS_PER_MINUTE to the chat model's tokens a minute", nil
+		setting := answerer.quotaSetting()
+		return fmt.Sprintf("%s: the command bar's agent is unavailable because %s is missing or is not a positive integer. Set %s to the chat model's tokens a minute",
+			contracts.GoingErrorAgentUnavailable, setting, setting), nil
 	}
 	chat, err := answerer.share()
 	if err != nil {

@@ -1719,10 +1719,9 @@ var errGoingPlanMoved = errorf(apicode.GoingPlanNotWaiting, "the plan was answer
 
 // answerGoingPlan answers plan of run in one transaction: it holds the run's row, which must still
 // wait with plan its latest, waiting plan, runs write, sets the plan's state from its rows, and
-// makes the run ready again where write reports that the person's answer asks the run for more -
-// a row to run, a plan to propose - with a plan frame on its events and going_plan.updated naming
-// the run's person, whose Inbox shows the plan while it waits. A run made ready is announced on
-// GoingRunsChannel.
+// hands the run to queueGoingRuns where write reports that the person's answer asks for more:
+// a row to run or a plan to propose. The plan frame precedes any unavailable end frame.
+// going_plan.updated names the run's person, whose Inbox shows the plan while it waits.
 func (s *server) answerGoingPlan(ctx context.Context, run string, plan int, write func(context.Context, pgx.Tx) (bool, error)) error {
 	tx, err := s.deps.Store.Pool.Begin(ctx)
 	if err != nil {
@@ -1748,13 +1747,13 @@ func (s *server) answerGoingPlan(ctx context.Context, run string, plan int, writ
 	if err := tx.QueryRow(ctx, goingPlanStateSQL, run, plan).Scan(&planState); err != nil {
 		return fmt.Errorf("set the plan's state: %w", err)
 	}
-	if ready {
-		if _, err := tx.Exec(ctx, `update going_runs set state = 'queued', finished_at = null, stop_reason = null where id = $1::uuid`, run); err != nil {
-			return fmt.Errorf("make the run ready: %w", err)
-		}
-	}
 	if err := appendGoingPlanFrame(ctx, tx, run, plan, planState); err != nil {
 		return err
+	}
+	if ready {
+		if _, err := s.queueGoingRuns(ctx, tx, []string{run}); err != nil {
+			return err
+		}
 	}
 	event, err := s.appendGoingPlanEvent(ctx, tx, login)
 	if err != nil {
@@ -1764,11 +1763,6 @@ func (s *server) answerGoingPlan(ctx context.Context, run string, plan int, writ
 		return err
 	}
 	s.publish(ctx, event)
-	if ready {
-		if err := s.notifyGoingRuns(ctx, "ready"); err != nil {
-			return fmt.Errorf("announce the run: %w", err)
-		}
-	}
 	return nil
 }
 

@@ -289,7 +289,7 @@ func TestTheAgentsListAnswersTheSameBytes(t *testing.T) {
 			continue
 		}
 		if bodies[route] != want {
-			t.Errorf("%s answered other bytes than at %s (recorded with %s): %s", route, golden.BaseCommit, golden.RecordedBy, bodyDifference(bodies[route], want))
+			t.Errorf("%s answered other bytes than at %s (captured as: %s): %s", route, golden.BaseCommit, golden.RecordedBy, bodyDifference(bodies[route], want))
 		}
 	}
 }

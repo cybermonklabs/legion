@@ -247,7 +247,7 @@ func (r *writersRig) askRun(t *testing.T, words string) string {
 }
 
 // startTurn starts a turn of the command bar's agent as alice under the project SIZE, through
-// POST /api/v1/going/runs, and answers its id. The rig runs no agent, so the turn stays queued.
+// POST /api/v1/going/runs, and answers its id. With no answering model, the turn is already failed.
 func (r *writersRig) startTurn(t *testing.T, words string) string {
 	t.Helper()
 	return decoded[struct {

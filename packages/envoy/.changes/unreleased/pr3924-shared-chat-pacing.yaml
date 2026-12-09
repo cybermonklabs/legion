@@ -17,3 +17,8 @@ body: |-
   201. The creation transaction stores the failed run and its terminal frame with
   `NO_MODEL_CONFIGURED`, or the same `AGENT_UNAVAILABLE` reason as the capability route.
   No worker is notified. The read and stream show the terminal outcome.
+  Follow-ups, Continue, plan approvals and revisions, and agent recovery use the same
+  worker hand-off. If the agent is unavailable, the transaction stores the failed run
+  and terminal frame instead of queuing work. An answered plan keeps its answer and
+  person step, with its plan frame before the failure frame. No worker is notified.
+  Rejecting a plan still ends the run on the server without a worker.

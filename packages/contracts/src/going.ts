@@ -79,7 +79,8 @@ export const GOING_EVENT_WAIT = "wait";
 
 export const GOING_EVENT_END = "end";
 
-/** The frame ending a stream that failed, carrying one of the `GOING_ERROR_*` codes.
+/** The error frame ending a failed short-answer stream. Its data names an error-frame code.
+ *  Background runs instead carry their state and reason in an `end` frame.
  *  Generated into Go as `contracts.GoingEventError`. */
 export const GOING_EVENT_ERROR = "error";
 
@@ -102,14 +103,15 @@ export const GOING_EVENT_ROSTER = "roster";
  *  reply: the model did not reply. Generated into Go as `contracts.GoingErrorAnswerDidNotArrive`. */
 export const GOING_ERROR_ANSWER_DID_NOT_ARRIVE = "ANSWER_DID_NOT_ARRIVE";
 
-/** The error code of a deployment with no text model configured, which is the one failure the
- *  page explains rather than retries. Generated into Go as
- *  `contracts.GoingErrorNoModelConfigured`. */
+/** The error-frame code of a short answer with no text model configured.
+ *  A background run created or resumed without an answering model also fails with this end reason.
+ *  The page explains this failure instead of offering a retry.
+ *  Generated into Go as `contracts.GoingErrorNoModelConfigured`. */
 export const GOING_ERROR_NO_MODEL_CONFIGURED = "NO_MODEL_CONFIGURED";
 
-/** A background run that cannot start because the configured chat quota cannot serve the
- *  agent's share. Its reason text is the capability route's agent_unavailable value.
- *  Generated into Go as `contracts.GoingErrorAgentUnavailable`. */
+/** The end-reason prefix of a background run that cannot start or resume because its agent's
+ *  configured chat quota is unavailable. The full reason is the capability's agent_unavailable.
+ *  This is not a short-answer error-frame code. Generated into Go as `contracts.GoingErrorAgentUnavailable`. */
 export const GOING_ERROR_AGENT_UNAVAILABLE = "AGENT_UNAVAILABLE";
 
 /** The error code of a run the model service refused or failed; it names no detail, because a
@@ -277,7 +279,7 @@ export interface GoingEndEvent {
   readonly data: { readonly words: number; readonly items: number };
 }
 
-/** The stream ended with a failure, named by one of the `GOING_ERROR_*` codes. */
+/** A short-answer stream's final error frame, with the code of its failure. */
 export interface GoingErrorEvent {
   readonly event: typeof GOING_EVENT_ERROR;
   readonly data: { readonly code: string };

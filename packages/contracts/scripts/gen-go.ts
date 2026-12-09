@@ -618,10 +618,6 @@ const GoingEventError = ${JSON.stringify(GOING_EVENT_ERROR)}
 // drift apart.
 const GoingErrorAnswerDidNotArrive = ${JSON.stringify(GOING_ERROR_ANSWER_DID_NOT_ARRIVE)}
 const GoingErrorNoModelConfigured = ${JSON.stringify(GOING_ERROR_NO_MODEL_CONFIGURED)}
-
-// GoingErrorAgentUnavailable ends a background run whose configured model quota cannot serve
-// its agent. The reason carries the same text as the capability route's agent_unavailable.
-const GoingErrorAgentUnavailable = ${JSON.stringify(GOING_ERROR_AGENT_UNAVAILABLE)}
 const GoingErrorAnswerFailed = ${JSON.stringify(GOING_ERROR_ANSWER_FAILED)}
 const GoingErrorAnswerWithdrawn = ${JSON.stringify(GOING_ERROR_ANSWER_WITHDRAWN)}
 const GoingErrorAnswerWithdrawnByRun = ${JSON.stringify(GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN)}
@@ -629,6 +625,11 @@ const GoingErrorServerRestarted = ${JSON.stringify(GOING_ERROR_SERVER_RESTARTED)
 const GoingErrorAnswerStopped = ${JSON.stringify(GOING_ERROR_ANSWER_STOPPED)}
 const GoingErrorAnswerSuperseded = ${JSON.stringify(GOING_ERROR_ANSWER_SUPERSEDED)}
 const GoingErrorServerBusy = ${JSON.stringify(GOING_ERROR_SERVER_BUSY)}
+
+// GoingErrorAgentUnavailable is the end-reason prefix of a background run that cannot start or
+// resume because its configured chat quota cannot serve the agent. The full reason is the
+// capability route's agent_unavailable value.
+const GoingErrorAgentUnavailable = ${JSON.stringify(GOING_ERROR_AGENT_UNAVAILABLE)}
 
 // GoingSearchTool is the name of the one tool the model is given, another search of Dispatch.
 // Generated from GOING_SEARCH_TOOL in packages/contracts so the name the server declares and the

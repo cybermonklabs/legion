@@ -7152,11 +7152,13 @@ A positive Q governs the exact chat key even if `DISPATCH_MODEL_DEPLOYMENT_QUOTA
 A mismatch warns once at boot, naming both settings and numbers and the change: remove the chat entry or set it to Q.
 Another key with the same deployment name keeps the entry's quota.
 After resolving the answerer and all writing callers, boot decides whether the chat quota can serve the agent and the server together.
-The server starts an available agent with `agentEnvironment(boot,…)`.
+The server starts an available agent with `agentEnvironment(boot.Answerer,…)`.
 The agent receives Q unchanged and paces itself at floor(3Q/4) in its separate process (`going.AgentTokensPerMinute`).
 The server shares floor(Q/4) between the short answer and every model group with the exact chat key (`going.ServerTokensPerMinute`).
 It reserves Q minus that server allowance outside modelpace's limiter, so any indivisible remainder stays unused rather than increasing either share.
 A group of another kind, on another endpoint host, or with another deployment name keeps its full quota, even if just its name matches chat.
+When the agent has no model or is unavailable, there is no reservation, so the server keeps the full quota.
+Positive integer shares never round down to unlimited.
 If Q exceeds the largest least charge L of a server caller on the exact chat key, but floor(Q/4) does not, the server boots with no agent and keeps all of Q.
 It warns once, naming the setting, Q, the quarter, the caller and L, and the change: set Q to at least 4·(L+1).
 `GET /api/v1/going/capability` includes optional `agent_unavailable` with the reason for an unknown quota or an unusable split.
@@ -7166,8 +7168,10 @@ That member is absent when the agent is available or no answering model is confi
 Its reason is the same `AGENT_UNAVAILABLE` reason as the capability.
 With no answering model, it instead fails with `NO_MODEL_CONFIGURED`.
 Neither case records a worker grant or sends a worker notification, and the read and stream show the terminal outcome.
-With no configured agent model there is no reservation, so the server keeps the full quota.
-Positive integer shares never round down to unlimited.
+Every worker hand-off uses the same transaction-bound function, including follow-ups, Continue, plan approvals and revisions, and agent recovery.
+With an unavailable agent, that transaction records the failed run and terminal frame without notifying a worker.
+An answered plan keeps its normal answer, rows and person step, with its plan frame before the failure frame.
+Rejecting a plan ends the run on the server as before, without a worker hand-off.
 Each caller's own tokens-per-minute setting is a ceiling on its share inside that limiter, and each limiter holds a minute's tokens as its burst.
 So a caller whose ceiling is under the deployment's rate leaves the rest to the others, and where no quota is set, the caller with the largest ceiling can take the whole rate; a quota above each caller's ceiling leaves each of them a part.
 The answerer joins this one pacer at boot; a call it cannot pace inside the run's time left is never sent and ends the run `SERVER_BUSY`, while a window ending with a model reply outstanding ends it `ANSWER_DID_NOT_ARRIVE`.

@@ -282,10 +282,6 @@ const GoingEventError = "error"
 // drift apart.
 const GoingErrorAnswerDidNotArrive = "ANSWER_DID_NOT_ARRIVE"
 const GoingErrorNoModelConfigured = "NO_MODEL_CONFIGURED"
-
-// GoingErrorAgentUnavailable ends a background run whose configured model quota cannot serve
-// its agent. The reason carries the same text as the capability route's agent_unavailable.
-const GoingErrorAgentUnavailable = "AGENT_UNAVAILABLE"
 const GoingErrorAnswerFailed = "ANSWER_FAILED"
 const GoingErrorAnswerWithdrawn = "ANSWER_WITHDRAWN"
 const GoingErrorAnswerWithdrawnByRun = "ANSWER_WITHDRAWN_BY_RUN"
@@ -293,6 +289,11 @@ const GoingErrorServerRestarted = "SERVER_RESTARTED"
 const GoingErrorAnswerStopped = "ANSWER_STOPPED"
 const GoingErrorAnswerSuperseded = "ANSWER_SUPERSEDED"
 const GoingErrorServerBusy = "SERVER_BUSY"
+
+// GoingErrorAgentUnavailable is the end-reason prefix of a background run that cannot start or
+// resume because its configured chat quota cannot serve the agent. The full reason is the
+// capability route's agent_unavailable value.
+const GoingErrorAgentUnavailable = "AGENT_UNAVAILABLE"
 
 // GoingSearchTool is the name of the one tool the model is given, another search of Dispatch.
 // Generated from GOING_SEARCH_TOOL in packages/contracts so the name the server declares and the

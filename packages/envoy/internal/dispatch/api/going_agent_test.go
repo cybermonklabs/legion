@@ -89,7 +89,7 @@ func newGoingAgentRig(t *testing.T, adjust func(*AgentListener)) goingAgentRig {
 // newGoingAgentRigOver is the rig over rig, a writes rig whose Envoy listener the test chose.
 func newGoingAgentRigOver(t *testing.T, rig goingWritesRig, adjust func(*AgentListener)) goingAgentRig {
 	t.Helper()
-	// This rig starts a working agent and ends short answers. Unavailable tests use explicit defaults.
+	// This rig starts a working agent and ends short answers. Unavailable tests construct their own testServerOptions.
 	if rig.served.deps.Answerer == nil {
 		rig.served.deps.Answerer = &fakeAnswerer{frames: []going.Event{going.End(0, 0)}}
 	}
@@ -516,7 +516,7 @@ func TestTheAgentWireCalls(t *testing.T) {
 		}()
 		time.Sleep(300 * time.Millisecond)
 		run := rig.queued(t, "erin", goingRunShape, "a run that becomes ready")
-		if err := rig.served.notifyGoingRuns(ctx, "ready"); err != nil {
+		if _, err := rig.database.Pool.Exec(ctx, `select pg_notify($1, $2)`, GoingRunsChannel, "ready"); err != nil {
 			t.Fatal(err)
 		}
 		if got := <-claimed; got == nil || got.ID != run {

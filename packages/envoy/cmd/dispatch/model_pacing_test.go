@@ -303,14 +303,11 @@ func requireChatAgentAvailability(t *testing.T, boot bootConfig, configured bool
 	if (boot.AgentUnavailable == "") != configured {
 		t.Errorf("agent reason = %q, configured = %t", boot.AgentUnavailable, configured)
 	}
-	env := agentEnvironment(boot, "agent.sock", agentLimits(0), "", agentTestHooks{})
-	if got := slices.Contains(env, "DISPATCH_ANSWERER="+boot.Answerer.Place); got != configured {
-		t.Errorf("agent environment = %v, want model configured %t", env, configured)
-	}
-	if !configured && slices.ContainsFunc(env, func(value string) bool {
-		return strings.HasPrefix(value, "DISPATCH_CHAT_") || strings.HasPrefix(value, "DISPATCH_AZURE_")
-	}) {
-		t.Errorf("unavailable agent receives chat settings: %v", env)
+	if configured {
+		env := agentEnvironment(boot.Answerer, "agent.sock", agentLimits(0), "", agentTestHooks{})
+		if !slices.Contains(env, "DISPATCH_ANSWERER="+boot.Answerer.Place) {
+			t.Errorf("agent environment = %v, want its configured model", env)
+		}
 	}
 	if got := boot.serverTokensPerMinute(); got != server {
 		t.Errorf("server allowance = %d, want %d", got, server)

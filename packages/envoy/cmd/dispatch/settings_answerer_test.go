@@ -182,7 +182,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_AGENT_SLOTS": func(t *testing.T) {
 		// The server names the agent's slots in its environment, and the agent refuses a count
 		// that is no whole number from 1 to 64 before it calls anything.
-		if env := agentEnvironment(bootConfig{}, "agent.sock", agentMemory{Slots: 5}, "", agentTestHooks{}); !slices.Contains(env, "DISPATCH_AGENT_SLOTS=5") {
+		if env := agentEnvironment(answererConfig{}, "agent.sock", agentMemory{Slots: 5}, "", agentTestHooks{}); !slices.Contains(env, "DISPATCH_AGENT_SLOTS=5") {
 			t.Errorf("the agent's environment is %v, want DISPATCH_AGENT_SLOTS=5", env)
 		}
 		for _, invalid := range []string{"0", "65"} {
@@ -201,10 +201,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{"SSL_CERT_FILE": " " + bundle + " "}); boot.TrustFile != bundle {
 			t.Errorf("TrustFile = %q, want %q", boot.TrustFile, bundle)
 		}
-		if env := agentEnvironment(bootConfig{}, "agent.sock", agentLimits(0), bundle, agentTestHooks{}); !slices.Contains(env, "SSL_CERT_FILE="+bundle) {
+		if env := agentEnvironment(answererConfig{}, "agent.sock", agentLimits(0), bundle, agentTestHooks{}); !slices.Contains(env, "SSL_CERT_FILE="+bundle) {
 			t.Errorf("the agent's environment is %v, want SSL_CERT_FILE=%s", env, bundle)
 		}
-		if env := agentEnvironment(bootConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{}); slices.ContainsFunc(env, func(entry string) bool { return strings.HasPrefix(entry, "SSL_CERT_FILE=") }) {
+		if env := agentEnvironment(answererConfig{}, "agent.sock", agentLimits(0), "", agentTestHooks{}); slices.ContainsFunc(env, func(entry string) bool { return strings.HasPrefix(entry, "SSL_CERT_FILE=") }) {
 			t.Errorf("unset: the agent's environment is %v, want no SSL_CERT_FILE", env)
 		}
 	},
