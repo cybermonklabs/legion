@@ -1121,6 +1121,9 @@ func (b *traceBuilder) onLine(line LogLine) {
 		b.reenter(b.issue(l.Issue))
 		kind := b.backKind[l.Issue]
 		delete(b.backKind, l.Issue)
+		if kind == "" {
+			b.promoted(l.Issue, at)
+		}
 		b.slotMoved(slotMove{at: at, issue: l.Issue, given: true, kind: kind})
 	case SlotReleased:
 		b.noteCap(at, l.Cap)
@@ -1133,6 +1136,9 @@ func (b *traceBuilder) onLine(line LogLine) {
 		}
 		for _, given := range l.Given {
 			b.reenter(b.issue(given.Issue))
+			if given.Kind == "queued_root" {
+				b.promoted(given.Issue, at)
+			}
 		}
 		b.passMoved(l)
 	case SlotBackWorkReturned:

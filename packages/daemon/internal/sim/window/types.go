@@ -303,8 +303,10 @@ type Entry struct {
 	// GenerationState unanchored/error is no number, not a real generation.
 	Generation uint64 `json:"generation"`
 	Reopen     bool   `json:"reopen,omitempty"`
-	// Source and EventSeq identify a reconstructed Dispatch entry. NativeLines counts
-	// issue-subject generation lines confirming it; no tree-only member line counts.
+	// Source and EventSeq identify a reconstructed entry: "dispatch" with the Dispatch
+	// event's sequence, or "promotion" for a stranded member its root's native promotion
+	// re-entered. NativeLines counts issue-subject generation lines confirming it; no
+	// tree-only member line counts.
 	Source          string `json:"source,omitempty"`
 	EventSeq        int64  `json:"eventSeq,omitempty"`
 	NativeLines     uint64 `json:"nativeLines,omitempty"`

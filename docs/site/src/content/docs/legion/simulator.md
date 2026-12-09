@@ -663,9 +663,13 @@ A carried slot grant or physical phase stands at the reach, so it contradicts an
 A child moved to `todo` under a live tree starts its next generation even without an earlier leave.
 A lingering or done root re-enters when a newer observation shows `todo` and the `legion` label; adding that label can supply the observation.
 The same status or label arrival makes a child whose tree is no longer live a root of its own.
+A boot listing's snapshot of that arrival only records the child: no read build's boot listing makes an orphan.
 Under a read build, a move to `in_progress` and a `todo` on a root that neither lingers nor stands done open no generation.
 A daemon can start a root's linger without writing a Dispatch status, so after an active status only a carried physical phase of the root's run standing at the `todo` shows that; without one, the `todo` stays incomplete.
 Native adoption records the member's new generation beside the tree move in `timeline.entries[].trees`, without adding a workflow entry or moving its work records.
+A root's promotion re-enters each recorded `todo` member of its tree that stands done, with no Dispatch event of its own.
+Inside the reach the root's `admission: slot taken` line shows that promotion when the root's run began after the reach opened, rather than standing at it, and the line is the run's first grant with no phase move of the root before it, since a promotion comes before every phase move of its run; the member re-enters there when its own history shows where it stood.
+Otherwise the member's state is unknown from that line, or from the root's readmission or undecided `todo` when that falls before the reach.
 
 Supply the independent release record with both flags:
 
@@ -699,7 +703,7 @@ A running span with no builds, an uncovered instant or an unread build leaves th
 All candidate builds must agree on the transition.
 A stopped span instead sets `"daemon": "stopped"` and `"catchUp": "replay"`, `"snapshot"` or `"unknown"`.
 Replay applies its events in order at the next running span's start, under that span's builds; a snapshot applies only the final issue observation there.
-An unknown catch-up path remains incomplete, and so does a snapshot under a build whose boot-listing path was not read.
+An unknown catch-up path remains incomplete, and so does a snapshot under a build whose boot-listing path was not read or is not modelled.
 A span with `"daemon": "unknown"` is one no record bounds: every transition in it remains incomplete, whatever image candidates its `builds` list for its readers.
 The SHA-256 is checked before the file is decoded and retained as `rawFiles["release-record"]`.
 The record changes no window part, manifest or saved event.
@@ -710,7 +714,8 @@ A native generation belongs only to the issue named by its `issue` field, apart 
 A member's `tree` field does not number the root, and a supervisor's generation counts launches rather than issue runs.
 Counting between numbered runs requires complete status, observation, hand-over, orphan and adoption history.
 Otherwise the generation is `0` with `generationState: "unanchored"`; conflicting native numbers or counts use `"error"` and choose no number.
-Dispatch-reconstructed entries and leaves retain their source and event sequence; entries also count the native generation lines that confirm them.
+A change of tree after a run's first native sighting of one breaks that counting, since an adoption whose line no collection keeps can raise the generation there; the first sighting only corrects the tree inferred from Dispatch.
+Reconstructed entries and leaves retain their source, `dispatch` with its event sequence or `promotion` for a member its root's promotion re-entered; entries also count the native generation lines that confirm them.
 
 Where a tree predates the reach and the supplied history holds no registration, the window lists its gate history as unread.
 An approval alone never becomes a registration.

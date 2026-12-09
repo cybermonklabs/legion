@@ -322,6 +322,13 @@ func TestAReleaseRecordSpanAppliesItsBuildsTransitions(t *testing.T) {
 		"a4afc2242b0c126fe578487d9f277bc9fdf4b7cf",
 		"e54a89b1463084ef27492ced2b7266734d94b5df",
 		"9689e2c547a23abe6d5794ef46c7630a639e5db8",
+		// The six builds of six-builds.md: each one's event path applies an exit.
+		"e614c109000b3bf0239611d341fa3a0d5175ced7",
+		"59214edf47fc9d450657d7247736e856c4c2b0c5",
+		"7d025708ed70fbd9727c8be898de46878a6e267a",
+		"3bab1a8a7381af585e5a0a54f2fbe0a9851d564e",
+		"356d642dfea1e65c556633e8d7ce95d927739820",
+		"8298fc7103233dade49e90a1a2ecc1ac920be64f",
 	} {
 		t.Run(commit, func(t *testing.T) {
 			opts := reentryOptions(t, fmt.Sprintf(`[{"from":"2001-03-05T06:00:00Z","to":"2001-03-05T09:00:00Z","daemon":"running","builds":[{"commit":%q,"release":"informational-only","image":"example/daemon:build"}],"evidence":["synthetic apply"]}]`, commit))
@@ -470,9 +477,14 @@ func TestReleaseRecordSpansRejectUnknownFieldsAndOverlaps(t *testing.T) {
 // legion-v20.42.5 covering the reach's history.
 func reentryFiles(t *testing.T, files map[string]string) window.Window {
 	t.Helper()
+	return reentryFilesWith(t, reentryOptions(t, `[{"from":"2001-03-05T06:00:00Z","to":"2001-03-05T12:00:00Z","daemon":"running","builds":[{"commit":"958173da0ea4cd03290a1964edf9eb92e6685200"}],"evidence":["synthetic deployment record"]}]`), files)
+}
+
+// reentryFilesWith builds the short window from files under opts.
+func reentryFilesWith(t *testing.T, opts BuildOptions, files map[string]string) window.Window {
+	t.Helper()
 	m := shortWindow(t)
 	m.Parts[0].Commit = reentryCommits[m.Parts[0].Release]
-	opts := reentryOptions(t, `[{"from":"2001-03-05T06:00:00Z","to":"2001-03-05T12:00:00Z","daemon":"running","builds":[{"commit":"958173da0ea4cd03290a1964edf9eb92e6685200"}],"evidence":["synthetic deployment record"]}]`)
 	w, err := Build(writeRawDir(t, m, files), opts)
 	if err != nil {
 		t.Fatal(err)
@@ -752,5 +764,261 @@ func TestAClosedTreesMemberLineIsReadOnlyOnTheTracePath(t *testing.T) {
 	if len(entries) != 1 || len(entries[0].Trees) != 1 || entries[0].Trees[0].Tree != "ACME-9" ||
 		entries[0].Trees[0].Generation != 2 || entries[0].Trees[0].NativeLines != 1 {
 		t.Fatalf("entries = %+v; want the member's native generation 2 beside its move into ACME-9", entries)
+	}
+}
+
+// reentrySpanAt says whether the issue's timeline holds a re-entry span standing at clock.
+func reentrySpanAt(t *testing.T, w window.Window, key, clock string) bool {
+	t.Helper()
+	at := mustAt(t, "2001-03-05T"+clock+"Z")
+	return slices.ContainsFunc(w.Issues[key].Timeline.Workflow, func(span window.WorkflowSpan) bool {
+		return span.State == window.WorkflowUnknown && span.Field == window.WorkflowReentryField &&
+			!span.From.After(at) && (span.To.IsZero() || span.To.After(at))
+	})
+}
+
+// A change of tree after a run's first native sighting of one may be an adoption whose line no
+// collected log holds (AdoptMember, v20.42.5 workflow/adopt.go:264 and :341): the next run is
+// not counted across it.
+func TestALaterChangeOfTreeInsideARunBreaksTheCountForward(t *testing.T) {
+	t.Parallel()
+	w := reentryWindowWithOptions(t, shortWindow(t), BuildOptions{}, map[string]string{"ACME-1": reentryState(11, "09:30:00", "todo") +
+		reentryState(12, "10:10:00", "backlog") + reentryState(13, "10:30:00", "todo")},
+		reentryNumber("09:35:00", "ACME-1", "ACME-1", 4),
+		`{"time":"2001-03-05T09:40:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-9","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}`,
+		`{"time":"2001-03-05T10:10:00Z","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-9","status":"backlog"}`)
+	entries := w.Issues["ACME-1"].Timeline.Entries
+	if len(entries) != 2 || entries[0].Generation != 4 || entries[1].Generation != 0 || entries[1].GenerationState != "unanchored" {
+		t.Fatalf("entries = %+v; want the run after the later change of tree unanchored, not counted 5", entries)
+	}
+}
+
+// The same break holds backward: a run whose tree changes after its first native sighting is
+// not counted back from the next run's number.
+func TestALaterChangeOfTreeInsideARunBreaksTheCountBackward(t *testing.T) {
+	t.Parallel()
+	w := reentryWindowWithOptions(t, shortWindow(t), BuildOptions{}, map[string]string{"ACME-1": reentryState(11, "09:30:00", "todo") +
+		reentryState(12, "10:10:00", "backlog") + reentryState(13, "10:30:00", "todo")},
+		`{"time":"2001-03-05T09:35:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}`,
+		`{"time":"2001-03-05T09:40:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-9","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`,
+		`{"time":"2001-03-05T10:10:00Z","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-9","status":"backlog"}`,
+		reentryNumber("10:40:00", "ACME-1", "ACME-1", 5))
+	entries := w.Issues["ACME-1"].Timeline.Entries
+	if len(entries) != 2 || entries[0].Generation != 0 || entries[0].GenerationState != "unanchored" || entries[1].Generation != 5 {
+		t.Fatalf("entries = %+v; want the run with the later change of tree unanchored, not counted back to 4", entries)
+	}
+}
+
+// A snapshot catch-up under a build whose boot listing records an unrecorded labelled todo child
+// as a root of its own (B1) stays incomplete, while that build's event path applies an exit.
+func TestASnapshotCatchUpUnderAnEarlyBuildStaysIncomplete(t *testing.T) {
+	t.Parallel()
+	opts := reentryOptions(t, `[
+		{"from":"2001-03-05T06:00:00Z","to":"2001-03-05T07:00:00Z","daemon":"running","builds":[{"commit":"3bab1a8a7381af585e5a0a54f2fbe0a9851d564e"}],"evidence":["daemon before stop"]},
+		{"from":"2001-03-05T07:00:00Z","to":"2001-03-05T08:30:00Z","daemon":"stopped","catchUp":"snapshot","builds":[],"evidence":["daemon down"]},
+		{"from":"2001-03-05T08:30:00Z","to":"2001-03-05T12:00:00Z","daemon":"running","builds":[{"commit":"3bab1a8a7381af585e5a0a54f2fbe0a9851d564e"}],"evidence":["restart and its boot listing"]}]`)
+	w := reentryWindowWithOptions(t, shortWindow(t), opts, map[string]string{"ACME-1": reentryState(1, "06:10:00", "todo") +
+		reentryState(2, "06:30:00", "backlog") + reentryState(3, "07:30:00", "todo")})
+	in := w.Issues["ACME-1"].Timeline
+	if len(in.Leaves) != 1 || !in.Leaves[0].At.Equal(mustAt(t, "2001-03-05T06:30:00Z")) || len(in.Entries) != 1 {
+		t.Fatalf("timeline = %+v; want the 06:30 exit applied under the build and no run from the snapshot", in)
+	}
+	if !reentryUnread(w, "ACME-1", "boot-listing") {
+		t.Fatalf("unreadable = %+v; want the snapshot catch-up incomplete", w.Unreadable)
+	}
+}
+
+// e614c109 has no LeaveUnslotted (six-builds S3): a held root's retry before the reach is still
+// held to the carried-phase evidence, which is more incomplete than that build needs and never
+// a wrong transition.
+func TestAHeldRootRetryUnderABuildWithoutLeaveUnslottedIsIncompleteNotWrong(t *testing.T) {
+	t.Parallel()
+	opts := reentryOptions(t, `[{"from":"2001-03-05T06:00:00Z","to":"2001-03-05T12:00:00Z","daemon":"running","builds":[{"commit":"e614c109000b3bf0239611d341fa3a0d5175ced7"}],"evidence":["synthetic apply"]}]`)
+	phase := jsonLines(phaseCarryRecord(`{"time":"2001-03-05T07:30:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`))
+	for _, carried := range []bool{false, true} {
+		t.Run(fmt.Sprintf("carried phase=%v", carried), func(t *testing.T) {
+			t.Parallel()
+			files := map[string]string{RawLogFile: jsonLines(bootLine), RawEventsDir + "/ACME-1.jsonl": reentryState(1, "07:00:00", "todo") +
+				reentryState(2, "07:20:00", "in_progress") + reentryState(3, "08:00:00", "todo")}
+			if carried {
+				files[phaseCarryTestFile] = phase
+			}
+			w := reentryFilesWith(t, opts, files)
+			if got := w.Issues["ACME-1"].Timeline.Entries; len(got) != 1 {
+				t.Fatalf("the retry opened a run: %+v", got)
+			}
+			refused := slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool {
+				return u.Subject == "ACME-1" && strings.Contains(u.Kind, "reentry")
+			})
+			if carried && refused || !carried && !reentryUnread(w, "ACME-1", "missing linger/done state of the root") {
+				t.Fatalf("unreadable = %+v; want the retry decided with the carried phase and incomplete without it", w.Unreadable)
+			}
+		})
+	}
+}
+
+// At a root's promotion, reenterStrandedChildren re-enters each recorded todo member of its tree
+// that stands done (v20.42.5 admit/admit.go:2016 and :3388-3401, through ReenterChild's
+// generation + 1). Inside the reach the promotion's `admission: slot taken` line shows it: the
+// root's run began inside the reach and the line is its first grant in that run.
+func TestARootsPromotionReentersItsStrandedChild(t *testing.T) {
+	t.Parallel()
+	w := reentryWindowWithOptions(t, shortWindow(t), BuildOptions{}, map[string]string{
+		"ACME-9": reentryEvent("ACME-9", 1, "09:05:00", "todo", "", reentryPerson, `["legion"]`) +
+			reentryEvent("ACME-9", 2, "09:25:00", "backlog", "", reentryPerson, `["legion"]`) +
+			reentryEvent("ACME-9", 3, "09:40:00", "todo", "", reentryPerson, `["legion"]`),
+		"ACME-1": reentryEvent("ACME-1", 1, "09:10:00", "todo", "ACME-9", reentryPerson, `[]`) +
+			reentryEvent("ACME-1", 2, "09:20:00", "backlog", "ACME-9", reentryPerson, `[]`) +
+			reentryEvent("ACME-1", 3, "09:30:00", "todo", "ACME-9", reentryPerson, `[]`),
+	},
+		`{"time":"2001-03-05T09:12:00Z","msg":"admission: slot taken","issue":"ACME-9","slots":1,"cap":4}`,
+		`{"time":"2001-03-05T09:20:00Z","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-9","status":"backlog"}`,
+		`{"time":"2001-03-05T09:25:00Z","msg":"workflow: issue left the workflow","issue":"ACME-9","tree":"ACME-9","status":"backlog"}`,
+		`{"time":"2001-03-05T09:25:01Z","msg":"admission: slot released","issue":"ACME-9","slots":0,"cap":4}`,
+		`{"time":"2001-03-05T09:50:00Z","msg":"admission: slot taken","issue":"ACME-9","slots":1,"cap":4}`)
+	entries := w.Issues["ACME-1"].Timeline.Entries
+	if len(entries) != 2 || !entries[1].At.Equal(mustAt(t, "2001-03-05T09:50:00Z")) || entries[1].Tree != "ACME-9" ||
+		!entries[1].Reopen || entries[1].Source != "promotion" || entries[1].Generation != 2 || entries[1].GenerationState != "" {
+		t.Fatalf("entries = %+v, unreadable = %+v; want the stranded child re-entered at 09:50 at generation 2", entries, w.Unreadable)
+	}
+}
+
+// A promotion no saved line times (the root re-admitted before the reach) leaves a stranded
+// member's state unknown from the readmission, and so does a later promotion line the reader
+// cannot hold to the root's whole run.
+func TestAPromotionThatCannotBeTimedLeavesAStrandedChildUnknown(t *testing.T) {
+	t.Parallel()
+	w := reentryWindow(t, historicalReentryManifest(t), map[string]string{
+		"ACME-9": reentryEvent("ACME-9", 1, "06:30:00", "todo", "", reentryPerson, `["legion"]`) +
+			reentryEvent("ACME-9", 2, "07:30:00", "backlog", "", reentryPerson, `["legion"]`) +
+			reentryEvent("ACME-9", 3, "08:00:00", "todo", "", reentryPerson, `["legion"]`),
+		"ACME-1": reentryEvent("ACME-1", 1, "07:00:00", "todo", "ACME-9", reentryPerson, `[]`) +
+			reentryEvent("ACME-1", 2, "07:20:00", "backlog", "ACME-9", reentryPerson, `[]`) +
+			reentryEvent("ACME-1", 3, "07:40:00", "todo", "ACME-9", reentryPerson, `[]`),
+	}, `{"time":"2001-03-05T09:30:00Z","msg":"admission: slot taken","issue":"ACME-9","slots":1,"cap":4}`)
+	if got := w.Issues["ACME-1"].Timeline.Entries; len(got) != 1 {
+		t.Fatalf("entries = %+v; want no re-entry chosen", got)
+	}
+	for _, clock := range []string{"08:00:00", "09:30:00"} {
+		if !slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool {
+			return u.Subject == "ACME-1" && strings.Contains(u.Reason, "reenterStrandedChildren") && strings.Contains(u.Detail, clock)
+		}) {
+			t.Errorf("unreadable = %+v; want the stranded child's state unknown at %s", w.Unreadable, clock)
+		}
+	}
+	if !reentrySpanAt(t, w, "ACME-1", "09:30:00") {
+		t.Errorf("workflow = %+v; want a re-entry span standing at the promotion", w.Issues["ACME-1"].Timeline.Workflow)
+	}
+}
+
+// No read applySummary calls orphan (v20.42.5 admit/admit.go:1011-1133): a boot listing's
+// labelled todo of a recorded child under a tree that is not live is only recorded.
+func TestASnapshotOfALabelledTodoChildUnderAClosedTreeOnlyRecordsIt(t *testing.T) {
+	t.Parallel()
+	opts := reentryOptions(t, `[
+		{"from":"2001-03-05T06:00:00Z","to":"2001-03-05T07:00:00Z","daemon":"running","builds":[{"commit":"958173da0ea4cd03290a1964edf9eb92e6685200"}],"evidence":["daemon before stop"]},
+		{"from":"2001-03-05T07:00:00Z","to":"2001-03-05T08:30:00Z","daemon":"stopped","catchUp":"snapshot","builds":[],"evidence":["daemon down"]},
+		{"from":"2001-03-05T08:30:00Z","to":"2001-03-05T12:00:00Z","daemon":"running","builds":[{"commit":"958173da0ea4cd03290a1964edf9eb92e6685200"}],"evidence":["restart and its boot listing"]}]`)
+	w := reentryWindowWithOptions(t, shortWindow(t), opts, map[string]string{
+		"ACME-9": reentryEvent("ACME-9", 1, "06:10:00", "todo", "", reentryPerson, `["legion"]`) +
+			reentryEvent("ACME-9", 2, "06:30:00", "backlog", "", reentryPerson, `["legion"]`),
+		"ACME-1": reentryEvent("ACME-1", 1, "06:20:00", "todo", "ACME-9", reentryPerson, `[]`) +
+			reentryEvent("ACME-1", 2, "06:40:00", "backlog", "ACME-9", reentryPerson, `[]`) +
+			reentryEvent("ACME-1", 3, "07:30:00", "todo", "ACME-9", reentryPerson, `["legion"]`),
+	})
+	in := w.Issues["ACME-1"].Timeline
+	if len(in.Entries) != 1 || len(in.Handovers) != 0 {
+		t.Fatalf("timeline = %+v; want the snapshot's todo recorded only, with no orphan run", in)
+	}
+}
+
+// A root's todo the reader cannot decide may still re-admit the root, whose promotion then
+// re-enters each stranded member of its tree: each such member's state is unknown from that
+// observation, on every path that leaves the todo undecided.
+func TestAnUndecidedRootTodoLeavesItsStrandedMembersUnknown(t *testing.T) {
+	t.Parallel()
+	whole := `[{"from":"2001-03-05T06:00:00Z","to":"2001-03-05T12:00:00Z","daemon":"running","builds":[{"commit":"958173da0ea4cd03290a1964edf9eb92e6685200"}],"evidence":["synthetic deployment record"]}]`
+	worker := `{"kind":"session","id":"worker"}`
+	for _, row := range []struct {
+		name, spans, rootExit, rootTodo string
+	}{
+		{name: "missing release in force", rootExit: reentryEvent("ACME-9", 2, "07:30:00", "backlog", "", reentryPerson, `["legion"]`),
+			rootTodo: reentryEvent("ACME-9", 3, "08:00:00", "todo", "", reentryPerson, `["legion"]`),
+			spans: `[{"from":"2001-03-05T06:00:00Z","to":"2001-03-05T07:50:00Z","daemon":"running","builds":[{"commit":"958173da0ea4cd03290a1964edf9eb92e6685200"}],"evidence":["synthetic deployment record"]},` +
+				`{"from":"2001-03-05T07:50:00Z","to":"2001-03-05T12:00:00Z","daemon":"unknown","builds":[],"evidence":["no record bounds this span"]}]`},
+		{name: "missing label", spans: whole, rootExit: reentryEvent("ACME-9", 2, "07:30:00", "backlog", "", reentryPerson, `["legion"]`),
+			rootTodo: reentryEvent("ACME-9", 3, "08:00:00", "todo", "", reentryPerson, `null`)},
+		{name: "a session's write", spans: whole, rootExit: reentryEvent("ACME-9", 2, "07:30:00", "backlog", "", reentryPerson, `["legion"]`),
+			rootTodo: reentryEvent("ACME-9", 3, "08:00:00", "todo", "", worker, `["legion"]`)},
+		{name: "a daemon-authored todo", spans: whole, rootExit: reentryEvent("ACME-9", 2, "07:30:00", "backlog", "", reentryPerson, `["legion"]`),
+			rootTodo: reentryEvent("ACME-9", 3, "08:00:00", "todo", "", reentryDaemon, `["legion"]`)},
+		{name: "an undecided exit before it", spans: whole, rootExit: reentryEvent("ACME-9", 2, "07:30:00", "backlog", "", worker, `["legion"]`),
+			rootTodo: reentryEvent("ACME-9", 3, "08:00:00", "todo", "", reentryPerson, `["legion"]`)},
+		{name: "missing actor", spans: whole, rootExit: reentryEvent("ACME-9", 2, "07:30:00", "backlog", "", reentryPerson, `["legion"]`),
+			rootTodo: reentryEvent("ACME-9", 3, "08:00:00", "todo", "", `{"kind":"user","id":""}`, `["legion"]`)},
+		// The root re-enters at 07:45 and moves to in_progress; its todo over that active status,
+		// with no carried phase, cannot tell whether it lingers.
+		{name: "missing linger or done state", spans: whole,
+			rootExit: reentryEvent("ACME-9", 2, "07:30:00", "backlog", "", reentryPerson, `["legion"]`) +
+				reentryEvent("ACME-9", 3, "07:45:00", "todo", "", reentryPerson, `["legion"]`) +
+				reentryEvent("ACME-9", 4, "07:50:00", "in_progress", "", reentryPerson, `["legion"]`),
+			rootTodo: reentryEvent("ACME-9", 5, "08:00:00", "todo", "", reentryPerson, `["legion"]`)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := reentryWindowWithOptions(t, shortWindow(t), reentryOptions(t, row.spans), map[string]string{
+				"ACME-9": reentryEvent("ACME-9", 1, "06:30:00", "todo", "", reentryPerson, `["legion"]`) + row.rootExit + row.rootTodo,
+				"ACME-1": reentryEvent("ACME-1", 1, "07:00:00", "todo", "ACME-9", reentryPerson, `[]`) +
+					reentryEvent("ACME-1", 2, "07:20:00", "backlog", "ACME-9", reentryPerson, `[]`) +
+					reentryEvent("ACME-1", 3, "07:40:00", "todo", "ACME-9", reentryPerson, `[]`),
+			})
+			if !slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool {
+				return u.Subject == "ACME-1" && strings.Contains(u.Reason, "reenterStrandedChildren") && strings.Contains(u.Detail, "08:00:00")
+			}) || !reentrySpanAt(t, w, "ACME-1", "08:00:00") {
+				t.Fatalf("unreadable = %+v, workflow = %+v; want the stranded member's state unknown from the root's 08:00 todo",
+					w.Unreadable, w.Issues["ACME-1"].Timeline.Workflow)
+			}
+		})
+	}
+}
+
+// A slot taken by a root whose run stands at the reach, here from a phase carried to it, may be
+// an answered root's resume rather than its promotion: it re-enters no member.
+func TestASlotTakenByARootStandingAtTheReachReentersNoMember(t *testing.T) {
+	t.Parallel()
+	w := reentryWindowWithOptions(t, shortWindow(t), BuildOptions{}, map[string]string{
+		"ACME-1": reentryEvent("ACME-1", 1, "07:00:00", "todo", "", reentryPerson, `["legion"]`) +
+			reentryEvent("ACME-1", 2, "09:20:00", "backlog", "", reentryPerson, `["legion"]`) +
+			reentryEvent("ACME-1", 3, "09:30:00", "todo", "", reentryPerson, `[]`),
+	},
+		`{"time":"2001-03-05T09:01:00Z","msg":"workflow: phase changed","issue":"ACME-9","tree":"ACME-9","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`,
+		`{"time":"2001-03-05T09:05:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-9","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}`,
+		`{"time":"2001-03-05T09:20:00Z","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-9","status":"backlog"}`,
+		`{"time":"2001-03-05T09:50:00Z","msg":"admission: slot taken","issue":"ACME-9","slots":1,"cap":4}`)
+	if entries := w.Issues["ACME-1"].Timeline.Entries; len(entries) != 1 {
+		t.Fatalf("entries = %+v; want no re-entry at a grant the reader cannot hold to the root's run", entries)
+	}
+}
+
+// A root that was already running can get an entry inside the reach from its first phase line
+// (moved, on an unplaced "moved out of ..." line). A promotion comes before every phase move of
+// its run, so a slot taken after such a move is no promotion: it re-enters no member.
+func TestASlotTakenAfterTheRootsPhaseMoveReentersNoMember(t *testing.T) {
+	t.Parallel()
+	w := reentryWindowWithOptions(t, shortWindow(t), BuildOptions{}, map[string]string{
+		"ACME-9": reentryEvent("ACME-9", 1, "09:10:00", "in_progress", "", reentryPerson, `["legion"]`),
+		"ACME-1": reentryEvent("ACME-1", 1, "07:00:00", "todo", "", reentryPerson, `["legion"]`) +
+			reentryEvent("ACME-1", 2, "09:20:00", "backlog", "", reentryPerson, `["legion"]`) +
+			reentryEvent("ACME-1", 3, "09:30:00", "todo", "", reentryPerson, `[]`),
+	},
+		`{"time":"2001-03-05T09:12:00Z","msg":"workflow: phase changed","issue":"ACME-9","tree":"ACME-9","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`,
+		`{"time":"2001-03-05T09:15:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-9","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}`,
+		`{"time":"2001-03-05T09:20:00Z","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-9","status":"backlog"}`,
+		`{"time":"2001-03-05T09:50:00Z","msg":"admission: slot taken","issue":"ACME-9","slots":1,"cap":4}`)
+	if root := w.Issues["ACME-9"].Timeline.Entries; len(root) != 1 || !root[0].At.Equal(mustAt(t, "2001-03-05T09:10:00Z")) {
+		t.Fatalf("root entries = %+v; want the entry at its first Dispatch event inside the reach", root)
+	}
+	if entries := w.Issues["ACME-1"].Timeline.Entries; len(entries) != 1 {
+		t.Fatalf("entries = %+v; want no re-entry at a grant after the root's phase move", entries)
 	}
 }

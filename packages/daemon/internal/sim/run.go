@@ -2290,10 +2290,16 @@ func (r *run) requireTreeState(key string) bool {
 // requireFlightHistory refuses only a computation that needs the missing flight
 // population: the recorded slowdown baseline or a modeled load signal. A known
 // simulated start settles the latter, but cannot repair the recorded baseline.
+// The refusal names the span that stands at that moment (workflowUnknownAt),
+// which a recorded leave can make another span than the one walked.
 func (r *run) requireFlightHistory(from, to time.Time, recorded bool) bool {
 	for _, missing := range r.unknownFlights {
 		at := maxTime(from, missing.span.From)
-		if !at.Before(minTime(to, orEnd(missing.span.To, to))) || workflowUnknownAt(missing.in, at) == nil {
+		if !at.Before(minTime(to, orEnd(missing.span.To, to))) {
+			continue
+		}
+		span := workflowUnknownAt(missing.in, at)
+		if span == nil {
 			continue
 		}
 		if iss := r.issues[missing.in.Key]; !recorded && iss != nil && iss.started && iss.inStage(r.now) {
@@ -2302,8 +2308,8 @@ func (r *run) requireFlightHistory(from, to time.Time, recorded bool) bool {
 		if r.incomplete == nil {
 			r.incomplete = &window.UnreadableInput{Kind: "workflow-start", Subject: missing.in.Key,
 				Reason: "unestablished-history",
-				Detail: fmt.Sprintf("%s from %s is needed for the flight population", missing.span.Field,
-					missing.span.From.Format(time.RFC3339Nano))}
+				Detail: fmt.Sprintf("%s from %s is needed for the flight population", span.Field,
+					span.From.Format(time.RFC3339Nano))}
 		}
 		return false
 	}

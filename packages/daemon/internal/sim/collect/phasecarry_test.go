@@ -203,10 +203,11 @@ func TestPreReachPhasesUseRecordedTimeAndStableDuplicateOrder(t *testing.T) {
 	}
 }
 
-// The retry is held to the reader's rule before the reach: a read build in force at each move,
-// and, for the todo over in_progress, the carried phase of the root's run that stands at 08:00,
-// the evidence that the root neither lingers nor stands done there.
-func TestAHeldRootRetryKeepsItsCarriedPhysicalPhase(t *testing.T) {
+// A root's todo over in_progress before the reach, with no hold in its history, is held to the
+// reader's rule: a read build in force at each move, and the carried phase of the root's run that
+// stands at 08:00, the evidence that the root neither lingers nor stands done there. The todo
+// opens no run, so the carried physical phase is the root's initial state.
+func TestARootTodoOverAnActiveStatusKeepsItsCarriedPhysicalPhase(t *testing.T) {
 	t.Parallel()
 	out := filepath.Join(t.TempDir(), "raw")
 	f, _ := phaseCarryFixture(t, out)
