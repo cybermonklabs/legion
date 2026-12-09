@@ -3,6 +3,7 @@ import { createComment, createIssue, createProject, patchIssue } from "./api";
 import { controlRow, openFilterPanel } from "./filters";
 import { usesFakeEmbedder } from "./harness-embedder";
 import { sql } from "./psql";
+import { searchable } from "./search";
 import { REMOVE_CHIP } from "./table-controls";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -61,6 +62,10 @@ test("the operator forms are offered as the words are typed, and each narrows th
   for (const title of operatorTitles) {
     // These titles share their words on purpose, which is what the related-item check refuses.
     keys.set(title, (await createIssue({ force: true, project: "INFRA", title })).key);
+  }
+  // Every issue holds `brass`, so each is searchable before the row types its words.
+  for (const key of keys.values()) {
+    await searchable("brass", "issue", key);
   }
   /** The option ids of the issues with these titles, in this order. */
   const rowsOf = (...titles: string[]) =>
@@ -163,12 +168,33 @@ test("each chip narrows the same list and reads back in the words the person cho
   await patchIssue(kept.key, { status: "todo" });
   await patchIssue(elsewhere.key, { status: "todo" });
   await patchIssue(started.key, { status: "in_progress" });
-  await createComment(kept.key, { body: "The astrolabe case is ready." });
-  await createComment(elsewhere.key, { body: "The kernel astrolabe demo runs." });
-  await createComment(started.key, { body: "This astrolabe is retired." });
-  await createComment(kept.key, { body: "I polished the astrolabe mirror." }, { login: "bob" });
+  const ready = await createComment(kept.key, { body: "The astrolabe case is ready." });
+  const kernel = await createComment(elsewhere.key, { body: "The kernel astrolabe demo runs." });
+  const retired = await createComment(started.key, { body: "This astrolabe is retired." });
+  const polished = await createComment(
+    kept.key,
+    { body: "I polished the astrolabe mirror." },
+    { login: "bob" }
+  );
   const older = await createComment(kept.key, { body: "The astrolabe arrived last week." });
-  await sql(`update comments set created_at = now() - interval '10 days' where id = '${older.id}'`);
+  // The search copies a comment's time from its row when the search items worker reads it, and
+  // an update of created_at alone queues no read, so the update also names edited_at, which does.
+  await sql(
+    `update comments set created_at = now() - interval '10 days', edited_at = edited_at where id = '${older.id}'`
+  );
+  // The five comments are the rows `astrolabe` finds, so each is searchable before the row types
+  // it, and the copy of the older one holds its older time before the date chip narrows by it.
+  for (const comment of [ready, kernel, retired, polished, older]) {
+    await searchable("astrolabe", "comment", comment.id);
+  }
+  await expect
+    .poll(() =>
+      sql(
+        `select count(*) from search_items
+         where kind = 'comment' and id = '${older.id}' and written_at < now() - interval '9 days'`
+      )
+    )
+    .toBe("1");
   // The chip's words are the reader's own: this context reads dates as `3 November`.
   const context = await asUser(browser, "alice", { locale: "en-GB", timezoneId: "UTC" });
   const since = threeDaysBack();

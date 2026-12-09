@@ -110,6 +110,9 @@ beside its name (`kept`). A migration that adds a table puts it in one of them: 
 `e2e/reset.e2e.ts` reads the schema the server migrated and fails naming each table in none, an
 empty table included.
 
+Search reads `search_items`, which the server's search items worker fills from the live tables on a one-second tick, so a write becomes searchable within about one tick of its commit, not at once.
+A row that searches for what it has just written waits for each such item first with `searchable` (`e2e/search.ts`), which polls the keyword search for the item for at most 5 s.
+
 Run the local harness with its isolated database available:
 
 ```bash

@@ -3,6 +3,7 @@
 import { createIssue, createProject, search as searchByApi } from "./api";
 import { embeddedQueries, forgetEmbedCalls, setEmbedMarkers } from "./fake-embedder-helpers";
 import { modKey } from "./keyboard-palette";
+import { searchable } from "./search";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -34,6 +35,10 @@ async function seedTiersFixture(): Promise<TiersFixture> {
   const sightings = await createIssue({ project: "CORE", title: "Quasar sightings log" });
   const brightness = await createIssue({ project: "CORE", title: "Quasar brightness notes" });
   const octant = await createIssue({ project: "CORE", title: "Octant calibration" });
+  // The two issues the words find are the keystroke tier's whole list, so each is searchable
+  // before a row types them.
+  await searchable(query, "issue", sightings.key);
+  await searchable(query, "issue", brightness.key);
   return { brightness: brightness.key, octant: octant.key, sightings: sightings.key };
 }
 

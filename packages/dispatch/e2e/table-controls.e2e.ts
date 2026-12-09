@@ -131,6 +131,7 @@ import { modKey } from "./keyboard-palette";
 import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
+import { searchable } from "./search";
 import { sessionIds } from "./session-ids";
 import { expandedState, settledState, settledValue } from "./settled";
 import {
@@ -2455,17 +2456,27 @@ async function seedKeptSearch(): Promise<{ documentSlug: string; rollout: string
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OPS", name: "Ops" }, { login: "bob" });
   const rollout = await createIssue({ project: "CORE", title: "Harbour rollout" });
-  await createComment(rollout.key, { body: "The harbour tide decides the day." });
+  const tide = await createComment(rollout.key, { body: "The harbour tide decides the day." });
   const lights = await createIssue({ project: "CORE", title: "Harbour lights" });
   await patchIssue(lights.key, { status: "in_progress" });
-  await createIssue({ project: "CORE", title: "Harbour pilot" }, { login: "bob" });
-  await createIssue({ project: "OPS", title: "Harbour crane" }, { login: "bob" });
+  const pilot = await createIssue({ project: "CORE", title: "Harbour pilot" }, { login: "bob" });
+  const crane = await createIssue({ project: "OPS", title: "Harbour crane" }, { login: "bob" });
   const document = await createProjectDocument("CORE", {
     content: "# Harbour notes\n\nThe sextant sights the horizon.\n",
     name: "Harbour notes",
   });
+  const beacons: string[] = [];
   for (let index = 1; index <= 22; index++) {
-    await createIssue({ project: "CORE", title: `Beacon ${index}` });
+    beacons.push((await createIssue({ project: "CORE", title: `Beacon ${index}` })).key);
+  }
+  // The row finds each of these by its words, so each is searchable before the row types them.
+  for (const key of [rollout.key, lights.key, pilot.key, crane.key]) {
+    await searchable("harbour", "issue", key);
+  }
+  await searchable("harbour", "comment", tide.id);
+  await searchable("harbour", "document", document.artifact.id);
+  for (const key of beacons) {
+    await searchable("beacon", "issue", key);
   }
   return { documentSlug: document.artifact.slug, rollout: rollout.key };
 }

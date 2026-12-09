@@ -26,6 +26,7 @@ import {
   selectEditorText,
 } from "./editor";
 import { issueReferenceName } from "./reference-surfaces";
+import { searchable } from "./search";
 import { navigateInApp } from "./sends";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { expect, type Locator, type Page, test } from "./test";
@@ -95,6 +96,9 @@ async function seedLongDocument(quote = "Unique faraway quotation.") {
   if (comment.anchor === null) {
     throw new Error("Expected anchored comment");
   }
+  // The rows that reach the comment through the search bar find it by these words, so it is
+  // searchable before a row types them.
+  await searchable("must show its quote", "comment", comment.id);
   return { comment, issue, markId: comment.anchor.mark_id };
 }
 
@@ -1231,6 +1235,8 @@ test("every item link lands on exactly one marked card, and a reply link marks i
   await resolveComment(resolvedRoot.id);
   const found = await createComment(issue.key, { body: "Search me: quadrant note." });
   const elsewhere = await createComment(otherIssue.key, { body: "Belongs to another issue." });
+  // The search below finds the comment by its word, so it is searchable before then.
+  await searchable("quadrant", "comment", found.id);
 
   const marked = (page: Page) =>
     page
