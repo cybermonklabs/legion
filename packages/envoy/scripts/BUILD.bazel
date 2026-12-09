@@ -459,15 +459,11 @@ exports_files(
     ],
 )
 
-# Files the Go tests of other packages read, each named in the data of that test.
+# The Dispatch processes test runs the script's registration check.
 # keep
 exports_files(
-    [
-        "excerpt-writes.sh",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/processes:__pkg__",
-    ],
+    ["excerpt-writes.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
 )
 
 # The forced-order runs of daemon-go (legs) and envoy-go-race (its forced-order unit):
