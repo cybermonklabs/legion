@@ -835,11 +835,11 @@ func lagSampleBetween(relay *pgrelay.Relay, from, to time.Time) (pgrelay.Transac
 	return pgrelay.Transaction{}, false
 }
 
-// lagSamplerHold holds the next lag sample a relay sees at its wire Execute: the statement that
-// sets its statement timeout, the first after its BEGIN, so its transaction has read nothing and
-// holds no snapshot. That sample keeps its work connection until the hold is let go or its own
-// context, auditexport.LagSampleInterval from its start, ends; a hold never let go before that
-// leaves a transaction of one BEGIN and one held statement, which no premise takes for a sample.
+// lagSamplerHold holds the next lag sample a relay sees at its wire Execute: its setup statement
+// (lagSampleSetupSQL), the first after its BEGIN, so its transaction has read nothing. That sample
+// keeps its work connection until the hold is let go or its own context,
+// auditexport.LagSampleInterval from its start, ends; a hold never let go before that leaves a
+// transaction of one BEGIN and one held statement, which no premise takes for a sample.
 type lagSamplerHold struct {
 	gate    chan struct{}
 	entered chan lagSamplerHeld
@@ -856,11 +856,24 @@ type lagSamplerHeld struct {
 	at   time.Time
 }
 
+// lagSampleSetupSQL reports whether sql is the lag sample's setup statement
+// (store.SampleAuditExportLag), the first after its BEGIN: one select of two set_config calls, its
+// idle bound and its statement timeout, in either order. The sampler's reads, by which
+// sourceKindOf knows it, come after this statement, too late for a hold. No other export source
+// transaction sets a statement timeout, and the serving beat's select sets lock_timeout beside the
+// same two, so a select of a third set_config is no lag sample.
+func lagSampleSetupSQL(sql string) bool {
+	q := sourceSQL(sql)
+	return strings.HasPrefix(q, "select set_config(") && strings.Count(q, "set_config(") == 2 &&
+		strings.Contains(q, "set_config('idle_in_transaction_session_timeout',") &&
+		strings.Contains(q, "set_config('statement_timeout',")
+}
+
 func holdLagSampler(relay *pgrelay.Relay) *lagSamplerHold {
 	h := &lagSamplerHold{gate: make(chan struct{}), entered: make(chan lagSamplerHeld, 1)}
 	var once sync.Once
 	h.stop = relay.Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
-		if !strings.HasPrefix(sourceSQL(s.SQL), "select set_config('statement_timeout',") {
+		if !lagSampleSetupSQL(s.SQL) {
 			return pgrelay.Steering{}
 		}
 		held := false
