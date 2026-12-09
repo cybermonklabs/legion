@@ -136,7 +136,7 @@ test("the context ring draws the session's share, and its panel the tokens and t
     await expect(ring).toContainText("34%");
 
     // At the right edge of the message box: past every fact in the row, and inside the box's
-    // own right edge, which the question mark beside the ring shares.
+    // own right edge.
     const box = await edgesOf(frontLiveView(page).getByTestId("agent-composer"));
     const facts = await edgesOf(frontLiveView(page).getByTestId("agent-composer-facts"));
     const drawn = await edgesOf(ring);
@@ -259,7 +259,7 @@ test("a cleared context window takes the ring away, live and after a rebuild fro
 // the ring has gone, so a focus there would sit on nothing the reader can see.
 // SLOW(>=2s): a live view opened on the session's replay, the panel opened, a clearing frame
 // waited on, and the search bar opened and closed over it.
-test("the search bar over the open panel of a ring with no reading gives the focus back to the ring's group as it closes", async ({
+test("the search bar over the open panel of a ring with no reading gives the focus back to the row under the message box as it closes", async ({
   browser,
 }) => {
   await setLiveSessions([session(UNDER_BAR_ID, "Under the bar")]);

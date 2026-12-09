@@ -188,12 +188,10 @@ export function SessionSettings({
 
 /**
  * What the latest switch is doing, and why a session shows less than the pickers: each on a
- * line of its own under the row the pickers sit in (INFRA-812, R6).
+ * line of its own under the row the pickers sit in (R6).
  *
- * Under the row rather than in it, because the row holds the seven parts R6 names and its facts
- * wrap as groups: a status sentence inside the row would be one more flex item among the
- * pickers, which shrinks to a sliver beside them and stacks a word per line, and on a 390 px
- * screen made the row taller than the transcript and pushed the message box under the keyboard.
+ * Under the row rather than in it, because the facts wrap as groups: a status sentence beside
+ * the pickers would shrink to a sliver and stack a word per line.
  * A line under the row is read where it always was, at any width.
  *
  * Where the line quotes the session's reply, a stored message, the reply is drawn by the

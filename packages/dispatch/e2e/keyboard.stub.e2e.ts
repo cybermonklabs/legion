@@ -275,9 +275,9 @@ boardTest(
       "Board",
       "Writing",
     ]);
-    // Writing, after the page's scopes, names the keys that send and add a line, the keys that
-    // move a list item and the two ways out of a list; they are no keymap bindings, so each
-    // always applies.
+    // Writing, after the page's scopes, names the keys that send and add a line, the marks a box
+    // reads in what is typed, the keys that move a list item and the two ways out of a list; they
+    // are no keymap bindings, so each always applies.
     const writing = dialog.getByRole("region", { exact: true, name: "Writing" });
     for (const [label, keys] of [
       ["Send", ["Ctrl+Enter"]],
@@ -301,6 +301,22 @@ boardTest(
         .filter({ has: page.getByText(label, { exact: true }) });
       await expect(row.locator("kbd"), label).toHaveText([...keys]);
       await expect(row, label).toHaveAttribute("data-enabled", "true");
+    }
+    // The marks, found by their key and read by what they do: the live view's `/` and `!`, and
+    // the reference picker's `@`, `#` and `[[`, which open only where a word starts.
+    for (const [key, meanings] of [
+      ["/", [/delivery mode/, /commands or skills/]],
+      ["!", [/start of a Send or Aside/, /shell command/]],
+      ["@", [/start of a word/, /pick an agent, a role or a person/]],
+      ["#", [/start of a word/, /pick an issue/]],
+      ["[[", [/start of a word/, /pick any issue, document\b/]],
+    ] as const) {
+      const row = writing
+        .getByRole("listitem")
+        .filter({ has: page.getByText(key, { exact: true }) });
+      await expect(row.locator("kbd"), key).toHaveText([key]);
+      for (const meaning of meanings) await expect(row, key).toContainText(meaning);
+      await expect(row, key).toHaveAttribute("data-enabled", "true");
     }
   }
 );

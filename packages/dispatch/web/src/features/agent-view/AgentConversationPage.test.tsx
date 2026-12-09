@@ -5538,8 +5538,7 @@ function clearedFrame(seq: number): AgentStreamFrame {
   return { kind: "context-cleared", seq, v: 1 };
 }
 
-/** The parts the one row under the message box carries (INFRA-812, R6), in the order a reader
- *  meets them. */
+/** The parts the one row under the message box carries (R6), in the order a reader meets them. */
 const FOOTER_PARTS = [
   "agent-delivery-picker",
   "agent-footer-machine",
@@ -5750,7 +5749,7 @@ function OpenDialog(): ReactNode {
 // focus back to as it closed, and the focus fell to the page's body. It now goes back to the row
 // the ring stood in, which stays and still draws the delivery picker: the ring's own place in the
 // row holds nothing once the ring has gone.
-test("a dialog opened over the open panel of a ring with no reading gives the focus back to the ring's group as it closes", async () => {
+test("a dialog opened over the open panel of a ring with no reading gives the focus back to the row under the message box as it closes", async () => {
   const user = userEvent.setup();
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
   view.frame(contextFrame(3, 8_192, 32_768));

@@ -11,11 +11,12 @@ body: |-
   placeholders no longer say that Enter sends or saves. The agent live view's placeholder names
   the recipient and the delivery mode without `/` and `!` instructions, and the live view's own
   help button and panel under the message box are gone. The global keys list and Keyboard page
-  hold the send and newline keys and the live view's `/` and `!`, the agents docs say what the
-  live view relays, keeps and runs, and the comments docs explain pasting or dropping
-  attachments. Actual refusal reasons and accessible names stay. Send in the box at the bottom
-  of the new issue page now gives a screen reader its refusal reason before the first press, as
-  its description, where it named an empty line until a press drew the reason.
+  hold the send and newline keys, the live view's `/` and `!`, and the `@`, `#` and `[[` that
+  open the reference picker at the start of a word. The agents docs say what the live view
+  relays, keeps and runs, and the comments docs explain pasting or dropping attachments. Actual
+  refusal reasons and accessible names stay. Send in the box at the bottom of the new issue page
+  now gives a screen reader its refusal reason before the first press, as its description, where
+  it named an empty line until a press drew the reason.
 time: 2026-12-08T22:22:55Z
 custom:
   Issue: LINUX-2760

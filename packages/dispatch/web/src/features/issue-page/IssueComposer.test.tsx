@@ -1350,11 +1350,7 @@ test("two sessions that share a title draw words on screen in the box's picker t
   const rows = await within(parties).findAllByRole("option", { name: /^Planner/ });
   expect(rows).toHaveLength(2);
   // What the row draws on screen, and a line that describes it where that line is drawn too.
-  const drawnWords = (element: Element): string => {
-    const drawn = element.cloneNode(true) as Element;
-    for (const hidden of drawn.querySelectorAll(".sr-only")) hidden.remove();
-    return (drawn.textContent ?? "").replace(/\s+/g, " ").trim();
-  };
+  const drawnWords = (element: Element): string => shownText(element).replace(/\s+/g, " ").trim();
   const onScreen = rows.map((row) => {
     const line = document.getElementById(row.getAttribute("aria-describedby") ?? "");
     const described = line === null || line.classList.contains("sr-only") ? "" : drawnWords(line);
@@ -2688,10 +2684,11 @@ async function drawn(words: string): Promise<void> {
   await waitFor(() => expect(composerBox().textContent ?? "").toContain(words));
 }
 
-/** What the box draws on screen: its text without the lines it keeps off screen (`sr-only`), such
- *  as the line of Send's own that says its reason before any press (`RefusableButton`). */
-function shownText(): string {
-  const shown = composerBox().cloneNode(true) as HTMLElement;
+/** What an element draws on screen, the box by default: its text without the lines it keeps off
+ *  screen (`sr-only`), such as the line of Send's own that says its reason before any press
+ *  (`RefusableButton`). */
+function shownText(element: Element = composerBox()): string {
+  const shown = element.cloneNode(true) as Element;
   for (const hidden of shown.querySelectorAll(".sr-only")) hidden.remove();
   return shown.textContent ?? "";
 }
