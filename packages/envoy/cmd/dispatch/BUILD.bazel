@@ -179,6 +179,7 @@ go_test(
         "awareness_simultaneous_multiprocess_test.go",
         "backfill_form_test.go",
         "block_index_lease_test.go",
+        "census_removed_test.go",
         "change_outbox_boot_test.go",
         "change_set_no_markdown_test.go",
         "ci_reconcile_test.go",

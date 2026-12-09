@@ -31,30 +31,25 @@ const (
 // catalog write, the trigger's SHARE ROW EXCLUSIVE on issues, and the fill's progress row locks no
 // existing table.
 var priorityMembersFieldsMigrationFiles = []migrationLockSpec{
-	{"20261206010100_priority_members_fields.up.sql", map[string][]string{"priority_members": {"AccessExclusiveLock"}},
-		"set and alter table and create function", []string{"priority_members"}},
-	{"20261206010101_priority_members_fields_trigger.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}},
-		"set and create trigger and create function", []string{"issues"}},
-	{"20261206010102_priority_members_fields_fill.up.sql", map[string][]string{}, "", []string{"priority_members_fields_fill"}},
+	{"20261206010100_priority_members_fields.up.sql", map[string][]string{"priority_members": {"AccessExclusiveLock"}}, []string{"priority_members"}},
+	{"20261206010101_priority_members_fields_trigger.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}}, []string{"issues"}},
+	{"20261206010102_priority_members_fields_fill.up.sql", map[string][]string{}, []string{"priority_members_fields_fill"}},
 }
 
 // priorityMembersLockedMigrationFiles are the migrations of the twins on priority_tuples and on
 // issue_components, which take SHARE ROW EXCLUSIVE on their one table each, and after them the
 // three migrations of the stored fields, in the order a runner applies them.
 var priorityMembersLockedMigrationFiles = append([]migrationLockSpec{
-	{"20261206010000_priority_tuples_priority_members_exclusive.up.sql", map[string][]string{"priority_tuples": {"ShareRowExclusiveLock"}},
-		"set and create function and create trigger", []string{"priority_tuples"}},
-	{"20261206010001_issue_components_priority_members_exclusive.up.sql", map[string][]string{"issue_components": {"ShareRowExclusiveLock"}},
-		"set and create trigger", []string{"issue_components"}},
+	{"20261206010000_priority_tuples_priority_members_exclusive.up.sql", map[string][]string{"priority_tuples": {"ShareRowExclusiveLock"}}, []string{"priority_tuples"}},
+	{"20261206010001_issue_components_priority_members_exclusive.up.sql", map[string][]string{"issue_components": {"ShareRowExclusiveLock"}}, []string{"issue_components"}},
 }, priorityMembersFieldsMigrationFiles...)
 
 // TestPriorityMembersFieldsMigrationsLockOneTableEach proves that the migrations of the twins on
 // priority_tuples and on issue_components, and each of the three migrations of the fields
 // priority_members stores after them, lock one existing table at most above ACCESS SHARE, and wait
 // for no reader of issues, priority_tuples or issue_components, the tables every writer of
-// priority_members and issue_resolved writes first: by reading pg_locks while a reader holds the
-// three, and by pgmigrate's own census under a 1-byte table limit
-// (requireMigrationsTakeNoAccessExclusiveLock says how). It holds the modes above ACCESS SHARE on
+// priority_members and issue_resolved writes first, by reading pg_locks while a reader holds the
+// three (requireMigrationsTakeNoAccessExclusiveLock says how). It holds the modes above ACCESS SHARE on
 // each existing table to the migration's exact set: SHARE ROW EXCLUSIVE on priority_tuples for
 // 20261206010000 and on issue_components for 20261206010001, ACCESS EXCLUSIVE on priority_members
 // for 20261206010100, which adds its columns in the catalog alone and so holds it for that write,
@@ -66,7 +61,7 @@ var priorityMembersLockedMigrationFiles = append([]migrationLockSpec{
 // AccessExclusiveLock as soon as that request waits.
 func TestPriorityMembersFieldsMigrationsLockOneTableEach(t *testing.T) {
 	t.Parallel()
-	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersTwinVersion, priorityMembersFieldsFillVersion,
+	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersTwinVersion,
 		priorityMembersLockedMigrationFiles, []string{"issues", "priority_tuples", "issue_components"})
 }
 

@@ -11,7 +11,6 @@ go_library(
     deps = [
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
-        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

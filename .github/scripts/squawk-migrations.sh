@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# squawk-migrations lints each migration a change adds under a migrations directory of
+# packages/envoy. The repository root's .squawk.toml holds its configuration.
+# It skips migrations the base already holds. The edited-migrations check separately checks
+# their identities and requires -- replaces: lines for edits (internal/pgmigrate's Reconcile).
+#
+# The files it lints are the `<version>_<name>.up.sql` files that `git diff -z --diff-filter=A
+# <base> HEAD` lists under `packages/envoy/**/migrations/`, read NUL-delimited so that git quotes
+# no name (a non-ASCII one among them). It lints no `.down.sql`, a rollback script an operator runs
+# by hand and no runner applies (internal/pgmigrate/set.go), and nothing under a `testdata`
+# directory, which holds fixtures the go tool ignores and no runner applies.
+#
+# It runs from the repository root that git names, whatever directory it is called from, since a
+# pathspec is read from the working directory and .squawk.toml is the root's.
+#
+# The runner reads `-- pgmigrate:non-transactional` on the first line, with LF or CRLF endings.
+# Such a file runs outside a transaction (pgmigrate.ExecNonTransactional) and is linted with
+# --no-assume-in-transaction. Every other file runs inside one transaction the runner opens
+# (pgmigrate.Exec) and is linted with --assume-in-transaction.
+#
+# Usage, in the checkout: BASE=<commit> .github/scripts/squawk-migrations.sh
+#   BASE     the commit the change lands onto, as the edited-migrations check takes it
+#            (.github/scripts/edited-migrations-base.sh).
+#   SQUAWK   the Squawk command, split on spaces (default `squawk`). CI runs the image of
+#            .github/ci-images.yaml's squawk row through `docker run`, with the checkout at /data.
+# Exit 0: no added migration, or no finding. Exit 1: a finding, with Squawk's own report, which
+# names each rule. Exit 2: the script could not run (no BASE, no repository, or git could not list
+# the change).
+#
+# .github/scripts/squawk-migrations.test.sh is its test.
+set -uo pipefail
+
+if [[ -z ${BASE:-} ]]; then
+  echo "::error::squawk-migrations: BASE names no commit" >&2
+  exit 2
+fi
+if ! root=$(git rev-parse --show-toplevel) || ! cd "$root"; then
+  echo "::error::squawk-migrations: git could not find the repository root" >&2
+  exit 2
+fi
+read -r -a squawk <<<"${SQUAWK:-squawk}"
+
+added=$(mktemp) || exit 2
+trap 'rm -f "$added"' EXIT
+if ! git diff --name-only -z --no-renames --diff-filter=A "$BASE" HEAD -- ':(glob)packages/envoy/**/migrations/*.up.sql' >"$added"; then
+  echo "::error::squawk-migrations: git could not list the migrations added since $BASE" >&2
+  exit 2
+fi
+transactional=()
+non_transactional=()
+while IFS= read -r -d '' file; do
+  [[ /$file/ == */testdata/* ]] && continue
+  first_line=$(head -n 1 -- "$file")
+  if [[ ${first_line%$'\r'} == '-- pgmigrate:non-transactional' ]]; then
+    non_transactional+=("$file")
+  else
+    transactional+=("$file")
+  fi
+done <"$added"
+
+if ((${#transactional[@]} + ${#non_transactional[@]} == 0)); then
+  echo "squawk-migrations: the change adds no migration under packages/envoy since $BASE"
+  exit 0
+fi
+
+status=0
+if ((${#transactional[@]} > 0)); then
+  echo "squawk-migrations: linting ${#transactional[@]} transactional migration(s): ${transactional[*]}"
+  "${squawk[@]}" --config .squawk.toml --assume-in-transaction "${transactional[@]}" || status=1
+fi
+if ((${#non_transactional[@]} > 0)); then
+  echo "squawk-migrations: linting ${#non_transactional[@]} non-transactional migration(s): ${non_transactional[*]}"
+  "${squawk[@]}" --config .squawk.toml --no-assume-in-transaction "${non_transactional[@]}" || status=1
+fi
+exit "$status"

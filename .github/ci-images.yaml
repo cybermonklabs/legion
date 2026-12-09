@@ -236,8 +236,8 @@ images:
     tag: sqruff-v0.44.0-15cd95b8
     digest: sha256:15cd95b80257f7561f3382c8d08333de5992ec99ddfb0d079f51e630bfef3639
 
-  # Squawk 2.75.0, the PostgreSQL migration linter the lint job runs over each migration a change
-  # adds under a migrations directory of packages/envoy, with the repository's .squawk.toml.
+  # Squawk 2.75.0, the PostgreSQL migration linter the envoy-go-build job runs over each migration
+  # a change adds under a migrations directory of packages/envoy, with the repository's .squawk.toml.
   # sbdchd publishes it on ghcr.io for linux/amd64 alone, and its entrypoint is squawk. With
   # actionlint and sqruff, one of the three images of this file a step runs as a command.
   - upstream: ghcr.io/sbdchd/squawk:2.75.0
