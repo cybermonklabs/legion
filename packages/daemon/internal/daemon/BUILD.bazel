@@ -864,6 +864,7 @@ go_test(
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/classify",
+        "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
@@ -1037,8 +1038,9 @@ go_test_part(
     data = _PLUGIN_PACK_DATA,
 )
 
-# The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`
-# and `live_agent_proof_test.go`'s `installProofPlugins`). Kept off daemon_test for the same reason.
+# The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`,
+# `late_completion_live_test.go` and `live_agent_proof_test.go`'s `installProofPlugins`). Kept off
+# daemon_test for the same reason.
 # keep
 go_test_part(
     name = "daemon_step_models_chain_test",
@@ -1050,6 +1052,7 @@ go_test_part(
     ],
     data = _PLUGIN_PACK_DATA + [
         ":commands_go_srcs",
+        "//:.bun-version",
         "//packages/claude-envoy:tree",
         "//scripts:e2e/step-models-check.sh",
         "//scripts/e2e/lib:dispatch-read.sh",
