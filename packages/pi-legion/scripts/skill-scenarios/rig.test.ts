@@ -1873,6 +1873,7 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
       writeFileSync(path.join(scripts, file), readFileSync(path.join(import.meta.dir, file)));
     for (const file of [
       ".omp-pin",
+      ".bun-version",
       "skills/asd-ste100/SKILL.md",
       "packages/envoy/scripts/lib/pg-url.sh",
     ]) {
@@ -2016,7 +2017,6 @@ describe("launch", () => {
       { mode: 0o755 }
     );
     writeFileSync(path.join(bin, "bun-real"), "", { mode: 0o755 });
-    writeFileSync(path.join(bin, "bun"), `#!/bin/sh\necho "${bin}/bun-real"\n`, { mode: 0o755 });
     writeFileSync(
       path.join(bin, "systemd-run"),
       `#!/bin/bash\nscope=()\nwhile [ "$1" != -- ]; do scope+=("$1"); shift; done\nshift\necho "\${scope[*]}" >"${run}/scope"\nexec "$@"\n`,
@@ -2052,8 +2052,8 @@ sleep() { open_gate; command sleep 0.05; }`;
       [run, profile, work, release?.pin ?? "omp@pin", release?.digest ?? "5".repeat(64)],
       {
         PATH: `${bin}:${callerPath}`,
-        // The stand-in bun that names its binary, which rig.sh's commands start as `$bun_bin`.
-        bun_bin: path.join(bin, "bun"),
+        // The stand-in for the Bun rig.sh's commands start as `$bun_bin`, which the view binds.
+        bun_bin: path.join(bin, "bun-real"),
         ...env,
         ...(release === undefined
           ? {}
@@ -6939,7 +6939,7 @@ controller_session "$3" "$R/fixed"
               "controller_plugin_inventory"
             ),
             String.raw`
-work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps R=$1 bound=$3
+work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps R=$1 bound=$3 bun_bin=$4
 load_label "$2"
 mkdir -p "$R/cwd"
 base_env
@@ -6952,6 +6952,9 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
           run,
           label,
           String(SCRIPT_RUN.boundMs / 1000),
+          // load_label starts `$bun_bin`, which rig.sh sets at its top and this script does not
+          // run: the Bun that runs this file.
+          process.execPath,
         ],
         rigWork
       );

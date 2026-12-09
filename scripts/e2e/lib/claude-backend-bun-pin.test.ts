@@ -32,8 +32,12 @@ const stubs: Array<[string, string]> = [
   ...["go", "docker", "ss", "tmux", "mise", "gh", "jj", "pgrep", "claude", "python3"].map(
     (name) => [name, "exit 0"] as [string, string]
   ),
-  // A Bun that is not the pinned release: it answers --version with another one.
-  ["bun", `case "$1" in --version) echo ${pinned === "1.0.0" ? "1.0.1" : "1.0.0"};; esac\nexit 0`],
+  // A Bun that is not the pinned release: asked for its release and the binary it runs
+  // (pinned_bun, lib/rig.sh), it names another release, and itself.
+  [
+    "bun",
+    `case "$1" in -e) printf '%s\\n%s\\n' ${pinned === "1.0.0" ? "1.0.1" : "1.0.0"} "$0";; esac\nexit 0`,
+  ],
   ["curl", "printf 200"],
   ["agent-secrets", 'name=$1; shift; [ "$1" = -- ] && shift; export "$name={}"; exec "$@"'],
 ];

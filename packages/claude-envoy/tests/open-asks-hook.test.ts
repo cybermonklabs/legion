@@ -203,7 +203,11 @@ test.each([
     (env: Record<string, string> & { readonly HOME: string }) =>
       hookOutcome(
         Bun.spawn(
-          [process.execPath, resolve(import.meta.dir, "..", "hooks", "codex-hook.ts"), "session-start"],
+          [
+            process.execPath,
+            resolve(import.meta.dir, "..", "hooks", "codex-hook.ts"),
+            "session-start",
+          ],
           {
             env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
             stdin: new TextEncoder().encode(JSON.stringify({ session_id: "s-1", cwd: env.HOME })),

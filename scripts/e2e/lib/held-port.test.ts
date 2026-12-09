@@ -1,8 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { type AddressInfo, connect, createServer, type Server, type Socket } from "node:net";
-import { isAbsolute, join } from "node:path";
-import { hostGate, requireHostTools } from "@legion/test-fixtures/host-tools";
+import { join } from "node:path";
+import { hostGate, pythonInterpreter, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits, untilTrue } from "./row-waits";
 
@@ -22,25 +22,18 @@ const O_CLOEXEC = 0o2000000;
 // (lib/row-waits.ts): they are real processes, and how soon they get there is a loaded host's.
 const waits = rowWaits(120_000);
 
-// The interpreter python3 reports as sys.executable, resolved once with the caller's environment
-// and run directly, as claude-backend-guards.test.ts's unreadable-environment row runs it: the
-// first python3 on PATH can be a version manager's shim (mise's), which runs the helper with a
-// PATH of its own, so the --pass row read the shim's PATH back from env(1), not the one it gave,
-// and passed or failed by which python3 the machine put first. Without python3 a row fails naming
-// it (requireHostTools).
+// The interpreter python3 reports as sys.executable (pythonInterpreter), resolved once, at the
+// first row that starts it, with the caller's environment, and run directly: the first python3 on
+// PATH can be a version manager's shim (mise's), which runs the helper with a PATH of its own, so
+// the --pass row read the shim's PATH back from env(1), not the one it gave, and passed or failed
+// by which python3 the machine put first. Without python3 a row fails naming it (requireHostTools).
 let resolvedPython: string | undefined;
 function python(): string {
-  if (resolvedPython !== undefined) return resolvedPython;
-  requireHostTools("python3");
-  const resolved = Bun.spawnSync(["python3", "-I", "-c", "import sys; print(sys.executable)"]);
-  const path = resolved.stdout.toString().trim();
-  if (resolved.exitCode !== 0 || !isAbsolute(path)) {
-    throw new Error(
-      `could not resolve the python3 interpreter (exit ${resolved.exitCode}): ${resolved.stderr.toString() || "no absolute executable path"}`
-    );
+  if (resolvedPython === undefined) {
+    requireHostTools("python3");
+    resolvedPython = pythonInterpreter();
   }
-  resolvedPython = path;
-  return path;
+  return resolvedPython;
 }
 
 type Running = {

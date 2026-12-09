@@ -61,8 +61,8 @@ type CallerMiseEnvironment = {
  *
  * The caller's config carries its `[env]` too, which a shim applies over the child's own
  * variables (src/cli/exec.rs:374-441). Nothing here stops that, so a child that must keep its own
- * values sets MISE_NO_ENV=1 beside these, as the rig test does: mise then picks the tool version
- * and loads no config env (src/config/mod.rs:1554-1557).
+ * values sets MISE_NO_ENV=1 beside these: mise then picks the tool version and loads no config env
+ * (src/config/mod.rs:1554-1557).
  */
 export function callerMiseEnvironment(stateDir: string): CallerMiseEnvironment {
   const env = process.env;

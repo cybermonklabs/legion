@@ -1,6 +1,6 @@
 # lib/rig.sh
 
-The host-side helpers a stage proof sources for its rig: bounded waits, ports, the processes the run starts, and their teardown.
+The host-side helpers a stage proof sources for its rig: the pinned Bun, bounded waits, ports, the processes the run starts, and their teardown.
 Stage 1 and the Claude Code backend proof source it, as do the docs site's broker and operator-walkthrough recorders and pi-legion's skill-scenario rig.
 Eight of the fifteen call sites [`lib/loopback-dsn.py`](./loopback-dsn.md#libloopback-dsnpy) counts source it too, for [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s two helpers, which this file sources for them: six of the first seven, the eighth ([`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh)) and the twelfth, pi-legion's skill-scenario rig.
 `envoy-session-delivery.sh` is the sixth: it sources `lib/loopback-dsn.sh` and [`lib/port-file.sh`](./port-file.md#libport-filesh) on its own, and keeps an `await_port_file` and a `keep_port` of its own.
@@ -104,6 +104,14 @@ Each item below names a function, then what it does.
   Every other failure of `mise which NAME`, as under a config mise does not trust or cannot read, and a pin not installed each stop the run, naming `NAME` and mise's own words, with no link made, so a host whose mise pins `NAME` never takes another `NAME`; mise's stderr never reaches a link, whose target is what mise prints on stdout.
   Stage 1 prepends `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise.
   The Claude Code backend proof prepends the directory returned by `real_bin_path "$work/realbin" gh jj tmux bun` to its daemon's PATH.
+
+- `pinned_bun REASON`
+
+  prints, by its absolute path, the binary the first `bun` on `PATH` runs (its `process.execPath`), once that bun has said it is the release `$root/.bun-version` pins.
+  A caller starts that binary by its path, never `bun` by name, since the first `bun` can be a version manager's shim, which runs a Bun only where it finds its own configuration.
+  One `bun -e` prints the release (`Bun.version`, which `packages/claude-envoy/scripts/build.ts` holds to the pin too) and the path on stdout, and only stdout is read, so a warning on stderr is part of neither.
+  It refuses a bun that cannot run with that run's own stderr, which it keeps in a scratch file under `$work`, another release naming REASON, what the caller runs on the pinned one, and a path that is no absolute executable.
+  The Claude Code backend proof and pi-legion's skill-scenario rig each call it once, before the first Bun they start.
 
 `lib/run-processes.test.ts` (`bun test scripts/e2e/lib`) runs `marked_processes` over a `/proc` root of its own processes, under an `ERR` trap that prints, with a `readlink` on `PATH` that records every call and answers nothing and a `grep` that counts its calls:
 it names a process that carries the run's mark and a pane-shaped one whose `XDG_CONFIG_HOME` is under the run's state, leaves a process working in the run's directory, a `tail -f` of its transcript and an unrelated one alone, runs a handful of greps and no `readlink`, and trips no trap.

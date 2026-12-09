@@ -55,6 +55,8 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   `hostTool` takes what `mise which` names for a shim, or the program the shim would fall back to, and skips the directory a stand-in lives in when it is given one.
   So every gate and every PATH a test builds from it holds real programs, and on a host without mise it runs no mise at all.
   `@legion/test-fixtures/host-tools` has two other lookups of a host program, `pythonInterpreter()` and `nodeInterpreter()`, which name by its absolute path the interpreter `python3` or `node` runs in this process's own environment, and a test starts Bun by `process.execPath`.
+  `hostTool` sees through a link to mise alone: a `python3` or `node` first on `PATH` that is a wrapper script, not a link to mise, it returns unchanged (`programAt`), and a wrapper that finds its program through the caller's `HOME` fails under the child's.
+  So a test that starts Python or Node under a `HOME` of its own starts `pythonInterpreter()` or `nodeInterpreter()`, which ask the interpreter for its own path (`sys.executable`, `process.execPath`) and so name the interpreter itself behind any wrapper.
   A test that runs a rig's children under a `HOME` of its own, where they start tools by name, gives them `callerMiseEnvironment` and a state directory that `seedMiseState` fills (`@legion/test-fixtures/mise-environment`), so a shim they reach finds the caller's installs, configuration and trust records.
 
 - `mock.module` at module scope outlives the file that wrote it:

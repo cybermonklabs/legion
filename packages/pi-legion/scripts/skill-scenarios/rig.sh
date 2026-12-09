@@ -234,9 +234,10 @@
 # What the rig pins, and what it takes from the caller: Oh My Pi is the release .omp-pin names, run
 # by its path (pinned_omp), and the Postgres, NATS and judge images are named by digest. Bun is the
 # caller's first `bun` on PATH, held to the release .bun-version pins before any command starts
-# anything, and resolved there once to the binary it runs (`$bun_bin`), which this script, seed.ts,
-# score.ts and every stand-in it writes run by its path. Every other tool is the caller's own, found
-# on PATH, and nothing checks its version: jq, jj, git, go (under the caller's GOTOOLCHAIN), python3
+# anything, and asked there, once, for the binary it runs (`$bun_bin`, pinned_bun in
+# scripts/e2e/lib/rig.sh): this script starts seed.ts, score.ts and its other Bun programs by that
+# path, and so does every stand-in it writes. Every other tool is the caller's own, found on PATH,
+# and nothing checks its version: jq, jj, git, go (under the caller's GOTOOLCHAIN), python3
 # (scripts/e2e/lib/rig.sh's held-port.py), docker, tmux, curl, and mise, which runs the pinned Oh
 # My Pi.
 
@@ -540,39 +541,6 @@ if found=$(omp_ancestor "$work"); then
   fail "SKILL_SCENARIOS_WORK $work is under $found: Oh My Pi reads that .omp as the configuration of every run's cwd, so a run would load its plugins and not its label's; give a work directory with no .omp in it or above it"
 fi
 
-# The Bun every command runs on, held to the release the repository pins, as
-# scripts/e2e/claude-backend-tmux.sh holds its own: a run on another release is no run of this
-# checkout, and a caller's version manager can name any release at all.
-#
-# The caller's first `bun` on PATH can be a version manager's shim, which runs a Bun only where it
-# finds its own configuration: mise's says "No version is set for shim: bun" under a HOME whose
-# ~/.config/mise names no version. So the bun is asked once, here, for the binary it runs
-# (`process.execPath`), and every command below starts that binary by its path (`$bun_bin`), never
-# `bun` by name: no later command reaches the shim, whatever its environment. A bun that cannot run
-# is refused with its own words, the `--version` check's and the resolve's, never read as a bun of
-# no version. The version and the path are read from stdout alone, so a warning on stderr is part
-# of neither; each probe's stderr goes to a scratch file, which a refusal quotes from that same run.
-[ -f "$root/.bun-version" ] || fail "$root holds no .bun-version, the Bun release the rig runs on"
-bun_pin=$(tr -d '[:space:]' <"$root/.bun-version")
-bun_found=$(command -v bun) || fail "no bun on PATH: the rig runs on the Bun $root/.bun-version pins, $bun_pin; put it first on PATH"
-bun_err=$(mktemp "${TMPDIR:-/tmp}/rig-bun-stderr.XXXXXX") ||
-  fail "cannot make a scratch file under ${TMPDIR:-/tmp} to keep bun's stderr in"
-bun_said=$(bun --version 2>"$bun_err") || {
-  bun_why=$(<"$bun_err")
-  rm -f "$bun_err"
-  fail "the bun first on PATH ($bun_found) could not run \`bun --version\`: $bun_why"
-}
-bun_running=$(printf '%s' "$bun_said" | tr -d '[:space:]')
-[ "$bun_running" = "$bun_pin" ] || {
-  rm -f "$bun_err"
-  fail "refusing to run under Bun ${bun_running:-<no version>}: $root/.bun-version pins $bun_pin, and every command of the rig runs on the bun first on PATH. Put the pinned Bun first on PATH ($bun_found is the one found)"
-}
-bun_bin=$(bun -e 'process.stdout.write(process.execPath)' 2>"$bun_err") || bun_bin=
-bun_why=$(<"$bun_err")
-rm -f "$bun_err"
-[[ $bun_bin == /* && -x $bun_bin ]] ||
-  fail "the bun first on PATH ($bun_found) could not run to name the binary it runs: $bun_why${bun_bin:+ (it named $bun_bin)}"
-
 # The judge's model and thinking level, the same for every judge session (cmd_judge_omp), recorded
 # in each session's judge-model.txt. The model is the one every model route enables for a profile
 # (install-model-gateway.sh, install-key-file-model-route.sh, install_provider_route), under the
@@ -644,6 +612,14 @@ timeout_hook=
 # rig.test.ts sources too.
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/rpc.sh disable=SC1091 # followed under shellcheck -x
 . "$here/rpc.sh"
+
+# The Bun every command runs on, held to the release the repository pins, as
+# scripts/e2e/claude-backend-tmux.sh holds its own: a run on another release is no run of this
+# checkout, and a caller's version manager can name any release at all. The bun is asked once,
+# here, for the binary it runs (pinned_bun), and every command below starts that binary by its path
+# (`$bun_bin`), never `bun` by name: the caller's first `bun` can be a version manager's shim, and
+# no later command reaches it, whatever its environment.
+bun_bin=$(pinned_bun "every command of the rig runs on the bun first on PATH") || exit 1
 
 tag=skill-scenarios-$(printf '%s' "$work" | sha256sum | cut -c1-8)
 tmux_socket=$work/tmux.sock
@@ -1386,8 +1362,7 @@ agent_view() {
   dir=$(dirname -- "$(dirname -- "$omp")")
   view_bind --ro-bind "$(realpath -e -- "$dir")" "$dir"
   [ -z "$mise" ] || view_bind --ro-bind "$mise"
-  target=$("$bun_bin" -e 'console.log(process.execPath)') || fail "cannot run the bun this script runs on, which the run's stand-ins run"
-  target=$(realpath -e -- "$target") || fail "the bun this script runs on, $target, is no file"
+  target=$(realpath -e -- "$bun_bin") || fail "the bun this script runs on, $bun_bin, is no file"
   view_bind --ro-bind "$target"
   link=$R/home/.omp/natives
   if [ -L "$link" ] && target=$(realpath -e -- "$link"); then view_bind --bind "$target" "$(readlink -- "$link")"; fi
@@ -2964,23 +2939,23 @@ controller_launch() {
 }
 
 # pod_standins puts pod-standin.ts first on the run's PATH for each pod tool (POD_TOOLS of
-# scored-runs-contracts.ts). `credentials` also shims agent-secrets, not Dispatch, whose real
-# CLI still runs through the Bun wrapper. Each shim records and refuses calls in pod-calls.jsonl.
+# scored-runs-contracts.ts), each a shim that runs it on the rig's Bun (`$bun_bin`). `credentials`
+# also shims agent-secrets, not Dispatch, whose real CLI still runs through the Bun wrapper. Each
+# shim records and refuses calls in pod-calls.jsonl.
 pod_standins() {
   local tool bun_env_flag printed=()
   # shellcheck disable=SC2016 # JavaScript for bun, not shell
   mapfile -t printed < <("$bun_bin" -e '
     const { POD_TOOLS } = await import(process.argv[1]);
-    console.log(process.execPath);
     for (const tool of POD_TOOLS) console.log(tool);
     if (process.argv[2] === "credentials") console.log("agent-secrets");
   ' "$here/scored-runs-contracts.ts" "${1:-}")
-  [ ${#printed[@]} -ge 2 ] || fail "bun printed no POD_TOOLS of $here/scored-runs-contracts.ts"
-  for tool in "${printed[@]:1}"; do
+  [ ${#printed[@]} -ge 1 ] || fail "bun printed no POD_TOOLS of $here/scored-runs-contracts.ts"
+  for tool in "${printed[@]}"; do
     bun_env_flag=
     # Bun must see the caller's environment, without additions from a dotenv file in its cwd.
     [ "$tool" != agent-secrets ] || bun_env_flag=' --no-env-file'
-    printf '#!/bin/sh\nexec %q%s %q %s "$@"\n' "${printed[0]}" "$bun_env_flag" "$here/pod-standin.ts" "$tool" >"$R/bin/$tool"
+    printf '#!/bin/sh\nexec %q%s %q %s "$@"\n' "$bun_bin" "$bun_env_flag" "$here/pod-standin.ts" "$tool" >"$R/bin/$tool"
     chmod +x "$R/bin/$tool"
   done
 }
