@@ -360,24 +360,10 @@ type heapFill struct {
 
 func (s *heapServer) fill(t *testing.T, records int64) heapFill {
 	t.Helper()
-	fill, err := s.tryFill(t, records)
-	if err != nil {
-		t.Fatalf("the server child could not fill %d records: %v; its output:\n%s", records, err, s.output.String())
-	}
-	return fill
-}
-
-// tryFill lets the small regression inspect an expected invalid-fixture refusal.
-// fill keeps every error fatal for the full memory measurement.
-func (s *heapServer) tryFill(t *testing.T, records int64) (heapFill, error) {
-	t.Helper()
 	if _, err := fmt.Fprintf(s.stdin, "fill %d\n", records); err != nil {
 		t.Fatalf("ask the server child to fill %d records: %v; its output:\n%s", records, err, s.output.String())
 	}
-	reply, err := s.replyResult(t, fmt.Sprintf("the server child to fill %d records", records))
-	if err != nil {
-		return heapFill{}, err
-	}
+	reply := s.reply(t, fmt.Sprintf("the server child to fill %d records", records))
 	t.Logf("the server child's fill reply: %s", reply)
 	var fill heapFill
 	if _, err := fmt.Sscanf(reply, "filled values=%d bytes=%d checks=%d suites=%d name_chars=%f link_chars=%f raw_values=%d raw_bytes=%d markers=%d marker_bytes=%d marker_subject_bytes=%d marker_header_bytes=%d",
@@ -385,27 +371,18 @@ func (s *heapServer) tryFill(t *testing.T, records int64) (heapFill, error) {
 		&fill.rawValues, &fill.rawBytes, &fill.markers, &fill.markerBytes, &fill.markerSubjectBytes, &fill.markerHeaderBytes); err != nil {
 		t.Fatalf("the server child's fill reply %q: %v; its output:\n%s", reply, err, s.output.String())
 	}
-	return fill, nil
+	return fill
 }
 
 // reply waits for the child's next line for the parent, and fails the test with the child's output
 // when the child ends first: a reply is never empty, so an empty one is the channel's close.
 func (s *heapServer) reply(t *testing.T, what string) string {
 	t.Helper()
-	line, err := s.replyResult(t, what)
-	if err != nil {
-		t.Fatalf("%s: %v; its output:\n%s", what, err, s.output.String())
-	}
-	return line
-}
-
-func (s *heapServer) replyResult(t *testing.T, what string) (string, error) {
-	t.Helper()
 	line := testwait.Receive(t, what, s.replies)
 	if line == "" || strings.HasPrefix(line, "error ") {
-		return "", errors.New(line)
+		t.Fatalf("%s: the child answered %q; its output:\n%s", what, line, s.output.String())
 	}
-	return line, nil
+	return line
 }
 
 func TestTheCIStoreHeapServer(t *testing.T) {
