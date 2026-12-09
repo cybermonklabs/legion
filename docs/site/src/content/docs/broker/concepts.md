@@ -2525,9 +2525,13 @@ decides it, until someone dismisses it with **Dismiss**. It is no longer counted
 person. The broker reads it as expired from the moment its deadline passes, before the sweep ends
 it and after, which is exactly what every decision of it refuses. A dismissal is the record's
 once, for every Inbox: the first person whose Inbox holds a shared request and who dismisses it
-takes it out of everyone's, and no route brings it back. The broker stores each dismissal
-(`credential_request_dismissals`); a request the sweep had already ended before it kept them was
-recorded as dismissed by `broker` and does not come back.
+takes it out of everyone's, and no route brings it back. A request the model judge decides key by
+key is dismissed key by key: a dismissal takes out only the keys its person may decide, so a
+co-owner whose own keys nobody dismissed still has the request, with just those keys, until they
+dismiss it; a shared key or a group's key leaves every Inbox at the first dismissal of it. The
+broker stores each dismissal (`credential_request_dismissals`, and a per-key request's on each key's
+row); a request the sweep had already ended before it kept them was recorded as dismissed by
+`broker` and does not come back.
 
 A machine login is still decided in Dispatch, with its typed code
 ([Machine login](#machine-login)), and a person's revoke of a grant or a machine login is still made

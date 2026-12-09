@@ -100,6 +100,15 @@ const ProfilePermissionNoLongerLeftOutMessage = "broker: a profile's permission 
 // reaches before its deadline is expired by the sweep.
 const PendingLeftOutMessage = "broker: a pending request's record does not verify for this broker; it is left out of the pending list"
 
+// GrantLeftOutMessage is logged, at WARN, once for each per-key grant GrantsForApprover leaves
+// out of a person's grant list because its request's record does not verify for this broker
+// (ErrGrantChainInvalid): most often "aud does not match", from a request signed for another
+// BROKER_PUBLIC_URL, after the public URL changed or when a second broker shares this database.
+// It names the grant, its record id and the reason. Every other grant of the list is listed and
+// can be revoked. It is written again only for a grant left out again past the later of the
+// grant's expiry and leftOutRetention after the last list that left it out (leaveOutGrant).
+const GrantLeftOutMessage = "broker: a per-key grant's record does not verify for this broker; it is left out of the grant list"
+
 // RequestEndedBrokerMovedMessage is logged, at INFO, once for each pending request Create ends
 // because its record is signed for another broker address (signedForAnotherBroker): its session
 // asked a broker of another BROKER_PUBLIC_URL that shares this database, or this broker before
@@ -2225,26 +2234,35 @@ const pendingForApproverQuery = pendingListFrom + `(
 // pendingOrExpiredForApproverQuery is PendingForApprover's statement for a caller that asks for
 // states, $4 for the pending records and $5 for the expired ones: the records of the approver
 // recordStateSQL reads 'pending' while $4 holds, and those it reads 'expired' that have no row in
-// credential_request_dismissals (migration 0033) while $5 holds. The pending rows come first and
+// credential_request_dismissals (migration 0033) while $5 holds, and, for a per-key request, a
+// pending key waiting on the approver (their login, record.AnyoneApprover or one of $3's groups)
+// that no dismissal took (request_secrets.key_dismissed_at, Dismiss): one person's dismissal of
+// their keys leaves the request on a co-owner's list. The pending rows come first and
 // the expired ones after them, each newest first, so a caller that cuts the list into pages from
 // the front never pushes a record a person can still decide off its first page to show records
 // nobody can.
 // TestPendingForApproverAvoidsSequentialScans holds the dismissal's NOT EXISTS to the table's
-// primary key, as it holds the rest of this statement to pendingForApproverQuery's indexes.
+// primary key, as it holds the rest of this statement to pendingForApproverQuery's indexes, and
+// TestNativePendingQueryAvoidsSequentialScansOnRequestSecrets holds its reads of request_secrets,
+// the key's EXISTS among them, to an index.
 const pendingOrExpiredForApproverQuery = pendingListFrom + `(
 		s.state = 'pending' and $4::boolean
 		or s.state = 'expired' and $5::boolean and not exists (
 			select 1 from credential_request_dismissals d where d.record_id = cr.id)
+			and (coalesce(req.decision_mode, 'legacy') = 'legacy' or exists (
+				select 1 from request_secrets k where k.request_id = req.id and k.key_result = 'pending' and k.key_dismissed_at is null
+				and (k.key_approver=$1 or k.key_approver=$2 or k.key_approver=any($3::text[]))))
 	) order by s.state = 'expired', cr.created_at desc`
 
 // PendingForApprover lists the credential-request records — of either kind — that approver is
 // asked to decide, and the states they are in: GET /v1/pending's exact contract, which Dispatch
 // relays to each person's Inbox. Which records it lists is what states asks for: with no state,
 // every record still pending by what is stored, newest first (pendingForApproverQuery); with
-// states, the records a decision may still settle and the expired records nobody has dismissed,
-// as states asks, the pending ones first (pendingOrExpiredForApproverQuery). Either way each row
-// says whether it is pending or expired, and when its deadline is, by the one rule a decision
-// refuses an expired record by (recordStateSQL), which ReadRecord and Dismiss read as well.
+// states, the records a decision may still settle and the expired records nobody has dismissed
+// (of a per-key request, the keys of approver's nobody has dismissed, each row holding only
+// those), as states asks, the pending ones first (pendingOrExpiredForApproverQuery). Either way
+// each row says whether it is pending or expired, and when its deadline is, by the one rule a
+// decision refuses an expired record by (recordStateSQL), which ReadRecord and Dismiss read as well.
 //
 // An approver's records are every record naming approver; every record naming a group the group
 // reader lists approver in now (Machine.Groups), so each member of a group owner is asked; every
@@ -2283,7 +2301,9 @@ const pendingOrExpiredForApproverQuery = pendingListFrom + `(
 // record until somebody dismisses it, which nobody does to a record no list shows, so a line about
 // it would come back every leftOutRetention for as long as the broker runs and say nothing anybody
 // can act on. A list with no state reads an expired record only until the sweep ends it, and its
-// one line is the one it always wrote.
+// one line is the one it always wrote. Any other failed read of a record in the database, a
+// per-key request's keys among them (scopedPendingSummary), fails the list, which GET /v1/pending
+// answers 500: a list without that record would read to the Inbox as nothing waiting.
 func (m *Machine) PendingForApprover(ctx context.Context, approver string, states PendingStates) ([]PendingSummary, error) {
 	login := record.CanonicalLogin(approver)
 	query, args := pendingForApproverQuery, []any{login, record.AnyoneApprover, m.groupApprovers(login, true)}
@@ -2665,29 +2685,50 @@ const leftOutRetention = 10 * time.Minute
 // remembers it until the later of its expiry and leftOutRetention after this list, so a record
 // past its expiry that the sweeper has not ended yet is not warned about on every list. The
 // approval page polls every 15 s in every open tab, so a line per list would bury the one thing
-// it says. Each call first forgets the records past that time, which bounds what is kept by the
-// records left out within one pending window and the retention after it.
+// it says.
 func (m *Machine) leaveOut(id, kind string, expires time.Time, reason error) {
+	if m.firstLeftOut(id, expires) {
+		m.logger().Warn(PendingLeftOutMessage, "record_id", id, "kind", kind, "reason", reason)
+	}
+}
+
+// leaveOutGrant logs GrantLeftOutMessage for grant grantID, whose request's record recordID does
+// not verify for this broker, the first time a grant list leaves it out, and remembers it as
+// leaveOut remembers a record: until the later of the grant's expiry (none for a grant that lasts
+// until its session ends) and leftOutRetention after this list.
+func (m *Machine) leaveOutGrant(grantID, recordID string, expires *time.Time, reason error) {
+	var until time.Time
+	if expires != nil {
+		until = *expires
+	}
+	if m.firstLeftOut("grant "+grantID, until) {
+		m.logger().Warn(GrantLeftOutMessage, "grant", grantID, "record_id", recordID, "reason", reason)
+	}
+}
+
+// firstLeftOut reports whether no list has left out the row key names since this machine last
+// forgot it, and remembers it until the later of expires and leftOutRetention after now. Each
+// call first forgets the rows past that time, which bounds what is kept by the rows left out
+// within one pending window or one grant's life and the retention after it.
+func (m *Machine) firstLeftOut(key string, expires time.Time) bool {
 	now := time.Now()
 	keep := now.Add(leftOutRetention)
 	if expires.After(keep) {
 		keep = expires
 	}
 	m.leftOutMu.Lock()
+	defer m.leftOutMu.Unlock()
 	for logged, until := range m.leftOut {
 		if now.After(until) {
 			delete(m.leftOut, logged)
 		}
 	}
-	_, logged := m.leftOut[id]
+	_, logged := m.leftOut[key]
 	if m.leftOut == nil {
 		m.leftOut = map[string]time.Time{}
 	}
-	m.leftOut[id] = keep
-	m.leftOutMu.Unlock()
-	if !logged {
-		m.logger().Warn(PendingLeftOutMessage, "record_id", id, "kind", kind, "reason", reason)
-	}
+	m.leftOut[key] = keep
+	return !logged
 }
 
 // RecordDecision is a decided credential-request record's own terminal event, for the broker's
@@ -3122,6 +3163,13 @@ const grantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, 
 // names, and its own people must still see it to end it. Whether any other reader may see it reads
 // the projects of both credentials its request has had, that one and the enrollment that asked
 // (credentialsProjects), as every reader of whose request this is does.
+//
+// A per-key grant whose request's record does not verify for this broker — signed for another
+// BROKER_PUBLIC_URL, after the public URL changed or when a second broker shares this database —
+// is left out of the list, logged once (GrantLeftOutMessage), and the list goes on, as
+// PendingForApprover leaves out such a record; returning its error instead answered 500 to the
+// key's owner and the session's operator, who could then list and revoke none of their grants.
+// A failed read of a grant's rows in the database still fails the list.
 func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]ApproverGrant, error) {
 	login := record.CanonicalLogin(approver)
 	if login == "" || login == record.AnyoneApprover {

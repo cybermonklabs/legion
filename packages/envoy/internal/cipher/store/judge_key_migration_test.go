@@ -215,7 +215,7 @@ func TestJudgeKeyRowsAreMigratedAndBackfilled(t *testing.T) {
 		var raw string
 		err := tx.QueryRow(ctx, `select jsonb_build_object(
 			'requests',(select jsonb_agg(to_jsonb(r)-array['decision_mode','aggregate_record_id'] order by r.id) from requests r),
-			'secrets',(select jsonb_agg(to_jsonb(s)-array['key_approver','key_lifetime_seconds','key_controller','key_result','model_attempt','model_attempt_id','model_attempted_at','model_scope_digest','model_policy_revision','key_scope_digest','key_policy_revision','key_actor','key_decided_at','judge_purpose','judge_model','judge_verdict','judge_reason','judge_error','decision_record_id','key_notify','handed_over_at','handover_reason','key_revoked_at','key_revoked_by'] order by s.request_id,s.name) from request_secrets s),
+			'secrets',(select jsonb_agg(to_jsonb(s)-array['key_approver','key_lifetime_seconds','key_controller','key_result','model_attempt','model_attempt_id','model_attempted_at','model_scope_digest','model_policy_revision','key_scope_digest','key_policy_revision','key_actor','key_decided_at','judge_purpose','judge_model','judge_verdict','judge_reason','judge_error','decision_record_id','key_notify','handed_over_at','handover_reason','key_revoked_at','key_revoked_by','key_dismissed_at','key_dismissed_by'] order by s.request_id,s.name) from request_secrets s),
 			'records',(select jsonb_agg(to_jsonb(cr) order by cr.id) from credential_requests cr),
 			'events',(select jsonb_agg(to_jsonb(ev) order by ev.id) from credential_request_events ev),
 			'grants',(select jsonb_agg(to_jsonb(g) order by g.id) from grants g),
@@ -383,6 +383,10 @@ func TestJudgeKeyRowsAreMigratedAndBackfilled(t *testing.T) {
 			}
 			return err
 		}
+		// A key's dismissal is a one-way fact too: once written, no update clears or rewrites it.
+		if _, err := tx.Exec(ctx, `update request_secrets set key_dismissed_at=now(),key_dismissed_by='owner@example.com' where request_id=$1 and name='PASSED_KEY'`, passed.id); err != nil {
+			t.Fatalf("a first dismissal of a pending key was refused: %v", err)
+		}
 		for _, c := range []struct {
 			name, sql string
 			args      []any
@@ -396,6 +400,8 @@ func TestJudgeKeyRowsAreMigratedAndBackfilled(t *testing.T) {
 			{"change-terminal-digest", `update request_secrets set airlock_digest='different' where request_id=$1 and name='GITHUB_READ'`, []any{granted.id}},
 			{"legacy-mode-flip", `update requests set decision_mode='per-key' where id=$1`, []any{held.id}},
 			{"legacy-aggregate", `update requests set aggregate_record_id=$2 where id=$1`, []any{granted.id, granted.body.ID()}},
+			{"clear-dismissal", `update request_secrets set key_dismissed_at=null,key_dismissed_by=null where request_id=$1 and name='PASSED_KEY'`, []any{passed.id}},
+			{"change-dismisser", `update request_secrets set key_dismissed_by='another@example.com' where request_id=$1 and name='PASSED_KEY'`, []any{passed.id}},
 		} {
 			var pgErr *pgconn.PgError
 			if err := attempt(c.sql, c.args...); !errors.As(err, &pgErr) || pgErr.Code != "23514" {
@@ -412,6 +418,8 @@ func TestJudgeKeyRowsAreMigratedAndBackfilled(t *testing.T) {
 			{"orphan-model-scope", `insert into request_secrets(request_id,name,decision,source,key_approver,key_lifetime_seconds,key_controller,key_result,model_scope_digest) values($1,'ORPHAN_SCOPE','approval','memory:key','owner@example.com',600,'judge','pending',$2)`, "request_secrets_model_scope", []any{held.id, strings.Repeat("0", 64)}},
 			{"unfenced-decision-scope", `insert into request_secrets(request_id,name,decision,source,key_approver,key_lifetime_seconds,key_controller,key_result,key_scope_digest) values($1,'UNFENCED_SCOPE','approval','memory:key','owner@example.com',600,'judge','pending',$2)`, "request_secrets_decision_scope", []any{held.id, strings.Repeat("0", 64)}},
 			{"reserved-purpose-grants-nothing", `insert into request_secrets (request_id,name,decision,source,key_approver,key_lifetime_seconds,key_controller,key_result,model_attempt,model_attempt_id,model_attempted_at,key_actor,key_decided_at,decision_record_id,judge_model,judge_verdict,judge_purpose) values ($1,'RESERVED','approval','memory:key','owner@example.com',600,'judge','granted','claimed',$2,now(),'judge:model',now(),$3,'model','grant','seed-approval')`, "request_secrets_judge_grant", []any{held.id, uuid.NewString(), granted.body.ID()}},
+			{"automatic-dismissal", `insert into request_secrets (request_id,name,decision,source,key_dismissed_at,key_dismissed_by) values ($1,'AUTO_DISMISSED','automatic','memory:auto',now(),'owner@example.com')`, "request_secrets_key_applicable", []any{held.id}},
+			{"dismissal-names-nobody", `insert into request_secrets (request_id,name,decision,source,key_approver,key_lifetime_seconds,key_controller,key_result,key_dismissed_at) values ($1,'NOBODY_DISMISSED','approval','memory:key','owner@example.com',600,'judge','pending',now())`, "request_secrets_key_dismissal", []any{held.id}},
 		} {
 			var pgErr *pgconn.PgError
 			if err := attempt(c.sql, c.args...); !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != c.constraint {

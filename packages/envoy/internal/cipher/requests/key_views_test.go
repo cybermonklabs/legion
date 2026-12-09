@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -686,5 +687,213 @@ func TestAPendingListWhoseKeyReadFailsAnswersTheFailure(t *testing.T) {
 	rows, err = m.PendingForApprover(t.Context(), fixtureOperator, PendingStates{Pending: true})
 	if err == nil {
 		t.Fatalf("pending list whose key read failed = %+v, nil; want the read's failure, not a list that leaves out the handed-over request %s", rows, *r.RecordID)
+	}
+}
+
+// TestAPerKeyGrantLeftOutOfTheGrantListIsLoggedOnce: the grant list that leaves out a per-key grant
+// signed for another broker (TestAPerKeyGrantSignedForAnotherBrokerLeavesTheGrantListReadable)
+// drops nothing in silence: one WARN line names the grant, its record and the reason, however
+// often and by whomever the list is read, and this broker's own grant is listed each time.
+func TestAPerKeyGrantLeftOutOfTheGrantListIsLoggedOnce(t *testing.T) {
+	t.Parallel()
+	m, _, _ := newScopedFixture(t)
+	here, hereKey := newEnrollment(t, m.Store, "session", "here-"+t.Name(), new(outsider), nil)
+	_, listed := scopedGrant(t, m, here, hereKey, "DEEL_API_KEY")
+	there, thereKey := newEnrollment(t, m.Store, "session", "there-"+t.Name(), new(outsider), nil)
+	current := m.Audience
+	m.Audience = anotherBroker
+	r, other := scopedGrant(t, m, there, thereKey, "DEEL_API_KEY")
+	m.Audience = current
+	capture := captureRecords(m)
+	for range 2 {
+		for _, login := range []string{fixtureOperator, outsider} {
+			rows, err := m.GrantsForApprover(t.Context(), login)
+			if err != nil || !slices.ContainsFunc(rows, func(g ApproverGrant) bool { return g.GrantID == listed }) ||
+				slices.ContainsFunc(rows, func(g ApproverGrant) bool { return g.GrantID == other }) {
+				t.Fatalf("GrantsForApprover(%s) = %+v, %v; want %s listed and %s, signed for %s, left out", login, rows, err, listed, other, anotherBroker)
+			}
+		}
+	}
+	lines := linesOf(capture, GrantLeftOutMessage)
+	if len(lines) != 1 || lines[0]["level"] != slog.LevelWarn.String() || lines[0]["grant"] != other || lines[0]["record_id"] != *r.RecordID ||
+		!strings.Contains(lines[0]["reason"], record.ErrAudienceMismatch.Error()) {
+		t.Fatalf("%q lines after four lists = %v; want one WARN naming grant %s, record_id %s and the reason %q", GrantLeftOutMessage, lines, other, *r.RecordID, record.ErrAudienceMismatch)
+	}
+}
+
+// TestAPendingListLeavesOutAPerKeyRequestWhoseKeysDoNotVerify: a per-key request whose key rows no
+// longer match its signed parent (one of them gone) answers ErrGrantChainInvalid to every read of
+// its keys. The pending list leaves out that request alone, with one WARN line naming it, and lists
+// the rest, as it leaves out a whole-request record that does not verify
+// (TestPendingForApproverLeavesOutARecordThatDoesNotVerify). Every other failed read of a request's
+// keys fails the list (TestAPendingListWhoseKeyReadFailsAnswersTheFailure).
+func TestAPendingListLeavesOutAPerKeyRequestWhoseKeysDoNotVerify(t *testing.T) {
+	t.Parallel()
+	m, _, _ := newScopedFixture(t)
+	capture := captureRecords(m)
+	var made []Request
+	for _, box := range []string{"kept", "broken"} {
+		enr, key := newEnrollment(t, m.Store, "session", box+"-"+t.Name(), new(outsider), nil)
+		r := scopedPending(t, m, enr, key, "DEEL_API_KEY", secondJudgeKey)
+		if _, err := m.HandOverJudgeKeys(t.Context(), *r.RecordID, nil, "no verdict", false); err != nil {
+			t.Fatal(err)
+		}
+		made = append(made, r)
+	}
+	kept, broken := *made[0].RecordID, *made[1].RecordID
+	if _, err := m.Store.Pool.Exec(t.Context(), `delete from request_secrets where request_id=$1 and name=$2`, made[1].ID, secondJudgeKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ReadKeyRequest(t.Context(), broken); !errors.Is(err, ErrGrantChainInvalid) {
+		t.Fatalf("ReadKeyRequest of the request missing a key row = %v; want ErrGrantChainInvalid: the test is blind", err)
+	}
+	for range 2 {
+		rows, err := m.PendingForApprover(t.Context(), fixtureOperator, PendingStates{Pending: true})
+		if err != nil || len(rows) != 1 || rows[0].RecordID != kept {
+			t.Fatalf("PendingForApprover = %+v, %v; want only %s, never %s, whose keys do not verify", rows, err, kept, broken)
+		}
+	}
+	lines := linesOf(capture, PendingLeftOutMessage)
+	if len(lines) != 1 || lines[0]["level"] != slog.LevelWarn.String() || lines[0]["record_id"] != broken {
+		t.Fatalf("%q lines after two lists = %v; want one WARN naming record_id %s", PendingLeftOutMessage, lines, broken)
+	}
+}
+
+// TestAnOwnersDismissalLeavesACoOwnersExpiredRequestListed: an expired per-key request holds a key
+// of fixtureOperator's and one of otherPerson's. fixtureOperator's dismissal takes it off their own
+// list alone: otherPerson still lists it, with just their key, until they dismiss it too. A second
+// dismissal by fixtureOperator answers their first unchanged. One dismissal for the whole record,
+// as a whole-request record has, would take it off otherPerson's list with the first.
+func TestAnOwnersDismissalLeavesACoOwnersExpiredRequestListed(t *testing.T) {
+	t.Parallel()
+	m, _, _ := newScopedFixture(t)
+	enr, key := newEnrollment(t, m.Store, "session", "co-owned-"+t.Name(), new(outsider), nil)
+	r := scopedPending(t, m, enr, key, "DEEL_API_KEY", secondJudgeKey)
+	if _, err := m.HandOverJudgeKeys(t.Context(), *r.RecordID, nil, "no verdict", false); err != nil {
+		t.Fatal(err)
+	}
+	pastDeadline(t, m, r.ID)
+	listed := func(login string) []string {
+		t.Helper()
+		rows, err := m.PendingForApprover(t.Context(), login, PendingStates{Pending: true, Expired: true})
+		if err != nil {
+			t.Fatalf("PendingForApprover(%s) = %v", login, err)
+		}
+		for _, row := range rows {
+			if row.RecordID == *r.RecordID {
+				if row.State != "expired" {
+					t.Fatalf("%s's list holds the request as %q; want expired", login, row.State)
+				}
+				return row.Identifiers
+			}
+		}
+		return nil
+	}
+	for login, own := range map[string]string{fixtureOperator: "DEEL_API_KEY", otherPerson: secondJudgeKey} {
+		if got := listed(login); !slices.Equal(got, []string{own}) {
+			t.Fatalf("%s's list before any dismissal holds %v of the expired request; want [%s]: the test is blind", login, got, own)
+		}
+	}
+	first, err := m.Dismiss(t.Context(), *r.RecordID, fixtureOperator)
+	if err != nil || !first.Wrote || first.RecordID != *r.RecordID || first.DismissedBy != record.CanonicalLogin(fixtureOperator) || first.DismissedAt.IsZero() {
+		t.Fatalf("Dismiss by %s = %+v, %v; want this call's dismissal by them", fixtureOperator, first, err)
+	}
+	if got := listed(fixtureOperator); got != nil {
+		t.Fatalf("%s's list after their dismissal holds %v of the request; want it gone", fixtureOperator, got)
+	}
+	if got := listed(otherPerson); !slices.Equal(got, []string{secondJudgeKey}) {
+		t.Fatalf("%s's list after %s's dismissal holds %v of the request; want [%s], the key nobody of theirs dismissed", otherPerson, fixtureOperator, got, secondJudgeKey)
+	}
+	again, err := m.Dismiss(t.Context(), *r.RecordID, fixtureOperator)
+	if err != nil || again.Wrote || again.DismissedBy != first.DismissedBy || !again.DismissedAt.Equal(first.DismissedAt) {
+		t.Fatalf("a second Dismiss by %s = %+v, %v; want the first one's values %+v, written again by neither", fixtureOperator, again, err, first)
+	}
+	second, err := m.Dismiss(t.Context(), *r.RecordID, otherPerson)
+	if err != nil || !second.Wrote || second.DismissedBy != record.CanonicalLogin(otherPerson) {
+		t.Fatalf("Dismiss by %s = %+v, %v; want this call's dismissal by them", otherPerson, second, err)
+	}
+	if got := listed(otherPerson); got != nil {
+		t.Fatalf("%s's list after their dismissal holds %v of the request; want it gone", otherPerson, got)
+	}
+}
+
+// TestAGroupMembersDismissalOfAKeyIsTheGroups: an expired per-key request for a key whose approver
+// is a group is dismissed for the group by one member, as a whole-request record is for its one
+// approver: once groupMember dismisses it, secondMember's list no longer holds it either, and
+// secondMember's own dismissal answers groupMember's unchanged.
+func TestAGroupMembersDismissalOfAKeyIsTheGroups(t *testing.T) {
+	t.Parallel()
+	f := newGroupFixture(t)
+	m := f.m
+	m.Judge = func(PendingRequest) {}
+	policytest.JudgeTags(t, f.local, m.Policy, "TEAM_KEY", 900, "ordinary")
+	r := scopedPending(t, m, f.asker, f.askerKey, "TEAM_KEY")
+	pastDeadline(t, m, r.ID)
+	holds := func(login string) bool {
+		t.Helper()
+		rows, err := m.PendingForApprover(t.Context(), login, PendingStates{Expired: true})
+		if err != nil {
+			t.Fatalf("PendingForApprover(%s) = %v", login, err)
+		}
+		return slices.ContainsFunc(rows, func(p PendingSummary) bool { return p.RecordID == *r.RecordID })
+	}
+	for _, member := range []string{groupMember, secondMember} {
+		if !holds(member) {
+			t.Fatalf("%s's list before any dismissal does not hold the group's expired request: the test is blind", member)
+		}
+	}
+	first, err := m.Dismiss(t.Context(), *r.RecordID, groupMember)
+	if err != nil || !first.Wrote || first.DismissedBy != groupMember {
+		t.Fatalf("Dismiss by %s = %+v, %v; want this call's dismissal by them", groupMember, first, err)
+	}
+	for _, member := range []string{groupMember, secondMember} {
+		if holds(member) {
+			t.Fatalf("%s's list after %s's dismissal of the group's key still holds the request", member, groupMember)
+		}
+	}
+	again, err := m.Dismiss(t.Context(), *r.RecordID, secondMember)
+	if err != nil || again.Wrote || again.DismissedBy != groupMember || !again.DismissedAt.Equal(first.DismissedAt) {
+		t.Fatalf("Dismiss by %s after %s = %+v, %v; want %s's dismissal %+v", secondMember, groupMember, again, err, groupMember, first)
+	}
+}
+
+// TestAHandedOverSharedKeyIsListedForItsResponsiblePersonAlone: a per-key request for a shared key,
+// whose approver is anyone, from a session whose responsible person is outsider, is handed over to
+// a person. GET /v1/pending lists it for outsider, whom the key's row names (key_notify, as a
+// whole-request record's notify names them), and for no other person who may see it. The list
+// says whose Inbox holds the key, not who may decide it: otherPerson, whose list does not hold it,
+// still approves it on the page. A list that holds the key for everyone fails here.
+func TestAHandedOverSharedKeyIsListedForItsResponsiblePersonAlone(t *testing.T) {
+	t.Parallel()
+	m, _, _ := newScopedFixture(t)
+	enr, key := newEnrollment(t, m.Store, "session", "shared-"+t.Name(), new(outsider), nil)
+	r := scopedPending(t, m, enr, key, "SHARED_KEY")
+	if _, err := m.HandOverJudgeKeys(t.Context(), *r.RecordID, nil, "no verdict", false); err != nil {
+		t.Fatal(err)
+	}
+	if s := keyState(t, m, r); s.Keys[0].Approver != record.AnyoneApprover || s.Keys[0].Notify != record.CanonicalLogin(outsider) || !s.PersonControls("SHARED_KEY") {
+		t.Fatalf("handed-over shared key = %+v; want anyone's to decide, naming %s responsible, in a person's hands", s.Keys[0], outsider)
+	}
+	holds := func(rows []PendingSummary) bool {
+		return slices.ContainsFunc(rows, func(p PendingSummary) bool { return p.RecordID == *r.RecordID })
+	}
+	for _, states := range []PendingStates{{}, {Pending: true}, {Pending: true, Expired: true}} {
+		rows, err := m.PendingForApprover(t.Context(), outsider, states)
+		if err != nil || len(rows) != 1 || rows[0].RecordID != *r.RecordID || !slices.Equal(rows[0].Identifiers, []string{"SHARED_KEY"}) {
+			t.Fatalf("PendingForApprover(%s, %+v) = %+v, %v; want the shared key's request, which names them responsible", outsider, states, rows, err)
+		}
+		for _, other := range []string{otherPerson, fixtureOperator} {
+			if rows, err := m.PendingForApprover(t.Context(), other, states); err != nil || holds(rows) {
+				t.Fatalf("PendingForApprover(%s, %+v) = %+v, %v; want no %s, whose responsible person %s may see it", other, states, rows, err, *r.RecordID, outsider)
+			}
+		}
+	}
+	session, err := m.signInToThePage(t.Context(), otherPerson)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(t, m, r, "SHARED_KEY"), true, session)
+	if err != nil || d.GrantID == "" || d.Key.Actor != record.HumanActor(otherPerson) {
+		t.Fatalf("%s's approval of the shared key on the page = %+v, %v; want it granted by them", otherPerson, d, err)
 	}
 }

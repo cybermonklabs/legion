@@ -226,11 +226,13 @@ func anyoneApproverRows(t *testing.T) approverRows {
 	return rows
 }
 
-// dismissals counts the dismissal rows of record recordID.
+// dismissals counts the dismissals of record recordID: its credential_request_dismissals row, and
+// each key of a per-key request a dismissal took (Dismiss).
 func dismissals(t *testing.T, m *Machine, recordID string) int {
 	t.Helper()
 	var n int
-	if err := m.Store.Pool.QueryRow(t.Context(), `select count(*) from credential_request_dismissals where record_id=$1`, recordID).Scan(&n); err != nil {
+	if err := m.Store.Pool.QueryRow(t.Context(), `select (select count(*) from credential_request_dismissals where record_id=$1)
+		+ (select count(*) from request_secrets k join requests r on r.id=k.request_id where r.record_id=$1 and k.key_dismissed_at is not null)`, recordID).Scan(&n); err != nil {
 		t.Fatalf("count the dismissals of %s: %v", recordID, err)
 	}
 	return n

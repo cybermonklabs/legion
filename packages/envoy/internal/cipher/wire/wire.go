@@ -188,13 +188,17 @@ type PendingResponse struct {
 
 // DismissResponse is what POST /v1/credential-requests/{record}/dismiss answers: the record's one
 // dismissal, the one this call made or, for a record dismissed already, the earlier one, whose
-// values a second dismissal answers unchanged.
+// values a second dismissal answers unchanged. A request the model judge decides key by key is
+// dismissed key by key: its dismissal is of the keys the named person may decide, which takes it
+// off that person's list and leaves it on a co-owner's, with just the co-owner's keys, until the
+// co-owner dismisses it; where earlier dismissals had taken all of those keys, it is the latest.
 type DismissResponse struct {
 	// The dismissed record's id.
 	RecordID string `json:"record_id"`
-	// Who dismissed it: the canonical login of the person whose dismissal took it off every list,
-	// or "broker" for a record that had already left the lists, expired, when the broker began
-	// keeping dismissals (store migration 0033).
+	// Who dismissed it: the canonical login of the person whose dismissal took it off every list
+	// (of a per-key request, off the named person's list), or "broker" for a record that had
+	// already left the lists, expired, when the broker began keeping dismissals (store migration
+	// 0033).
 	DismissedBy string `json:"dismissed_by"`
 	// When it was dismissed.
 	DismissedAt time.Time `json:"dismissed_at"`

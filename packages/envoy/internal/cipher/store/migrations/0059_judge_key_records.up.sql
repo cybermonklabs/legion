@@ -36,13 +36,17 @@ alter table request_secrets
   add column handover_reason text,
   add column key_revoked_at timestamptz,
   add column key_revoked_by text,
+  -- An expired request's dismissal, key by key: who took the key off every list, and when.
+  -- One owner's dismissal leaves a co-owner's keys of the same request listed.
+  add column key_dismissed_at timestamptz,
+  add column key_dismissed_by text,
   add constraint request_secrets_key_applicable check (
     num_nonnulls(key_approver, key_lifetime_seconds, key_controller, key_result,
       model_attempt, model_attempt_id, model_attempted_at, model_scope_digest, model_policy_revision,
       key_scope_digest, key_policy_revision, key_actor, key_decided_at,
       judge_purpose, judge_model, judge_verdict, judge_reason, judge_error,
       decision_record_id, key_notify, handed_over_at, handover_reason,
-      key_revoked_at, key_revoked_by) = 0
+      key_revoked_at, key_revoked_by, key_dismissed_at, key_dismissed_by) = 0
     or (decision = 'approval' and key_approver is not null and key_approver <> ''
       and key_approver <> 'broker:per-key' and key_approver not like 'judge:%'
       and key_lifetime_seconds is not null and key_lifetime_seconds > 0
@@ -79,7 +83,10 @@ alter table request_secrets
   add constraint request_secrets_key_notification check (key_notify is null or key_approver = 'anyone'),
   add constraint request_secrets_key_revocation check (
     (key_revoked_at is null and key_revoked_by is null)
-    or (key_revoked_at is not null and key_revoked_by is not null and key_revoked_by <> '' and key_result = 'granted'));
+    or (key_revoked_at is not null and key_revoked_by is not null and key_revoked_by <> '' and key_result = 'granted')),
+  add constraint request_secrets_key_dismissal check (
+    (key_dismissed_at is null and key_dismissed_by is null)
+    or (key_dismissed_at is not null and key_dismissed_by is not null and key_dismissed_by <> ''));
 
 -- Historical selection is proved by a stored hold or judged-origin audit fact,
 -- not inferred from today's metadata. In particular, an ended handover has no
@@ -176,7 +183,7 @@ create trigger request_secrets_key_facts_unchanged before update of
   key_approver, key_lifetime_seconds, key_controller, key_result,
   model_attempt, model_attempt_id, model_attempted_at, key_actor, key_decided_at,
   model_scope_digest, model_policy_revision, key_scope_digest, key_policy_revision,
-  decision_record_id, handed_over_at, handover_reason, key_revoked_at, key_revoked_by,
+  decision_record_id, handed_over_at, handover_reason, key_revoked_at, key_revoked_by, key_dismissed_at, key_dismissed_by,
   judge_purpose, judge_model, judge_verdict, judge_reason, judge_error,
   airlock_digest, airlock_kind on request_secrets for each row
   when ((old.key_approver is distinct from new.key_approver)
@@ -195,7 +202,8 @@ create trigger request_secrets_key_facts_unchanged before update of
       or old.judge_model is distinct from new.judge_model or old.judge_verdict is distinct from new.judge_verdict
       or old.judge_reason is distinct from new.judge_reason or old.judge_error is distinct from new.judge_error))
     or (old.handed_over_at is not null and (old.handed_over_at is distinct from new.handed_over_at or old.handover_reason is distinct from new.handover_reason))
-    or (old.key_revoked_at is not null and (old.key_revoked_at is distinct from new.key_revoked_at or old.key_revoked_by is distinct from new.key_revoked_by)))
+    or (old.key_revoked_at is not null and (old.key_revoked_at is distinct from new.key_revoked_at or old.key_revoked_by is distinct from new.key_revoked_by))
+    or (old.key_dismissed_at is not null and (old.key_dismissed_at is distinct from new.key_dismissed_at or old.key_dismissed_by is distinct from new.key_dismissed_by)))
   execute function refuse_key_fact_change();
 
 do $$

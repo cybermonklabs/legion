@@ -211,23 +211,37 @@ func (m *Machine) readKeyRecord(ctx context.Context, detail RecordDetail, facts 
 
 // scopedPendingSummary applies responsibility per shared key. All project reads
 // use the caller's admitted key alone; a private companion cannot hide a public
-// key or disclose its own name through that key's card.
+// key or disclose its own name through that key's card. A request whose record
+// does not verify for this broker (ErrGrantChainInvalid) is left out and logged
+// as PendingForApprover leaves out a whole-request record that does not verify
+// (leaveOut); any other failed read of its keys is the list's error, never a
+// list without the request. On a list that asks for states, an expired request
+// lists only the keys no dismissal took off the lists (Dismiss).
 func (m *Machine) scopedPendingSummary(ctx, fallback context.Context, p *PendingSummary, login string, projects []string, byState bool) (bool, error) {
 	s, err := m.ReadKeyRequest(ctx, p.RecordID)
-	if err != nil {
+	if errors.Is(err, ErrGrantChainInvalid) {
 		if !byState || p.State != "expired" {
 			m.leaveOut(p.RecordID, p.Kind, p.ExpiresAt, err)
 		}
 		return false, nil
 	}
+	if err != nil {
+		return false, err
+	}
 	if s.State != "pending" && !(p.State == "expired" && (s.State == "expired" || s.State == "cancelled")) {
 		return false, nil
+	}
+	var dismissed []string
+	if byState && p.State == "expired" {
+		if dismissed, err = m.dismissedKeys(ctx, s.RequestID); err != nil {
+			return false, err
+		}
 	}
 	p.Identifiers, p.Keys = nil, nil
 	set := m.Policy.Get()
 	var unanswered error
 	for _, k := range s.Keys {
-		if k.Result != "pending" || !record.MayDecide(record.KindAgentSecret, k.Approver, "", login, m.Groups) || p.State != "expired" && !s.PersonControls(k.Name) {
+		if k.Result != "pending" || slices.Contains(dismissed, k.Name) || !record.MayDecide(record.KindAgentSecret, k.Approver, "", login, m.Groups) || p.State != "expired" && !s.PersonControls(k.Name) {
 			continue
 		}
 		one := *p
@@ -258,6 +272,16 @@ func (m *Machine) scopedPendingSummary(ctx, fallback context.Context, p *Pending
 	return len(p.Keys) > 0, nil
 }
 
+// dismissedKeys is the names of request requestID's keys that a dismissal took off the lists
+// (Dismiss).
+func (m *Machine) dismissedKeys(ctx context.Context, requestID string) ([]string, error) {
+	rows, err := m.Store.Pool.Query(ctx, `select name from request_secrets where request_id=$1 and key_dismissed_at is not null`, requestID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 func redactKeyParent(detail *RecordDetail, partial bool) {
 	if !partial || detail.Decided == nil || detail.DecisionMode != "per-key" {
 		return
@@ -278,6 +302,10 @@ func redactKeyParent(detail *RecordDetail, partial bool) {
 	}
 }
 
+// scopedGrantSummary narrows g, a per-key grant of GrantsForApprover's list, to the keys login
+// may see and revoke. A grant whose request's record does not verify for this broker
+// (ErrGrantChainInvalid) is left out and logged (leaveOutGrant), so it does not take down the list
+// of every person it is listed to; any other failed read is the list's error.
 func (m *Machine) scopedGrantSummary(ctx context.Context, g *ApproverGrant, login string, notOwn bool) (bool, error) {
 	g.RevokeWhole = !notOwn
 	facts, err := m.readRowFacts(ctx, grantKey, g.GrantID)
@@ -297,6 +325,10 @@ func (m *Machine) scopedGrantSummary(ctx context.Context, g *ApproverGrant, logi
 		return false, nil
 	}
 	s, err := m.ReadKeyRequest(ctx, *g.RecordID)
+	if errors.Is(err, ErrGrantChainInvalid) {
+		m.leaveOutGrant(g.GrantID, *g.RecordID, g.ExpiresAt, err)
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}

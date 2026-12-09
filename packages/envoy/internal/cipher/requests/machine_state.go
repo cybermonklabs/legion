@@ -550,9 +550,10 @@ type Machine struct {
 	// test waits on before it reads what they did.
 	givingBack sync.WaitGroup
 	// leftOut is, by record id, each pending record PendingForApprover has logged as left out of
-	// a list because it does not verify for this broker, with when to forget it: the later of the
-	// record's expiry and leftOutRetention after the last list that left it out. It is logged once
-	// rather than on every poll (leaveOut).
+	// a list because it does not verify for this broker, and, by "grant " and its id, each per-key
+	// grant GrantsForApprover has logged so, with when to forget it: the later of the row's expiry
+	// and leftOutRetention after the last list that left it out. It is logged once rather than on
+	// every poll (leaveOut, leaveOutGrant).
 	leftOutMu sync.Mutex
 	leftOut   map[string]time.Time
 	// permissionsLeftOut is, by GitHub profile name and then by account, each entry of the
@@ -1888,7 +1889,8 @@ const DismissedMessage = "broker: an expired credential request was dismissed"
 
 // Dismissal is the one dismissal of an expired credential-request record: the record, who
 // dismissed it (a person's canonical login, or broker for a record migration 0033 found already
-// out of the lists), and when.
+// out of the lists), and when. For a per-key request it is the dismissal of the keys of the person
+// Dismiss names that took the request off their list (Dismiss).
 type Dismissal struct {
 	RecordID    string
 	DismissedBy string
@@ -1905,6 +1907,14 @@ type Dismissal struct {
 // rule the list reads), of either kind: nothing is left to decide on it, and its agent asks again
 // with a new request. A record is dismissed once, for every list that holds it, so a shared
 // request one person dismisses leaves everybody's list.
+//
+// A per-key request is dismissed key by key instead (dismissKeysTx): a dismissal takes out the
+// pending keys login may decide (record.MayDecide) and may see, each for every list, and no other
+// key, so a co-owner whose keys nobody dismissed still lists the request, with just those keys,
+// until they dismiss it, and the request leaves login's list. A shared key or a group's key is
+// dismissed for everyone by the first person who may decide it, as a whole record is. It answers
+// the dismissal this call wrote, or, where an earlier one had taken every such key, the latest of
+// those, which took the request off login's list.
 //
 // Its refusals are pgx.ErrNoRows for an id that names no record, and for a secret request login
 // may not see (HideUnseen: one of a private project they are not on), which is the answer every
@@ -1945,11 +1955,12 @@ type Dismissal struct {
 // that takes the lock after this read waits for this transaction and then compares the deadline
 // with its own now(), the moment its own transaction began: one that began after the deadline
 // answers its expiry, and one that began before it may still decide the record. That record is
-// then decided with a dismissal row beside it, which nothing reads: the list reads a dismissal
-// only for a record recordStateSQL reads as expired, and a later Dismiss refuses a decided record
-// ErrTerminal before it reads one. Two dismissals of one record meet on the table's primary key:
-// the first's insert returns the row it wrote, and the second inserts nothing and reads the first
-// one's row back.
+// then decided with a dismissal row, or a key's dismissal, beside it, which nothing reads: the
+// list reads a dismissal only for a record recordStateSQL reads as expired, and a later Dismiss
+// refuses a decided record ErrTerminal before it reads one. Two dismissals of one record meet on
+// the table's primary key: the first's insert returns the row it wrote, and the second inserts
+// nothing and reads the first one's row back. Two of one per-key request's key meet on its row's
+// lock: the second's update waits for the first, then finds the key dismissed and writes nothing.
 func (m *Machine) Dismiss(ctx context.Context, recordID, login string) (Dismissal, error) {
 	facts, err := m.hideUnseenRecord(ctx, recordID, login)
 	if err != nil {
@@ -1995,15 +2006,19 @@ func (m *Machine) Dismiss(ctx context.Context, recordID, login string) (Dismissa
 	if _, err := tx.Exec(ctx, lock, recordID); err != nil {
 		return Dismissal{}, err
 	}
+	var mine []string
 	if native {
 		keys, err := m.readKeyedApproversTx(ctx, tx, recordID)
 		if err != nil {
 			return Dismissal{}, err
 		}
-		if !slices.ContainsFunc(keys, func(k KeyDecisionState) bool {
-			return k.Result == "pending" && slices.Contains(facts.names, k.Name) &&
-				record.MayDecide(record.KindAgentSecret, k.Approver, "", login, m.Groups)
-		}) {
+		for _, k := range keys {
+			if k.Result == "pending" && slices.Contains(facts.names, k.Name) &&
+				record.MayDecide(record.KindAgentSecret, k.Approver, "", login, m.Groups) {
+				mine = append(mine, k.Name)
+			}
+		}
+		if len(mine) == 0 {
 			return Dismissal{}, record.ErrNotApprover
 		}
 	}
@@ -2018,14 +2033,19 @@ func (m *Machine) Dismiss(ctx context.Context, recordID, login string) (Dismissa
 	case *state != "expired":
 		return Dismissal{}, ErrNotExpired
 	}
-	d := Dismissal{RecordID: recordID}
-	err = tx.QueryRow(ctx, `insert into credential_request_dismissals (record_id, dismissed_by) values ($1, $2)
+	var d Dismissal
+	if native {
+		d, err = dismissKeysTx(ctx, tx, recordID, login, mine)
+	} else {
+		d = Dismissal{RecordID: recordID}
+		err = tx.QueryRow(ctx, `insert into credential_request_dismissals (record_id, dismissed_by) values ($1, $2)
 		on conflict (record_id) do nothing returning dismissed_by, dismissed_at`, recordID, login).
-		Scan(&d.DismissedBy, &d.DismissedAt)
-	d.Wrote = err == nil
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, `select dismissed_by, dismissed_at from credential_request_dismissals where record_id=$1`, recordID).
 			Scan(&d.DismissedBy, &d.DismissedAt)
+		d.Wrote = err == nil
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = tx.QueryRow(ctx, `select dismissed_by, dismissed_at from credential_request_dismissals where record_id=$1`, recordID).
+				Scan(&d.DismissedBy, &d.DismissedAt)
+		}
 	}
 	if err != nil {
 		return Dismissal{}, err
@@ -2035,6 +2055,33 @@ func (m *Machine) Dismiss(ctx context.Context, recordID, login string) (Dismissa
 	}
 	m.logger().Info(DismissedMessage, "record_id", recordID, "kind", kind, "login", login, "wrote", d.Wrote)
 	return d, nil
+}
+
+// dismissKeysTx writes, in Dismiss's transaction, login's dismissal of names, the pending keys of
+// per-key record recordID that login may decide, on the request_secrets row of each one no earlier
+// dismissal took, at the transaction's now(), and answers it. Where an earlier dismissal had taken
+// every one of them, it writes nothing and answers the latest of those keys' dismissals, the one
+// that took the request off login's list.
+func dismissKeysTx(ctx context.Context, tx pgx.Tx, recordID, login string, names []string) (Dismissal, error) {
+	d := Dismissal{RecordID: recordID}
+	rows, err := tx.Query(ctx, `update request_secrets k set key_dismissed_at=now(), key_dismissed_by=$3
+		from requests r where r.record_id=$1 and k.request_id=r.id and k.name=any($2) and k.key_dismissed_at is null
+		returning k.key_dismissed_at`, recordID, names, login)
+	if err != nil {
+		return d, err
+	}
+	wrote, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	if err != nil {
+		return d, err
+	}
+	if len(wrote) > 0 {
+		d.DismissedBy, d.DismissedAt, d.Wrote = login, wrote[0], true
+		return d, nil
+	}
+	err = tx.QueryRow(ctx, `select k.key_dismissed_by, k.key_dismissed_at from request_secrets k join requests r on r.id=k.request_id
+		where r.record_id=$1 and k.name=any($2) and k.key_dismissed_at is not null order by k.key_dismissed_at desc, k.key_dismissed_by limit 1`, recordID, names).
+		Scan(&d.DismissedBy, &d.DismissedAt)
+	return d, err
 }
 
 // dismissAdmits is whose list holds a record whose approver is approver, which is who may dismiss
