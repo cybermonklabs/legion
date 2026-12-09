@@ -1052,3 +1052,38 @@ test("public outside installation uses only available public authority", async (
     await unlinked.close();
   }
 });
+
+// SLOW(>=2s): links alice, makes her stored access token one the server cannot open, and reads public source through both versions.
+test("a linked reader whose stored token cannot be opened still reads public source", async ({
+  page,
+}) => {
+  const sources = await seedSources([
+    { label: "unopened-v1", visibility: "PUBLIC" },
+    { label: "unopened-v2", visibility: "PUBLIC" },
+  ]);
+  for (const source of sources) await projectNaming(source.repo, "alice");
+  await seedGithubLinking([withReads(githubUsers.alice, [])]);
+  await linkThroughSettings(page, githubUsers.alice);
+  const [first] = sources;
+  if (first === undefined) throw new Error("two sources");
+  // The row's own control: linked, with a token the server opens, alice reads public source.
+  await expectReads(page.context(), first, 1, "lines", "alice, linked, her token readable");
+  // What a damaged row or a key the server no longer holds leaves: a sealed token, as the table's
+  // own check admits one, that opens to nothing. Public source needs no token of hers, so it still
+  // draws for her.
+  expect(
+    await sql(
+      "with ended as (update github_connections set access_token = 'gh1:' || md5(access_token) where state = 'connected' returning 1) select count(*) from ended"
+    ),
+    "alice's connection, its sealed access token replaced"
+  ).toBe("1");
+  for (const [index, source] of sources.entries()) {
+    await expectReads(
+      page.context(),
+      source,
+      index === 0 ? 1 : 2,
+      "lines",
+      "alice, linked, her stored token unreadable"
+    );
+  }
+});
