@@ -4,7 +4,7 @@ These packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-
 
 - `internal/dispatch/architecture`, `internal/dispatch/architecture/notes`,
   `internal/dispatch/duty`, `internal/dispatch/events`, `internal/dispatch/files`,
-  `internal/dispatch/horizontest`, `internal/dispatch/mergebot/mergebotstore`,
+  `internal/dispatch/mergebot/mergebotstore`,
   `internal/dispatch/processes`, `internal/dispatch/redeliver`,
   `internal/dispatch/routes`, `internal/dispatch/sessionanswers`, `internal/dispatch/startup`,
   `internal/dispatch/textversions`;
