@@ -259,7 +259,8 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"with every earlier one's, fit within the %d document and %d comment windows a search reads is ranked with the "+
 	"cosine of its own nearest window, and its hit names that window's block (block_id); the first that does not "+
 	"fit, and every one after it, ranks on its words alone and names none, whatever offset and limit are; and a "+
-	"search whose kind= names only comments, documents or both takes no meaning slot. A search at a past time (as_of) is "+
+	"search whose kind= names only comments, documents or both takes a meaning slot only if one is free, and "+
+	"with none answers by keywords alone, unmarked. A search at a past time (as_of) is "+
 	"unchanged and searches every kind by meaning too. degraded names why a search that wanted meaning answered "+
 	"by keywords alone. Ordered by score, then "+
 	"recency, then id. limit 1 to %d (default %d) and offset. "+

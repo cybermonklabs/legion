@@ -823,16 +823,18 @@ func (k searchKinds) candidateKinds() searchKinds {
 // those kinds have an index of their own: a document or comment that shares no word with the
 // query is not found at the present. Each document and comment its kind's keyword arm keeps takes
 // the meaning of its own windows instead, read through embeddings_window_owner within a window
-// budget of each kind (searchOwnWindowLegs). So a search
-// of the present whose kinds are those alone still runs a meaning statement, which reads the
-// query's vector, the floor and the embedder's identity in those windows alone, and since it runs
-// no meaning arm runSearch takes it no meaning slot (searchKinds.hasMeaningArm): it answers while
-// every slot is held. A search at a cut reads their windows by walks of its own
-// (searchAsOfMeaningBody) and keeps both arms. An index of their own for those two kinds, a binary
-// HNSW graph of each kind's vectors alone, removes every use of this set at once: the mask in
-// buildSearchMeaningBody, the own-window legs that stand in for the arms, and the slot a set with
-// no other arm does not take. Restoring the arms alone would give a keyword-matched document or
-// comment two meaning rows, its arm's and its own windows', and count its meaning twice.
+// budget of each kind (searchOwnWindowLegs). So a search of the present whose kinds are those
+// alone still runs a meaning statement, which reads the query's vector, the floor and the
+// embedder's identity in those windows alone; since it runs no meaning arm, runSearch gives it a
+// meaning slot only if one is free, and with none answers it by its keyword statement, unmarked
+// and with no embedding call, as the search with keywords_only answers (searchKinds.hasMeaningArm,
+// takeMeaningSlot), where any other search is refused 503 SEARCH_BUSY. A search at a cut reads
+// their windows by walks of its own (searchAsOfMeaningBody) and keeps both arms. An index of their
+// own for those two kinds, a binary HNSW graph of each kind's vectors alone, removes every use of
+// this set at once: the mask in buildSearchMeaningBody, the own-window legs that stand in for the
+// arms, and the keyword answer a set with no other arm takes when every slot is held. Restoring
+// the arms alone would give a keyword-matched document or comment two meaning rows, its arm's and
+// its own windows', and count its meaning twice.
 const searchMeaningUnindexedKinds = searchKinds(1<<searchDocumentKind | 1<<searchCommentKind)
 
 // hasMeaningArm reports whether the meaning statement of the present over this set runs a
@@ -2423,20 +2425,16 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		trace.noteNoEmbedder()
 	default:
 		// Reserve a slot before calling the embedder, so an overloaded request neither
-		// waits for an embedding nor sends another expensive statement to the database. A set with
-		// no meaning arm takes none (searchMeaningUnindexedKinds).
-		if parameters.versions != nil || parameters.kinds.hasMeaningArm() {
-			slots := s.meaningSearchSlots()
-			if parameters.waitForMeaning {
-				if err := slots.waitForAnswerer(ctx); err != nil {
-					return model.SearchResponse{}, err
-				}
-			} else if refusal := slots.admitInteractive(); refusal != nil {
-				parameters.noteShape(ctx, searchShapeBusy)
-				return model.SearchResponse{}, refusal
-			}
-			defer slots.release()
+		// waits for an embedding nor sends another expensive statement to the database.
+		held, err := s.takeMeaningSlot(ctx, parameters)
+		if err != nil {
+			return model.SearchResponse{}, err
 		}
+		if !held {
+			run = s.runKeywordsOnly
+			break
+		}
+		defer s.meaningSearchSlots().release()
 		// embedQuery records its own step and why the search fell back where it did.
 		vector, err := s.embedQuery(ctx, parameters.text)
 		if err != nil {
@@ -3178,6 +3176,30 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 		return model.SearchResponse{}, err
 	}
 	return response, nil
+}
+
+// takeMeaningSlot takes the meaning slot a search holds while it embeds its query and runs its
+// meaning statement, and says whether it took one. The question answerer waits for one within its
+// deadline (meaningSlots.waitForAnswerer). A search of the present whose set runs no meaning arm
+// takes one only if one is free, and with none answers by its keyword statement
+// (searchMeaningUnindexedKinds). Any other search with none free is refused 503 SEARCH_BUSY, and
+// its request line names the busy shape (meaningSlots.admitInteractive).
+func (s *server) takeMeaningSlot(ctx context.Context, parameters searchParameters) (bool, error) {
+	slots := s.meaningSearchSlots()
+	switch {
+	case parameters.waitForMeaning:
+		if err := slots.waitForAnswerer(ctx); err != nil {
+			return false, err
+		}
+		return true, nil
+	case parameters.versions == nil && !parameters.kinds.hasMeaningArm():
+		return slots.shared.TryAcquire(1), nil
+	}
+	if refusal := slots.admitInteractive(); refusal != nil {
+		parameters.noteShape(ctx, searchShapeBusy)
+		return false, refusal
+	}
+	return true, nil
 }
 
 // embedQuery embeds q for meaning search (embed.InputQuery - Cohere's embed-v4 asymmetric mode

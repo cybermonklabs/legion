@@ -93,8 +93,8 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 // id); of two documents the word matches alike, the older one, whose window means the query, leads,
 // though the newer leads by keywords alone; and the document leading names a block. Each search's
 // record names the meaning-every shape and an embedding step. That holds through /api/v1's two
-// routes and /api/v2's. TestASearchOfCommentsOrDocumentsAloneTakesNoMeaningSlot holds that such
-// a search takes no meaning slot.
+// routes and /api/v2's, with a meaning slot free; with every slot held such a search answers by
+// its keyword statement (TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld).
 func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWindows(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"astrolabe": queryVector()}}

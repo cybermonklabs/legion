@@ -21,12 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The meaning statements of the present leave out the document and comment arms
 // (searchMeaningUnindexedKinds), and read the windows of the documents and comments their keyword
 // arms find, each through its owner (searchOwnWindowLegs); a search of the present naming no
-// other kind takes no meaning slot (searchKinds.hasMeaningArm). A search at a cut keeps both arms.
+// other kind takes a meaning slot only if one is free (takeMeaningSlot). A search at a cut keeps
+// both arms.
 
 // unindexedKindsAnswer is a search's answer as these tests read it: the id of each hit by its
 // kind, the degraded mark, and the id of the search's record.
@@ -40,7 +42,12 @@ type unindexedKindsAnswer struct {
 // t unless it answers 200.
 func searchUnindexedKinds(t *testing.T, handler http.Handler, target string) unindexedKindsAnswer {
 	t.Helper()
-	response := serveSearch(handler, searchAs(target, "alice", ""))
+	return unindexedKindsAnswerOf(t, target, serveSearch(handler, searchAs(target, "alice", "")))
+}
+
+// unindexedKindsAnswerOf is the answer response gives to target, which must be 200.
+func unindexedKindsAnswerOf(t *testing.T, target string, response *httptest.ResponseRecorder) unindexedKindsAnswer {
+	t.Helper()
 	answer := unindexedKindsAnswer{hits: map[string][]string{}, record: searchIDOf(t, target, response)}
 	kinds, ids := answeredResults(t, target, response)
 	for index, kind := range kinds {
@@ -165,17 +172,18 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	}
 }
 
-// TestASearchOfCommentsOrDocumentsAloneTakesNoMeaningSlot holds runSearch's route for a search of
-// the present naming comments, documents or both and no other kind (searchKinds.hasMeaningArm) to
-// taking no meaning slot: while every meaning slot is held by a search waiting in the embedder
-// (startHeldSearches), each such search embeds its query, which the embedder answers at once
-// (heldSearchEmbedder's pass), runs its meaning statement, which reads only its keyword
-// candidates' own windows (searchOwnWindowLegs), and answers its kinds' keyword hits, unmarked,
-// its record naming the meaning-every shape. The corpus is written through a server of its own
-// over the same database, since an issue create runs the related-item check, which waits on the
-// held server's embedder. The control is a search naming no kind, which has meaning arms: under
-// the same hold it is refused 503 SEARCH_BUSY, so every slot was held.
-func TestASearchOfCommentsOrDocumentsAloneTakesNoMeaningSlot(t *testing.T) {
+// TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld holds runSearch's
+// route for a search of the present naming comments, documents or both and no other kind
+// (takeMeaningSlot) while every meaning slot is held by a search waiting in the embedder
+// (startHeldSearches): it takes no slot, makes no embedding call, and answers its kinds' keyword
+// hits by the keyword statement, unmarked, naming no block, its record naming the keyword shape,
+// as the stopgap answered it. With a slot free it runs its meaning statement
+// (TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWindows). The corpus is
+// written through a server of its own over the same database, since an issue create runs the
+// related-item check, which waits on the held server's embedder. The control is a search naming
+// no kind, which has meaning arms: under the same hold it is refused 503 SEARCH_BUSY, so every
+// slot was held.
+func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(t *testing.T) {
 	// Not parallel: the held searches give their slots back by themselves at searchEmbedTimeout,
 	// so the test must finish inside it.
 	seeding := &fakeEmbedder{vectors: map[string][]float32{}}
@@ -201,18 +209,60 @@ func TestASearchOfCommentsOrDocumentsAloneTakesNoMeaningSlot(t *testing.T) {
 		}
 		select {
 		case text := <-held.entered:
-			if text != "astrolabe" {
-				t.Errorf("%s asked the embedder for %q, want its own query", row.target, text)
-			}
+			t.Errorf("%s, every meaning slot held, asked the embedder for %q, want no embedding call", row.target, text)
 		default:
-			t.Errorf("%s asked the embedder for no query embedding, so it ran no meaning statement", row.target)
 		}
 		served.detached.wait()
-		if record := oneSearchRecord(t, database, "id = $1::uuid", answer.record); record.Shape != searchShapeMeaningEvery {
-			t.Errorf("%s ran the shape %q, want %q", row.target, record.Shape, searchShapeMeaningEvery)
+		if record := oneSearchRecord(t, database, "id = $1::uuid", answer.record); record.Shape != searchShapeKeyword {
+			t.Errorf("%s ran the shape %q, want %q", row.target, record.Shape, searchShapeKeyword)
+		}
+	}
+	for _, result := range searchResponseOn(t, handler, "/api/v1/search/results", "q=astrolabe&kind=comment&kind=document").Results {
+		if result.BlockID != nil {
+			t.Errorf("the %s %s names the block %s while every slot is held, want none: its keyword statement reads no window", result.Kind, result.ID, *result.BlockID)
 		}
 	}
 	requireBusy(t, "a search naming no kind, every meaning slot held", searchRequest(t, handler, "q=astrolabe"))
+}
+
+// TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot holds a search of the
+// present naming comments alone, with a slot free and an embedder that never answers, to what any
+// meaning search does (runSearch, embedQuery): it takes a meaning slot, which it holds while it
+// waits, so the process's four slots still bound the embedding calls such searches make; its
+// embedding ends at searchEmbedTimeout; and it answers its keyword hits marked
+// embedder_unavailable, its record naming embed_timeout. The control is the search taking no slot,
+// under which every slot is still free while it waits.
+func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *testing.T) {
+	t.Parallel()
+	entered := make(chan struct{}, 1)
+	embedder := &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){
+		"astrolabe": embeddingSignals(entered),
+	}}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	corpus := seedKindSearchCorpus(t, handler, "SLOW", "Astrolabe survey")
+	processAllPending(t, database, embedder)
+	target := "/api/v1/search/results?q=astrolabe&kind=comment"
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	started := time.Now()
+	go func() { answered <- serveSearch(handler, searchAs(target, "alice", "")) }()
+	testwait.Receive(t, "the search's embedding to start", entered)
+	slots := served.meaningSearchSlots()
+	if slots.shared.TryAcquire(meaningSearchLimit) {
+		slots.shared.Release(meaningSearchLimit)
+		t.Errorf("%s holds no meaning slot while it waits on the embedder: its embedding calls are bounded by nothing", target)
+	}
+	answer := unindexedKindsAnswerOf(t, target, testwait.Receive(t, "the search's answer", answered))
+	if waited := time.Since(started); waited < searchEmbedTimeout {
+		t.Errorf("%s answered after %v, want no sooner than the embedding's bound, %v", target, waited, searchEmbedTimeout)
+	}
+	if want := map[string][]string{"comment": {corpus.commentID}}; answer.degraded != contracts.SearchDegradedEmbedderUnavailable ||
+		!maps.EqualFunc(answer.hits, want, slices.Equal[[]string]) {
+		t.Errorf("%s answered %v, degraded %q, want %v marked %q", target, answer.hits, answer.degraded, want, contracts.SearchDegradedEmbedderUnavailable)
+	}
+	served.detached.wait()
+	if record := oneSearchRecord(t, database, "id = $1::uuid", answer.record); deref(record.FallbackReason) != searchFallbackEmbedTimeout {
+		t.Errorf("%s records the fallback reason %q, want %q", target, deref(record.FallbackReason), searchFallbackEmbedTimeout)
+	}
 }
 
 // TestAPastTimeCommentHitNamesItsBestBlock: at a cut taken once its window was embedded, a comment
