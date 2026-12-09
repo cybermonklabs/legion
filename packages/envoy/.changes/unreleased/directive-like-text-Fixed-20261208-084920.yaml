@@ -9,7 +9,7 @@ body: |-
   line, so the server stored a description it then drew read-only as one it cannot read. Go's
   writer, which stores a document, wrote it unescaped after a no-break space. Each writer now
   escapes that colon, and every line that both readers read back before keeps its bytes. The
-  renderer version is now 5, so a read no longer serves the unescaped line that an earlier build
+  renderer version is now 6, so a read no longer serves the unescaped line that an earlier build
   stored: it answers the current rendering this build holds for the document, and renders the
   document only where it holds none. The browser editor's reader also judges the line under a
   task item's checkbox that ends its line as the server does, in a quote or a list as well. The
