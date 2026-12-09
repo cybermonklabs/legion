@@ -44,10 +44,12 @@ var onChildStep = func(step string) {}
 // once cmd's pid is recorded, since killRunningChildren waits on runningChildren's lock. Once cmd
 // has been waited for, on every outcome, it kills what is left of cmd's group
 // (procgroup.KillLeft). It is the secretstore.RunChild every writer this command opens is given.
-// It runs on one OS thread from before cmd starts until cmd has been waited for: where the
-// child's parent-death signal is set (procgroup), the kernel sends it when the thread that
-// started the child ends, not this process, and the Go runtime ends a thread only when a
-// goroutine locked to it returns locked.
+// An end of this command by a SIGKILL, which runs none of its code, ends cmd's group too on Linux:
+// cmd starts under a supervisor, this binary again, which kills the group once this command is
+// gone, a gcloud behind a setuid or file-capability launcher among it (procgroup). It runs on one
+// OS thread from before cmd starts until cmd has been waited for: the parent-death signal that
+// tells the supervisor so is sent when the thread that started it ends, not this process, and the
+// Go runtime ends a thread only when a goroutine locked to it returns locked.
 func runChild(cmd *exec.Cmd) error {
 	procgroup.Prepare(cmd)
 	if cmd.WaitDelay == 0 {
