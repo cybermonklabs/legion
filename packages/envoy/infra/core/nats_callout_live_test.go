@@ -218,7 +218,7 @@ func (r *calloutRig) answering(t *testing.T, answerDelay time.Duration) natsgo.M
 // prepareAnswer opens and decodes a request sealed to the callout's xkey, signs the response, and
 // seals it to the server's xkey without publishing or counting it. A client presenting sessionToken
 // is admitted into $G, the user JWT's audience, which config mode reads as the account to place it
-// in, with a grant on deliverS1 alone; every other client is refused.
+// in. Every other client is refused.
 func (r *calloutRig) prepareAnswer(m *natsgo.Msg) ([]byte, error) {
 	request, err := r.curve.Open(m.Data, m.Header.Get("Nats-Server-Xkey"))
 	if err != nil {
