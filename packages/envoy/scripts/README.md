@@ -62,6 +62,27 @@ bash packages/envoy/scripts/audit-check.sh reader-resources \
 `build --broker-only` builds only the ordinary broker and agent-secrets, without a tagged broker, driver or controls.
 `--integration-base SHA` explicitly archives and builds the integration base.
 `build --checks CHECK[,CHECK...]` builds and declares only the controls whose `# check:` header the list names; without it, the build makes every control.
+`build --checks c-reader-resources --part PART` subdivides that check with the same builder, making only the named part's controls.
+`--part` accepts `fixtures-a`, `fixtures-b`, `fixtures-c` or `lifecycle`, and requires that single check in build mode; other scenario modes refuse it.
+The matching scenario invocation is `reader-resources --part PART`.
+The head manifest records the part, and the scenario checks its part marker and exact reader-control label set before running any head group.
+A partial build cannot stand for a full run or another part, nor a full build for a part run.
+Omit `--part` from both commands to build and run the full unpartitioned reader proof: all five head groups and all 18 controls, as in the commands above.
+For a reader-only unpartitioned build, use `build --checks c-reader-resources` with no `--part`.
+
+For example, run one part in a CI runner with Docker and its isolated PostgreSQL service:
+
+```bash
+bash packages/envoy/scripts/audit-check.sh build \
+  --source-root "$PWD" --head "$(git rev-parse HEAD)" \
+  --checks c-reader-resources --part fixtures-a --out "$TMPDIR/audit-build-fixtures-a"
+bash packages/envoy/scripts/audit-check.sh reader-resources --part fixtures-a \
+  --binaries "$TMPDIR/audit-build-fixtures-a/head" \
+  --driver "$TMPDIR/audit-build-fixtures-a/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build-fixtures-a/controls/manifest.json" \
+  --out "$TMPDIR/audit-evidence/reader-resources-fixtures-a"
+```
+
 A list of `c-export-fence`, `c-export-large` and `c-reader-resources` alone also skips what only the other modes read: the source-invariant test, the architecture checker, its helper and inventory, the previous serving broker's extraction and the release captures.
 A scenario other than `schema` whose check has no control in the manifest is UNKNOWN.
 An unrelated mode does not build a baseline merely because `BASELINE_SHA` is set.
@@ -452,10 +473,39 @@ Its driver records it PASS only when the run's own evidence shows the seeded fau
 A seed with `# must fail:` lines is an assertion-fail seed and is judged as a patch is.
 A seed with no `# must fail:` line is a handled fault and names at least one other must-pass property, the head's declared handling.
 
-`reader-resources` runs its head as five groups of the unchanged driver, `fixtures`, `source-failures`, `orphans`, `connections` and `judged`, each with its own properties, terminal event and `scenario-complete` under `head/<group>`.
-A property several groups list is FAIL when any of them failed it, PASS only when every one passed it, and UNKNOWN otherwise; its controls run only after every head property passed.
-Each child of `export` and `reader-resources` has a 30-minute hang guard, and each of `export-large` 60 minutes; every other mode's child has 15.
-In CI each of `export`, `export-large` and `reader-resources` runs in a leg of `broker-multiprocess` of its own, beside the `core` leg that runs the other modes, and builds with `--checks` for its own check.
+Without `--part`, `reader-resources` runs its head as five groups of the unchanged driver, `fixtures`, `source-failures`, `orphans`, `connections` and `judged`, each with its own properties, terminal event and `scenario-complete` under `head/<group>`.
+A part runs its listed head groups in full, derives every required property from those groups with `group_properties`, and then runs its declared controls.
+A property several selected groups list is FAIL when any of them failed it, PASS only when every one passed it, and UNKNOWN otherwise; controls run only after every head property passed.
+The parts share one allocation in `audit-check.sh` (`reader_parts`) for both build and scenario selection.
+Before building any reader controls, the builder checks every `c-reader-resources` patch and seed in the source tree against that allocation.
+It refuses a control missing from all parts, a control assigned more than once, an assigned control missing from the tree, a head group no part runs, or a control's must-fail/must-pass property absent from its part's head groups.
+Only `seed-fault-observed`, which no unseeded head records, is exempt from the property-coverage check.
+Thus all 18 controls remain assigned once, and the parts together require all 26 head properties.
+The strict causal-control verdict below is unchanged.
+
+The allocation uses the serial measurements from CI run 48299351415, before the split.
+Head-group seconds were `fixtures` 414.5, `source-failures` 257, `orphans` 398, `connections` 322 and `judged` 12.
+The control seconds and resulting test-time estimates follow.
+They do not include each runner's build, setup or queue time and are not measurements of the split jobs.
+
+| Part (`reader-resources-` unit suffix) | Whole head groups | Controls (measured seconds) | Estimated test seconds |
+| --- | --- | --- | ---: |
+| `fixtures-a` | `fixtures` | `resources-absolute-off-by-one` (123), `resources-bounded-accumulation` (283), `resources-whole-native` (332), `resources-header-count` (124) | 1277 |
+| `fixtures-b` | `fixtures` | `resources-backfill-join` (126), `resources-close-each-window` (126), `resources-held-source-output` (126), `resources-no-scroll` (124), `resources-reselect-on-replay` (126), `resources-replay-bytes` (126) | 1168 |
+| `fixtures-c` | `fixtures` | `resources-run-replay-reselect` (127), `resources-run-stored-size` (272), `resources-text-hex-row` (290), `resources-deep-malformed` (126) | 1229 |
+| `lifecycle` | `source-failures`, `orphans`, `connections`, `judged` | `resources-advance-source-error` (124), `resources-cancel-without-rollback` (17), `resources-return-uncertain` (17), `resources-omit-idle-bound` (154) | 1301 |
+
+CI has eight actual sub-jobs with independent runners, each with one literal Bazel unit: `core`, `backfill`, `export`, `export-large`, `reader-resources-fixtures-a`, `reader-resources-fixtures-b`, `reader-resources-fixtures-c` and `reader-resources-lifecycle`.
+There are still five semantic audit modes (`core`, `backfill`, `export`, `export-large` and `reader-resources`); only reader-resources is split.
+Each reader part builds through `--checks c-reader-resources --part PART` and runs the same anchored `^TestAuditRuntimeReaderResources$` parent.
+Its workflow test step sets `AUDIT_READER_PART` to its part and explicitly forwards `--test_env=AUDIT_READER_PART` to Bazel; `runAuditScenario` forwards it as `--part`.
+The existing binary, driver, control, evidence, baseline and PostgreSQL-service inputs are also explicitly forwarded with `--test_env`; workflow environment variables alone are not Bazel test inputs.
+Both `//packages/envoy/cmd/cipherd:cipherd_test` and `//.github/ci/jobs:broker-multiprocess_steps` run in every part, not target-label shards.
+Each job keeps its own BEP artifact, retained test events, audit-evidence artifact and ci-ok report.
+The runners remain `ubuntu-24.04-arm` with Docker and the pinned PostgreSQL service, and resource/timing measurements stay serial within each job with normal 60-second exporter rounds.
+The four reader jobs retain the 360-minute job and 340-minute test safety guards; neither is an expected duration.
+Each child of `export` and `reader-resources` has a 30-minute hang guard, each of `export-large` and `backfill` 60 minutes, and every other mode's child 15.
+On pull requests the suite needs `lane:broker_multiprocess`; merge groups keep standard selection and scheduled every-job runs execute the complete suite.
 
 Head runs every required property of its mode.
 A control runs through the same driver and requests its declared fail/pass properties; one whose header says `# scenario: head` also requests every property the head runs.

@@ -1220,8 +1220,9 @@ What that gives, with each job's 90th percentile in minutes:
   envoy-go-claim-model 21.1, dispatch-multiprocess 18.7, envoy-go-checks (24.0 as the one job
   it was; its script tests 17.4), pi-legion (14.8 as one job), envoy-infra-go (14.0 as one
   job), test (12.3 as one job), dispatch-browser (the full lane), dispatch-two-builds 13.7,
-  envoy-smoke 11.4 and step-models-chain (unmeasured when it joined; its step's own -timeout is
-  40 minutes);
+  envoy-smoke 11.4, step-models-chain (unmeasured when it joined; its step's own -timeout is
+  40 minutes) and broker-multiprocess 84.5 (three later measured pull-request heads: 76, 83
+  and 84.5 minutes, before the reader-resources split described below);
 - on the pull request: envoy-go-build 6.8 and the halves split off the jobs above -
   tooling-checks 1.0, pi-legion-build 0.8 and envoy-infra-build 3.0 - dispatch-browser-pr 14.2,
   and every other job, each at 9.8 or less.
@@ -1380,9 +1381,9 @@ version the root package.json and bun.lock give.
 ## A lane label turns on one slow suite on a pull request
 
 A pull request label `lane:<output>` turns on that one slow suite. `<output>` is one of the
-sixteen outputs the lane terms gate.
+seventeen outputs the lane terms gate.
 A modelled output also requires the selector to reach its job; native fallback outputs do not.
-The sixteen are `daemon_go_tests`, `dispatch_browser`,
+The seventeen are `broker_multiprocess`, `daemon_go_tests`, `dispatch_browser`,
 `dispatch_memory`, `dispatch_multiprocess`, `dispatch_two_builds`, `envoy_go`,
 `envoy_go_checks`, `envoy_go_claim_model`, `envoy_go_race`, `envoy_go_race_api`,
 `envoy_go_race_docs`, `envoy_infra_go`, `envoy_smoke`, `pi_legion`, `step_models_chain` and
@@ -1399,7 +1400,7 @@ the changes job's log says the run held back
 (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite), and the merge queue
 runs every other reached suite on the tree that lands. Do not start `ci.yaml` by hand on a branch
 to run held-back suites.
-On 2026-11-30 the sixteen suites took 82,746 of the 172,422 pull-request runner-minutes, 31,803
+On 2026-11-30 the sixteen suites held back then took 82,746 of the 172,422 pull-request runner-minutes, 31,803
 of them under `full-ci` on heads a later push replaced, and 57 open pull requests carried the
 label (dispatch://INFRA-6366).
 A label that names no such output - a misspelling, a job id such as `lane:envoy-go` where the
@@ -3347,9 +3348,11 @@ enforced by the other through the reread fan-out, and signal a process to watch 
 readiness while it serves a request out past the old shutdown budget.
 
 They build only under the `multiprocess` tag, so envoy-go's unit run leaves them out.
-The five Bazel units `broker-multiprocess/core`, `broker-multiprocess/backfill`,
-`broker-multiprocess/export`, `broker-multiprocess/export-large` and
-`broker-multiprocess/reader-resources` each run
+The eight Bazel units are `broker-multiprocess/core`, `broker-multiprocess/backfill`,
+`broker-multiprocess/export`, `broker-multiprocess/export-large`,
+`broker-multiprocess/reader-resources-fixtures-a`, `broker-multiprocess/reader-resources-fixtures-b`,
+`broker-multiprocess/reader-resources-fixtures-c` and `broker-multiprocess/reader-resources-lifecycle`.
+Each unit has one independent runner and runs both
 `//packages/envoy/cmd/cipherd:cipherd_test` and `//.github/ci/jobs:broker-multiprocess_steps`.
 The latter holds the job's actions and scripts, plus the native audit build's source inputs.
 The native build declares `//packages/envoy:tree`, not only production Go dependencies.
@@ -3389,16 +3392,40 @@ These are CI-only runtime proofs, not results of the short local database tests.
 The merge-base identity proves lock/schema compatibility; it does not replace the audit
 harness's separately pinned previous-serving image.
 
-The workflow has five independent sub-jobs, each with one literal Bazel unit and one leg,
-so they run beside each other without cancelling another on failure: `core` runs the shared
-tagged tests under the bounds given below, and
-`backfill`, `export`, `export-large` and `reader-resources` each run one audit mode, its head and
-its controls.
+The workflow has eight independent sub-jobs, each with one literal Bazel unit and one leg,
+so they run beside each other without cancelling another on failure.
+There are still five semantic audit modes: `core`, `backfill`, `export`, `export-large` and
+`reader-resources`; only `reader-resources` is split across runners.
+`core` runs the shared tagged tests under the bounds given below.
+`backfill`, `export` and `export-large` each run their mode's head and controls.
+The four reader-resource jobs run their mode with `--part fixtures-a`, `--part fixtures-b`,
+`--part fixtures-c` and `--part lifecycle`, respectively.
+The first three each run the entire `fixtures` head group, and lifecycle runs the entire
+`source-failures`, `orphans`, `connections` and `judged` head groups.
+Each part then runs its own controls, allocated in `packages/envoy/scripts/audit-check.sh#reader_parts`.
+`packages/envoy/scripts/README.md` lists every part's controls and the measured serial durations
+used to allocate them; those estimates are not measurements of the split jobs.
+Both target labels run in every part: these are scenario parts, not target-label shards.
+All measurements within each runner remain serial, with normal 60-second exporter rounds.
+The suite is held back on pull requests without `lane:broker_multiprocess`, by the same output
+expression as dispatch-multiprocess uses with its own lane label.
+Its three measured pull-request heads all exceeded the ten-minute lane threshold.
+Merge groups still use the standard selector, scheduled every-job runs execute the whole suite,
+and an authorized lane-label run executes every selected unit without dropping any part.
 `backfill` has a 60-minute child guard, a 120-minute job bound and `--test_timeout=6600`
 (110 minutes) for its tagged target.
 Before its tagged run, each leg calls `audit-check.sh build` once with `--checks`, which builds and
-declares only the controls whose `# check:` header that leg's modes judge; `core` alone also
-checks the shared parser, and `core` and `backfill` pass `--integration-base` set to the same
+declares only the controls whose `# check:` header that leg's modes judge.
+Each reader-resource build adds its matching `--part` to `--checks c-reader-resources`,
+using the same builder to make only that part's controls.
+The build refuses an unassigned or multiply assigned reader control, a missing assigned control,
+an uncovered head group, or a must-fail/must-pass property its part's head groups do not list,
+except for the control-only `seed-fault-observed`.
+The head manifest records the build's part, and the runner also checks that its control manifest
+has exactly that part's reader controls before starting a head group.
+A full run requires the full control set and no part marker, so a partial build cannot stand for
+the full run or another part.
+`core` alone also checks the shared parser, and `core` and `backfill` pass `--integration-base` set to the same
 `BASELINE_SHA`.
 That build makes the ordinary head broker, client and driver, and an ordinary broker for each code
 mutant of the leg's checks under `testdata/audit-mutants`.
@@ -3427,8 +3454,12 @@ points; each other leg runs its one parent (`TestAuditRuntimeBackfill`, `TestAud
 `architecture`, `maintenance`, `locks`, `schema`, `export`, `export-large` and `reader-resources`
 use the same event/property/control runner and retain each mutant's own source and binary
 identity through `AUDIT_SOURCE_ROOT`.
-`reader-resources` runs its head as five groups, one driver run each, and judges a property that
-several groups list across all of them.
+Without `--part`, `reader-resources` still runs all five head groups, one driver run each,
+and all 18 controls; the union of the groups lists all 26 required head properties.
+The parts together require all 26 properties, and every one of the 18 controls runs in exactly one part.
+Each run derives its required properties with `group_properties` from its entire selected groups,
+and judges a property that several of those groups list across all of them.
+Controls run only after all of that run's head properties pass, with the unchanged strict control verdict.
 The result-writer target observes uncertain-unlock backend disposal before the command's
 deferred `Store.Close`; the relay suppresses rows without closing its transport.
 The same result writer holds two-command runner A after its acknowledged unlock, so the row reads
@@ -3442,16 +3473,22 @@ Distinct unit names give each job its own `bazel-bep-broker-multiprocess-<unit>-
 and `go-test-events/bazel-<unit>-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl` file.
 The test steps forward `BASELINE_SHA`, `AUDIT_BINARIES`, `AUDIT_DRIVER`,
 `AUDIT_PREVIOUS_BROKER`, `AUDIT_CONTROLS`, `AUDIT_EVIDENCE` and
-`AUDIT_PG_SERVICE_CONTAINER` through `--test_env`;
-exporting workflow variables alone does not make them Bazel test inputs.
+`AUDIT_PG_SERVICE_CONTAINER` through `--test_env`.
+Each reader-resource test step also sets its literal `AUDIT_READER_PART` and explicitly forwards it
+with `--test_env=AUDIT_READER_PART`; `runAuditScenario` passes it to the script as `--part`.
+Exporting workflow variables alone does not make them Bazel test inputs.
 `core`'s bound is 60 minutes and its tagged step uses `--test_timeout=2700` (45 minutes):
 the maintenance scenario alone waits on concurrent builds of more than 300 seconds, once for the head and
 once for the old-boot control, and runs the scenario again for each of its controls.
-The bounds of the `export`, `export-large` and `reader-resources` legs are measurement guards, not
-budgets: each child of those modes has a 30-minute guard
-(`export`, and each `reader-resources` head group and control) or a 60-minute one
-(`export-large`), and their sums (14, 14 and 21 children) pass GitHub's 360-minute job limit, so
-each leg's job takes that limit and its tagged step uses `--test_timeout=20400` (340 minutes).
+The `export`, `export-large` and four `reader-resources` jobs retain their 360-minute job
+guards and `--test_timeout=20400` (340 minutes); these are safety guards, not expected durations.
+Each child has a 30-minute guard (`export`, and each reader head group and control) or a
+60-minute one (`export-large`).
+The reader parts have 5, 7, 5 and 8 children, respectively.
+The unsplit reader job in CI run 48299351415 took 84.5 minutes: 800 seconds building and
+4219 seconds testing.
+The part allocation uses that run's serial head-group and control measurements; the split jobs
+have not yet been measured.
 Any leg whose measured time passes the 45-minute bar is split, or the cause of its time fixed.
 The ordinary and tagged head brokers, client, each mutant's ordinary and applicable own tagged
 broker, integration-base broker and client, architecture checker and its test binary, copied
