@@ -257,6 +257,9 @@ func readMayWrite(verb, table, statement string) bool {
 		return verb == "update" && lastUsedUpdate.MatchString(statement)
 	case "search_term_stats", "search_term_totals", "search_term_queue", "github_rate_limits":
 		return true
+	case "github_repository_generations", "github_repository_visibility", "github_reader_proofs",
+		"github_read_claims", "github_snippet_files", "github_snippet_refs":
+		return true
 	case "doc_updates":
 		return verb == "update" || verb == "delete"
 	case "doc_compaction_owed":
@@ -590,7 +593,7 @@ func (g *driveGitHub) serve(t *testing.T) string {
 			return
 		}
 		repository := request.Variables["owner"] + "/" + request.Variables["name"]
-		found := map[string]any{}
+		found := map[string]any{"databaseId": int64(3130), "visibility": "PUBLIC"}
 		for index := 0; ; index++ {
 			ref, more := request.Variables["e"+strconv.Itoa(index)]
 			if !more {

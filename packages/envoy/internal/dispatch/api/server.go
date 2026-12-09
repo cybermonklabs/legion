@@ -144,6 +144,8 @@ type Deps struct {
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
 	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
 	GitHub *githubapp.Client
+	// GitHubConnections opens user tokens for verified browser principals only. Nil is public-only.
+	GitHubConnections *store.GitHubConnections
 	// Architecture imports a project's architecture model from its configured
 	// sources; the ticker, the Refresh route, and the sync tool share it, so this process never
 	// fetches one project twice at once. The source row, not this sharing, orders every process's
@@ -435,7 +437,9 @@ type DepsInput struct {
 	// GitHubAPIBase overrides the GitHub API origin (DISPATCH_GITHUB_API_BASE).
 	App           *auth.AppConfig
 	GitHubAPIBase string
-	OIDC          ServiceTokenVerifier
+	// GitHubTokenKeys seal connection tokens. Empty keys disable linked-reader access.
+	GitHubTokenKeys auth.SigningKeys
+	OIDC            ServiceTokenVerifier
 	// GitHubRate is the process's one count of its calls to GitHub, which the GitHub client
 	// counts on (githubapp.WithRateCounter) and the rate reading reports; nil counts none.
 	GitHubRate *githubrate.Counter
@@ -556,6 +560,10 @@ func NewDeps(input DepsInput) (Deps, error) {
 	if err != nil {
 		return Deps{}, err
 	}
+	var connections *store.GitHubConnections
+	if input.Store != nil && !input.GitHubTokenKeys.Empty() {
+		connections = store.NewGitHubConnections(input.Store.Pool, input.GitHubTokenKeys)
+	}
 	var agentSecretsClient *cipher.Client
 	if url := strings.TrimSpace(input.AgentSecretsURL); url != "" {
 		agentSecretsClient = cipher.New(url, input.AgentSecretsTokenFile)
@@ -581,6 +589,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Envoy:                  envoyClient,
 		Events:                 input.Events,
 		GitHub:                 github,
+		GitHubConnections:      connections,
 		Architecture:           architecture.NewImporter(input.Store, github, input.Events),
 		Renames:                input.Renames,
 		Attributor:             delivery.NewAttributor(input.Renames).WithMergeWindow(input.MergeWindowRepos),

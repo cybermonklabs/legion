@@ -363,6 +363,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		MergeWindowQueueCaps:   opts.MergeWindowQueueCaps,
 		App:                    opts.App,
 		GitHubAPIBase:          opts.GitHubAPIBase,
+		GitHubTokenKeys:        opts.SigningKey,
 		GitHubRate:             opts.GitHubRate,
 		OIDC:                   opts.OIDC,
 		BrokerTokens:           opts.BrokerTokens,

@@ -580,6 +580,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		MergeWindowRepos: options.mergeWindowRepos,
 		App:              options.app,
 		GitHubAPIBase:    options.githubAPIBase,
+		GitHubTokenKeys:  testSigningKey,
 		TestHooksEnabled: options.testHooks,
 		StreamHeartbeat:  options.streamHeartbeat,
 		EnvoyURL:         options.envoyURL,

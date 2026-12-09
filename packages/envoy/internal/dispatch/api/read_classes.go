@@ -19,7 +19,7 @@ const (
 	readWritesUnset readWrites = iota
 	// readWritesNothing is a read. Wherever its writes run, on the request's own context or on
 	// the server's context in work the request starts or waits on, such a route writes nothing
-	// but these nine:
+	// but these caches and proofs:
 	//
 	//   - the insert into dpop_proofs that spends a broker token's proof;
 	//   - the update of a personal token's last_used_at;
@@ -29,6 +29,9 @@ const (
 	//   - a project's term statistics refresh, in search_term_stats, search_term_totals and
 	//     search_term_queue;
 	//   - the GitHub client recording GitHub's rate limit in github_rate_limits;
+	//   - GitHub snippet bytes, ref resolutions, visibility decisions, reader proofs and read claims,
+	//     in github_snippet_files, github_snippet_refs, github_repository_visibility,
+	//     github_reader_proofs, github_repository_generations and github_read_claims;
 	//   - a compaction's rewrite and delete in doc_updates and doc_compaction_owed;
 	//   - a search's record, the insert into search_records each search the search routes serve
 	//     makes once it has answered (storeSearchRecord), so a read-only token still searches.

@@ -153,7 +153,7 @@ func (g *snippetGitHub) serve(t *testing.T) http.Handler {
 			}}})
 			return
 		}
-		found := map[string]any{}
+		found := map[string]any{"databaseId": int64(3130), "visibility": "PUBLIC"}
 		var notFound []any
 		g.mu.Lock()
 		for index := 0; ; index++ {

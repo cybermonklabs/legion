@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -47,7 +48,7 @@ func (s *server) getGitHubAccount(w http.ResponseWriter, r *http.Request) {
 			"a GitHub account is linked to a person's verified browser sign-in, and this request's credential is no verified browser sign-in")
 		return
 	}
-	email, _, verified, err := principals.Principal(r)
+	email, principal, verified, err := principals.Principal(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -58,5 +59,19 @@ func (s *server) getGitHubAccount(w http.ResponseWriter, r *http.Request) {
 			"this browser's sign-in names no verified account: sign in again to link or read a GitHub account")
 		return
 	}
-	WriteJSON(w, http.StatusOK, gitHubAccountStatus{State: githubAccountUnlinked, ConnectionGeneration: "0"})
+	status := gitHubAccountStatus{State: githubAccountUnlinked, ConnectionGeneration: "0"}
+	if s.deps.GitHubConnections != nil {
+		connection, err := s.deps.GitHubConnections.Get(r.Context(), principal)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		status.State = connection.State
+		status.ConnectionGeneration = strconv.FormatInt(connection.ConnectionGeneration, 10)
+		if connection.State != githubAccountUnlinked {
+			id := strconv.FormatInt(connection.GitHubUserID, 10)
+			status.GitHubUserID, status.GitHubLogin = &id, &connection.Login
+		}
+	}
+	WriteJSON(w, http.StatusOK, status)
 }

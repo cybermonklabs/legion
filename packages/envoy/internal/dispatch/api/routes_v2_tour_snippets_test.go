@@ -72,7 +72,7 @@ func (tour *routeTour) snippetRepository(t *testing.T, content string) (owner, r
 	tour.github.answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", tourInstallation),
 		answerJSON(http.StatusCreated, map[string]any{"token": "ghs_tour", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)}))
 	tour.github.answer(http.MethodPost, "/graphql", answerJSON(http.StatusOK, map[string]any{
-		"data": map[string]any{"repository": map[string]any{"c0": map[string]any{
+		"data": map[string]any{"repository": map[string]any{"databaseId": int64(3130), "visibility": "PUBLIC", "c0": map[string]any{
 			"oid": shaOne,
 			"file": map[string]any{"object": map[string]any{
 				"byteSize": len(content), "isBinary": false, "isTruncated": false, "text": content,

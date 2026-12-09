@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  GitHub snippets check repository visibility and reader authority separately from cached bytes.
+  Private source requires a verified browser principal and a current proof under that reader's
+  linked GitHub token. Machine credentials and unlinked readers remain public-only.
+  PostgreSQL shares file bytes, ref resolutions and finite read claims across processes.
+  Visibility expires after 24 hours. Private proofs expire after one hour or at token expiry,
+  whichever comes first. Cache hits do not renew evidence. Invalidation and connection generations
+  prevent older results from restoring grants. Numeric-user REST and GraphQL scopes isolate quotas
+  and preserve rate history across token changes.
+  Migration 20261208235619 adds the connection, pending-link, visibility, generation, proof,
+  file, ref and claim tables without changing existing rows. Connection tokens use the GitHub
+  token seal. Account status reads connection metadata. Test-only routes read and age durable
+  state. Both snippet API versions send private, no-store and authority headers with line answers.
+time: 2026-12-09T00:13:04Z
+custom:
+    Issue: github-snippet-authority

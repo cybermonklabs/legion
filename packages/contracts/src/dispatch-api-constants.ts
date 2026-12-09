@@ -33,6 +33,16 @@ import type { EventType } from "./dispatch-api-events";
 import type { MyReplyAgentRow, MyReplyThreadRow } from "./dispatch-api-inbox";
 import { outage } from "./http-status";
 
+/** Response header on both GitHub snippet API versions when the answer contains lines.
+ * It holds the numeric GitHub repository id as a decimal string. */
+export const GITHUB_SNIPPET_REPOSITORY_ID_HEADER = "X-Dispatch-Snippet-Repository-ID";
+
+/** Response header on both GitHub snippet API versions when the answer contains lines.
+ * It holds remaining authority in whole milliseconds, rounded down, not a fresh lifetime.
+ * The browser measures this interval from request start. Cache hits do not restart it.
+ * Both versions send Cache-Control: private, no-store and keep the existing snippet JSON. */
+export const GITHUB_SNIPPET_VALIDITY_MS_HEADER = "X-Dispatch-Snippet-Validity-Ms";
+
 /** The OAuth scopes a Dispatch credential can hold, mirroring Go's `model.ScopePerson`,
  *  `model.ScopeApprove` and `model.ScopeP0` and the `agent_tokens.scopes` check that stores them.
  *  `person` acts as the credential's own person on every route a person reaches through the

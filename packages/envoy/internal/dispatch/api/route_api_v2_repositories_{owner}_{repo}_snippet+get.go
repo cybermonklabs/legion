@@ -3,38 +3,42 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Auth: authAny,
-		Read: readNoHistory,
-		Description: "The lines a GitHub line link names (https://github.com/{owner}/{repo}/blob/{blob}#L{from}-L{to}), " +
-			"which the web app draws under such a link when it stands alone in its paragraph: snippet {commit, path, " +
-			"lines}, lines from to to (to absent for one line), counted from 1, each without its line end. blob is what " +
-			"the link names after blob/, its ref and its file's path, unescaped, which the route tells apart: a first " +
-			"name of 40 hexadecimal digits is the commit, and otherwise the ref is the shortest run of its first names " +
-			"that names a commit holding the rest as a file, every split tried, so a branch whose name holds a / is " +
-			"read too. One GitHub GraphQL request reads every such split at once, each ref resolved to its commit and " +
-			"the file read in that commit, so lines and commit come from one snapshot of a branch. snippet is null, and " +
-			"GitHub is asked nothing, for a caller who sees no project whose repositories include the repository: its " +
-			"default repository, or the repository one of its issues names as its own, under its name or an old name " +
-			"of a rename pair, read through the read that decides which projects the caller sees, on every request. " +
-			"snippet is null too for a blob whose ref names no commit, a file the GitHub App cannot read, a range past " +
-			"the file's end, and a file over 1 MiB or with no whole UTF-8 text, which the answer does not tell apart. " +
-			"What GitHub answers of a commit is kept by repository, commit and path, a file and a path the commit " +
-			"holds no file at alike, and what a link at a branch or a tag was read at stands for it for 15 seconds; " +
-			"requests for one ref and file while its read is out wait on that read. So a page of links asks GitHub at " +
-			"most once for each distinct ref and file its links write, and a read at a commit asks nothing once that " +
-			"commit's file is kept, by an earlier read at the commit or by a branch's read that resolved to it. A path " +
-			"whose owner or name has a character GitHub does not allow is 400 INVALID_REPOSITORY; a blob of fewer than " +
-			"two names or over 4,352 bytes, or holding an empty, . or .. name or a control character, no from, or a to " +
-			"before from is 400 INVALID_QUERY.",
+		Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory,
+			WriteNote: "Writes only GitHub file/ref caches, visibility decisions, reader proofs and finite read claims. These records cache GitHub state and change no Dispatch project or document."},
+		Description: "Read the lines of a GitHub file link as snippet {commit, path, lines}, or snippet null. " +
+			"blob contains the ref and path. A full 40-digit hexadecimal ref names a commit. Other refs use the shortest " +
+			"split that resolves to a commit containing the file, including branch names with slashes. " +
+			"One GraphQL request resolves all candidates and reads repository identity, visibility and file bytes together. " +
+			"from and to count lines from 1. Omit to for one line. " +
+			"Every request first requires a visible Dispatch project that names this repository. Project metadata is only a filter. " +
+			"PUBLIC requires GitHub-confirmed public visibility. PRIVATE and INTERNAL also require a verified browser principal " +
+			"with a linked GitHub account and a current proof under that user's token. Machine and header identities are public-only. " +
+			"Missing visibility grants nothing. Immutable bytes use a shared bounded PostgreSQL cache, independently of authority. " +
+			"Branches stay fresh for 15 seconds. Durable claims share cold reads and authority rechecks across processes. " +
+			"Visibility lasts 24 hours. Private proofs last one hour at most, capped by token expiry. Invalidation generations end older evidence. " +
+			"Cache hits never renew evidence. Denials and null visibility retry after one minute. " +
+			"Both API versions send Cache-Control: private, no-store. Answers with lines include the numeric repository id and " +
+			"remaining authority in whole milliseconds. No ETag permits reuse without a current authority check. " +
+			"Unreadable, oversized, nontext and out-of-range files all answer null. " +
+			"Invalid repository names are 400 INVALID_REPOSITORY. Invalid blobs or line ranges are 400 INVALID_QUERY.",
 		Handler:  s.getGitHubSnippet,
 		Resource: "snippet", Kind: kindSingleton,
-		Query:    gitHubSnippetQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: gitHubSnippetAnswer{}},
+		Query: gitHubSnippetQuery{},
+		Shape: routeShape{Status: http.StatusOK, Response: gitHubSnippetAnswer{},
+			NoETag: "Every answer requires current authority and carries its remaining lifetime.",
+			Headers: map[string]string{
+				"Cache-Control": "private, no-store",
+				contracts.GitHubSnippetRepositoryIDHeader: "Present with lines. The numeric GitHub repository id as a decimal string.",
+				contracts.GitHubSnippetValidityMSHeader:   "Present with lines. Remaining authority in milliseconds, rounded down. Measure from request start, not response arrival.",
+			},
+		},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, repositoryPathInvalidRefusal},
 	}
 })

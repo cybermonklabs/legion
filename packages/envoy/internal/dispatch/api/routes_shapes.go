@@ -57,6 +57,9 @@ type routeShape struct {
 	// Response is a zero value of the Go type the success answer carries: nil for a route that
 	// answers no body, and nil with Opaque set for one whose bytes Dispatch does not model.
 	Response any
+	// Headers declares string-valued headers on the success response, by name and description.
+	// The description states when a conditional header is present.
+	Headers map[string]string
 	// Nullable is a route whose success answer is Response or the JSON literal `null`, which is
 	// a shape of the answer rather than a second answer: OpenAPI keys a response on its status,
 	// and both arms are the same status.

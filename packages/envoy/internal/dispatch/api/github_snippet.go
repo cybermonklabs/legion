@@ -5,21 +5,17 @@ package api
 // (`https://github.com/OWNER/REPO/blob/REF/PATH#La-Lb`), which the web app draws under such a link
 // when the link stands alone in its paragraph.
 //
-// Who reads lines. Dispatch reads GitHub through the production GitHub App client, whose
-// installation every reader shares, so the route answers lines only to a reader who sees a project
-// whose repositories include the link's repository: the project's default repository, or the
-// repository an issue of it names as its own, under its name or an old name of a rename pair
-// (refs.Renames.Spellings), since a row written before its pair may still hold the old one. What
-// the reader sees is read through access.Resolve, the read that decides which projects a reader
-// sees, on every request and before anything kept is read or GitHub is asked anything. A reader of
-// such a project already reads that project's code in its issues and documents.
+// Every request checks the project's repository filter before reading retained bytes or GitHub.
+// That filter grants no private access. PUBLIC requires GitHub-confirmed visibility.
+// PRIVATE and INTERNAL also require a verified browser principal, a linked GitHub connection,
+// and a current proof under that reader's own token. Durable generations end older evidence.
+// Machine credentials, header identities and sessions without principals stay public-only.
+// File bytes and ref resolutions use bounded hot copies backed by a shared PostgreSQL cache.
+// Neither bytes nor read claims grant access. The handler checks durable authority again before
+// returning lines, including after an in-flight read. A missing visibility grants no lines.
 //
-// What every other answer is. A reader who sees no such project, a ref that names no commit, a
-// file the App cannot read, a range past the file's end, a file over notes.MaxFileSize (the bound
-// Dispatch reads a file within, which githubapp.Client.FileAtRefs checks) and a file GitHub
-// answers no whole UTF-8 text of are all answered the same 200 `{"snippet": null}`: the web app
-// draws the link alone, shows no error, and the answer says nothing of which of those it was, so
-// a reader who may not read the repository learns nothing of what it holds.
+// Unreadable, oversized, nontext and out-of-range files all answer 200 with snippet null.
+// Answers containing lines carry repository identity and remaining authority in response headers.
 //
 // Which ref and which path. A link writes its ref and its file's path as one run of segments after
 // `blob/`, and a branch's name may hold a `/` (`feature/snippets`), so the address alone does not
@@ -56,12 +52,17 @@ import (
 	"time"
 	"unicode"
 
+	"strconv"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // gitHubSnippetQuery is the query of GET /api/v2/repositories/{owner}/{repo}/snippet: what a
@@ -134,6 +135,7 @@ type gitHubSnippetLines struct {
 
 // getGitHubSnippet answers GET /api/v2/repositories/{owner}/{repo}/snippet (the file's comment).
 func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -173,7 +175,22 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	owner, name, _ = strings.Cut(repository, "/")
-	file, err := s.githubSnippets.read(r.Context(), s.deps.GitHub, owner, name, query.Blob, segments)
+	reader, as, err := s.snippetReader(r)
+	if err != nil {
+		WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
+		return
+	}
+	backing := store.GitHubSnippets{Pool: pool}
+	authority, err := backing.Authority(r.Context(), repository, reader)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if verdict, _ := githubauthority.Judge(authority.State); verdict == githubauthority.Deny {
+		WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
+		return
+	}
+	file, err := s.githubSnippets.read(r.Context(), s.deps.GitHub, pool, reader, as, owner, name, query.Blob, segments)
 	if err != nil {
 		if !gitHubSnippetUnreadable(err) && !accesslog.ClosedByClient(w, err) {
 			slog.Warn("dispatch: the file of a GitHub snippet could not be read", "repository", repository,
@@ -187,6 +204,35 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 		return
 	}
+	// Always read durable authority again, including after an in-flight file read. Hot bytes grant nothing.
+	var grant githubauthority.Grant
+	for checks := 0; ; checks++ {
+		reader, err = s.currentSnippetReader(r.Context(), reader)
+		if err != nil {
+			WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
+			return
+		}
+		authority, err = backing.Authority(r.Context(), repository, reader)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		verdict, evidence := githubauthority.Judge(authority.State)
+		if verdict == githubauthority.Serve {
+			grant = evidence
+			break
+		}
+		if verdict == githubauthority.Deny || checks >= 2 {
+			WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
+			return
+		}
+		if err := s.recheckSnippetAuthority(r.Context(), pool, repository, owner, name, reader, as, verdict); err != nil {
+			WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
+			return
+		}
+	}
+	w.Header().Set(contracts.GitHubSnippetRepositoryIDHeader, strconv.FormatInt(authority.RepositoryID, 10))
+	w.Header().Set(contracts.GitHubSnippetValidityMSHeader, strconv.FormatInt(grant.Validity(authority.Now).Milliseconds(), 10))
 	WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{Snippet: &gitHubSnippetLines{Commit: file.commit, Path: file.path, Lines: lines}})
 }
 
@@ -283,6 +329,7 @@ const (
 type gitHubSnippetFile struct {
 	commit, path string
 	content      string
+	resolvedAt   time.Time
 }
 
 // gitHubSnippetBranch is what a link at a branch or a tag was last read at: the commit and the
@@ -367,8 +414,10 @@ func gitHubCommitRef(ref string) bool {
 // bounded by gitHubSnippetReadTimeout, since other requests may be waiting on it. An installation
 // token is minted only for a read GitHub is asked, so a request whose file is kept asks GitHub
 // nothing at all.
-func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client, owner, name, blob string, segments []string) (gitHubSnippetFile, error) {
+func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client, pool *store.Pool, reader githubauthority.Reader, as githubapp.Credential, owner, name, blob string, segments []string) (gitHubSnippetFile, error) {
 	c.init()
+	repository := owner + "/" + name
+	backing := store.GitHubSnippets{Pool: pool}
 	var candidates []githubapp.RefFile
 	var readKey, branchKey string
 	if gitHubCommitRef(segments[0]) {
@@ -383,71 +432,147 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 			candidates = append(candidates, githubapp.RefFile{Ref: blob[:end], Path: blob[end+1:]})
 			end++
 		}
-		branchKey = owner + "/" + name + "@" + blob
+		branchKey = repository + "@" + blob
 		readKey = "blob " + branchKey
 	}
-	return c.shared(ctx, readKey,
-		func() (gitHubSnippetFile, bool, error) {
-			commit, path := candidates[0].Ref, candidates[0].Path
-			if branchKey != "" {
-				answer, held := c.branches[branchKey]
-				if !held || c.now().Sub(answer.at) >= gitHubSnippetBranchFresh {
-					return gitHubSnippetFile{}, false, nil
-				}
-				commit, path = answer.commit, answer.path
+	kept := func() (gitHubSnippetFile, bool, error) {
+		commit, path := candidates[0].Ref, candidates[0].Path
+		if branchKey != "" {
+			answer, held := c.branches[branchKey]
+			if !held || !c.now().Before(answer.at.Add(gitHubSnippetBranchFresh)) {
+				return gitHubSnippetFile{}, false, nil
 			}
-			key := gitHubSnippetFileKey(owner, name, commit, path)
-			if _, undrawable := c.undrawable.Get(key); undrawable {
-				return gitHubSnippetFile{}, true, errGitHubSnippetUndrawable
+			commit, path = answer.commit, answer.path
+		}
+		key := gitHubSnippetFileKey(owner, name, commit, path)
+		if _, undrawable := c.undrawable.Get(key); undrawable {
+			return gitHubSnippetFile{}, true, errGitHubSnippetUndrawable
+		}
+		content, held := c.files.Get(key)
+		return gitHubSnippetFile{commit: commit, path: path, content: content}, held, nil
+	}
+	// A local in-flight result belongs to its initiating reader. Shared bytes do not carry proof.
+	localKey := readKey + " " + gitHubReaderReadKey(reader.Key)
+	return c.shared(ctx, localKey, kept, func(file gitHubSnippetFile, err error) {
+		if file.commit == "" {
+			return
+		}
+		key := gitHubSnippetFileKey(owner, name, file.commit, file.path)
+		if err == nil {
+			c.files.PutSize(key, file.content, int64(len(file.content)+len(key))+gitHubSnippetEntryBytes)
+		} else if errors.Is(err, errGitHubSnippetUndrawable) {
+			c.undrawable.PutSize(key, "", int64(len(key))+gitHubSnippetEntryBytes)
+		} else {
+			return
+		}
+		if branchKey != "" {
+			c.keepBranch(branchKey, gitHubSnippetBranch{commit: file.commit, path: file.path, at: file.resolvedAt})
+		}
+	}, func(ctx context.Context) (gitHubSnippetFile, error) {
+		load := func() (gitHubSnippetFile, bool, error) {
+			var f store.GitHubFile
+			var at time.Time
+			var held bool
+			var err error
+			if branchKey == "" {
+				f, held, err = backing.File(ctx, repository, candidates[0].Ref, candidates[0].Path)
+			} else {
+				f, at, held, err = backing.Ref(ctx, repository, blob, c.now())
 			}
-			content, kept := c.files.Get(key)
-			return gitHubSnippetFile{commit: commit, path: path, content: content}, kept, nil
-		},
-		func(file gitHubSnippetFile, err error) {
-			// Each path a resolved commit holds no file at is a fact of that commit, whichever
-			// link's read found it, so a later read of it at that commit asks nothing.
-			var noFile *githubapp.NoFileError
-			if errors.As(err, &noFile) {
-				for _, missing := range noFile.Missing {
-					key := gitHubSnippetFileKey(owner, name, missing.Commit, missing.Path)
-					c.undrawable.PutSize(key, "", int64(len(key))+gitHubSnippetEntryBytes)
-				}
-				return
+			file := gitHubSnippetFile{commit: f.Commit, path: f.Path, content: f.Content, resolvedAt: at}
+			if held && f.Undrawable {
+				return file, true, errGitHubSnippetUndrawable
 			}
-			if file.commit == "" {
-				return
+			return file, held, err
+		}
+		for {
+			if f, held, err := load(); held || err != nil {
+				return f, err
 			}
-			key := gitHubSnippetFileKey(owner, name, file.commit, file.path)
-			switch {
-			case err == nil:
-				c.files.PutSize(key, file.content, int64(len(file.content)+len(key))+gitHubSnippetEntryBytes)
-			case errors.Is(err, errGitHubSnippetUndrawable):
-				c.undrawable.PutSize(key, "", int64(len(key))+gitHubSnippetEntryBytes)
-			default:
-				return
-			}
-			if branchKey != "" {
-				c.keepBranch(branchKey, gitHubSnippetBranch{commit: file.commit, path: file.path, at: c.now()})
-			}
-		},
-		func(ctx context.Context) (gitHubSnippetFile, error) {
-			token, err := github.RepositoryToken(ctx, owner, name)
+			a, err := backing.Authority(ctx, repository, reader)
 			if err != nil {
 				return gitHubSnippetFile{}, err
 			}
-			// FileAtRefs' bound holds every file within notes.MaxFileSize, so an answer past it is
-			// no fact of the file: it is returned, and logged, rather than kept as undrawable. A
-			// file's text is a decoded JSON string, so it is UTF-8 already.
-			found, err := github.FileAtRefs(ctx, token, owner, name, candidates)
-			switch {
-			case errors.Is(err, notes.ErrFileTooLarge), errors.Is(err, githubapp.ErrNotText):
-				return gitHubSnippetFile{commit: found.Commit, path: candidates[found.Candidate].Path},
-					errors.Join(errGitHubSnippetUndrawable, err)
-			case err != nil:
+			if verdict, _ := githubauthority.Judge(a.State); verdict == githubauthority.Deny {
+				return gitHubSnippetFile{}, githubapp.ErrRepositoryUnreadable
+			}
+			claim, won, err := backing.Claim(ctx, repository, store.GitHubCacheKey(readKey))
+			if err != nil {
 				return gitHubSnippetFile{}, err
 			}
-			return gitHubSnippetFile{commit: found.Commit, path: candidates[found.Candidate].Path, content: found.Content}, nil
-		})
+			if !won {
+				if err := gitHubSnippetWait(ctx); err != nil {
+					return gitHubSnippetFile{}, err
+				}
+				continue
+			}
+			// Another claimant can publish between our first load and our claim.
+			if f, held, err := load(); held || err != nil {
+				_ = backing.Release(ctx, claim)
+				return f, err
+			}
+			a, err = backing.Authority(ctx, repository, reader)
+			if err != nil {
+				_ = backing.Release(ctx, claim)
+				return gitHubSnippetFile{}, err
+			}
+			credential := as
+			if credential.GitHubUserID() == 0 {
+				token, tokenErr := github.RepositoryToken(ctx, owner, name)
+				if tokenErr != nil {
+					_ = backing.Release(ctx, claim)
+					return gitHubSnippetFile{}, tokenErr
+				}
+				credential = githubapp.InstallationCredential(token)
+			}
+			found, fetchErr := github.FileAtRefsAs(ctx, credential, owner, name, candidates)
+			// A rate refusal grants nothing and never falls back to App private authority.
+			// An App read can still obtain PUBLIC data while this user's GraphQL points are spent.
+			var limited *githubapp.RateLimitError
+			if credential.GitHubUserID() != 0 && errors.As(fetchErr, &limited) {
+				if token, tokenErr := github.RepositoryToken(ctx, owner, name); tokenErr == nil {
+					credential = githubapp.InstallationCredential(token)
+					found, fetchErr = github.FileAtRefsAs(ctx, credential, owner, name, candidates)
+				}
+			}
+			publication := gitHubSnippetPublication(claim, a.Generation, reader, credential, found.Repository, fetchErr)
+			file := gitHubSnippetFile{}
+			if found.Commit != "" {
+				file = gitHubSnippetFile{commit: found.Commit, path: candidates[found.Candidate].Path, content: found.Content, resolvedAt: c.now()}
+				confirmed := publication.Decision != nil && publication.Decision.Visibility != ""
+				if fetchErr == nil || (confirmed && (errors.Is(fetchErr, notes.ErrFileTooLarge) || errors.Is(fetchErr, githubapp.ErrNotText))) {
+					publication.Files = []store.GitHubFile{{Commit: file.commit, Path: file.path, Content: file.content, Undrawable: fetchErr != nil}}
+					if branchKey != "" {
+						publication.Blob, publication.ResolvedAt = blob, file.resolvedAt
+					}
+				}
+			}
+			var missing *githubapp.NoFileError
+			if errors.As(fetchErr, &missing) && publication.Decision != nil && publication.Decision.Visibility != "" {
+				for _, f := range missing.Missing {
+					publication.Files = append(publication.Files, store.GitHubFile{Commit: f.Commit, Path: f.Path, Undrawable: true})
+				}
+			}
+			published, err := backing.Publish(ctx, claim, publication)
+			if err != nil {
+				_ = backing.Release(ctx, claim)
+				return gitHubSnippetFile{}, err
+			}
+			if !published {
+				continue
+			}
+			if fetchErr != nil {
+				if errors.Is(fetchErr, notes.ErrFileTooLarge) || errors.Is(fetchErr, githubapp.ErrNotText) {
+					if publication.Decision == nil || publication.Decision.Visibility == "" {
+						file = gitHubSnippetFile{}
+					}
+					return file, errGitHubSnippetUndrawable
+				}
+				return gitHubSnippetFile{}, fetchErr
+			}
+			return file, nil
+		}
+	})
 }
 
 // keepBranch keeps answer as what the link at a branch or a tag key was read at, within

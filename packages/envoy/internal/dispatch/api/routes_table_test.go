@@ -210,6 +210,8 @@ var testHookNames = []string{
 	"POST /api/v1/writes/_test/slow",
 	"POST /api/v1/settings/new-issue/_test",
 	"GET /api/v1/messages/_test/queued",
+	"POST /api/v1/github/_test/age",
+	"GET /api/v1/github/_test/authority",
 }
 
 // testHookNamesAt is each hook of testHookNames by its name where version mounts it: at its

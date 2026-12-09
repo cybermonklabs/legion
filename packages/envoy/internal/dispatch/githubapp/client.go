@@ -311,9 +311,10 @@ func (c *ttlCache[K, V]) forget(key K) {
 }
 
 // Limits is the GitHub rate limits every process obeys together (ratelimit.Store, over
-// github_rate_limits): GitHub budgets the App and each installation, not a process, so a limit
-// one process meets must stop the others from asking too. Scopes are AppScope (or a cancel
-// client's AppIDScope), InstallationScope's, GraphQLScope and GraphQLInstallationScope's.
+// github_rate_limits): GitHub budgets the App, each installation and each user, not a process, so
+// a limit one process meets must stop the others from asking too. Scopes are AppScope (or a
+// cancel client's AppIDScope), InstallationScope's, GraphQLScope, GraphQLInstallationScope's,
+// UserScope's and GraphQLUserScope's.
 type Limits interface {
 	// Wait is how long the limit in force on scope has left, zero when none is, and when that limit
 	// was last recorded: the same for one limit however much of it has passed, changed by every
@@ -350,11 +351,12 @@ func InstallationScope(id int64) string { return "installation:" + strconv.Forma
 // GitHub answers a query past it with HTTP 200 and an `errors` entry of type RATE_LIMITED rather
 // than with the 403 or 429 a REST call over its budget gets (GraphQLRateLimit).
 //
-// It holds a limit met with a token this client did not mint, which names no installation
-// (TokenScope): that limit holds every installation's queries, more than GitHub asks for, and it
-// is all this client knows to hold. A limit met with a token this client minted is held for that
-// installation alone: a primary limit under GraphQLInstallationScope, a secondary limit under
-// InstallationScope (recordGraphQLLimit).
+// It holds a limit met with a token this client did not mint and that names no GitHub user, which
+// names no installation (TokenScope): that limit holds every installation's queries, more than
+// GitHub asks for, and it is all this client knows to hold. A limit met with a token this client
+// minted is held for that installation alone: a primary limit under GraphQLInstallationScope, a
+// secondary limit under InstallationScope (recordGraphQLLimit). A person's user access token
+// (UserCredential) never reads or records it: GitHub budgets that token's queries as its user's.
 const GraphQLScope = "graphql"
 
 // GraphQLInstallationScope is the scope of the GraphQL queries made with installation id's
@@ -362,6 +364,50 @@ const GraphQLScope = "graphql"
 // sources). A limit on it holds that installation's queries alone, and leaves its REST calls and
 // every other installation's queries going.
 func GraphQLInstallationScope(id int64) string { return graphQLScope(InstallationScope(id)) }
+
+// UserScope is the scope of every call made with a user access token of the GitHub user whose
+// numeric id is id (UserCredential): `user:<id>`. GitHub budgets such a token's REST calls as that
+// user's, apart from the App and from every installation, so a limit one user meets holds that
+// user's calls alone, and never the App's or another user's. It names the numeric user and never a
+// token, so a successor token after a refresh or a relink is held by the limits its predecessor
+// met: the user's rate history survives the rotation.
+func UserScope(id int64) string { return "user:" + strconv.FormatInt(id, 10) }
+
+// GraphQLUserScope is the scope of the GraphQL queries made with a user access token of the GitHub
+// user whose numeric id is id: `graphql:user:<id>`, which holds that user's queries alone.
+func GraphQLUserScope(id int64) string { return graphQLScope(UserScope(id)) }
+
+// Credential is the token a repository read is made with, and so the scope GitHub budgets it
+// under: an installation token this client minted (InstallationCredential), held and recorded
+// under its installation's scopes as every installation call is, or a person's user access token
+// (UserCredential), held and recorded under its numeric user's scopes alone (UserScope,
+// GraphQLUserScope). The zero value names no token.
+type Credential struct {
+	token string
+	user  int64
+}
+
+// InstallationCredential is token, an installation token, as a Credential.
+func InstallationCredential(token string) Credential { return Credential{token: token} }
+
+// UserCredential is token, a user access token of the GitHub user whose numeric id is
+// githubUserID, as a Credential.
+func UserCredential(token string, githubUserID int64) Credential {
+	return Credential{token: token, user: githubUserID}
+}
+
+// GitHubUserID is the numeric GitHub user whose user access token as is, and 0 for an
+// installation token.
+func (as Credential) GitHubUserID() int64 { return as.user }
+
+// scopeOf is the shared rate-limit scope of a call made with as: its user's (UserScope) for a user
+// access token, else its installation's (TokenScope), empty for a token this client did not mint.
+func (c *Client) scopeOf(as Credential) string {
+	if as.user != 0 {
+		return UserScope(as.user)
+	}
+	return c.TokenScope(as.token)
+}
 
 // graphQLScope is the GraphQL scope of the queries made with a token whose installation scope is
 // installation (TokenScope): GraphQLScope for "", a token that names no installation, else
@@ -1046,12 +1092,15 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // A client without Limits reads the answer as request reads a REST call's, and notes the limit
 // RateLimit reads, which is only ever a 403 or a 429: GitHub's refusal, which carries no data.
 func (c *Client) GraphQL(ctx context.Context, token string, query string, variables map[string]any) ([]byte, int, http.Header, error) {
-	return c.graphQLWithin(ctx, token, query, variables, responseLimit)
+	return c.graphQLAs(ctx, InstallationCredential(token), query, variables, responseLimit)
 }
 
-// graphQLWithin is GraphQL reading GitHub's answer within limit bytes, for a query that bounds its
-// own answer: FileAtRefs, whose answer holds files' text (fileAtRefsResponseLimit).
-func (c *Client) graphQLWithin(ctx context.Context, token string, query string, variables map[string]any, limit int64) ([]byte, int, http.Header, error) {
+// graphQLAs is GraphQL made with as and reading GitHub's answer within limit bytes, for a query
+// that bounds its own answer: FileAtRefs, whose answer holds files' text (fileAtRefsResponseLimit),
+// and RepositoryAuthority. A query made with a user access token is held by its user's two scopes
+// alone (UserScope, GraphQLUserScope), never by the App's GraphQLScope, and a limit it meets is
+// recorded under them: one user's spent budget holds neither the App nor another user.
+func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, variables map[string]any, limit int64) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
 	}
@@ -1059,10 +1108,14 @@ func (c *Client) graphQLWithin(ctx context.Context, token string, query string, 
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("encode GraphQL request: %w", err)
 	}
-	installation := c.TokenScope(token)
+	installation := c.scopeOf(as)
 	graphQL := graphQLScope(installation)
+	scopes := []string{GraphQLScope, graphQL}
+	if as.user != 0 {
+		scopes = []string{graphQL}
+	}
 	if c.limits != nil {
-		for _, scope := range slices.Compact([]string{GraphQLScope, graphQL}) {
+		for _, scope := range slices.Compact(scopes) {
 			wait, recorded, err := c.limitWait(ctx, scope)
 			switch {
 			case err != nil:
@@ -1075,7 +1128,7 @@ func (c *Client) graphQLWithin(ctx context.Context, token string, query string, 
 		}
 	}
 	target := c.base + "/graphql"
-	body, status, header, err := c.send(ctx, c.http, installation, http.MethodPost, target, "Bearer "+token, mediaTypeJSON, "", bytes.NewReader(payload), limit)
+	body, status, header, err := c.send(ctx, c.http, installation, http.MethodPost, target, "Bearer "+as.token, mediaTypeJSON, "", bytes.NewReader(payload), limit)
 	if err != nil {
 		return body, status, header, err
 	}
@@ -1098,8 +1151,9 @@ func (c *Client) graphQLWithin(ctx context.Context, token string, query string, 
 
 // recordGraphQLLimit records the limit a query met under the scope GitHub budgets it against,
 // and names that scope on the error the caller is given: installation is the scope of the query's
-// token, InstallationScope's, or "" for a token this client did not mint, which names no
-// installation (TokenScope), and graphQLScope maps it to the query's GraphQL scope.
+// credential (scopeOf): InstallationScope's, UserScope's for a user access token, or "" for a token
+// this client did not mint, which names no installation (TokenScope), and graphQLScope maps it to
+// the query's GraphQL scope. A user's limit, primary or secondary, holds that user's calls alone.
 //
 // A primary limit is the installation's GraphQL points spent, which GitHub budgets apart from
 // the REST calls made with the same token and apart from every other installation of the App: it

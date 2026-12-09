@@ -454,6 +454,7 @@ var (
 	TargetSpansBlocks  = both("TARGET_SPANS_BLOCKS", http.StatusBadRequest)
 	TestHookFailed     = both("TEST_HOOK_FAILED", http.StatusInternalServerError)
 	TestHooksOff       = both("TEST_HOOKS_OFF", http.StatusNotFound)
+	NothingToAge       = both("NOTHING_TO_AGE", http.StatusNotFound)
 	ThreadForbidden    = both("THREAD_FORBIDDEN", http.StatusForbidden)
 	ThreadIDInput      = both("THREAD_ID_INPUT", http.StatusBadRequest)
 	TokenIDInput       = both("TOKEN_ID_INPUT", http.StatusBadRequest)

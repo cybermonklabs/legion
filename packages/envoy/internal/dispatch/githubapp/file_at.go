@@ -20,11 +20,22 @@ type RefFile struct {
 
 // FileAtRef is the file one candidate of FileAtRefs names: which candidate it is (Candidate, its
 // index), the commit the candidate's ref names (40 lower-case hexadecimal digits), and the file's
-// text in that commit, as GitHub's answer holds it, so no copy of it is made.
+// text in that commit, as GitHub's answer holds it, so no copy of it is made. Repository is what
+// the same answer said of the repository, its numeric id and its visibility.
 type FileAtRef struct {
-	Candidate int
-	Commit    string
-	Content   string
+	Candidate  int
+	Commit     string
+	Content    string
+	Repository Repository
+}
+
+// Repository is what GitHub answered of a repository beside a read of it: its numeric id
+// (GraphQL's databaseId, REST's id) and its visibility as GraphQL spells it (PUBLIC, PRIVATE or
+// INTERNAL), empty where the answer named none. An answer with no visibility is no evidence of
+// any: it grants nothing.
+type Repository struct {
+	ID         int64
+	Visibility string
 }
 
 // MissingFile is a path a commit holds no file at: none at all, or a directory or a submodule.
@@ -93,16 +104,17 @@ func fileAtRefsResponseLimit(candidates []RefFile) int64 {
 // path that names a directory a tree, which holds none of the blob's fields.
 const fileAtRefsField = `c%[1]d: object(expression: $e%[1]d) { ... on Commit { oid file(path: $p%[1]d) { object { ... on Blob { byteSize isBinary isTruncated text } } } } }`
 
-// fileAtRefsQuery is FileAtRefs' query for count candidates: the repository, and each candidate's
-// field (fileAtRefsField), each with its ref and its path as variables of its own, so no ref or
-// path is ever written into the query's text.
+// fileAtRefsQuery is FileAtRefs' query for count candidates: the repository's numeric id and
+// visibility, and each candidate's field (fileAtRefsField), each with its ref and its path as
+// variables of its own, so no ref or path is ever written into the query's text. The visibility
+// rides in the same request as the file, so a cold read asks GitHub once for both.
 func fileAtRefsQuery(count int) string {
 	var query strings.Builder
 	query.WriteString("query GitHubSnippet($owner: String!, $name: String!")
 	for index := range count {
 		fmt.Fprintf(&query, ", $e%[1]d: String!, $p%[1]d: String!", index)
 	}
-	query.WriteString(") { repository(owner: $owner, name: $name) {")
+	query.WriteString(") { repository(owner: $owner, name: $name) { databaseId visibility")
 	for index := range count {
 		query.WriteString(" ")
 		fmt.Fprintf(&query, fileAtRefsField, index)
@@ -143,6 +155,12 @@ type fileAtRefsCandidate struct {
 // *ResponseTooLargeError. A NOT_FOUND entry in the envelope's errors for a candidate's file is the
 // answer for a path its commit does not hold; any other entry, and a status but 200, is an error.
 func (c *Client) FileAtRefs(ctx context.Context, token, owner, repo string, candidates []RefFile) (FileAtRef, error) {
+	return c.FileAtRefsAs(ctx, InstallationCredential(token), owner, repo, candidates)
+}
+
+// FileAtRefsAs reads the candidates with as. A user token uses its numeric user's rate scopes.
+// Repository is set even when the answer has no readable file, provided GitHub answered the repository.
+func (c *Client) FileAtRefsAs(ctx context.Context, as Credential, owner, repo string, candidates []RefFile) (FileAtRef, error) {
 	if c == nil {
 		return FileAtRef{}, ErrNoAppKey
 	}
@@ -154,9 +172,12 @@ func (c *Client) FileAtRefs(ctx context.Context, token, owner, repo string, cand
 		variables["e"+strconv.Itoa(index)] = candidate.Ref
 		variables["p"+strconv.Itoa(index)] = candidate.Path
 	}
-	body, status, _, err := c.graphQLWithin(ctx, token, fileAtRefsQuery(len(candidates)), variables, fileAtRefsResponseLimit(candidates))
+	body, status, _, err := c.graphQLAs(ctx, as, fileAtRefsQuery(len(candidates)), variables, fileAtRefsResponseLimit(candidates))
 	if err != nil {
 		return FileAtRef{}, err
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound {
+		return FileAtRef{}, ErrRepositoryUnreadable
 	}
 	if status != http.StatusOK {
 		return FileAtRef{}, fmt.Errorf("POST /graphql for files of %s/%s: %s", owner, repo, StatusText(status, body))
@@ -164,7 +185,7 @@ func (c *Client) FileAtRefs(ctx context.Context, token, owner, repo string, cand
 	// One decode: a null repository, or none, leaves Repository nil.
 	var answer struct {
 		Data struct {
-			Repository map[string]*fileAtRefsCandidate `json:"repository"`
+			Repository map[string]json.RawMessage `json:"repository"`
 		} `json:"data"`
 		Errors []struct {
 			Type    string `json:"type"`
@@ -185,9 +206,29 @@ func (c *Client) FileAtRefs(ctx context.Context, token, owner, repo string, cand
 		return FileAtRef{}, fmt.Errorf("POST /graphql for files of %s/%s: GitHub answered an error: %s", owner, repo, ShownBody(entry.Message))
 	}
 	found := answer.Data.Repository
+	var repository struct {
+		ID         int64  `json:"databaseId"`
+		Visibility string `json:"visibility"`
+	}
+	if raw := found["databaseId"]; raw != nil {
+		if err := json.Unmarshal(raw, &repository.ID); err != nil {
+			return FileAtRef{}, fmt.Errorf("decode repository id: %w", ShownErr(err))
+		}
+	}
+	if raw := found["visibility"]; raw != nil {
+		if err := json.Unmarshal(raw, &repository.Visibility); err != nil {
+			return FileAtRef{}, fmt.Errorf("decode repository visibility: %w", ShownErr(err))
+		}
+	}
+	repoAnswer := Repository{ID: repository.ID, Visibility: repository.Visibility}
 	var missing []MissingFile
 	for index, candidate := range candidates {
-		named := found["c"+strconv.Itoa(index)]
+		var named *fileAtRefsCandidate
+		if raw := found["c"+strconv.Itoa(index)]; raw != nil {
+			if err := json.Unmarshal(raw, &named); err != nil {
+				return FileAtRef{}, fmt.Errorf("decode file candidate: %w", ShownErr(err))
+			}
+		}
 		if named == nil || !commitSHA.MatchString(named.OID) {
 			continue
 		}
@@ -196,7 +237,7 @@ func (c *Client) FileAtRefs(ctx context.Context, token, owner, repo string, cand
 			continue
 		}
 		blob := named.File.Object
-		at := FileAtRef{Candidate: index, Commit: named.OID}
+		at := FileAtRef{Candidate: index, Commit: named.OID, Repository: repoAnswer}
 		if err := notes.CheckSize(ShownBody(candidate.Path), *blob.ByteSize); err != nil {
 			return at, err
 		}
@@ -207,7 +248,7 @@ func (c *Client) FileAtRefs(ctx context.Context, token, owner, repo string, cand
 		return at, nil
 	}
 	if missing == nil {
-		return FileAtRef{}, fmt.Errorf("%w: no ref of %d read names a commit of %s/%s", ErrNoBranch, len(candidates), owner, repo)
+		return FileAtRef{Repository: repoAnswer}, fmt.Errorf("%w: no ref of %d read names a commit of %s/%s", ErrNoBranch, len(candidates), owner, repo)
 	}
-	return FileAtRef{}, &NoFileError{Owner: owner, Repo: repo, Missing: missing}
+	return FileAtRef{Repository: repoAnswer}, &NoFileError{Owner: owner, Repo: repo, Missing: missing}
 }

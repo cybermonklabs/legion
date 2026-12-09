@@ -5984,6 +5984,116 @@
         "x-auth": "any"
       }
     },
+    "/api/v1/github/_test/age": {
+      "post": {
+        "description": "Test hook: change only the durable timestamp of GitHub visibility, proof, denial, token, pending_link or read_claim state. Times are relative to PostgreSQL now(). No matching record answers 404 NOTHING_TO_AGE.",
+        "operationId": "postApiV1GithubTestAge",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GithubAgeInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
+    "/api/v1/github/_test/authority": {
+      "get": {
+        "description": "Test hook: read durable GitHub authority without changing it. Visibility and proof answer validated_at_ms as epoch milliseconds. Generation answers a decimal string, or zero before any invalidation. Missing visibility or proof answers 404 NOT_FOUND. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV1GithubTestAuthority",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "visibility",
+                "proof",
+                "generation"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "repository",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "github_user_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubAuthorityAnswer"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true
+      }
+    },
     "/api/v1/github/app-installation/{owner}/{repo}": {
       "get": {
         "description": "Whether Dispatch's GitHub App, which GitHub sends the repository's webhook events through, is installed on the repository: 200 {installed}, false when GitHub answers 404; 400 INVALID_REPOSITORY, before GitHub is asked anything, when the path's owner or name has a character GitHub does not allow or the name is . or .. or empty or longer than 100 characters (a trailing .git trimmed); 503 GITHUB_APP_UNCONFIGURED when Dispatch holds no App key, 502 GITHUB_UNREADABLE naming the repository and GitHub's error on any other failure. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
@@ -15504,7 +15614,7 @@
     },
     "/api/v1/repositories/{owner}/{repo}/snippet": {
       "get": {
-        "description": "The lines a GitHub line link names (https://github.com/{owner}/{repo}/blob/{blob}#L{from}-L{to}), which the web app draws under such a link when it stands alone in its paragraph: snippet {commit, path, lines}, lines from to to (to absent for one line), counted from 1, each without its line end. blob is what the link names after blob/, its ref and its file's path, unescaped, which the route tells apart: a first name of 40 hexadecimal digits is the commit, and otherwise the ref is the shortest run of its first names that names a commit holding the rest as a file, every split tried, so a branch whose name holds a / is read too. One GitHub GraphQL request reads every such split at once, each ref resolved to its commit and the file read in that commit, so lines and commit come from one snapshot of a branch. snippet is null, and GitHub is asked nothing, for a caller who sees no project whose repositories include the repository: its default repository, or the repository one of its issues names as its own, under its name or an old name of a rename pair, read through the read that decides which projects the caller sees, on every request. snippet is null too for a blob whose ref names no commit, a file the GitHub App cannot read, a range past the file's end, and a file over 1 MiB or with no whole UTF-8 text, which the answer does not tell apart. What GitHub answers of a commit is kept by repository, commit and path, a file and a path the commit holds no file at alike, and what a link at a branch or a tag was read at stands for it for 15 seconds; requests for one ref and file while its read is out wait on that read. So a page of links asks GitHub at most once for each distinct ref and file its links write, and a read at a commit asks nothing once that commit's file is kept, by an earlier read at the commit or by a branch's read that resolved to it. A path whose owner or name has a character GitHub does not allow is 400 INVALID_REPOSITORY; a blob of fewer than two names or over 4,352 bytes, or holding an empty, . or .. name or a control character, no from, or a to before from is 400 INVALID_QUERY.",
+        "description": "Read the lines of a GitHub file link as snippet {commit, path, lines}, or snippet null. blob contains the ref and path. A full 40-digit hexadecimal ref names a commit. Other refs use the shortest split that resolves to a commit containing the file, including branch names with slashes. One GraphQL request resolves all candidates and reads repository identity, visibility and file bytes together. from and to count lines from 1. Omit to for one line. Every request first requires a visible Dispatch project that names this repository. Project metadata is only a filter. PUBLIC requires GitHub-confirmed public visibility. PRIVATE and INTERNAL also require a verified browser principal with a linked GitHub account and a current proof under that user's token. Machine and header identities are public-only. Missing visibility grants nothing. Immutable bytes use a shared bounded PostgreSQL cache, independently of authority. Branches stay fresh for 15 seconds. Durable claims share cold reads and authority rechecks across processes. Visibility lasts 24 hours. Private proofs last one hour at most, capped by token expiry. Invalidation generations end older evidence. Cache hits never renew evidence. Denials and null visibility retry after one minute. Both API versions send Cache-Control: private, no-store. Answers with lines include the numeric repository id and remaining authority in whole milliseconds. No ETag permits reuse without a current authority check. Unreadable, oversized, nontext and out-of-range files all answer null. Invalid repository names are 400 INVALID_REPOSITORY. Invalid blobs or line ranges are 400 INVALID_QUERY.",
         "operationId": "getApiV1RepositoriesByOwnerByRepoSnippet",
         "parameters": [
           {
@@ -15570,6 +15680,29 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "style": "simple",
+                "description": "private, no-store",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Dispatch-Snippet-Repository-ID": {
+                "style": "simple",
+                "description": "Present with lines. The numeric GitHub repository id as a decimal string.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Dispatch-Snippet-Validity-Ms": {
+                "style": "simple",
+                "description": "Present with lines. Remaining authority in milliseconds, rounded down. Measure from request start, not response arrival.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -27097,6 +27230,48 @@
           "path",
           "lines"
         ],
+        "type": "object"
+      },
+      "GithubAgeInput": {
+        "properties": {
+          "age_ms": {
+            "type": "integer"
+          },
+          "expires_in_ms": {
+            "type": "integer"
+          },
+          "github_user_id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "visibility",
+              "proof",
+              "denial",
+              "token",
+              "pending_link",
+              "read_claim"
+            ],
+            "type": "string"
+          },
+          "person": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "GithubAuthorityAnswer": {
+        "properties": {
+          "generation": {
+            "type": "string"
+          },
+          "validated_at_ms": {
+            "type": "integer"
+          }
+        },
         "type": "object"
       },
       "GoingAction": {
