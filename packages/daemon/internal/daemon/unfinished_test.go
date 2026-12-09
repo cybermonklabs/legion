@@ -276,26 +276,31 @@ func (r *stopsEarlierRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec)
 // refusal once no hello is acked within 10 s (ackedHello).
 func dialShimUntilAcked(t *testing.T, address, bootToken string) *shim {
 	t.Helper()
-	return dialHelloUntilAcked(t, address, shimwire.Hello2{BootToken: bootToken})
+	return dialHelloUntilAcked(t, t, address, shimwire.Hello2{BootToken: bootToken})
 }
 
 // dialHelloUntilAcked dials the worker stream at address and sends hello, again after a refused
 // hello until one is acked, and returns the acknowledged connection (dialShimUntilAcked). It fails
-// the test naming the boot token and the last refusal (ackedHello).
-func dialHelloUntilAcked(t *testing.T, address string, hello shimwire.Hello2) *shim {
+// fail naming the boot token and the last refusal (ackedHello), whose connection is t's.
+func dialHelloUntilAcked(t, fail *testing.T, address string, hello shimwire.Hello2) *shim {
 	t.Helper()
-	acked, err := ackedHello(t, address, hello)
+	fail.Helper()
+	acked, err := ackedHello(t, fail, address, hello)
 	if err != nil {
-		t.Fatalf("no hello with %s was acked: %v", hello.BootToken, err)
+		fail.Fatalf("no hello with %s was acked: %v", hello.BootToken, err)
 	}
 	return acked
 }
 
 // ackedHello is dialHelloUntilAcked's dialing, answering the last refusal rather than failing the
 // test, for a caller that can say more of why the daemon refused the boot token than the refusal
-// does: the worker stream closes a refused hello with no frame, which reads here as an EOF.
-func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, error) {
+// does: the worker stream closes a refused hello with no frame, which reads here as an EOF. The
+// connection is t's, which ends it when t ends (newTestShim), and every failure is fail's: a pane
+// that must outlive the subtest that dials it is then the top-level test's while a dial that fails
+// ends that subtest alone, as startDaemonLoggingFor splits a boot.
+func ackedHello(t, fail *testing.T, address string, hello shimwire.Hello2) (*shim, error) {
 	t.Helper()
+	fail.Helper()
 	var last error
 	var acked *shim
 	// Every caller passes the canonical stream address captured by the runtime factory.
@@ -316,7 +321,7 @@ func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, err
 			return false
 		}
 		if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-			t.Fatalf("set the read deadline: %v", err)
+			fail.Fatalf("set the read deadline: %v", err)
 		}
 		line, err := s.lines.ReadBytes('\n')
 		if err == nil {

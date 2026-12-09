@@ -333,7 +333,7 @@ func admissionOldClaimant(r *admissionProject, issue string, role claim.Role) *s
 	}
 	c := &stepClaimant{r: r.stepRecordsRig, token: token, issue: issue, tree: issue, role: role, session: session,
 		model: stepRecordsModel, setModel: stepRecordsModel, bootToken: launch.BootToken,
-		sh: dialCountingShim(t, r.built.address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+		sh: dialCountingShim(t, t, r.built.address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	code, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{BootToken: launch.BootToken,
 		SessionID: session, OmpSessionFile: file, AgentID: session, PluginContract: api.DaemonAPIVersion()}, false)
 	if code != http.StatusOK {

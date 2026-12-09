@@ -158,6 +158,9 @@ func newAdmissionSignalsLive(t *testing.T) *admissionSignalsLive {
 	h.cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
 	h.cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 24 * 60}
 	r := &admissionSignalsLive{admissionProject: admissionProjectOn(t, b.dispatch, brokerURL, trace, h), broker: b, created: map[string]scratchIssue{}}
+	// Each row runs as a subtest of t: the daemon a row restarts and each pane a row dials, the
+	// planner's turn open across rows among them, stay up until t ends (stackTest).
+	r.root = t
 	r.prompts = map[claim.Token][]shimwire.Prompt{}
 	observePrompt := r.promptRead
 	r.promptRead = func(token claim.Token, prompt shimwire.Prompt) {
@@ -543,7 +546,7 @@ func (r *admissionSignalsLive) launchChanged(c *stepClaimant) bool {
 
 func (r *admissionSignalsLive) restartReal() {
 	r.d.stop()
-	rebindHeldPorts(r.t, &r.cfg)
+	rebindHeldPorts(r.stackTest(), &r.cfg)
 	r.bootProof()
 	for token, c := range r.claims {
 		state := r.d.claim(token)
