@@ -256,16 +256,17 @@ func bytecodeRuns(t *testing.T, path string) []bytecodeRun {
 	return runs
 }
 
-// bytecodeShapes are the two guarded calls the rows make: a text, and a gh call that writes.
+// bytecodeShapes are the two guarded calls the rows make: a text, and a gh call that writes, each
+// under the caller's ctx.
 var bytecodeShapes = []struct {
 	name, mode string
-	write      func(t *testing.T, g *Guard) error
+	write      func(t *testing.T, ctx context.Context, g *Guard) error
 }{
-	{"a text", "check-public-text", func(t *testing.T, g *Guard) error {
-		return g.Text(testwait.Context(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
+	{"a text", "check-public-text", func(t *testing.T, ctx context.Context, g *Guard) error {
+		return g.Text(ctx, TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
 	}},
-	{"a gh call", "gh-guard", func(t *testing.T, g *Guard) error {
-		_, err := g.GhCall(testwait.Context(t), GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}, Repo: "invented-org/invented-repo", Sent: &GhSent{}})
+	{"a gh call", "gh-guard", func(t *testing.T, ctx context.Context, g *Guard) error {
+		_, err := g.GhCall(ctx, GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}, Repo: "invented-org/invented-repo", Sent: &GhSent{}})
 		return err
 	}},
 }
@@ -358,7 +359,7 @@ func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(
 	for _, shape := range bytecodeShapes {
 		t.Run(shape.name+" runs the pair from its private copy", func(t *testing.T) {
 			base, record := t.TempDir(), filepath.Join(t.TempDir(), "record")
-			if err := shape.write(t, bytecodeGuard(t, check, manifest, bytecode, record, base)); err != nil {
+			if err := shape.write(t, testwait.Context(t), bytecodeGuard(t, check, manifest, bytecode, record, base)); err != nil {
 				t.Fatalf("the write under the pair = %v, want it cleared", err)
 			}
 			runs := bytecodeRuns(t, record)
@@ -401,7 +402,7 @@ func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(
 
 	t.Run("told no pair, the copy holds the four files and the module compiles", func(t *testing.T) {
 		base, record := t.TempDir(), filepath.Join(t.TempDir(), "record")
-		if err := bytecodeShapes[0].write(t, bytecodeGuard(t, check, manifest, "", record, base)); err != nil {
+		if err := bytecodeShapes[0].write(t, testwait.Context(t), bytecodeGuard(t, check, manifest, "", record, base)); err != nil {
 			t.Fatalf("the write with no pair told = %v, want it cleared", err)
 		}
 		runs := bytecodeRuns(t, record)
@@ -495,14 +496,16 @@ func runInstalled(t *testing.T, dir, evilRan string) int {
 // and, the first time a reader closes sumsName there (readClosed) — readHeldBytecode reads the
 // bytecode and then the hash file, so the guard's read of the pair has just ended — renames pyc
 // and sums over the pair, each written beside the install first, makes the file goFile names,
-// which the stand-in waits for before it runs, counts the swap and stops watching. stop ends the
-// watch and answers the count; the test's cleanup calls it too, before watchInstall's closes the
-// descriptor the watch reads.
-func swapPairOnRead(t *testing.T, install, pycName, sumsName string, pyc, sums []byte, goFile string) (stop func() int64) {
+// which the stand-in waits for before it runs, counts the swap and stops watching. It answers the
+// context the guarded call runs under, which ends at stop or when the watch ends without its swap:
+// on an error before goFile is made, or at the test binary's deadline, so the stand-in waiting for
+// goFile is stopped with that call. stop ends the watch and answers the count; the test's cleanup
+// calls it too, before watchInstall's closes the descriptor the watch reads.
+func swapPairOnRead(t *testing.T, install, pycName, sumsName string, pyc, sums []byte, goFile string) (ctx context.Context, stop func() int64) {
 	t.Helper()
 	pycache := filepath.Join(install, bytecodeDir)
 	fd := watchInstall(t, pycache)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	var swaps atomic.Int64
 	done := make(chan struct{})
 	go func() {
@@ -532,6 +535,9 @@ func swapPairOnRead(t *testing.T, install, pycName, sumsName string, pyc, sums [
 			swaps.Add(1)
 			return false
 		})
+		if swaps.Load() == 0 {
+			cancel()
+		}
 	}()
 	stop = func() int64 {
 		cancel()
@@ -539,7 +545,7 @@ func swapPairOnRead(t *testing.T, install, pycName, sumsName string, pyc, sums [
 		return swaps.Load()
 	}
 	t.Cleanup(func() { stop() })
-	return stop
+	return ctx, stop
 }
 
 // A pair at the install that is not the one the pod's launcher built and told the role is never
@@ -675,7 +681,7 @@ func TestBytecodePairTamperedAtSourceIsNotRun(t *testing.T) {
 			evilRan := filepath.Join(t.TempDir(), "evil-ran")
 			for _, shape := range bytecodeShapes {
 				base, record := t.TempDir(), filepath.Join(t.TempDir(), "record")
-				err := shape.write(t, bytecodeGuard(t, check, manifest, tc.told, record, base, "BYTECODE_EVIL_RAN="+evilRan))
+				err := shape.write(t, testwait.Context(t), bytecodeGuard(t, check, manifest, tc.told, record, base, "BYTECODE_EVIL_RAN="+evilRan))
 				failed := setupFailure(t, err)
 				if failed.Why != whyOtherCheck || !strings.Contains(err.Error(), BytecodeCheckerVar+"=") ||
 					!strings.Contains(err.Error(), "could not be verified") || !strings.Contains(err.Error(), tc.want) {
@@ -717,8 +723,8 @@ func TestBytecodePairTamperedAtSourceIsNotRun(t *testing.T) {
 				base, record := t.TempDir(), filepath.Join(t.TempDir(), "record")
 				guard := bytecodeGuard(t, filepath.Join(dir, checkName), manifest, bytecode, record, base,
 					"BYTECODE_EVIL_RAN="+evilRan, "BYTECODE_SWAP_GO="+goFile)
-				stop := swapPairOnRead(t, dir, pycName, sumsName, evilPyc, evilSums, goFile)
-				err := shape.write(t, guard)
+				ctx, stop := swapPairOnRead(t, dir, pycName, sumsName, evilPyc, evilSums, goFile)
+				err := shape.write(t, ctx, guard)
 				if swaps := stop(); swaps != 1 {
 					t.Fatalf("the other role swapped the pair %d times, want once, so this row proves nothing (inotify saw no read of the hash file)", swaps)
 				}

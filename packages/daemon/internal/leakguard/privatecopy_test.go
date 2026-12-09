@@ -163,17 +163,17 @@ func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
 	const rounds = 10
 	for _, shape := range []struct {
 		name  string
-		write func(t *testing.T, g *Guard) error
+		write func(t *testing.T, ctx context.Context, g *Guard) error
 	}{
-		{"a text", func(t *testing.T, g *Guard) error {
-			return g.Text(testwait.Context(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
+		{"a text", func(t *testing.T, ctx context.Context, g *Guard) error {
+			return g.Text(ctx, TextRequest{Repo: "invented-org/invented-repo", Text: "a title\n"})
 		}},
-		{"a push", func(t *testing.T, g *Guard) error {
-			return g.Push(testwait.Context(t), PushRequest{Dir: t.TempDir(), Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
+		{"a push", func(t *testing.T, ctx context.Context, g *Guard) error {
+			return g.Push(ctx, PushRequest{Dir: t.TempDir(), Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
 				Updates: []Update{{LocalRef: "refs/heads/x", LocalSHA: strings.Repeat("1", 40), RemoteRef: "refs/heads/x", RemoteSHA: noSHA}}})
 		}},
-		{"a gh call", func(t *testing.T, g *Guard) error {
-			_, err := g.GhCall(testwait.Context(t), GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}, Repo: "invented-org/invented-repo", Sent: &GhSent{}})
+		{"a gh call", func(t *testing.T, ctx context.Context, g *Guard) error {
+			_, err := g.GhCall(ctx, GhRequest{Args: []string{"pr", "comment", "1", "--body", "a body"}, Repo: "invented-org/invented-repo", Sent: &GhSent{}})
 			return err
 		}},
 	} {
@@ -190,11 +190,17 @@ func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
 			}
 
 			fd := watchInstall(t, dir)
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(testwait.Context(t))
 			var armed atomic.Bool
 			var swaps atomic.Int64
 			done := make(chan struct{})
-			go func() { defer close(done); swapper(t, ctx, fd, dir, swapClears, goFile, &armed, &swaps) }()
+			// Each guarded call runs under ctx, which the swapper's end cancels: a swapper that ends
+			// early, on an error before it makes goFile, ends the call whose stand-in waits for it.
+			go func() {
+				defer close(done)
+				defer cancel()
+				swapper(t, ctx, fd, dir, swapClears, goFile, &armed, &swaps)
+			}()
 			stop := func() {
 				cancel()
 				<-done
@@ -205,7 +211,7 @@ func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
 			cleared, refused, other := 0, 0, []string{}
 			for round := range rounds {
 				armed.Store(true)
-				err := shape.write(t, guard())
+				err := shape.write(t, ctx, guard())
 				var refusal *Refusal
 				switch {
 				case err == nil:
