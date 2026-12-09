@@ -159,6 +159,22 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
 
+	// An operator runs each way back newest first: the migrations after the step runs (the waits on
+	// step runs and the owner of a wait on open children) go back before the step runs do.
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for i := len(all) - 1; i >= 0; i-- {
+		if all[i].Version <= stepRunsMigration {
+			continue
+		}
+		later, err := migrations.WayBack(all[i].Version)
+		if err != nil {
+			t.Fatalf("read the way back of %s: %v", all[i].Name, err)
+		}
+		execSQL(t, pool, later)
+	}
 	wayBack, err := migrations.WayBack(stepRunsMigration)
 	if err != nil {
 		t.Fatalf("read the way back of the step runs: %v", err)
@@ -178,8 +194,8 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 		t.Fatalf("the columns hold_origin_unknown after the way back = %q, want none: the release before names none", got)
 	}
 
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 1 {
-		t.Fatalf("the roll forward = %d migrations, %v; want the step runs again", applied, err)
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != stepRunsAndAfter(t) {
+		t.Fatalf("the roll forward = %d migrations, %v; want the step runs and every one after them again, %d", applied, err, stepRunsAndAfter(t))
 	}
 	for _, key := range keys {
 		writtenOver(t, pool, engine, key)

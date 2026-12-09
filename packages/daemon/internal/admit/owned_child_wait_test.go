@@ -145,6 +145,26 @@ func owTask(t *testing.T, pool *pgxpool.Pool, task string) record.PlanTask {
 	return row
 }
 
+// owJoinsEnd ends the join of each of tasks whose step waits for one, as the executor of its
+// task_branch row ends it (intake.TaskJoined): on the task's stored branch, needs and attempt, with
+// no conflict, at the task's own head, head-<task>, of no inputs, since none of these tasks needs
+// another. A task that started on the issue's own branch waits for no join and is passed over.
+func owJoinsEnd(t *testing.T, pool *pgxpool.Pool, admission *Admission, tasks ...string) {
+	t.Helper()
+	for _, id := range tasks {
+		task := owTask(t, pool, id)
+		if task.StepWait != record.StepWaitJoin {
+			continue
+		}
+		fact := intake.TaskJoined{Issue: spParent, Generation: 1, Task: id, Branch: task.BranchOf(spParent), Needs: task.Needs,
+			Attempt: task.JoinAttempt, Head: "head-" + id, SourceHeads: map[string]string{}, Inputs: map[string]string{}}
+		result, err := applyRankedFact(t, context.Background(), pool, "outbox", "join-"+id, fact, admission.engine, admission)
+		if err != nil || result.Refusal != nil || result.Unspent || result.Duplicate {
+			t.Fatalf("end the join of task %s of %s = %+v (%v), want it taken", id, spParent, result, err)
+		}
+	}
+}
+
 // A task its issue's wait on open Dispatch children does not hold keeps admission while the task the
 // wait holds waits (dispatch://INFRA-4113 R29 and R31). spParent, a released parent of one task,
 // waits in awaiting_children with no slot on its open child, holding the start of its task a's
@@ -182,6 +202,9 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 			}
 
 			applyOwnersCall(t, pool, admission, "version-2", owAddedTasks(t))
+			// b and c each start on a branch of their own, so each waits for its join, which the
+			// outbox's task_branch row ends before the step's start goes out.
+			owJoinsEnd(t, pool, admission, "b", "c")
 
 			got := issue(t, pool, spParent)
 			if got.Phase != phase.Implementing || !owSameWait(got.ChildrenWait, wait) {
