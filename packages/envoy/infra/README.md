@@ -1471,6 +1471,15 @@ without a header IAP signed for `iapAudience` is refused by that check, and noth
 app refuses it first. Keep `allowedNamespaces` to the namespaces whose pods call Dispatch, and
 `loadBalancerSourceRanges` to the load balancer's own ranges; a `/0` range is refused.
 
+For Google sign-in with cookie identity, use a Google web client whose OAuth consent screen is External.
+Dispatch admits Workspace accounts whose verified ID token's `hd` matches `signInDomain`.
+An outside Google-verified email needs an invitation: a direct project access entry, membership in a listed group, or an admin registration.
+Invited people start as limited members unless an admin registered them as full.
+Dispatch sends no `hd` hint to Google's account chooser.
+
+An admin removes a registration with `DELETE /api/v2/members/{email}`.
+See [Registering a member or changing their kind](../cmd/dispatch/README.md#registering-a-member-or-changing-their-kind) for the removal rules.
+
 `signInWorkspaceDomains`, unset by default, lists the other domains the Google Workspace owns
 beside `signInDomain`. It renders `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` on the app's container, the
 entries comma-joined in the order given, right after `DISPATCH_SIGNIN_DOMAIN`. Dispatch treats an
