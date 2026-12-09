@@ -365,6 +365,42 @@ The Codex session's rows come from Envoy cards and a person's messages the plugi
 The baseline builds the plugins and the web app from [`b34dd355`](https://github.com/cybermonklabs/legion/commit/b34dd355564e06eb7cf59bc4b79bf778af1ff645), which reads a row's sender from its words, and runs only the control: the person's message of a card's whole text, which it must draw as an Envoy card, live and after a reload (`misattribution witnessed`).
 Each run writes `<head|baseline>-sender-origin-report.json` and `<head|baseline>-sender-origin-trace.zip`, and each report carries each delivery's record: the listener's event or the Dispatch message, the rollout line, the client id of a queued one and the plugin's own record of it.
 
+### Local realtime backend
+
+[`lib/live-conversation-realtime-backend.ts`](../lib/live-conversation-realtime-backend.ts) supplies a loopback WebSocket peer for the native Codex realtime producer proof.
+No realtime model runs.
+Use the unmodified Codex **0.154.0** binary with `features.realtime_conversation = true`.
+Set `experimental_realtime_ws_base_url` in its isolated `CODEX_HOME/config.toml` to the `baseUrl` returned by `startLocalRealtimeBackend(evidenceDirectory)`, including `/v1`.
+This changes only the realtime address, not the ordinary app-server model provider.
+The server binds `127.0.0.1` on a kernel-chosen port and accepts native upgrades at `/v1/realtime`, including query parameters.
+It needs no external realtime service or credential and never records authorization or the incoming session instructions.
+
+Start native realtime with `version: "v2"`, `outputModality: "text"`, and `includeStartupContext: false`.
+The module answers `session.update` with `session.updated` and a fresh session id.
+Arm one action before each native `thread/realtime/appendText`:
+
+- `arm("handoff")` sends `conversation.item.done` with a `background_agent` function call for the next `[USER] ` message.
+  With no active turn, Codex starts a delegation turn.
+
+- The same action during an active turn asks Codex to join that turn; the native `item/completed` row must have the existing turn id.
+
+- `arm("tail")` sends `conversation.item.input_audio_transcription.completed` with that message's exact text and no handoff.
+  Start this session with `flushTranscriptTailOnSessionEnd: true`, wait for Codex to observe the transcript, then call native `thread/realtime/stop`.
+  Codex submits the remaining transcript with `source: transcript_tail_flush` after the stop.
+
+Only `[USER] ` messages consume an action; `[BACKEND] ` result messages, function-call outputs, and model-response requests do not.
+Unarmed input triggers no server action, and a second pending arm throws rather than replacing the first.
+Codex builds the `<realtime_delegation>` wrapper, chooses turn start or steer, and writes its own rollout and app-server events.
+The backend writes neither.
+
+Keep the returned `sentFramesFile`, `local-realtime-sent-frames.jsonl`, beside the native rows.
+Its first line identifies the local realtime backend and states that no realtime model runs.
+Each `action: "sent"` line holds the complete server frame, its send timestamp, and its connection id, including the handshake and completed transcription.
+Pair these frames with Codex's native `item/completed` rows rather than treating server frames alone as proof.
+Always await `close()` in the owner's `finally` block: it stops all sockets and the listener, and reports client-protocol, send, or evidence-recording failures and any unconsumed action.
+Evidence appends are synchronous, so no writes remain buffered when it returns.
+Native voice stop closes only its socket; another native realtime session can connect until the owner closes the backend.
+
 ## The order of a person's Send
 
 `--send-order` runs c-send-order's four cases on the Oh My Pi session and then the Claude Code pane, on the same kind of stack:
