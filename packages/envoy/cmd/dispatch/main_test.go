@@ -1479,7 +1479,7 @@ func highestMigrationFile(t *testing.T) int {
 // is cancelled. The probe therefore takes its connection from a pool of its own, and the short
 // client timeout here is what tells a queued probe from an answered one. The shared pool here
 // holds four connections: the property holds at any size, and holding all of production's
-// sixty-four while the other packages' tests share the server would push a default Postgres
+// sixty-three while the other packages' tests share the server would push a default Postgres
 // past its hundred.
 func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 	t.Parallel()

@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/longtx"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -113,25 +114,47 @@ const DSNSetting = "DATABASE_URL"
 // (pgdsn.Refusal), and every failure to parse, open or reach the database is named without the
 // URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse answers too),
 // since Dispatch logs it.
+//
+// It is the store of the seed and of the operator commands, which no transaction watch follows:
+// the serving process opens its own with OpenServer.
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
-	return open(ctx, databaseURL, productionPoolSizes)
+	return openStore(ctx, databaseURL, productionPoolSizes, nil)
 }
 
-// OpenWithin is Open for a test process that may open budget connections to Postgres in all: each
-// pool PoolSizes names is sized to fit it (ScaledPoolSizes), so the Dispatch processes a test suite
-// starts fit a test server too small for production's sizes. cmd/dispatch calls it only under
-// DISPATCH_TEST_HOOKS=1 with DISPATCH_TEST_POOL_BUDGET set, which no deployment sets. A budget
-// below MinBudget is refused.
-func OpenWithin(ctx context.Context, databaseURL string, budget int) (*Store, error) {
-	sizes, err := ScaledPoolSizes(budget)
-	if err != nil {
-		return nil, err
+// OpenServer is Open for the serving process (cmd/dispatch's openServerStore): its connections,
+// every separate pool's and every copy of its configuration's among them, carry the transaction
+// watch (transactionWatch), whose observer reads on a pool of its own (observerPoolSize) and
+// writes its records and its lifecycle records to the default logger. A budget of zero opens each
+// pool at production's size. A test process that may open budget connections to Postgres in all
+// gives that budget instead, and each pool PoolSizes names is sized to fit it (ScaledPoolSizes), so
+// the Dispatch processes a test suite starts fit a test server too small for production's sizes;
+// cmd/dispatch gives one only under DISPATCH_TEST_HOOKS=1 with DISPATCH_TEST_POOL_BUDGET set,
+// which no deployment sets. A budget below MinBudget is refused.
+func OpenServer(ctx context.Context, databaseURL string, budget int) (*Store, error) {
+	sizes := productionPoolSizes
+	if budget != 0 {
+		var err error
+		if sizes, err = ScaledPoolSizes(budget); err != nil {
+			return nil, err
+		}
 	}
-	return open(ctx, databaseURL, sizes)
+	return openStore(ctx, databaseURL, sizes, newTransactionWatch(nil, longtx.CoverageInterval))
 }
 
-// open is Open with each pool PoolSizes names at sizes.
-func open(ctx context.Context, databaseURL string, sizes PoolSizes) (*Store, error) {
+// open is a store at sizes whose transaction watch writes its records to watchLog and writes no
+// lifecycle record, for a test that reads its own records beside other tests; a nil watchLog
+// opens Open's store, which no watch follows.
+func open(ctx context.Context, databaseURL string, sizes PoolSizes, watchLog *slog.Logger) (*Store, error) {
+	var watch *transactionWatch
+	if watchLog != nil {
+		watch = newTransactionWatch(watchLog, 0)
+	}
+	return openStore(ctx, databaseURL, sizes, watch)
+}
+
+// openStore is the store on databaseURL with each pool PoolSizes names at sizes, followed by
+// watch where it is not nil.
+func openStore(ctx context.Context, databaseURL string, sizes PoolSizes, watch *transactionWatch) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -150,6 +173,9 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes) (*Store, err
 	}
 	config.MaxConns = sizes.Shared
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	if watch != nil {
+		watch.install(config.ConnConfig)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -158,7 +184,14 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes) (*Store, err
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
+	opened := &Pool{pool: pool, sizes: sizes, watch: watch}
+	if watch != nil {
+		if err := opened.startObserver(); err != nil {
+			opened.Close()
+			return nil, err
+		}
+	}
+	return &Store{Pool: opened}, nil
 }
 
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in
@@ -365,6 +398,8 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 	if s == nil || s.Pool == nil {
 		return fmt.Errorf("migrate: store pool required")
 	}
+	// The runner's transactions, and its lock watch's, are left out of the transaction log.
+	ctx = withoutTransactionWatch(ctx)
 	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {
 		return fmt.Errorf("migrations refused, none applied: %w", err)

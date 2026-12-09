@@ -1,0 +1,345 @@
+[
+ {
+  "From": "2026-12-06T12:00:05Z",
+  "To": "2026-12-06T12:00:16.200Z",
+  "Lines": [
+   {
+    "Time": "2026-12-06T12:00:05Z",
+    "Source": "dispatch-fixture-pod",
+    "Kind": "open",
+    "Process": "fixture-p",
+    "Tx": "42@1765022395000000#3/7",
+    "Path": "test.Run fixture.go:42",
+    "Application": "dispatch-test",
+    "BackendStart": "2026-12-06T11:59:55Z",
+    "VXID": "3/7",
+    "XactStart": "2026-12-06T12:00:00Z",
+    "PID": 42,
+    "AgeMs": 5000
+   },
+   {
+    "Time": "2026-12-06T12:00:06Z",
+    "Source": "dispatch-fixture-pod",
+    "Kind": "covered",
+    "Process": "fixture-p",
+    "Observations": 2,
+    "Failures": 0,
+    "From": "2026-12-06T12:00:02Z"
+   },
+   {
+    "Time": "2026-12-06T12:00:10Z",
+    "Source": "dispatch-fixture-pod",
+    "Kind": "open",
+    "Process": "fixture-p",
+    "Tx": "42@1765022395000000#3/7",
+    "Path": "test.Run fixture.go:42",
+    "Application": "dispatch-test",
+    "BackendStart": "2026-12-06T11:59:55Z",
+    "VXID": "3/7",
+    "XactStart": "2026-12-06T12:00:00Z",
+    "PID": 42,
+    "AgeMs": 10000
+   },
+   {
+    "Time": "2026-12-06T12:00:10.001Z",
+    "Source": "dispatch-fixture-pod",
+    "Kind": "covered",
+    "Process": "fixture-p",
+    "Observations": 2,
+    "Failures": 0,
+    "From": "2026-12-06T12:00:06Z"
+   },
+   {
+    "Time": "2026-12-06T12:00:12Z",
+    "Source": "dispatch-fixture-pod",
+    "Kind": "coverage",
+    "Process": "fixture-p",
+    "Path": "test.Probe fixture.go:50",
+    "Application": "dispatch-test",
+    "Reason": "unresolved",
+    "PID": 44,
+    "LengthMs": 5300,
+    "LengthMinMs": 4500,
+    "From": "2026-12-06T12:00:07Z"
+   },
+   {
+    "Time": "2026-12-06T12:00:14Z",
+    "Source": "dispatch-fixture-pod",
+    "Kind": "covered",
+    "Process": "fixture-p",
+    "Observations": 3,
+    "Failures": 1,
+    "From": "2026-12-06T12:00:10.001Z"
+   },
+   {
+    "Time": "2026-12-06T12:00:15Z",
+    "Source": "dispatch-fixture-pod",
+    "Kind": "open",
+    "Process": "fixture-p",
+    "Tx": "42@1765022395000000#3/7",
+    "Path": "test.Run fixture.go:42",
+    "Application": "dispatch-test",
+    "BackendStart": "2026-12-06T11:59:55Z",
+    "VXID": "3/7",
+    "XactStart": "2026-12-06T12:00:00Z",
+    "PID": 42,
+    "AgeMs": 15000
+   },
+   {
+    "Time": "2026-12-06T12:00:16.2Z",
+    "Source": "dispatch-fixture-pod",
+    "Kind": "end",
+    "Process": "fixture-p",
+    "Tx": "42@1765022395000000#3/7",
+    "Path": "test.Run fixture.go:42",
+    "Application": "dispatch-test",
+    "BackendStart": "2026-12-06T11:59:55Z",
+    "VXID": "3/7",
+    "XactStart": "2026-12-06T12:00:00Z",
+    "End": "commit",
+    "Seen": "ready",
+    "PID": 42,
+    "LengthMs": 16200,
+    "LengthMinMs": 16050
+   },
+   {
+    "Time": "2026-12-06T12:00:16.2Z",
+    "Source": "dispatch-fixture-pod",
+    "Kind": "open",
+    "Process": "fixture-p",
+    "Tx": "43@1765022395000000#4/2",
+    "Path": "test.Run fixture.go:42",
+    "Application": "dispatch-test",
+    "BackendStart": "2026-12-06T11:59:55Z",
+    "VXID": "4/2",
+    "XactStart": "2026-12-06T12:00:11.2Z",
+    "PID": 43,
+    "AgeMs": 5000
+   }
+  ],
+  "Judged": {
+   "Pass": false,
+   "Transactions": 2,
+   "Coverage": 1,
+   "Gaps": 0
+  }
+ },
+ {
+  "From": "2026-12-06T12:00:05.001Z",
+  "To": "2026-12-06T12:00:16.199Z",
+  "Lines": [
+   {
+    "Time": "2026-12-06T12:00:06Z",
+    "Source": "dispatch-fixture-pod",
+    "Kind": "covered",
+    "Process": "fixture-p",
+    "Observations": 2,
+    "Failures": 0,
+    "From": "2026-12-06T12:00:02Z"
+   },
+   {
+    "Time": "2026-12-06T12:00:10Z",
+    "Source": "dispatch-fixture-pod",
+    "Kind": "open",
+    "Process": "fixture-p",
+    "Tx": "42@1765022395000000#3/7",
+    "Path": "test.Run fixture.go:42",
+    "Application": "dispatch-test",
+    "BackendStart": "2026-12-06T11:59:55Z",
+    "VXID": "3/7",
+    "XactStart": "2026-12-06T12:00:00Z",
+    "PID": 42,
+    "AgeMs": 10000
+   },
+   {
+    "Time": "2026-12-06T12:00:10.001Z",
+    "Source": "dispatch-fixture-pod",
+    "Kind": "covered",
+    "Process": "fixture-p",
+    "Observations": 2,
+    "Failures": 0,
+    "From": "2026-12-06T12:00:06Z"
+   },
+   {
+    "Time": "2026-12-06T12:00:12Z",
+    "Source": "dispatch-fixture-pod",
+    "Kind": "coverage",
+    "Process": "fixture-p",
+    "Path": "test.Probe fixture.go:50",
+    "Application": "dispatch-test",
+    "Reason": "unresolved",
+    "PID": 44,
+    "LengthMs": 5300,
+    "LengthMinMs": 4500,
+    "From": "2026-12-06T12:00:07Z"
+   },
+   {
+    "Time": "2026-12-06T12:00:14Z",
+    "Source": "dispatch-fixture-pod",
+    "Kind": "covered",
+    "Process": "fixture-p",
+    "Observations": 3,
+    "Failures": 1,
+    "From": "2026-12-06T12:00:10.001Z"
+   },
+   {
+    "Time": "2026-12-06T12:00:15Z",
+    "Source": "dispatch-fixture-pod",
+    "Kind": "open",
+    "Process": "fixture-p",
+    "Tx": "42@1765022395000000#3/7",
+    "Path": "test.Run fixture.go:42",
+    "Application": "dispatch-test",
+    "BackendStart": "2026-12-06T11:59:55Z",
+    "VXID": "3/7",
+    "XactStart": "2026-12-06T12:00:00Z",
+    "PID": 42,
+    "AgeMs": 15000
+   }
+  ]
+ },
+ {
+  "From": "2026-12-06T12:00:09Z",
+  "To": "2026-12-06T12:00:14.500Z",
+  "Lines": [
+   {
+    "Time": "2026-12-06T12:00:10Z",
+    "Source": "dispatch-fixture-pod",
+    "Kind": "open",
+    "Process": "fixture-p",
+    "Tx": "42@1765022395000000#3/7",
+    "Path": "test.Run fixture.go:42",
+    "Application": "dispatch-test",
+    "BackendStart": "2026-12-06T11:59:55Z",
+    "VXID": "3/7",
+    "XactStart": "2026-12-06T12:00:00Z",
+    "PID": 42,
+    "AgeMs": 10000
+   },
+   {
+    "Time": "2026-12-06T12:00:10.001Z",
+    "Source": "dispatch-fixture-pod",
+    "Kind": "covered",
+    "Process": "fixture-p",
+    "Observations": 2,
+    "Failures": 0,
+    "From": "2026-12-06T12:00:06Z"
+   },
+   {
+    "Time": "2026-12-06T12:00:12Z",
+    "Source": "dispatch-fixture-pod",
+    "Kind": "coverage",
+    "Process": "fixture-p",
+    "Path": "test.Probe fixture.go:50",
+    "Application": "dispatch-test",
+    "Reason": "unresolved",
+    "PID": 44,
+    "LengthMs": 5300,
+    "LengthMinMs": 4500,
+    "From": "2026-12-06T12:00:07Z"
+   },
+   {
+    "Time": "2026-12-06T12:00:14Z",
+    "Source": "dispatch-fixture-pod",
+    "Kind": "covered",
+    "Process": "fixture-p",
+    "Observations": 3,
+    "Failures": 1,
+    "From": "2026-12-06T12:00:10.001Z"
+   }
+  ]
+ },
+ {
+  "From": "2026-12-06T11:49:00Z",
+  "To": "2026-12-06T11:49:03Z",
+  "Lines": null,
+  "Judged": {
+   "Pass": false,
+   "Transactions": 0,
+   "Coverage": 0,
+   "Gaps": 3
+  }
+ },
+ {
+  "From": "2026-12-06T11:58:01Z",
+  "To": "2026-12-06T11:58:13Z",
+  "Lines": [
+   {
+    "Time": "2026-12-06T11:58:04Z",
+    "Source": "dispatch-quiet-pod",
+    "Kind": "covered",
+    "Process": "quiet-p",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-06T11:58:00Z"
+   },
+   {
+    "Time": "2026-12-06T11:58:08Z",
+    "Source": "dispatch-quiet-pod",
+    "Kind": "covered",
+    "Process": "quiet-p",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-06T11:58:04Z"
+   },
+   {
+    "Time": "2026-12-06T11:58:12Z",
+    "Source": "dispatch-quiet-pod",
+    "Kind": "covered",
+    "Process": "quiet-p",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-06T11:58:08Z"
+   }
+  ],
+  "Judged": {
+   "Pass": true,
+   "Transactions": 0,
+   "Coverage": 0,
+   "Gaps": 0
+  }
+ },
+ {
+  "From": "2026-12-06T11:58:01Z",
+  "To": "2026-12-06T11:58:13Z",
+  "Lines": [
+   {
+    "Time": "2026-12-06T11:58:04Z",
+    "Source": "dispatch-quiet-pod",
+    "Kind": "covered",
+    "Process": "quiet-p",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-06T11:58:00Z"
+   },
+   {
+    "Time": "2026-12-06T11:58:08Z",
+    "Source": "dispatch-quiet-pod",
+    "Kind": "covered",
+    "Process": "quiet-p",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-06T11:58:04Z"
+   },
+   {
+    "Time": "2026-12-06T11:58:12Z",
+    "Source": "dispatch-quiet-pod",
+    "Kind": "covered",
+    "Process": "quiet-p",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-06T11:58:08Z"
+   }
+  ],
+  "Judged": {
+   "Pass": false,
+   "Transactions": 0,
+   "Coverage": 0,
+   "Gaps": 1,
+   "Expected": [
+    "dispatch-quiet-pod",
+    "dispatch-missing-pod"
+   ]
+  }
+ }
+]

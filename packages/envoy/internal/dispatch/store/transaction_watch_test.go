@@ -1,0 +1,1064 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/longtx"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// transactionWatchCapture names a file the transaction log's tests append to, as the server's text
+// handler writes them, the records of the Pool.Begin way of each of their cases and of the
+// observer's own cases that open their store to capture: how longtx/testdata/local-dispatch.slog
+// was captured (its README names the command). Empty, as every run but that one leaves it,
+// captures nothing.
+var transactionWatchCapture = flag.String("transaction-watch-capture", "", "append the transaction log's records of the Pool.Begin way of each case, and of the observer's capturing cases, to this file")
+
+// captured is the file transactionWatchCapture names, opened at its first line, and the lock its
+// writers share.
+var captured struct {
+	once sync.Once
+	mu   sync.Mutex
+	file *os.File
+	err  error
+}
+
+// capturedWriter is a writer to the capture file.
+type capturedWriter struct{}
+
+func (capturedWriter) Write(p []byte) (int, error) {
+	captured.once.Do(func() {
+		captured.file, captured.err = os.OpenFile(*transactionWatchCapture, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	})
+	if captured.err != nil {
+		return 0, captured.err
+	}
+	captured.mu.Lock()
+	defer captured.mu.Unlock()
+	return captured.file.Write(p)
+}
+
+// watchedLog is the log a store of openWatched writes its transaction lines to: as text, as the
+// server's text handler writes it to stderr, and as the records the logger was handed.
+type watchedLog struct {
+	text    *logtest.Buffer
+	records *logtest.Recorder
+}
+
+// openWatched is a store on databaseURL opened as Open opens one (open), whose transaction watch
+// writes to a log of the store's own, and which closes when t ends. capture also writes its text
+// to the capture file, where one is named (transactionWatchCapture).
+func openWatched(t *testing.T, databaseURL string, capture bool) (*Store, *watchedLog) {
+	t.Helper()
+	log := &watchedLog{text: &logtest.Buffer{}, records: &logtest.Recorder{}}
+	var text io.Writer = log.text
+	if capture && *transactionWatchCapture != "" {
+		text = io.MultiWriter(log.text, capturedWriter{})
+	}
+	logger := slog.New(slog.NewMultiHandler(slog.NewTextHandler(text, nil), log.records))
+	store, err := open(context.Background(), databaseURL, productionPoolSizes, logger)
+	if err != nil {
+		t.Fatalf("open a watched store: %v", err)
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the watched store's pools to come back, so they close", store.Pool.Close)
+	})
+	return store, log
+}
+
+// watchedDatabase is a database of the test's own, dropped when it ends, holding the table the
+// copy way writes (copyAlone).
+func watchedDatabase(t *testing.T) string {
+	t.Helper()
+	admin := adminDatabaseURL(t)
+	databaseURL := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("connect to the test's database: %v", err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `create table transaction_watch_copy (n int)`); err != nil {
+		t.Fatalf("create the copy's table: %v", err)
+	}
+	return databaseURL
+}
+
+// A transactionWay opens a transaction one way the server opens one, holds it open for hold, and
+// ends it: it commits, or where fail is set rolls back, or for a statement, batch or copy sent
+// outside a transaction ends in an error.
+type transactionWay struct {
+	name string
+	// opener opens and ends the transaction. A path the transaction log writes names it first.
+	opener string
+	open   func(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error
+	// ends is how its transaction ends where it does not fail: commit, but rollback for a read at
+	// a cut, which the pool always rolls back.
+	ends string
+	// failsWithError is whether a failing run returns an error: a statement, batch or copy sent
+	// outside a transaction does, a rollback does not.
+	failsWithError bool
+	// application is the application_name its connection carries, where its pool names one.
+	application string
+	// unwatched is the way the transaction log leaves out: the migration runner's.
+	unwatched bool
+}
+
+// transactionWays is every way the server opens a transaction, the inventory's
+// (internal/textcheck's transactionWays).
+var transactionWays = []transactionWay{
+	{name: "Pool.Begin", opener: "beginOnPool", open: beginOnPool, ends: longtx.Commit},
+	{name: "Pool.BeginTx", opener: "beginTxOnPool", open: beginTxOnPool, ends: longtx.Commit},
+	{name: "Pool.Acquire", opener: "beginOnAcquired", open: beginOnAcquired, ends: longtx.Commit},
+	{name: "Pool.Rooms", opener: "beginOnRooms", open: beginOnRooms, ends: longtx.Commit, application: roomsApplicationName},
+	{name: "Pool.Dedicated", opener: "beginOnDedicated", open: beginOnDedicated, ends: longtx.Commit, application: dedicatedApplicationName},
+	{name: "queued begin", opener: "queueBeginOnRoomAppends", open: queueBeginOnRoomAppends, ends: longtx.Commit, application: roomAppendsApplicationName},
+	{name: "Pool.Exec", opener: "execAlone", open: execAlone, ends: longtx.Commit, failsWithError: true},
+	{name: "Pool.Query", opener: "queryAlone", open: queryAlone, ends: longtx.Commit, failsWithError: true},
+	{name: "Pool.SendBatch", opener: "sendBatchAlone", open: sendBatchAlone, ends: longtx.Commit, failsWithError: true},
+	{name: "Pool.CopyFrom", opener: "copyAlone", open: copyAlone, ends: longtx.Commit, failsWithError: true},
+	{name: "a read at a cut", opener: "execAtACut", open: execAtACut, ends: longtx.Rollback, failsWithError: true},
+	{name: "the migration runner", opener: "beginUnderTheMigrationRunner", open: beginUnderTheMigrationRunner, ends: longtx.Commit, unwatched: true},
+}
+
+// dedicatedApplicationName is the name beginOnDedicated's connection takes.
+const dedicatedApplicationName = "dispatch-test-dedicated"
+
+// holdThenEnd holds tx open for hold, then rolls it back where fail is set and commits it
+// otherwise.
+func holdThenEnd(ctx context.Context, tx pgx.Tx, hold time.Duration, fail bool) error {
+	time.Sleep(hold)
+	if fail {
+		return tx.Rollback(ctx)
+	}
+	return tx.Commit(ctx)
+}
+
+func beginOnPool(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	return holdThenEnd(ctx, tx, hold, fail)
+}
+
+func beginTxOnPool(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		return err
+	}
+	return holdThenEnd(ctx, tx, hold, fail)
+}
+
+func beginOnAcquired(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	return holdThenEnd(ctx, tx, hold, fail)
+}
+
+func beginOnRooms(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
+	rooms, err := pool.Rooms()
+	if err != nil {
+		return err
+	}
+	tx, err := rooms.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	return holdThenEnd(ctx, tx, hold, fail)
+}
+
+func beginOnDedicated(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
+	conn, err := pool.Dedicated(ctx, dedicatedApplicationName)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(context.Background())
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	return holdThenEnd(ctx, tx, hold, fail)
+}
+
+// queueBeginOnRoomAppends opens its transaction as the room appends do (docs/room_appends.go): a
+// batch on a connection of the room-appends pool that queues a statement, then begin, then the
+// transaction's first read, and a batch that ends it.
+func queueBeginOnRoomAppends(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
+	appends, err := pool.RoomAppends()
+	if err != nil {
+		return err
+	}
+	conn, err := appends.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	opening := &pgx.Batch{}
+	opening.Queue(`select 1`)
+	opening.Queue(`begin`)
+	opening.Queue(`select 2`)
+	if err := conn.SendBatch(ctx, opening).Close(); err != nil {
+		return err
+	}
+	time.Sleep(hold)
+	ending := &pgx.Batch{}
+	if fail {
+		ending.Queue(`rollback`)
+	} else {
+		ending.Queue(`commit`)
+	}
+	return conn.SendBatch(ctx, ending).Close()
+}
+
+// heldStatement is a statement that runs for hold, and fails at its end where fail is set.
+func heldStatement(hold time.Duration, fail bool) (string, float64) {
+	if fail {
+		return `select (pg_sleep($1::float8)::text || 'x')::int`, hold.Seconds()
+	}
+	return `select pg_sleep($1::float8)`, hold.Seconds()
+}
+
+func execAlone(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
+	statement, seconds := heldStatement(hold, fail)
+	_, err := pool.Exec(ctx, statement, seconds)
+	return err
+}
+
+func queryAlone(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
+	statement, seconds := heldStatement(hold, fail)
+	rows, err := pool.Query(ctx, statement, seconds)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+	}
+	rows.Close()
+	return rows.Err()
+}
+
+func sendBatchAlone(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
+	statement, seconds := heldStatement(hold, fail)
+	batch := &pgx.Batch{}
+	batch.Queue(`select 1`)
+	batch.Queue(statement, seconds)
+	return pool.SendBatch(ctx, batch).Close()
+}
+
+// heldRows is a copy's one row, which comes hold after the copy starts, or a failure there where
+// fail is set.
+type heldRows struct {
+	hold time.Duration
+	fail bool
+	sent bool
+}
+
+func (r *heldRows) Next() bool {
+	if r.sent {
+		return false
+	}
+	time.Sleep(r.hold)
+	r.sent = true
+	return !r.fail
+}
+
+func (r *heldRows) Values() ([]any, error) { return []any{1}, nil }
+
+func (r *heldRows) Err() error {
+	if r.fail {
+		return errors.New("the test's copy fails")
+	}
+	return nil
+}
+
+func copyAlone(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
+	_, err := pool.CopyFrom(ctx, pgx.Identifier{"transaction_watch_copy"}, []string{"n"}, &heldRows{hold: hold, fail: fail})
+	return err
+}
+
+// execAtACut runs its statement at a cut, which the pool runs in a read-only transaction it opens
+// on pgx's pool itself (pool_cut.go) and rolls back.
+func execAtACut(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
+	statement, seconds := heldStatement(hold, fail)
+	_, err := pool.Exec(asof.WithCut(ctx, asof.CutAt(time.Now())), statement, seconds)
+	return err
+}
+
+// beginUnderTheMigrationRunner opens its transaction under the mark the migration runner puts on
+// its context (migrateThrough), whose transactions the log leaves out.
+func beginUnderTheMigrationRunner(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
+	return beginOnPool(withoutTransactionWatch(ctx), pool, hold, fail)
+}
+
+// wayRun is one way's run in one case: its store's log, when it opened its transaction, what it
+// returned, and, in a case that reads the log before the end, the log as it read then.
+type wayRun struct {
+	way    transactionWay
+	store  *Store
+	log    *watchedLog
+	opened time.Time
+	err    error
+	before string
+}
+
+// transactionCase is one case of the transaction log's tests, which every way runs: a transaction
+// held open for hold that fails where fail is set, and, where readAt is set, a read of each log
+// that long after the transaction opened, before it ends.
+type transactionCase struct {
+	hold   time.Duration
+	fail   bool
+	readAt time.Duration
+	// check holds each watched way's lines, as the log reads whole (longtx.Read), to the case.
+	check func(t *testing.T, run wayRun, lines []longtx.Line)
+}
+
+// runTransactionCase runs every way through c side by side, each on a store of its own over one
+// database of the test's own, and checks each: the text of its log reads back (longtx.Read) as
+// exactly the lines its logger was handed, a way the log leaves out wrote none, and c's own
+// check. It then reads each watched way's log for the span from just before its transaction
+// opened to 5.5 s after, and holds that read to every line of the log in the span, and to the
+// same read of the export of Cloud Logging (longtx/testdata/cloud-logging-export.json) with the
+// lines put in it as its entries.
+func runTransactionCase(t *testing.T, c transactionCase) []wayRun {
+	t.Helper()
+	database := watchedDatabase(t)
+	runs := make([]wayRun, len(transactionWays))
+	for i, way := range transactionWays {
+		runs[i].way = way
+		runs[i].store, runs[i].log = openWatched(t, database, way.name == "Pool.Begin")
+	}
+	var opened, ended sync.WaitGroup
+	for i := range runs {
+		run := &runs[i]
+		opened.Add(1)
+		ended.Go(func() {
+			run.opened = time.Now()
+			opened.Done()
+			run.err = run.way.open(context.Background(), run.store.Pool, c.hold, c.fail)
+		})
+	}
+	if c.readAt > 0 {
+		opened.Wait()
+		latest := runs[0].opened
+		for _, run := range runs {
+			if run.opened.After(latest) {
+				latest = run.opened
+			}
+		}
+		time.Sleep(time.Until(latest.Add(c.readAt)))
+		for i := range runs {
+			runs[i].before = runs[i].log.text.String()
+		}
+	}
+	ended.Wait()
+	for _, run := range runs {
+		switch {
+		case c.fail && run.way.failsWithError:
+			if run.err == nil {
+				t.Errorf("%s: a failing run returned no error", run.way.name)
+			}
+		case run.err != nil:
+			t.Errorf("%s: %v", run.way.name, run.err)
+		}
+		lines := readLines(t, run.log.text.String(), time.Time{}, endOfTime)
+		if err := sameLines(lines, recordedLines(run.log.records.Records(), time.Time{}, endOfTime)); err != nil {
+			t.Errorf("%s: the log reads back otherwise than its logger was handed it: %v", run.way.name, err)
+		}
+		if run.way.unwatched {
+			if len(lines) > 0 {
+				t.Errorf("%s: logged %d lines of a transaction the log leaves out:\n%s", run.way.name, len(lines), run.log.text.String())
+			}
+			continue
+		}
+		c.check(t, run, lines)
+		checkSpan(t, run, run.opened, run.opened.Add(5500*time.Millisecond))
+	}
+	return runs
+}
+
+// endOfTime is past every line a test reads.
+var endOfTime = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// readLines is what the reading program reads of text, the lines of one test's log, in [from, to].
+func readLines(t *testing.T, text string, from, to time.Time) []longtx.Line {
+	t.Helper()
+	lines, err := longtx.Read(strings.NewReader(text), testSource, from, to)
+	if err != nil {
+		t.Fatalf("read the log: %v", err)
+	}
+	return lines
+}
+
+// testSource is the source the tests read a local log as, and the pod they put its lines in an
+// export under, so the two reads answer the same lines.
+const testSource = "dispatch-transaction-watch-test"
+
+// recordedLines is each of the transaction log's records of records in [from, to], as the
+// reading program should read it: at its time to the millisecond, as the text handler writes it.
+func recordedLines(records []slog.Record, from, to time.Time) []longtx.Line {
+	kinds := map[string]longtx.Kind{
+		longtx.OpenMessage: longtx.OpenLine, longtx.EndMessage: longtx.EndLine, longtx.CoverageMessage: longtx.CoverageLine,
+		longtx.StartedMessage: longtx.StartedLine, longtx.CoveredMessage: longtx.CoveredLine, longtx.StoppedMessage: longtx.StoppedLine,
+	}
+	var lines []longtx.Line
+	for _, record := range records {
+		line := longtx.Line{Time: record.Time.Truncate(time.Millisecond), Source: testSource}
+		kind, ok := kinds[record.Message]
+		if !ok {
+			continue
+		}
+		line.Kind = kind
+		if line.Time.Before(from) || line.Time.After(to) {
+			continue
+		}
+		record.Attrs(func(attr slog.Attr) bool {
+			switch attr.Key {
+			case longtx.ProcessKey:
+				line.Process = attr.Value.String()
+			case longtx.TxKey:
+				line.Tx = attr.Value.String()
+			case longtx.PathKey:
+				line.Path = attr.Value.String()
+			case longtx.PIDKey:
+				line.PID = int(attr.Value.Int64())
+			case longtx.BackendStartKey:
+				line.BackendStart = attr.Value.String()
+			case longtx.VXIDKey:
+				line.VXID = attr.Value.String()
+			case longtx.XactStartKey:
+				line.XactStart = attr.Value.String()
+			case longtx.ApplicationKey:
+				line.Application = attr.Value.String()
+			case longtx.AgeKey:
+				line.AgeMs = attr.Value.Int64()
+			case longtx.LengthKey:
+				line.LengthMs = attr.Value.Int64()
+			case longtx.LengthMinKey:
+				line.LengthMinMs = attr.Value.Int64()
+			case longtx.EndKey:
+				line.End = attr.Value.String()
+			case longtx.SeenKey:
+				line.Seen = attr.Value.String()
+			case longtx.ClosedKey:
+				line.Closed = attr.Value.Bool()
+			case longtx.ReasonKey:
+				line.Reason = attr.Value.String()
+			case longtx.FromKey:
+				line.From, _ = time.Parse(time.RFC3339Nano, attr.Value.String())
+			case longtx.ErrorKey:
+				line.Error = attr.Value.String()
+			case longtx.ObservationsKey:
+				line.Observations = attr.Value.Int64()
+			case longtx.FailuresKey:
+				line.Failures = attr.Value.Int64()
+			case longtx.UnresolvedKey:
+				line.Unresolved = attr.Value.Int64()
+			case longtx.IntervalKey:
+				line.IntervalMs = attr.Value.Int64()
+			}
+			return true
+		})
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// sameLines says how got differs from want, line by line, or nil where it does not.
+func sameLines(got, want []longtx.Line) error {
+	var faults []string
+	for i := range max(len(got), len(want)) {
+		switch {
+		case i >= len(got):
+			faults = append(faults, fmt.Sprintf("line %d missing: %+v", i, want[i]))
+		case i >= len(want):
+			faults = append(faults, fmt.Sprintf("line %d not wanted: %+v", i, got[i]))
+		default:
+			g, w := got[i], want[i]
+			gotTime, wantTime := g.Time, w.Time
+			g.Time, w.Time = time.Time{}, time.Time{}
+			if !gotTime.Equal(wantTime) || g != w {
+				faults = append(faults, fmt.Sprintf("line %d is %+v at %s, want %+v at %s", i, g, gotTime, w, wantTime))
+			}
+		}
+	}
+	if len(faults) > 0 {
+		return errors.New(strings.Join(faults, "; "))
+	}
+	return nil
+}
+
+// checkSpan holds the reading program's read of run's log in [from, to] to every line its logger
+// was handed in the span, and to its read of the Cloud Logging export that holds the log's lines
+// as entries, and answers the lines.
+func checkSpan(t *testing.T, run wayRun, from, to time.Time) []longtx.Line {
+	t.Helper()
+	text := run.log.text.String()
+	lines := readLines(t, text, from, to)
+	if err := sameLines(lines, recordedLines(run.log.records.Records(), from, to)); err != nil {
+		t.Errorf("%s: the read of %s to %s: %v", run.way.name, from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano), err)
+	}
+	exported, err := longtx.Read(bytes.NewReader(exportOf(t, text)), "", from, to)
+	if err != nil {
+		t.Fatalf("%s: read the export: %v", run.way.name, err)
+	}
+	if err := sameLines(exported, lines); err != nil {
+		t.Errorf("%s: the export's read of %s to %s differs from the local log's: %v", run.way.name, from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano), err)
+	}
+	return lines
+}
+
+// cloudLoggingExport is the export of Cloud Logging the tests put their lines in.
+const cloudLoggingExport = "../longtx/testdata/cloud-logging-export.json"
+
+// exportOf is the export of Cloud Logging (cloudLoggingExport), its entries as captured, with each
+// line of text after them as an entry of its own in the form of the export's first: its
+// textPayload the line, its timestamp the line's own time, and its pod testSource.
+func exportOf(t *testing.T, text string) []byte {
+	t.Helper()
+	captured, err := os.ReadFile(cloudLoggingExport)
+	if err != nil {
+		t.Fatalf("read the export: %v", err)
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal(captured, &entries); err != nil || len(entries) == 0 {
+		t.Fatalf("the export holds no entries: %v", err)
+	}
+	template, err := json.Marshal(entries[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, line := range strings.Split(strings.TrimSpace(text), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal(template, &entry); err != nil {
+			t.Fatal(err)
+		}
+		written, _, _ := strings.Cut(strings.TrimPrefix(line, "time="), " ")
+		entry["insertId"] = fmt.Sprintf("transaction-watch-test-%d", i)
+		entry["textPayload"] = line
+		entry["timestamp"] = written
+		entry["receiveTimestamp"] = written
+		entry["resource"].(map[string]any)["labels"].(map[string]any)["pod_name"] = testSource
+		entries = append(entries, entry)
+	}
+	export, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return export
+}
+
+// checkLine holds line to what every line of run's transaction says: its path names the way's
+// opener first, in this file, and its pid and application are its connection's.
+func checkLine(t *testing.T, run wayRun, line longtx.Line) {
+	t.Helper()
+	if want := "dispatch/store." + run.way.opener + " transaction_watch_test.go:"; !strings.HasPrefix(line.Path, want) {
+		t.Errorf("%s: the path %q does not start %q", run.way.name, line.Path, want)
+	}
+	if line.PID <= 0 {
+		t.Errorf("%s: pid %d", run.way.name, line.PID)
+	}
+	application := run.way.application
+	if application == "" {
+		application = run.store.Pool.Config().ConnConfig.RuntimeParams["application_name"]
+	}
+	if line.Application != application {
+		t.Errorf("%s: application %q, want %q", run.way.name, line.Application, application)
+	}
+}
+
+// checkOpenThenEnd holds lines to one transaction's open line, at 5 s or past it, and its end
+// line, at least hold long and no more than a second past it, ending as end says.
+func checkOpenThenEnd(t *testing.T, run wayRun, lines []longtx.Line, hold time.Duration, end string) {
+	t.Helper()
+	if len(lines) != 2 || lines[0].Kind != longtx.OpenLine || lines[1].Kind != longtx.EndLine {
+		t.Errorf("%s: want an open line and an end line, got %+v", run.way.name, lines)
+		return
+	}
+	open, ended := lines[0], lines[1]
+	if open.Tx == "" || open.Tx != ended.Tx {
+		t.Errorf("%s: the open line's tx %q and the end line's %q", run.way.name, open.Tx, ended.Tx)
+	}
+	if open.AgeMs < 5000 {
+		t.Errorf("%s: the open line's age_ms %d, under 5000", run.way.name, open.AgeMs)
+	}
+	if ended.LengthMs < hold.Milliseconds() || ended.LengthMs > hold.Milliseconds()+1000 {
+		t.Errorf("%s: length_ms %d, want %d to %d", run.way.name, ended.LengthMs, hold.Milliseconds(), hold.Milliseconds()+1000)
+	}
+	if ended.End != end || ended.Closed {
+		t.Errorf("%s: the end line says end=%s closed=%t, want end=%s", run.way.name, ended.End, ended.Closed, end)
+	}
+	for _, line := range lines {
+		checkLine(t, run, line)
+	}
+}
+
+// (a): a transaction held open 5.1 s and then committed has the line written after 5 s, with its
+// id, path and age, and the end line with its length and end=commit (rollback for a read at a
+// cut, which the pool rolls back), on every way the server opens one. Each way runs beside the
+// others, on a store of its own, so the case takes the hold once.
+func TestATransactionOpenPast5sThenCommittedLogsItsLineAndItsEnd(t *testing.T) {
+	t.Parallel()
+	runTransactionCase(t, transactionCase{hold: 5100 * time.Millisecond, check: func(t *testing.T, run wayRun, lines []longtx.Line) {
+		checkOpenThenEnd(t, run, lines, 5100*time.Millisecond, run.way.ends)
+	}})
+}
+
+// (b): a transaction held open 5.1 s and then rolled back, or a statement, batch or copy sent alone
+// that fails after 5.1 s, has the line and the end line with end=rollback, on every way.
+func TestATransactionOpenPast5sThenRolledBackLogsItsLineAndItsEnd(t *testing.T) {
+	t.Parallel()
+	runTransactionCase(t, transactionCase{hold: 5100 * time.Millisecond, fail: true, check: func(t *testing.T, run wayRun, lines []longtx.Line) {
+		checkOpenThenEnd(t, run, lines, 5100*time.Millisecond, longtx.Rollback)
+	}})
+}
+
+// (c): a transaction held open 4.9 s and then committed logs nothing, on every way.
+func TestATransactionThatEndsWithin5sLogsNothing(t *testing.T) {
+	t.Parallel()
+	runTransactionCase(t, transactionCase{hold: 4900 * time.Millisecond, check: func(t *testing.T, run wayRun, lines []longtx.Line) {
+		if len(lines) > 0 {
+			t.Errorf("%s: a transaction of 4.9 s logged %+v", run.way.name, lines)
+		}
+	}})
+}
+
+// (d): a transaction still open 6.2 s after it opened has its line in the log then, before it ends
+// at 7 s, on every way, and its end line after.
+func TestATransactionStillOpenPast6sHasItsLineInTheLogBeforeItEnds(t *testing.T) {
+	t.Parallel()
+	runTransactionCase(t, transactionCase{hold: 7 * time.Second, readAt: 6200 * time.Millisecond, check: func(t *testing.T, run wayRun, lines []longtx.Line) {
+		before := readLines(t, run.before, time.Time{}, endOfTime)
+		if len(before) != 1 || before[0].Kind != longtx.OpenLine || before[0].AgeMs < 5000 {
+			t.Errorf("%s: 6.2 s after the transaction opened the log reads %+v, want its one open line", run.way.name, before)
+		}
+		checkOpenThenEnd(t, run, lines, 7*time.Second, run.way.ends)
+	}})
+}
+
+// (e): a transaction held open 16.2 s has a line at about 5 s, 10 s and 15 s, each with the one id
+// and its age, at its marks from the transaction's start, then its end line, on every way. The
+// reading program's read from 9 s to 14.5 s after it opened, which starts after its first line and
+// ends before its third, answers its line at about 10 s alone.
+func TestATransactionOpenPast16sLogsALineEach5sUnderOneID(t *testing.T) {
+	t.Parallel()
+	hold := 16200 * time.Millisecond
+	runs := runTransactionCase(t, transactionCase{hold: hold, check: func(t *testing.T, run wayRun, lines []longtx.Line) {
+		if len(lines) != 4 {
+			t.Errorf("%s: want three open lines and an end line, got %+v", run.way.name, lines)
+			return
+		}
+		for i, line := range lines[:3] {
+			mark := int64(i+1) * 5000
+			if line.Kind != longtx.OpenLine || line.Tx != lines[0].Tx || line.AgeMs < mark || line.AgeMs >= mark+1000 {
+				t.Errorf("%s: line %d is %+v, want an open line of tx %s at age_ms %d to %d", run.way.name, i, line, lines[0].Tx, mark, mark+1000)
+			}
+			checkLine(t, run, line)
+		}
+		ended := lines[3]
+		if ended.Kind != longtx.EndLine || ended.Tx != lines[0].Tx || ended.LengthMs < hold.Milliseconds() || ended.End != run.way.ends {
+			t.Errorf("%s: the last line is %+v, want tx %s's end, at least %d ms, end=%s", run.way.name, ended, lines[0].Tx, hold.Milliseconds(), run.way.ends)
+		}
+	}})
+	for _, run := range runs {
+		if run.way.unwatched {
+			continue
+		}
+		lines := checkSpan(t, run, run.opened.Add(9*time.Second), run.opened.Add(14500*time.Millisecond))
+		if len(lines) != 1 || lines[0].Kind != longtx.OpenLine || lines[0].AgeMs < 10000 || lines[0].AgeMs >= 11000 {
+			t.Errorf("%s: the read from 9 s to 14.5 s answers %+v, want the line at about 10 s alone", run.way.name, lines)
+		}
+	}
+}
+
+// A query whose server transaction has ended must not become a long transaction just because
+// its caller retains buffered rows. This regression exposes the pgx QueryTracer observability
+// limit: the trace currently ends only when the rows close.
+func TestAShortQueryWhoseRowsAreHeldPast5sLogsNothing(t *testing.T) {
+	t.Parallel()
+	store, log := openWatched(t, watchedDatabase(t), false)
+	rows, err := store.Pool.Query(context.Background(), `select generate_series(1, 3)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if !rows.Next() {
+			t.Fatalf("the query answered fewer than 3 rows: %v", rows.Err())
+		}
+	}
+	time.Sleep(5500 * time.Millisecond)
+	if rows.Next() {
+		t.Fatal("the query answered more than 3 rows")
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if text := log.text.String(); text != "" {
+		t.Errorf("a query of 3 rows held 5.5 s logged:\n%s", text)
+	}
+}
+
+// A batch that commits a transaction and then runs a statement is two transactions, as the server
+// runs it: begin, 5.2 s, commit, then 5.2 s outside a transaction logs two transactions of about
+// 5.2 s each, each with its own id, not one of 10.4 s. PostgreSQL returns a pipelined batch's
+// replies at its Sync, so the first COMMIT's reply reaches the client only after the second
+// transaction's 5 s line is due: the observer sees the first transaction end on the server, but
+// not its outcome, so its end claims neither commit nor rollback. The second ends at the Sync's
+// ReadyForQuery, which carries every reply, with no error: committed.
+func TestABatchThatCommitsAndGoesOnLogsEachTransactionApart(t *testing.T) {
+	t.Parallel()
+	store, log := openWatched(t, watchedDatabase(t), false)
+	batch := &pgx.Batch{}
+	batch.Queue(`begin`)
+	batch.Queue(`select pg_sleep(5.2)`)
+	batch.Queue(`commit`)
+	batch.Queue(`select pg_sleep(5.2)`)
+	if err := store.Pool.SendBatch(context.Background(), batch).Close(); err != nil {
+		t.Fatal(err)
+	}
+	lines := readLines(t, log.text.String(), time.Time{}, endOfTime)
+	if len(lines) != 4 {
+		t.Fatalf("want two transactions' open and end lines, got %+v", lines)
+	}
+	ends := []struct{ end, seen string }{{longtx.Unknown, longtx.SeenObserved}, {longtx.Commit, longtx.SeenReady}}
+	for i := 0; i < 4; i += 2 {
+		open, ended := lines[i], lines[i+1]
+		want := ends[i/2]
+		if open.Kind != longtx.OpenLine || ended.Kind != longtx.EndLine || open.Tx != ended.Tx ||
+			ended.LengthMs < 5200 || ended.LengthMs >= 6200 || ended.End != want.end || ended.Seen != want.seen || ended.Closed {
+			t.Errorf("transaction %d: %+v and %+v, want an open line and an end line of about 5.2 s, end=%s seen=%s", i/2, open, ended, want.end, want.seen)
+		}
+	}
+	if lines[0].Tx == lines[2].Tx {
+		t.Errorf("the two transactions share the id %s", lines[0].Tx)
+	}
+}
+
+// A transaction whose connection closes while it is open ends there, closed: a pooled connection
+// released with it open, which the pool closes, and a connection of Dedicated that its holder
+// closes, each 5.3 s after the transaction opened, logs its line and its end line with
+// end=rollback and closed=true, its length the 5.3 s to the close.
+func TestATransactionWhoseConnectionClosesLogsItsEndClosed(t *testing.T) {
+	t.Parallel()
+	database := watchedDatabase(t)
+	hold := 5300 * time.Millisecond
+	released, releasedLog := openWatched(t, database, false)
+	dedicated, dedicatedLog := openWatched(t, database, false)
+	var ended sync.WaitGroup
+	var releasedErr, dedicatedErr error
+	ended.Go(func() {
+		conn, err := released.Pool.Acquire(context.Background())
+		if err != nil {
+			releasedErr = err
+			return
+		}
+		if _, err := conn.Begin(context.Background()); err != nil {
+			releasedErr = err
+			return
+		}
+		time.Sleep(hold)
+		conn.Release()
+	})
+	ended.Go(func() {
+		conn, err := dedicated.Pool.Dedicated(context.Background(), dedicatedApplicationName)
+		if err != nil {
+			dedicatedErr = err
+			return
+		}
+		if _, err := conn.Begin(context.Background()); err != nil {
+			dedicatedErr = err
+			return
+		}
+		time.Sleep(hold)
+		dedicatedErr = conn.Close(context.Background())
+	})
+	ended.Wait()
+	if releasedErr != nil || dedicatedErr != nil {
+		t.Fatalf("hold the transactions: %v, %v", releasedErr, dedicatedErr)
+	}
+	for name, log := range map[string]*watchedLog{"released": releasedLog, "Dedicated": dedicatedLog} {
+		// The released connection's end is written at its release; the closed connection of
+		// Dedicated's is found by its timer at the transaction's next mark, 10 s.
+		logtest.AwaitLogged(t, log.text, name+"'s end line", longtx.EndMessage)
+		lines := readLines(t, log.text.String(), time.Time{}, endOfTime)
+		if len(lines) != 2 || lines[0].Kind != longtx.OpenLine || lines[1].Kind != longtx.EndLine {
+			t.Errorf("%s: want an open line and an end line, got %+v", name, lines)
+			continue
+		}
+		if ended := lines[1]; !ended.Closed || ended.End != longtx.Rollback || ended.LengthMs < hold.Milliseconds() || ended.LengthMs >= hold.Milliseconds()+1000 {
+			t.Errorf("%s: the end line is %+v, want closed=true end=rollback after about %d ms", name, ended, hold.Milliseconds())
+		}
+	}
+}
+
+// Every pool the store opens carries the transaction watch. Naming each pgx pool field makes a
+// newly added pool fail this inventory until the test opens it too. The source inventory in
+// internal/textcheck accounts for pools outside Pool.
+func TestEveryPoolTheStoreOpensCarriesTheTransactionWatch(t *testing.T) {
+	t.Parallel()
+	store, _ := openWatched(t, watchedDatabase(t), false)
+	pool := store.Pool
+	ctx := context.Background()
+	opened := map[string]func() (*pgxpool.Pool, error){
+		"pool":        func() (*pgxpool.Pool, error) { return pool.pool, nil },
+		"rooms":       pool.Rooms,
+		"roomAppends": pool.RoomAppends,
+		"compaction":  pool.Compaction,
+		"horizon":     pool.Horizon,
+		"health":      pool.healthPool,
+		"observer":    func() (*pgxpool.Pool, error) { return pool.observer, nil },
+		"listen": func() (*pgxpool.Pool, error) {
+			conn, err := pool.Listener(ctx)
+			if err != nil {
+				return nil, err
+			}
+			defer conn.Close(ctx)
+			if !watched(conn) {
+				t.Error("Listener's connection is not watched")
+			}
+			return pool.listen, nil
+		},
+		"leases": func() (*pgxpool.Pool, error) {
+			if _, err := pool.Leases(); err != nil {
+				return nil, err
+			}
+			return pool.leases, nil
+		},
+		"outbox": func() (*pgxpool.Pool, error) {
+			outbox, err := pool.Outbox()
+			if err != nil {
+				return nil, err
+			}
+			return outbox.pool, nil
+		},
+		"textTrees": func() (*pgxpool.Pool, error) {
+			trees, err := pool.TextTrees()
+			if err != nil {
+				return nil, err
+			}
+			return trees.pool, nil
+		},
+	}
+	for _, field := range poolFields() {
+		if _, ok := opened[field]; !ok {
+			t.Errorf("Pool holds the pool %s, which this test does not open: add it", field)
+		}
+	}
+	for name, open := range opened {
+		opened, err := open()
+		if err != nil {
+			t.Fatalf("open the %s pool: %v", name, err)
+		}
+		if !holdsWatch(opened.Config().ConnConfig.Tracer) {
+			t.Errorf("the %s pool's tracer holds no transaction watch", name)
+		}
+		conn, err := opened.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("acquire a connection of the %s pool: %v", name, err)
+		}
+		if !watched(conn.Conn()) {
+			t.Errorf("a connection of the %s pool has no transaction watch", name)
+		}
+		conn.Release()
+	}
+	conn, err := pool.Dedicated(ctx, dedicatedApplicationName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if !watched(conn) {
+		t.Error("Dedicated's connection is not watched")
+	}
+}
+
+// poolFields is the name of each field of Pool that holds a pgx pool.
+func poolFields() []string {
+	var fields []string
+	pool := reflect.TypeFor[Pool]()
+	for i := range pool.NumField() {
+		field := pool.Field(i)
+		if field.Type == reflect.TypeFor[*pgxpool.Pool]() {
+			fields = append(fields, field.Name)
+		}
+	}
+	return fields
+}
+
+// holdsWatch is whether tracer is a transactionWatch or a multitracer holding one.
+func holdsWatch(tracer pgx.QueryTracer) bool {
+	switch tracer := tracer.(type) {
+	case *transactionWatch:
+		return true
+	case *multitracer.Tracer:
+		for _, inner := range tracer.QueryTracers {
+			if holdsWatch(inner) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// watched is whether conn's query tracer holds the transaction watch.
+func watched(conn *pgx.Conn) bool {
+	return holdsWatch(conn.Config().Tracer)
+}
+
+// The optional endpoint must enable TLS and SCRAM-SHA-256-PLUS and carry its CA settings.
+// A successful connection with channel_binding=require proves that the frontend observer did
+// not hide pgconn's TLS transport from SCRAM.
+func TestATLSBufferedQueryKeepsChannelBindingAndLogsNothing(t *testing.T) {
+	t.Parallel()
+	server := os.Getenv("DISPATCH_TEST_TLS_DATABASE_URL")
+	if server == "" {
+		t.Skip("DISPATCH_TEST_TLS_DATABASE_URL must name a TLS Postgres server with SCRAM channel binding")
+	}
+	databaseURL := testdb.DatabaseOn(t, server, "", "dispatch_tls_test", "channel_binding=require")
+	store, log := openWatched(t, databaseURL, false)
+	conn, err := store.Pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if conn.Conn().Config().ChannelBinding != "require" {
+		t.Fatal("the connection does not require channel binding")
+	}
+	transport, ok := conn.Conn().PgConn().Conn().(*tls.Conn)
+	if !ok || !transport.ConnectionState().HandshakeComplete {
+		t.Fatal("the connection is not a completed TLS transport")
+	}
+	rows, err := conn.Query(context.Background(), `select generate_series(1, 3)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for range 3 {
+		if !rows.Next() {
+			t.Fatalf("read 3 buffered rows: %v", rows.Err())
+		}
+	}
+	time.Sleep(5500 * time.Millisecond)
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if text := log.text.String(); text != "" {
+		t.Errorf("a short TLS query with retained buffered rows logged:\n%s", text)
+	}
+}
+
+// A response left entirely in the socket is not observable by BuildFrontend until pgx reads.
+// This regression checks the server's actual idle state before retaining that response, so a
+// failure distinguishes an observer false positive from a genuinely long server transaction.
+func TestAnUnreadImplicitResponseDoesNotBecomeALongTransaction(t *testing.T) {
+	t.Parallel()
+	store, log := openWatched(t, watchedDatabase(t), false)
+	ctx := context.Background()
+	conn, err := store.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	pid := conn.Conn().PgConn().PID()
+	rows, err := conn.Query(ctx, `select repeat('x', 65536); select pg_sleep(0.2)`, pgx.QueryExecModeSimpleProtocol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatalf("read the first row: %v", rows.Err())
+	}
+	testwait.Until(t, "the server transaction to end while the client retains its unread response", func() (bool, bool) {
+		var idle bool
+		if err := store.Pool.QueryRow(ctx, `select xact_start is null and state = 'idle' from pg_stat_activity where pid = $1`, pid).Scan(&idle); err != nil {
+			t.Fatal(err)
+		}
+		return idle, idle
+	})
+	time.Sleep(5500 * time.Millisecond)
+	rows.Close()
+	if text := log.text.String(); text != "" {
+		t.Errorf("the server was idle, but retaining its unread response logged:\n%s", text)
+	}
+}
+
+// The protocol scanners read messages split at any byte: the client's untyped startup message,
+// then a prepare that ends with its own ReadyForQuery('I'), which closes its candidate, so the
+// execution after it opens a candidate of its own rather than being taken for finished.
+func TestTheProtocolObserverHandlesFragmentedFramesAndPrepareCompletion(t *testing.T) {
+	t.Parallel()
+	watch := newTransactionWatch(slog.New(slog.DiscardHandler), 0)
+	conn := &watchedConn{watch: watch, own: true}
+	conn.connected.Store(true)
+	writer := protocolWriter{Writer: io.Discard, conn: conn, headerFilled: 1}
+	reader := protocolReader{conn: conn}
+	write := func(message ...byte) {
+		for _, b := range message {
+			writer.scan([]byte{b})
+		}
+	}
+	read := func(message ...byte) {
+		for _, b := range message {
+			reader.scan([]byte{b})
+		}
+	}
+	// StartupMessage has only a length, unlike the typed messages that follow it.
+	write(0, 0, 0, 8, 0, 3, 0, 0)
+	if conn.active.Load() || conn.pending.Load() != 0 {
+		t.Fatalf("the startup message opened a candidate (%t) or counted a Sync (%d)", conn.active.Load(), conn.pending.Load())
+	}
+	write('P', 0, 0, 0, 4, 'S', 0, 0, 0, 4)
+	if !conn.active.Load() || conn.pending.Load() != 1 {
+		t.Fatalf("a prepare and its Sync: candidate open %t, Syncs unanswered %d, want true and 1", conn.active.Load(), conn.pending.Load())
+	}
+	read('1', 0, 0, 0, 4, 'D', 0, 0, 0, 5, 'Z', 'Z', 0, 0, 0, 5, 'I')
+	if conn.active.Load() || conn.pending.Load() != 0 {
+		t.Fatalf("the prepare's fragmented ReadyForQuery('I'): candidate open %t, Syncs unanswered %d, want false and 0", conn.active.Load(), conn.pending.Load())
+	}
+	write('B', 0, 0, 0, 4, 'E', 0, 0, 0, 4, 'S', 0, 0, 0, 4)
+	conn.mu.Lock()
+	seq, open := conn.cand.seq, conn.cand.open
+	conn.mu.Unlock()
+	if !open || seq != 2 {
+		t.Fatalf("the execution after the prepare: candidate open %t, number %d, want a second candidate open", open, seq)
+	}
+	read('C', 0, 0, 0, 11, 'C', 'O', 'M', 'M', 'I', 'T', 0)
+	if conn.lastTag.Load() != tagCommit || conn.tags.Load() != 1 || !conn.quiet.Load() {
+		t.Fatalf("a fragmented COMMIT answer: last tag %d, %d answers, quiet %t, want COMMIT, 1 and true", conn.lastTag.Load(), conn.tags.Load(), conn.quiet.Load())
+	}
+	read('Z', 0, 0, 0, 5, 'T')
+	if !conn.active.Load() || conn.tags.Load() != 0 {
+		t.Fatalf("ReadyForQuery('T'): candidate open %t, %d answers counted, want the candidate open and the count started again", conn.active.Load(), conn.tags.Load())
+	}
+}

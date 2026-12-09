@@ -1,0 +1,356 @@
+[
+ {
+  "From": "2026-12-09T02:23:29.364Z",
+  "To": "2026-12-09T02:23:29.447Z",
+  "Lines": [
+   {
+    "Time": "2026-12-09T02:23:29.364Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "open",
+    "Process": "9e6f5480ea59efec",
+    "Tx": "46264@1796783004164770#473/7",
+    "Path": "dispatch/store.beginOnPool transaction_watch_test.go:159 < dispatch/store.runTransactionCase.func1 < sync.(*WaitGroup).Go.func1",
+    "BackendStart": "2026-12-09T02:23:24.16477Z",
+    "VXID": "473/7",
+    "XactStart": "2026-12-09T02:23:24.340685Z",
+    "PID": 46264,
+    "AgeMs": 5022
+   },
+   {
+    "Time": "2026-12-09T02:23:29.447Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "end",
+    "Process": "9e6f5480ea59efec",
+    "Tx": "46264@1796783004164770#473/7",
+    "Path": "dispatch/store.beginOnPool transaction_watch_test.go:159 < dispatch/store.runTransactionCase.func1 < sync.(*WaitGroup).Go.func1",
+    "BackendStart": "2026-12-09T02:23:24.16477Z",
+    "VXID": "473/7",
+    "XactStart": "2026-12-09T02:23:24.340685Z",
+    "End": "commit",
+    "Seen": "ready",
+    "PID": 46264,
+    "LengthMs": 5111,
+    "LengthMinMs": 5022
+   }
+  ],
+  "Judged": {
+   "Pass": false,
+   "Transactions": 1,
+   "Coverage": 0,
+   "Gaps": 1
+  }
+ },
+ {
+  "From": "2026-12-09T02:23:29.365Z",
+  "To": "2026-12-09T02:23:29.446Z",
+  "Lines": null
+ },
+ {
+  "From": "2026-12-09T02:23:50Z",
+  "To": "2026-12-09T02:23:53Z",
+  "Lines": [
+   {
+    "Time": "2026-12-09T02:23:50.59Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "open",
+    "Process": "12cca0a3aac09306",
+    "Tx": "46404@1796783025340344#532/7",
+    "Path": "dispatch/store.beginOnPool transaction_watch_test.go:159 < dispatch/store.runTransactionCase.func1 < sync.(*WaitGroup).Go.func1",
+    "BackendStart": "2026-12-09T02:23:45.340344Z",
+    "VXID": "532/7",
+    "XactStart": "2026-12-09T02:23:45.56105Z",
+    "PID": 46404,
+    "AgeMs": 5024
+   }
+  ]
+ },
+ {
+  "From": "2026-12-09T02:24:07Z",
+  "To": "2026-12-09T02:24:12.5Z",
+  "Lines": [
+   {
+    "Time": "2026-12-09T02:24:07.986Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "open",
+    "Process": "d17986f68e3830e5",
+    "Tx": "46479@1796783037784238#563/7",
+    "Path": "dispatch/store.beginOnPool transaction_watch_test.go:159 < dispatch/store.runTransactionCase.func1 < sync.(*WaitGroup).Go.func1",
+    "BackendStart": "2026-12-09T02:23:57.784238Z",
+    "VXID": "563/7",
+    "XactStart": "2026-12-09T02:23:57.957625Z",
+    "PID": 46479,
+    "AgeMs": 10025
+   }
+  ]
+ },
+ {
+  "From": "2026-12-09T02:24:36.261Z",
+  "To": "2026-12-09T02:25:05.055Z",
+  "Lines": [
+   {
+    "Time": "2026-12-09T02:24:36.261Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "coverage",
+    "Process": "a31f2485be4f6b44",
+    "Tx": "46568@1796783070748553#595/7",
+    "Path": "dispatch/store.TestATransactionWhoseStatementsShareOneMessageLogsEachTransactionApart transaction_observer_test.go:52 < testing.tRunner",
+    "VXID": "595/7",
+    "Reason": "unresolved",
+    "PID": 46568,
+    "LengthMs": 5507,
+    "LengthMinMs": 0,
+    "From": "2026-12-09T02:24:30.75417513Z"
+   },
+   {
+    "Time": "2026-12-09T02:24:41.274Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "open",
+    "Process": "a31f2485be4f6b44",
+    "Tx": "46568@1796783070748553#595/8",
+    "Path": "dispatch/store.TestATransactionWhoseStatementsShareOneMessageLogsEachTransactionApart transaction_observer_test.go:52 < testing.tRunner",
+    "BackendStart": "2026-12-09T02:24:30.748553Z",
+    "VXID": "595/8",
+    "XactStart": "2026-12-09T02:24:30.754403Z",
+    "PID": 46568,
+    "AgeMs": 5012
+   },
+   {
+    "Time": "2026-12-09T02:24:43.558Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "end",
+    "Process": "a31f2485be4f6b44",
+    "Tx": "46568@1796783070748553#595/8",
+    "Path": "dispatch/store.TestATransactionWhoseStatementsShareOneMessageLogsEachTransactionApart transaction_observer_test.go:52 < testing.tRunner",
+    "BackendStart": "2026-12-09T02:24:30.748553Z",
+    "VXID": "595/8",
+    "XactStart": "2026-12-09T02:24:30.754403Z",
+    "End": "commit",
+    "Seen": "ready",
+    "PID": 46568,
+    "LengthMs": 8304,
+    "LengthMinMs": 7023
+   },
+   {
+    "Time": "2026-12-09T02:24:54.469Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "coverage",
+    "Process": "d7c11922866a38c8",
+    "Tx": "46625@1796783088958071#606/10",
+    "Path": "dispatch/store.TestAnUnreadResponseThatEndsUnseenNearTheThresholdIsIncompleteCoverage transaction_observer_test.go:101 < testing.tRunner",
+    "VXID": "606/10",
+    "Reason": "unresolved",
+    "PID": 46625,
+    "LengthMs": 5506,
+    "LengthMinMs": 0,
+    "From": "2026-12-09T02:24:48.963704805Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:04.253Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "coverage",
+    "Process": "97169a673d23bf6d",
+    "Path": "dispatch/store.beginOnPool transaction_watch_test.go:159 < dispatch/store.TestAFailedObservationIsACoverageRecordAndNeverAPass < testing.tRunner",
+    "Reason": "failed",
+    "Error": "closed pool",
+    "PID": 46667,
+    "From": "2026-12-09T02:24:59.753178671Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:05.055Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "coverage",
+    "Process": "97169a673d23bf6d",
+    "Path": "dispatch/store.beginOnPool transaction_watch_test.go:159 < dispatch/store.TestAFailedObservationIsACoverageRecordAndNeverAPass < testing.tRunner",
+    "Reason": "unresolved",
+    "PID": 46667,
+    "LengthMs": 5302,
+    "LengthMinMs": 0,
+    "From": "2026-12-09T02:24:59.753178671Z"
+   }
+  ]
+ },
+ {
+  "From": "2026-12-09T02:25:10.784Z",
+  "To": "2026-12-09T02:25:14.228Z",
+  "Lines": [
+   {
+    "Time": "2026-12-09T02:25:10.784Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "28224e8920f42eca",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-09T02:25:10.567Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:10.985Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "28224e8920f42eca",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-09T02:25:10.784Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:11.184Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "28224e8920f42eca",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-09T02:25:10.985Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:11.384Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "28224e8920f42eca",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-09T02:25:11.184Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:11.585Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "28224e8920f42eca",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-09T02:25:11.384Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:11.784Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "28224e8920f42eca",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-09T02:25:11.585Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:11.985Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "28224e8920f42eca",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-09T02:25:11.784Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:12.185Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "28224e8920f42eca",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-09T02:25:11.985Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:12.384Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "28224e8920f42eca",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-09T02:25:12.185Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:12.584Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "28224e8920f42eca",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-09T02:25:12.384Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:12.785Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "28224e8920f42eca",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-09T02:25:12.584Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:12.985Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "28224e8920f42eca",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-09T02:25:12.785Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:13.185Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "28224e8920f42eca",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-09T02:25:12.985Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:13.385Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "28224e8920f42eca",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-09T02:25:13.185Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:13.584Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "28224e8920f42eca",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-09T02:25:13.385Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:13.784Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "28224e8920f42eca",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-09T02:25:13.584Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:13.985Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "28224e8920f42eca",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-09T02:25:13.784Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:14.185Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "covered",
+    "Process": "28224e8920f42eca",
+    "Observations": 0,
+    "Failures": 0,
+    "From": "2026-12-09T02:25:13.985Z"
+   },
+   {
+    "Time": "2026-12-09T02:25:14.228Z",
+    "Source": "local-dispatch.slog",
+    "Kind": "stopped",
+    "Process": "28224e8920f42eca",
+    "Observations": 0,
+    "Failures": 0,
+    "Unresolved": 0,
+    "From": "2026-12-09T02:25:14.185Z"
+   }
+  ],
+  "Judged": {
+   "Pass": false,
+   "Transactions": 1,
+   "Coverage": 0,
+   "Gaps": 0
+  }
+ }
+]

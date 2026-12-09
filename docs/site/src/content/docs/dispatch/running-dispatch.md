@@ -787,11 +787,12 @@ one. Three things have to be true first; Dispatch checks the first for you.
   database while it lasts.
 
 A second server also costs connections, and Postgres counts them per server. Each server opens up
-to 64 connections for requests, up to 33 for the work it runs once across the servers, the
+to 63 connections for requests, up to 33 for the work it runs once across the servers, the
 intakes' holds and the keyword fill's hold, up to 8 for saving what people type in documents,
 up to 4 for loading
 documents, up to 2 for compacting documents, up to 2 for the background fill of documents'
-display trees, one for the health check, two for publishing
+display trees, one for the health check, one that reads how long its database transactions stay
+open, two for publishing
 notifications, up to 2 for reading where the event log is safe to stream from (the event horizon),
 and one for its entry in the list of running servers, which it renews every five seconds. It also
 holds up to five more open for as long as it runs. Four of them wait on Postgres notifications:

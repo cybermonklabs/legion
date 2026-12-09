@@ -1963,12 +1963,16 @@ Use `--profile expert-press` for the six expert-route traces at recent productio
 It is deterministic: one fixed base time, one fixed random seed, and block ids from a counter each version's render holds, b1, b2, … in document order (`renderVersion`, `pmdoc.ParseWithBlockIDs`), so two runs at one scale write the same rows and a reading taken before a change and one taken after it read the same data.
 The text is drawn from a Zipf list of 20,000 words, so the `tsvector` columns carry real lexemes at known frequencies.
 An issue is embedded whole, through its own `embeddings` row, and a document, an ask, a comment and a message are embedded in windows of their blocks (`document_block`, `ask_part`, `comment_block` and `message_block` rows; Search, below), with no row of their own kind since migrations `20261102233626` to `20261102233629`.
-So the seed gives a vector to every other issue in plan order and, for every other document, ask, comment and message in plan order, to its first window by id, which it reads back after writing the windows (`refs.WriteDocumentWindows`, `refs.WriteItemWindows`); an owner with no window gets none.
+So by default the seed gives a vector to every other issue in plan order and, for every other document, ask, comment and message in plan order, to its first window by id, which it reads back after writing the windows (`refs.WriteDocumentWindows`, `refs.WriteItemWindows`); an owner with no window gets none.
 That is about 285,000 vectors at `--scale 1`, the count the rule before windows gave (a vector for half the rows of each kind), and every window arm of meaning search has rows to read.
+`--embedded-fraction <f>`, any number above 0 and at most 1, gives a vector to that share of the issues in plan order and of the window rows of each window kind in id order instead, spread evenly over each list: the first row of each is always taken, and of its first n rows the share takes 1 + floor((n - 1) × f), within one row of f × n.
+The share is the float64 the number reads as, exactly, so a tiny one such as `1e-13` still takes the first row of each list and never stands for the default rule.
+So a share near 1, such as 0.99, embeds nearly every window of every owner, as a deployment whose embedding queue has caught up holds them, and at `--scale 1` many times the vectors of the default rule.
+The command judges the fraction before it opens the database, refusing one it cannot take without printing it, and the first lines of its report name the rule it took.
 
 ```sh
 cd packages/envoy
-go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
+go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--embedded-fraction <f>] [--no-migrate]
 ```
 
 `--database-url` is required.
@@ -2656,17 +2660,18 @@ During the roll that releases this behaviour, processes of the earlier build beh
 Every change this build writes still notifies `dispatch_doc_changed`, which the earlier build reads, and an issue that the earlier build closes still closes this build's rooms through the trigger.
 
 **Each process holds its own connections, so a second process doubles them.**
-Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a serving process opens at most 64 + 33 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 5 = 124 connections to Postgres (`store.ConnectionsPerProcess`):
+Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a serving process opens at most 63 + 33 + 8 + 4 + 2 + 2 + 1 + 1 + 2 + 2 + 1 + 5 = 124 connections to Postgres (`store.ConnectionsPerProcess`):
 
 | Pool | Connections | What takes them |
 | --- | --- | --- |
-| Shared (`sharedPoolSize`) | 64 | Requests, settlements, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions). |
+| Shared (`sharedPoolSize`) | 63 | Requests, settlements, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions). |
 | Leases (`store.LeasePoolSize`) | 33 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), the Legion facts, the CI verify loop's lease, the merge window reconcile's and the merge window evaluator's leases, the embeddings `project_key` fill, the search items fill, the display tree fill and the boot's one-time parent status fix among them, the intakes' holds (`duty.Hold`), the two delivery intakes' and the Legion state intake's, and the keyword fill's hold with the fill's batches, one per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
 | Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
 | Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
 | Compaction (`compactionPoolSize`) | 2 | A document's compaction: the read transaction of the rows it folds, and its write back under the document's lock (`Pool.Compaction`); `application_name=dispatch-compaction`. |
 | Display tree fill (`textTreePoolSize`) | 2 | The background fill's own reads and writes (`Pool.TextTrees`, `texttreefill`): a pass reads its next batch of texts only once the batch before it is stored, and stores a batch with at most two readings in flight, so two is every connection it can use. |
 | Health (`healthPoolSize`) | 1 | The boot and `/healthz` probes; `application_name=dispatch-health`. |
+| Transaction observer (`observerPoolSize`) | 1 | The reads of Postgres's view of the process's own backends that settle each long transaction (Long transactions, below); `application_name=dispatch-transaction-observer`. |
 | Outbox (`outboxPoolSize`) | 2 | The events outbox's scan and, beside it, the renewal of its publisher hold (`duty.Hold`). |
 | Horizon (`horizonPoolSize`) | 2 | The event log's safe horizon (`events.Horizon`): its observations, its marks and the reads beside them, its stall diagnosis and its persist write. |
 | Registry (`registryPoolSize`) | 1 | Held for the life of the process: the heartbeat that stamps its row in the registry of live server processes every 5 seconds (`processes.Register`). |
@@ -7540,6 +7545,73 @@ the `410 API_V1_ENDED` a path under `/api/v1` gets once `DISPATCH_API_V1_END` ha
 Another answer, the `400 FORWARDED_FOR_INVALID` of a request from a peer in `DISPATCH_TRUSTED_PROXY_RANGES` whose `X-Forwarded-For` that proxy could not have written, is given before any route runs and writes one line, with the route `refused`.
 Match the line as `msg="dispatch: request"`: the previous-shared-token warning's message starts with the same words.
 The line is one synchronous write to stderr per request, so a log pipe that blocks stalls requests.
+
+## Long transactions
+
+The serving process logs each of its database transactions that Postgres's own view proves open longer than 5 s, and repeats that line at each further 5 s while the transaction stays open:
+
+```text
+time=2026-12-06T12:56:00.017Z level=WARN msg="dispatch: transaction open longer than 5s" process=9e6f5480ea59efec tx=1234@1765021000123456#73/1842 path="dispatch/api.(*server).createIssue issues.go:120 < dispatch/api.Register.func4" pid=1234 backend_start=2026-12-06T11:43:20.123456Z vxid=73/1842 xact_start=2026-12-06T12:55:55Z application="" age_ms=5017
+```
+
+When the transaction has ended, it writes the end line:
+
+```text
+time=2026-12-06T12:56:01.097Z level=WARN msg="dispatch: long transaction ended" process=9e6f5480ea59efec tx=1234@1765021000123456#73/1842 path="…" pid=1234 backend_start=2026-12-06T11:43:20.123456Z vxid=73/1842 xact_start=2026-12-06T12:55:55Z application="" length_min_ms=5517 length_ms=6100 end=commit seen=ready
+```
+
+A transaction is named by its backend session and its virtual transaction id: `tx` joins the backend's `pid`, its start (`backend_start`) and `vxid`, the id of the transaction's own lock in `pg_locks`.
+`xact_start` alone names no transaction: the transactions one simple-protocol message runs all carry the message's start.
+`path` is the first four caller frames outside the runtime, pgx and the store's own plumbing, the first with its file and line; `application` is the connection's `application_name`; `process` is the writing process's random id.
+`age_ms` is the age Postgres's view proves, never a client's time.
+The end line gives the length in bounds: at least `length_min_ms`, as Postgres's view proves it, and at most `length_ms`, from the earliest the transaction can have started to the first evidence that it had ended.
+`seen` names that evidence: `ready`, the server's ReadyForQuery saying no transaction is open; `observed`, a read of Postgres's view that no longer holds it; or `closed`, a read after its connection closed, which also adds `closed=true`.
+`end` is `commit` or `rollback` where the server's answers say which, and `unknown` where they do not: PostgreSQL sends a pipeline's or a multi-statement message's answers only at its end, so a transaction that ended inside one, with more of the message to run, ends unknown.
+
+A transaction is found when the client's work on a connection has run for 4.5 s with no ReadyForQuery saying it ended.
+The client's own span never makes a line: work that ends within 5 s of the client's first message is known short, and writes nothing.
+Otherwise the transaction observer reads Postgres's view of that backend: `pg_stat_get_activity` between two reads of the backends' virtual-transaction locks, in one implicit transaction on a connection of its own (`application_name=dispatch-transaction-observer`), whose `statement_timeout` of 1 s the server enforces.
+The observer reads only its own login's backends, which needs no `pg_read_all_stats`.
+It never reads its own backend.
+
+Evidence that settles neither side of 5 s writes a coverage line instead, and never a pass:
+
+```text
+time=2026-12-09T02:24:54.469Z level=WARN msg="dispatch: transaction observation incomplete" process=d7c11922866a38c8 reason=unresolved from=2026-12-09T02:24:48.963704805Z path="…" pid=46597 application="" tx=46597@1796783088958361#605/8 vxid=605/8 length_min_ms=0 length_ms=5505
+```
+
+`reason` is one of these:
+
+- `failed`, a read that failed, with its `error`;
+- `unresolved`, a transaction whose length's bounds lie on both sides of 5 s, a late read among the causes;
+- `unseen`, a transaction that may have run unseen, longer than 5 s, before the one a read found;
+- `unsettled`, a backend whose transaction changed during three reads in a row;
+- `stopped`, work still unclassified when the observer stopped;
+- `own read`, an observer read still open at 4.5 s.
+
+The process also writes its observer's lifecycle at INFO: `dispatch: transaction observer started` when it opens its store, `dispatch: transaction observer covered` every 4 s, each naming in `from` the moment of the line before it, and `dispatch: transaction observer stopped` when its store closes, which counts in `unresolved` the work it left unclassified.
+An unbroken chain of these lines is the evidence that the process was observed over that time.
+Only the serving process writes any of these lines: the store of the seed and of the operator commands (`store.Open`) carries no observer, and the migration runner's transactions are left out.
+
+`envoy-dispatch long-transactions --from <RFC 3339> --to <RFC 3339> [--source <name>] [--process <source>]... [--format text|json] [file ...]` judges the span from these lines without a database or any setting.
+It reads a `gcloud logging read --format=json` array, newline-delimited Cloud Logging sink entries, or a local Dispatch stderr log, from each file or from stdin; a local log's lines name `--source`, or the file's name.
+For a Cloud Logging entry, the line's `time=` wins over the entry's `timestamp`, and `resource.labels.pod_name` names its source.
+It reads each log whole, since a line outside the span can be its evidence, and prints every line inside the span, both ends included, then each long transaction open at some moment of it, each coverage line, each gap and each process.
+A gap is a stretch of the span no process's coverage holds, a process whose lines stop with no stop line, a stop that names unclassified work, a source named with `--process` that the logs hold no coverage of, or a source that wrote in the span with no observer.
+`--process` names each source rollout or lifecycle evidence says served in the span.
+It exits 0 only when the span passes: the processes' coverage holds the whole of it, no gap, no long transaction and no coverage line.
+It exits 1 for any other reading, an empty log among them, and 2 for invalid arguments or a log it cannot read.
+`--format json` prints the same verdict as JSON.
+
+Export at least 5 s before and after the span under investigation, since the lines just past it prove its edges:
+
+```sh
+gcloud logging read \
+  'resource.type="k8s_container" AND resource.labels.container_name="envoy-dispatch" AND timestamp>="2026-12-06T11:59:55Z" AND timestamp<="2026-12-06T13:00:05Z"' \
+  --project <project-id> --order=asc --format=json > dispatch-log.json
+envoy-dispatch long-transactions --from 2026-12-06T12:00:00Z --to 2026-12-06T13:00:00Z \
+  --process <pod> --process <pod> dispatch-log.json
+```
 
 ## Reads at a past time
 

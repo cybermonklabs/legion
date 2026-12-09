@@ -39,6 +39,8 @@ go_library(
         "store.go",
         "testhooks.go",
         "text_versions.go",
+        "transaction_observer.go",
+        "transaction_watch.go",
         "writebatch.go",
     ],
     # The migrations by the package's own //go:embed pattern (all:migrations: every file of the
@@ -53,12 +55,14 @@ go_library(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/longtx",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/pgdsn",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@org_golang_x_sync//errgroup",
@@ -205,6 +209,8 @@ go_test(
         "text_versions_test.go",
         "title_lexemes_test.go",
         "touched_tables_test.go",
+        "transaction_observer_test.go",
+        "transaction_watch_test.go",
         "user_agent_read_test.go",
         "user_threads_migrations_test.go",
         "writebatch_test.go",
@@ -215,6 +221,7 @@ go_test(
         anchored(GROUPS[0]),
     ],  # keep
     data = glob(["testdata/search-corpus/**"]) + [
+        "//packages/envoy/internal/dispatch/longtx:testdata/cloud-logging-export.json",
         "//:.dispatch/architecture/dispatch-store.md",  # keep
         "//docs/site:src/content/docs/dispatch/running-dispatch.md",  # keep
         "//packages/envoy/cmd/dispatch:README.md",  # keep
@@ -228,11 +235,13 @@ go_test(
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/longtx",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store/searchtest",
