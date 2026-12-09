@@ -374,7 +374,14 @@ func setupPublishTestClientOn(t *testing.T, uri string, options ...bus.ConnectOp
 // are held (heldClient).
 func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
 	t.Helper()
-	delivery, err := connectSessionDelivery([]string{testnats.URL(t)}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard), heldClient(t)...)
+	return setupSessionConsumersWithOptions(t, client)
+}
+
+// setupSessionConsumersWithOptions preserves setupSessionConsumers' connection settings while
+// letting a counter fixture capture the existing client's handle in a read-only start check.
+func setupSessionConsumersWithOptions(t *testing.T, client *bus.Client, options ...bus.ConnectOption) *sessionDelivery {
+	t.Helper()
+	delivery, err := connectSessionDelivery([]string{testnats.URL(t)}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard), append(heldClient(t), options...)...)
 	if err != nil {
 		t.Fatalf("open the session-consumer connection: %v", err)
 	}
@@ -1746,7 +1753,17 @@ func setupSessionsTestOn(t *testing.T, uri string, interests map[string][]string
 		t.Fatalf("failed to connect bus: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	return setupSessionsTestWithClient(t, client, interests, live, nil, options...)
+}
+
+// setupSessionsTestWithClient opens setupSessionsTestOn's stores on a client the fixture already
+// created, so an observer can register its response prefix before any writable watcher starts.
+// Only the counter fixture supplies storeOptions; every other caller keeps the original clocks.
+func setupSessionsTestWithClient(t *testing.T, client *bus.Client, interests map[string][]string, live []string, storeOptions []store.OpenOption, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
+	t.Helper()
+	registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{
+		store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)),
+	}, storeOptions...)...)
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
