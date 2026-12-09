@@ -9,6 +9,7 @@ import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostTool } from "@legion/test-fixtures/host-tools";
+import { moduleRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 export const acceptance = fileURLToPath(new URL("../acceptance/", import.meta.url));
 export const publicLeg = join(acceptance, "outside-agent-public.sh");
@@ -42,6 +43,18 @@ export const publicRows = [
 
 /** A directory maker of a test file's own: `temporaryDirectories(...)`'s answer. */
 export type Scratch = (label: string) => string;
+
+declare const holdsNoModulePathRefusal: unique symbol;
+/** A `Scratch` whose directories' paths hold no `?` or literal backslash `\`, so Bun can load
+ *  the modules a leg runs beside it. */
+export type ModuleScratch = Scratch & { readonly [holdsNoModulePathRefusal]: true };
+
+/** The maker of a test file's directories whose paths hold no `?` or literal backslash `\`,
+ *  under `root` where its path holds neither, else its closest ancestor that holds neither, else
+ *  /tmp. Call it where `temporaryDirectories` is called, at the test file's module scope. */
+export function moduleScratch(prefix: string, root: string): ModuleScratch {
+  return temporaryDirectories(prefix, { root: moduleRoot(root) }) as ModuleScratch;
+}
 
 export interface LegRun {
   readonly code: number;

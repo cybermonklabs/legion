@@ -45,6 +45,7 @@ import {
   copyLeg,
   type LegRun,
   legDirectories,
+  moduleScratch,
   rowsOf,
   script,
   textToolPath,
@@ -57,11 +58,14 @@ import { closedPort } from "./outside-path-reach-fixtures";
 // eight concurrent runs may share the host. Each run holds this scratch once. The need is eight
 // times that peak, rounded up to a power-of-two number of MiB: 128 MiB. Where /dev/shm has less
 // than 128 MiB free, memoryRoot returns tmpdir(). A pod whose /dev/shm is 64 MiB is one such case.
-// Then every directory that this file makes goes under tmpdir(). Its legs' HOME and TMPDIR also go
-// there.
-const scratch = temporaryDirectories("outside-agent-codex", {
-  root: memoryRoot({ need: 128 * 2 ** 20 }),
-});
+// Then this file's data directories and its legs' HOME go under tmpdir().
+const scratchRoot = memoryRoot({ need: 128 * 2 ** 20 });
+const scratch = temporaryDirectories("outside-agent-codex", { root: scratchRoot });
+// Bun cannot load modules from paths holding `?` or a literal backslash `\`. Keep only the
+// programs and their working directories here: the copied legs and their probe/model/provenance
+// helpers, the stand-in checkout, npm and codex, and the leg's TMPDIR where it installs programs.
+// The state, HOME and login files stay under scratch, so those paths still test quoting.
+const modules = moduleScratch("outside-agent-codex-modules", scratchRoot);
 
 const person = "outside-e2e@example.com";
 /** The release the stand-in runs install, and what its stand-in provenance names. */
@@ -536,7 +540,7 @@ function git(dir: string, ...args: string[]): string {
 /** A checkout with the device login's commit, the release's commit that holds it, and another
  *  commit that does not; and a plugin build that makes a directory, for a development run. */
 function standInCheckout(): { dir: string; login: string; built: string; apart: string } {
-  const dir = scratch("checkout");
+  const dir = modules("checkout");
   const build = join(dir, "packages", "claude-envoy", "scripts");
   mkdirSync(build, { recursive: true });
   writeFileSync(
@@ -559,8 +563,9 @@ writeFileSync(out + "/.codex-plugin/plugin.json", "{}");
 
 /** One run of a copy of the Codex leg against the stand-ins, as `scenario` says. */
 async function codexStandInRun(scenario: CodexScenario): Promise<CodexRun> {
-  const leg = copyLeg(scratch, codexLeg);
+  const leg = copyLeg(modules, codexLeg);
   const legDir = leg.slice(0, leg.lastIndexOf("/"));
+  // Shared data stays under the caller's root; the Bun scripts that read it live under modules.
   const state = scratch("state");
   const repo = standInCheckout();
   writeFileSync(join(state, "scenario.json"), JSON.stringify(scenario));
@@ -604,10 +609,10 @@ else {
 }
 `
   );
-  const bin = textToolPath(scratch, ["bun", "git", "tar", "gzip"]);
+  const bin = textToolPath(modules, ["bun", "git", "tar", "gzip"]);
   script(join(bin, "tmux"), standInTmux());
   if (scenario.withoutLn === true) rmSync(join(bin, "ln"), { force: true });
-  const codex = script(join(state, "codex"), standInCodex(state));
+  const codex = script(join(modules("codex"), "codex"), standInCodex(state));
   // npm: installs the stand-in codex for \`npm install --prefix <dir> @openai/codex@<v>\`, recording
   // the integrity of the two packages as npm does in its hidden lockfile, takes the release for the
   // audit project, and answers \`npm audit signatures\` as the scenario says.
@@ -654,10 +659,12 @@ writeFileSync(join(prefix, "node_modules", ".package-lock.json"), ${JSON.stringi
   const { code, stdout, stderr } = await runBounded({
     argv: ["bash", leg],
     bound: "codexRun",
-    cwd: scratch("cwd"),
+    // Bun names a `bun -e` module after its working directory.
+    cwd: modules("cwd"),
     env: {
       PATH: bin,
       ...legDirectories(scratch),
+      TMPDIR: modules("leg-tmp"),
       OUTSIDE_ALLOW_HTTP: "1",
       OUTSIDE_DISPATCH_URL: `http://127.0.0.1:${await closedPort()}`,
       OUTSIDE_BROKER_URL: `http://127.0.0.1:${await closedPort()}`,
@@ -706,7 +713,7 @@ function execOf(
 /** A copy of the Codex leg that defaults to PASS: every `UNKNOWN` reads `PASS` and every `exit 2`
  *  reads `exit 0`, in the leg and in what it sources. */
 function passingCopy(): string {
-  return copyLeg(scratch, codexLeg, (text) =>
+  return copyLeg(modules, codexLeg, (text) =>
     text.replaceAll("UNKNOWN", "PASS").replaceAll("exit 2", "exit 0")
   );
 }
@@ -1294,7 +1301,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
         });
         return { code: ran.code, stdout: ran.stdout, stderr: ran.stderr };
       };
-      const plain = await run(copyLeg(scratch, codexLeg));
+      const plain = await run(copyLeg(modules, codexLeg));
       expect(unknownProblems(plain)).toEqual([]);
       for (const name of ["OUTSIDE_DISPATCH_URL", "OUTSIDE_DEVICE_LOGIN_HOME"]) {
         expect(plain.stdout).toContain(name);
