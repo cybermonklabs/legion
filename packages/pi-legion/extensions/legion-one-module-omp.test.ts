@@ -104,17 +104,19 @@ import { transcriptEntries } from "../test/transcript-entries";
 const omp = process.env.LEGION_TEST_OMP;
 const onActions = process.env.GITHUB_ACTIONS === "true";
 
-// The pane's row starts a cold Oh My Pi pane, which reads 5-6 s, more than Bun's 5000 ms default.
-// It takes the guard of the cold role-pane rows (packages/pi-legion/package.json's "//" note), in
-// every mode: `useRowGuard` for the shared wait's deadline, the same value as `test`'s third
-// argument for Bun's row kill, and as the afterEach's own hook timeout, whose raw awaits (killing
-// omp, stopping the stand-in) also outlast 5000 ms under load.
+// The two pane rows each start a cold Oh My Pi pane, which reads 5-6 s, more than Bun's 5000 ms
+// default. In a builds Job (2 CPUs) on 2026-12-09, on the merge-base Oh My Pi, the count row took
+// 10.2 s (its copy built first) and the asset row, with four scripted turns, 7.0 s. Each takes the
+// guard of the cold role-pane rows
+// (packages/pi-legion/package.json's "//" note), in every mode: `useRowGuard` for the shared wait's
+// deadline, the same value as `test`'s third argument for Bun's row kill, and as the afterEach's own
+// hook timeout, whose raw awaits (killing omp, stopping the stand-in) also outlast 5000 ms under load.
 const COLD_PANE_GUARD_MS = 300_000;
 
 // The copy's row builds the copy when it runs first, checks every copied executable file's
 // appended statement, scans and resolves every import from both sides, and walks linked
-// dependencies outside the copy: ~10 s in an issue pod (gVisor, shared CPUs), more than Bun's
-// 5000 ms default. Its guard is well above twice that, for dev-box load.
+// dependencies outside the copy: 8.4 s in an issue pod (gVisor, shared CPUs) when it builds the copy
+// itself, more than Bun's 5000 ms default. Its guard is well above twice that, for dev-box load.
 const COPY_GUARD_MS = 60_000;
 
 const cleanup: Cleanup = [];
