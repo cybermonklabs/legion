@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import {
   appendFileSync,
   chmodSync,
@@ -43,7 +43,7 @@ import {
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
@@ -93,7 +93,7 @@ import {
   userTurnState,
   userTurnStateFile,
 } from "../src/user-turn-state"
-import { FakeNats, settled, waitFor } from "./channel-session-harness"
+import { FakeNats, settled as nextTurn, waitFor } from "./channel-session-harness"
 import {
   type CodexServer,
   codexHomes,
@@ -101,10 +101,8 @@ import {
   startCodexServer,
 } from "./codex-server-process"
 import { FakeNatsServer } from "./fake-nats-server"
+import { collected } from "./row-deadline"
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS)
 // The accept step's records of open accepts and settled unaccepted paths are this process's, and
 // `bun test` runs every row in one process: each row starts as a fresh process does.
 afterEach(resetUserTurnAcceptsForTests)
@@ -995,13 +993,60 @@ describe("the environment a side question and codex queue run in", () => {
 
   test("reads a process's environment from /proc on Linux, non-ASCII values intact", async () => {
     if (process.platform !== "linux") return
-    const child = Bun.spawn(["sh", "-c", "sleep 5; :"], { env: { NAME: "José", PATH: "/bin" } })
+    // The shell reports that exec completed, then stays in its own read until cleanup closes stdin.
+    const child = Bun.spawn(["sh", "-c", "echo ready; read line; :"], {
+      env: { NAME: "José", PATH: "/bin" },
+      stdin: "pipe",
+      stdout: "pipe",
+    })
+    const stdout = collected(child.stdout)
+    let stdoutEnded = false
+    let readFailure: { readonly error: unknown } | undefined
+    const drained = stdout.ended.then(
+      () => {
+        stdoutEnded = true
+      },
+      (error: unknown) => {
+        readFailure = { error }
+        stdoutEnded = true
+      },
+    )
+    const state = () =>
+      `exit ${child.exitCode}, signal ${child.signalCode}; stdout ${JSON.stringify(stdout.text())}${
+        readFailure === undefined ? "" : `; stdout read error: ${String(readFailure.error)}`
+      }`
+    let cleanup: PromiseSettledResult<unknown>[]
     try {
-      await Bun.sleep(50)
+      await until("the environment child to print a complete ready line", async () => {
+        if (stdoutEnded || child.exitCode !== null || child.signalCode !== null) {
+          if (readFailure === undefined) {
+            await settled(`the environment child's startup exit (${state()})`, child.exited)
+            await settled("the environment child's stdout to drain after its exit", drained)
+          }
+          throw new Error(`environment child failed before a complete ready line: ${state()}`, {
+            cause: readFailure?.error,
+          })
+        }
+        return stdout.text().startsWith("ready\n")
+      })
       expect(codexProcessEnv(child.pid, {})["NAME"]).toBe("José")
     } finally {
-      child.kill()
+      // Attempt every cleanup even if one rejects, without replacing a startup or assertion failure.
+      cleanup = await Promise.allSettled([
+        Promise.resolve().then(() => child.stdin.end()),
+        Promise.resolve().then(() => {
+          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+        }),
+        child.exited,
+        drained,
+      ])
     }
+    const errors = cleanup.flatMap((outcome) =>
+      outcome.status === "rejected" ? [outcome.reason] : [],
+    )
+    if (readFailure !== undefined) errors.push(readFailure.error)
+    if (errors.length > 0)
+      throw new AggregateError(errors, `environment child cleanup failed: ${state()}`)
   })
 })
 
@@ -1655,7 +1700,7 @@ test("a Codex Send whose second frame comes while the first frame's refusal is o
       () => undefined,
     )
     again = Promise.resolve(second?.handoff())
-    await settled()
+    await nextTurn()
     expect(replies).toHaveLength(1)
   } finally {
     posted.resolve()
@@ -1737,13 +1782,13 @@ for (const second of ["a recovery pass", "a redelivered frame"] as const) {
                 async (again): Promise<unknown> => await again?.handoff(),
                 (error: unknown) => error,
               )
-      await settled()
+      await nextTurn()
       expect(requests).toEqual(["accept"])
     } finally {
       queued.resolve()
     }
     await Promise.all([handing, other])
-    await settled()
+    await nextTurn()
     expect(deliveries).toBe(1)
   })
 }
@@ -2434,7 +2479,7 @@ test("a redelivered Codex frame whose handoff waits for the admission check whil
     await checking.promise
     rowWritten = true
     confirming = confirmNative?.("native-row")
-    await settled()
+    await nextTurn()
     expect(requests).toEqual(["accept", "recover"])
     expect(state.receiptConfirmed(key)).toBe(false)
   } finally {
