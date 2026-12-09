@@ -188,7 +188,6 @@ test("a row's marked reference link is one stop of the f key", async () => {
   }
 });
 
-
 function renderRowText(row: ReactNode) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
