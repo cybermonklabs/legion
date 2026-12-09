@@ -11,10 +11,35 @@ The wrapper writes one JSON row for each binary: its package's directory, its pi
 Under Bazel each job's tests run under `bazel test`, not `go test`, so a `GOFLAGS=-exec=...` entry reaches no test binary of theirs.
 Each `.github/actions/bazel-test` step of such a job names `.github/scripts/go-cpu-exec.py` in its `go-cpu-exec` input, and Bazel runs every test of that step under it (`--run_under=<wrapper> --bazel`).
 In that form the wrapper writes a row for each `rules_go` test executable alone, naming the package of the target Bazel runs as its cwd and `go test`'s name for that package's binary, so the readers read a Bazel run's rows as they read `go test`'s; a harness or a Bun test runs with no row.
-The rows go to `$RUNNER_TEMP/go-test-events/cpu/` through `GO_CPU_DIR`, which a sandboxed test may write (`--sandbox_writable_path`), and "Upload the go test events" carries them.
-The same action reads each Go test target's `test.log`, written under `-test.v=test2json`, with `go tool test2json`, and writes one `*.jsonl` per target under `$RUNNER_TEMP/go-test-events/`, whether or not `go-cpu-exec` is set.
-With `go-cpu-exec` set the action also gives each test `GO_CPU_PG_COUNTERS=$RUNNER_TEMP/pg-counters`, since the test's own environment holds no `RUNNER_TEMP` for the wrapper to find it by.
-A leg whose share of a unit holds no Go test target keeps no `*.jsonl`, and its job uploads nothing.
+The rows go to `$RUNNER_TEMP/go-test-events/cpu/<id>.json` through `GO_CPU_DIR`.
+The wrapper simultaneously feeds the binary's `-test.v=test2json` stdout/stderr stream to `go tool test2json -t -p <import path>` and forwards each channel's original bytes on that channel.
+It waits for the converter's initial `start` event before starting the binary, outside the binary's measured wall window.
+The live output is `$RUNNER_TEMP/go-test-events/live/<id>.jsonl`, where `<id>` is the CPU row id and the binary's `GO_CPU_PARENT`.
+Each line is a standard Go event, including native per-test RFC 3339 nanosecond `Time`, `Action`, `Package`, `Test`, `Elapsed` and `Output` where test2json emits them.
+The CPU row's `live` is `live/<id>.jsonl`, relative to `go-test-events/`.
+When capture fails it is null and `live_unread` is one of `no package import path`, `cannot start test2json`, `cannot write live events`, `live stream failed` or `test2json failed`.
+A partial capture is not advertised as a timeline.
+The testdbcost spans stay in `database-cost/<id>-<pid>.jsonl`, and counter before/after readings stay in the row's `postgres`.
+The action makes `cpu/`, `live/` and `database-cost/` sandbox-writable and passes the read-only counter helper as `GO_CPU_PG_COUNTERS=$RUNNER_TEMP/pg-counters`.
+It passes `GITHUB_WORKSPACE` for nearest-`go.mod` import resolution, including nested modules, and `GO_CPU_UNIT` and `GO_CPU_LEG` for invocation identity.
+"Upload the go test events" carries the whole `go-test-events/` directory, including these files and `pg-service/before.json` and `pg-service/after.json`.
+
+Bazel rows also keep `target` from `TEST_TARGET`, `package_dir` (the workspace-relative target package), `import_path` (or null when unresolved), `shard` and `shards` (integer `TEST_SHARD_INDEX` and `TEST_TOTAL_SHARDS`, or null when absent).
+`run` is integer `TEST_RUN_NUMBER`, or null when absent.
+`unit` and `leg` are the action's strings; `test_xml` is Bazel's original `XML_OUTPUT_FILE`, with its configuration/run/shard path.
+Bazel 8.9.0 exposes no retry-attempt environment variable, so `attempt` is null with `attempt_unread: "Bazel does not expose the test attempt"`.
+`TEST_RUN_NUMBER` is not an attempt number.
+A reader joins an attempt through unambiguous BEP evidence and leaves an ambiguous join as a gap.
+The unique row id prevents live files and spans of targets in one Go package, shards, runs or attempts from overwriting one another.
+
+The same action still reads each Go test target's `test.log` post-run with `go tool test2json -p`, without `-t`.
+For an unsharded, single-run, single-attempt target in one configuration, it writes `bazel-<unit>-<leg>-<package>-<target>.jsonl` at the top of `go-test-events/`, with package slashes replaced by hyphens, whether or not `go-cpu-exec` is set.
+`.github/scripts/bazel-go-test-events.py` reads every BEP-named result log and keeps it with its sibling outputs under `testlogs/<configuration>/<original path below testlogs/>` in `bazel-bep-<job>-<unit>-<leg>`.
+For shards, runs, retries or multiple configurations, its untimed event filename appends `--<configuration>`, the on-disk `run_*` and `shard_*` directory names in order, and `--attempt_<k>` for a retried target's BEP attempt.
+`docs/testing/the-cpu-time-of-each-test-binary.md` gives the exact layout and the helper's filename routine.
+This is an untimed record of what ran, not a live timeline.
+Timeline readers follow the CPU row's `live` file, never timestamp a replay, infer missing times or count both files' events twice.
+A leg whose share of a unit holds no Go test target keeps no test events.
 A Bazel test that runs `go test` itself gets no `GOFLAGS` from the job, so the binaries it runs write no nested row.
 The native jobs, `envoy-go`'s legs and `envoy-go-race-docs`, set GOFLAGS to `-exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py` in the workflow-level `env:`.
 `pi-legion` sets no GOFLAGS: where `LABEL_TEXTS_EVENTS` is set, `packages/pi-legion/scripts/skill-scenarios/label-texts.sh#run_test` runs each daemon test binary through `go tool test2json` and the wrapper itself, and `packages/pi-legion/scripts/skill-scenarios/rig.sh#label_texts` sets that variable on a runner.
@@ -25,12 +50,17 @@ With a batch marked and no `$RUNNER_TEMP/go-test-events` directory it fails the 
 With a batch marked and the directory there it gives `kept=true`, and the job's check and upload run.
 go applies a GOFLAGS entry only to a command that takes the flag: `go test` and `go run` take `-exec` and run each binary through the wrapper, and `go vet`, `go list`, `go build` and `go env` ignore it.
 So that one line reaches every go test of a native job, including those the skip counter runs (`packages/envoy/scripts/database-skips.sh`), without changing their go test lines.
-The wrapper runs the binary unchanged, writes one JSON row for it into `$RUNNER_TEMP/go-test-events/cpu/`, then exits as the binary did.
+The native path runs the binary unchanged, writes one JSON row for it into `$RUNNER_TEMP/go-test-events/cpu/`, then exits as the binary did.
+It gains no `live` or Bazel identity fields; its timed events still come from native `go test` or `label-texts.sh`'s converter.
+With neither `GO_CPU_DIR` nor `RUNNER_TEMP`, recording is off and the wrapper execs directly.
+The Bazel non-Go bypass, the tested program's arguments and semantic environment values, unrelated inherited descriptors, child ownership, signal forwarding and exit or signal status are unchanged.
 Its header says what it passes on and what a row holds.
 
 Each job builds `pg-counters` from `packages/envoy/testdbcost/pgcounters` into `$RUNNER_TEMP/pg-counters` before its tests, in its step `Build pg-counters for <job>`.
 The wrapper runs the first of `$GO_CPU_PG_COUNTERS` and `$RUNNER_TEMP/pg-counters` that is an executable file.
-The wrapper reads a binary's servers only for a `.test` binary that runs its tests (its arguments hold no `-test.list`) and whose environment sets one or more of `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, `LEGION_TEST_PG_DSN` and `DISPATCH_BENCH_DATABASE_URL`.
+The wrapper reads a binary's servers only for a `.test` binary that runs its tests (its arguments hold no `-test.list`) and whose environment sets one or more of `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, `LEGION_TEST_PG_DSN`, `DISPATCH_BENCH_DATABASE_URL` and `DISPATCH_PG_STAT_DATABASE_URL`.
+`pg-service-readings.py` imports this same variable list, so both readers include the API pg-stat server.
+`api_pg_stat_test` selects that variable through its `DISPATCH_TEST_DATABASE_URL_FROM` target environment attribute; the wrapper preserves the attribute and reads the configured servers without replacing their URLs.
 It gives `pg-counters` the names of the variables that are set, never their values.
 It reads once before it starts the binary and, where that reading read a server, once more after it reaps the binary.
 The row's `postgres` then holds, for each server, the counters, the server's version text (`server_version`, which names its build) and the WAL insertion position (`wal_insert_lsn`) of both readings, the counters from `pg_stat_checkpointer` on PostgreSQL 17 and later or from the checkpoint columns of `pg_stat_bgwriter` on PostgreSQL 16, or the fixed reason a reading was not taken (`unread`).
@@ -41,7 +71,7 @@ A row from before the wrapper wrote them reads `not read` for them.
 All servers read by one invocation share that invocation's window.
 A failed invocation still has its attempted window, but an after invocation that did not run has none.
 
-A `.test` binary that runs its tests and whose environment names none of the four variables gets `postgres: []`.
+A `.test` binary that runs its tests and whose environment names none of those variables gets `postgres: []`.
 The reader reads this as observed with no server.
 A row that omits `postgres` is an unknown observation, not evidence of no server.
 A row with a `pid` and no `postgres` key reads `not read: no reading recorded`.
@@ -145,6 +175,47 @@ The error names the cut, side, run, attempt, job, status and conclusion.
 A failed workflow or unrelated job does not disqualify a successful selected job.
 Collection and diagnostic reports without cuts still retain failed and unfinished jobs.
 
+## The expected workload and live evidence of a current run
+
+A run of the merged tree is read from its own source.
+`database_cost.py` exports the workflows, actions, scripts, `bazel/` and `.github/go-legs.yaml` of the run's `head_sha` from the Git checkout `--repo` names, and reads them there, never the files of that checkout's own head.
+A `--repo` tree with no `bazel/bazel-select.sh`, such as a retained tree of a frozen pre-cutover pair, is read as it stands by the native decoder.
+Each job's `head_sha` must equal the run's.
+
+What the run was to execute comes from records that no terminal test event decides:
+
+- `bazel/bazel-select.sh units`, run in that source: each unit, its legs, its patterns and each concrete runner that runs it, with the command and flags of its `bazel-test` steps.
+
+- The run's `bazel-reached` artifact: each leg's selection, either its labels or `whole` and the unit's patterns, which must equal the source's.
+
+- The leg's `bazel-bep-<job>-<unit>-<leg>` artifact: the saved `targets.txt`, the `listed.txt` and `whole.txt` records where they exist, and the Build Event Protocol file `bep.json`.
+
+- For `envoy-go-legs` and `envoy-go-race-docs-legs`, which still run `go test`, `.github/go-legs.yaml` read with the placement functions of `go_legs.py`.
+
+`collect` downloads `bazel-reached` and each leg artifact that the source's units and the run's concrete jobs name.
+The reader writes no unit, matrix or pattern model of its own: the selector's `units` verb, `bazel/bazel_patterns.py`, the Go mode and BEP readers of `bazel/coverage-list.py` and the matrix and expression readers of `ci_router_outputs.py` give them.
+A target's package is the import path of its package directory under the nearest `go.mod`, the nested `packages/envoy/infra` module included.
+A leg whose saved expansion names no target is an empty leg, and a unit whose command is `build` is build-only.
+Both are complete records, and each differs from a leg with no selection, no expansion or no `bep.json`, which reads `not read: <reason>`.
+
+Each planned Go target needs a `targetConfigured` event and, for a test unit, results that the BEP file itself names:
+
+- each result has a configuration, run, shard and attempt, a `testSummary` whose counts agree with the results, and a `test.log` in the leg's `testlogs/<configuration>/…` copy;
+
+- the canonical command line keeps `--nocache_test_results`, and the unit's Go tags and race setting;
+
+- a result with `cachedLocally`, a remote-cached execution or a summary with `totalNumCached` above 0 is cache-served, and a cached result is no fresh database measurement;
+
+- a duplicate or conflicting BEP record, a result with no completion event, and an incomplete shard or attempt sequence are each a named gap.
+
+The wrapper writes each Go test executable's row `cpu/<row id>.json` and its live events `live/<row id>.jsonl`, which test2json timed while the binary ran.
+The reader joins them by the row id, then to one BEP result by unit, leg, target, `test_xml`, run, shard, attempt and the result's execution interval.
+A row's `attempt` is null with its reason where the test environment gives none, and only a unique BEP result resolves it.
+A live event with no `Time`, a duplicated live record, a row with no live file, a live file with no row, a row that matches no BEP result or several, and live events outside the binary's window are each a named gap.
+The post-converted `bazel-<unit>-<leg>-<package>-<target>.jsonl` files carry no per-test time.
+The reader names each by `event_filename` of `.github/scripts/bazel-go-test-events.py`, checks its package, its one terminal result against the BEP status and its test results against the live ones, and never reads it as a timeline or adds its events to the live counts.
+An unreached target, a cache-served one, a missing live Time, CPU row, counter reading, span or upload is a gap and never a zero or an empty package population.
+
 ## Statement outcomes and phase domains
 
 `database_cost.py` consumes the recorder's ordered `attrs.statements` array.
@@ -152,6 +223,8 @@ Each physical CREATE or DROP attempt has its own outcome and interval, independe
 An empty array with `statement: "not run"` records no attempt.
 The helper's `attempts` attribute supplies no missing statements.
 A successful CREATE opens a lifetime even when a later migration or JIT statement fails.
+A CREATE span of a retained pre-cutover run with no `strategy` attribute is a file copy.
+One of a current-source run records the strategy of the SQL its emitter ran, and with none its requests read `not read`.
 Renames and drops follow that lifetime only on its established server.
 An unnamed span on two services is ambiguous, never attributed to the first service.
 
@@ -404,4 +477,61 @@ Its case names and commands describe that source's captured and constructed inpu
 #
 # Run from anywhere: .github/scripts/go_cpu_record.test.sh
 ```
+
+## Retained CI-filter protections
+
+The retained cases run the actual `.github/scripts/check-workflow-files.sh` CLI and `ci_workflow_rules.check`, not the retired selector.
+Rule 19 is the results-workflow rule, formerly rule 27; rule 18 holds jobs that run the results action to its listed report commands.
+Rule 19 runs even without a `changes` job, so removing the router does not make these protections unreachable.
+The complete mixed-results block, its passing workflow and caller fixtures, and its `results_step`, `refused_in`, `results_refused` and `caller_refused` helpers remain in `.github/scripts/ci-workflow-rules.test.sh`.
+
+In the table, **old** means `.github/scripts/check-ci-filters.test.sh` at `fe60c1cb8133cc8f9a22fedaba9c2c9c5251c1d7`, and **retained** means `.github/scripts/ci-workflow-rules.test.sh` at merged source `9b3387c727914a1de325fd880183e82a169d78ab`, whose main parent is `f6e969538d9747d457ad3cf40e39593b7e7e07c6`.
+Line numbers refer to those files, not the scout manifest's earlier source.
+The manifest's SHA-256 is `68144cd4cbb5d8086414e13812c44465a32e40ca50affbbfe598e312e68f8c8e`.
+Each slash-separated list of locations follows the case names in order.
+
+| Case or cases | Old lines | Retained lines | Why the assertion purpose is retained |
+| --- | --- | --- | --- |
+| Complete mixed-results block, including both passing workflow/caller fixtures | 6919–7366 | [1619–2066](../scripts/ci-workflow-rules.test.sh#L1619-L2066) | Keeps every refusal and positive control, not just the protection subset listed below. |
+| Passing no-private-input workflow/caller, with both reporting jobs | 7032 | [1732](../scripts/ci-workflow-rules.test.sh#L1732) | The same no-secret, no-ID-token, no-tailnet baseline passes before each isolated change. |
+| Results file without caller / caller without results / neither file | 7069 / 7075 / 7080 | [1769](../scripts/ci-workflow-rules.test.sh#L1769) / [1775](../scripts/ci-workflow-rules.test.sh#L1775) / [1780](../scripts/ci-workflow-rules.test.sh#L1780) | Keeps both missing-counterpart refusals and the passing no-results-workflow control. |
+| `pull_request_target` and `workflow_run` triggers | 7085–7088 | [1785–1788](../scripts/ci-workflow-rules.test.sh#L1785-L1788) | The same loop refuses both write-capable trigger forms, naming rule 19(a), the file and trigger. |
+| Other results triggers: push, pull request, dispatch and merge group / caller schedule and dispatch | 7085–7093 | [1785–1793](../scripts/ci-workflow-rules.test.sh#L1785-L1793) | Keeps every other row of the same trigger loops and their own rule 19(a) diagnostics. |
+| `vars` expression in results / caller | 7153 / 7155 | [1853](../scripts/ci-workflow-rules.test.sh#L1853) / [1855](../scripts/ci-workflow-rules.test.sh#L1855) | Refuses the same private configuration reads that public branch logs would expose unmasked. |
+| `workflow_call` declares a secret | 7217 | [1917](../scripts/ci-workflow-rules.test.sh#L1917) | Refuses the same extra secrets key rather than admitting a stored-secret input. |
+| Extra workflow-call outputs / second input / depth defaults to deep | 7214 / 7220 / 7223 | [1914](../scripts/ci-workflow-rules.test.sh#L1914) / [1920](../scripts/ci-workflow-rules.test.sh#L1920) / [1923](../scripts/ci-workflow-rules.test.sh#L1923) | Keeps the exact call-input contract, not just its refusal of declared secrets. |
+| Second schedule / extra schedule key / missing workflow call / missing schedule | 7226 / 7229 / 7242 / 7244 | [1926](../scripts/ci-workflow-rules.test.sh#L1926) / [1929](../scripts/ci-workflow-rules.test.sh#L1929) / [1942](../scripts/ci-workflow-rules.test.sh#L1942) / [1944](../scripts/ci-workflow-rules.test.sh#L1944) | Refuses the same trigger additions and omissions. |
+| Caller omits main from branches-ignore / adds branches / adds tags / has no push | 7232 / 7235 / 7238 / 7246 | [1932](../scripts/ci-workflow-rules.test.sh#L1932) / [1935](../scripts/ci-workflow-rules.test.sh#L1935) / [1938](../scripts/ci-workflow-rules.test.sh#L1938) / [1946](../scripts/ci-workflow-rules.test.sh#L1946) | Keeps each assertion of the caller's exact push population. |
+| Caller inherits secrets / passes a secrets mapping | 7273 / 7276 | [1973](../scripts/ci-workflow-rules.test.sh#L1973) / [1976](../scripts/ci-workflow-rules.test.sh#L1976) | Refuses both forms of stored-secret transfer at the caller's exact job. |
+| Caller grants another permission scope | 7282 | [1982](../scripts/ci-workflow-rules.test.sh#L1982) | Keeps the exact `contents: read` boundary and names the expanded permissions. |
+| Caller uses local path / feature or v1 ref / sets depth / adds another job / has no job | 7265 / 7268–7272 / 7279 / 7285 / 7300 | [1965](../scripts/ci-workflow-rules.test.sh#L1965) / [1968–1972](../scripts/ci-workflow-rules.test.sh#L1968-L1972) / [1979](../scripts/ci-workflow-rules.test.sh#L1979) / [1985](../scripts/ci-workflow-rules.test.sh#L1985) / [2000](../scripts/ci-workflow-rules.test.sh#L2000) | Keeps the same sole-caller, main-source and default-depth contract beside the secret and permission checks. |
+| Third workflow calls results at main while inheriting secrets | 7288–7298 | [1988–1998](../scripts/ci-workflow-rules.test.sh#L1988-L1998) | Refuses the same unauthorized caller by its own file and job, not just the designated caller. |
+| Secrets expression in results / caller / case-folded whole context in a step name | 7306 / 7309 / 7312 | [2006](../scripts/ci-workflow-rules.test.sh#L2006) / [2009](../scripts/ci-workflow-rules.test.sh#L2009) / [2012](../scripts/ci-workflow-rules.test.sh#L2012) | Reads the same env and name locations and still refuses `secrets.CONFIG` and `toJSON(SECRETS)`. |
+| `id-token: write` in results job / results workflow / caller job / caller workflow | 7315 / 7318 / 7321 / 7324 | [2015](../scripts/ci-workflow-rules.test.sh#L2015) / [2018](../scripts/ci-workflow-rules.test.sh#L2018) / [2021](../scripts/ci-workflow-rules.test.sh#L2021) / [2024](../scripts/ci-workflow-rules.test.sh#L2024) | Refuses the same credential grant at both permission levels in both files. |
+| `write-all` in the results job | 7327 | [2027](../scripts/ci-workflow-rules.test.sh#L2027) | Still recognizes that the broad grant includes ID-token write access. |
+| Tailscale action / Dispatch results action | 7330 / 7333 | [2030](../scripts/ci-workflow-rules.test.sh#L2030) / [2033](../scripts/ci-workflow-rules.test.sh#L2033) | Refuses the same tailnet join and secrets-broker reporting step, naming the action and step. |
+| Explicit cache save / combined cache action's post-save / setup-go's default save | 7099 / 7102 / 7107 | [1799](../scripts/ci-workflow-rules.test.sh#L1799) / [1802](../scripts/ci-workflow-rules.test.sh#L1802) / [1807](../scripts/ci-workflow-rules.test.sh#L1807) | Refuses all three ways branch work could save content for a later run. |
+| setup-go with `cache: false` | 7114 | [1814](../scripts/ci-workflow-rules.test.sh#L1814) | The same positive no-cache-save control passes, so refusing saves does not forbid setup itself. |
+| Local action saves a cache / local action cannot be read | 7115–7134 | [1815–1834](../scripts/ci-workflow-rules.test.sh#L1815-L1834) | Keeps the saver fixture and both refusals, including the conservative refusal of an unreadable saver. |
+| Corpus save also at CI depth / event-based guard instead of depth | 7135 / 7138 | [1835](../scripts/ci-workflow-rules.test.sh#L1835) / [1838](../scripts/ci-workflow-rules.test.sh#L1838) | Refuses the same widened save conditions at the cross-run cache boundary. |
+| Corpus save lacks commit pin / uses another cache family / precedes upload | 7142 / 7145 / 7148 | [1842](../scripts/ci-workflow-rules.test.sh#L1842) / [1845](../scripts/ci-workflow-rules.test.sh#L1845) / [1848](../scripts/ci-workflow-rules.test.sh#L1848) | Retains the exact action, family-prefix and report-before-save constraints. |
+| go-checks on `ubuntu-latest` / formal-models on `ubuntu-24.04` | 7159 / 7161 | [1859](../scripts/ci-workflow-rules.test.sh#L1859) / [1861](../scripts/ci-workflow-rules.test.sh#L1861) | Refuses the same runner and architecture changes; these cases assert the allowed runner declarations, not an execution on a persistent runner. |
+| Step between tests and upload / upload before tests | 7167 / 7170 | [1867](../scripts/ci-workflow-rules.test.sh#L1867) / [1870](../scripts/ci-workflow-rules.test.sh#L1870) | Refuses the same interposed or reordered report producer. |
+| Upload ignores check outcome / missing checks step / tests lack their condition | 7173 / 7177 / 7180 | [1873](../scripts/ci-workflow-rules.test.sh#L1873) / [1877](../scripts/ci-workflow-rules.test.sh#L1877) / [1880](../scripts/ci-workflow-rules.test.sh#L1880) | Keeps the same report-presence and successful-selection conditions. |
+| Upload has another name / omits attempt / substitutes run id | 7185 / 7188 / 7191 | [1885](../scripts/ci-workflow-rules.test.sh#L1885) / [1888](../scripts/ci-workflow-rules.test.sh#L1888) / [1891](../scripts/ci-workflow-rules.test.sh#L1891) | Refuses the same artifact-identity changes, including loss of attempt identity. |
+| Upload has another path / retention / unpinned action | 7194 / 7197 / 7200 | [1894](../scripts/ci-workflow-rules.test.sh#L1894) / [1897](../scripts/ci-workflow-rules.test.sh#L1897) / [1900](../scripts/ci-workflow-rules.test.sh#L1900) | Holds the same report bytes, retention and producer action. |
+| Verbose Go-test flag / no listed report line / missing model-id separator | 7203 / 7206 / 7209 | [1903](../scripts/ci-workflow-rules.test.sh#L1903) / [1906](../scripts/ci-workflow-rules.test.sh#L1906) / [1909](../scripts/ci-workflow-rules.test.sh#L1909) | Refuses the same forged-frame opportunity and unrecognized report-producing commands. |
+| Reporting job has a display name / no CI-depth condition / always runs / uses event instead of depth | 7249 / 7253 / 7256 / 7259 | [1949](../scripts/ci-workflow-rules.test.sh#L1949) / [1953](../scripts/ci-workflow-rules.test.sh#L1953) / [1956](../scripts/ci-workflow-rules.test.sh#L1956) / [1959](../scripts/ci-workflow-rules.test.sh#L1959) | Refuses the same reporting-job identity drift and widened workload. |
+| Model job renamed away from its check / no job uploads a report / malformed spec | 7353 / 7357 / 7362 | [2053](../scripts/ci-workflow-rules.test.sh#L2053) / [2057](../scripts/ci-workflow-rules.test.sh#L2057) / [2062](../scripts/ci-workflow-rules.test.sh#L2062) | Keeps the same check-to-reporting-job binding and refuses unknown spec input. |
+| Check names formal-models / no spec directory | 7352 / 7366 | [2052](../scripts/ci-workflow-rules.test.sh#L2052) / [2066](../scripts/ci-workflow-rules.test.sh#L2066) | Keeps both positive controls around the check-to-reporting-job refusals. |
+| Listed-command positive control / four altered Go-test forms | 7404 / 7411–7421 | [2104](../scripts/ci-workflow-rules.test.sh#L2104) / [2111–2121](../scripts/ci-workflow-rules.test.sh#L2111-L2121) | Rule 18 still accepts the listed line and ignores a non-reporting job, while refusing `-v` before or after the package, `-args -test.v=true`, and an unlisted Go-test form. |
+| Extra Go-test command / reporting job with no listed command | 7424–7428 / 7431–7435 | [2124–2128](../scripts/ci-workflow-rules.test.sh#L2124-L2128) / [2131–2135](../scripts/ci-workflow-rules.test.sh#L2131-L2135) | A listed command cannot hide an unlisted second command, and a different report generator cannot pass as the listed one. |
+
+The nested-identical-key case has a separate binding: old `.github/scripts/check-ci-filters.test.sh`, lines 2141–2151 (`filters-step-repeated`), including `check_input_parse_error` at lines 892–899, becomes `.github/scripts/check-workflow-files.test.sh`, [lines 157–182](../scripts/check-workflow-files.test.sh#L157-L182).
+It keeps the two identical `filters` keys under a step's `with` mapping and the same `${{ runner.temp }}/ci-filters.yaml` values.
+It requires exit 1, both source-key lines in the current structured `file=...,line=...::file:line` error, exactly one error annotation, no Python traceback, no workflow command outside that annotation and no legacy command even inside it.
+The top-level duplicate-key, case-folded nested-key and escaped-command cases stay in place; none is counted as an exact replacement for this case.
+All retained cases have a source counterpart.
+Their canonical targets remain `//.github/scripts:check_workflow_files_test` and `//.github/scripts:ci_workflow_rules_test` in `.github/scripts/BUILD.bazel`.
+The binding records assertion coverage, not a CI result or an execution of GitHub's parser.
 

@@ -298,7 +298,8 @@ It sums a server's observations only across established disjoint counter windows
 Each CI job with a Postgres service also reads that service right before its first test and right after its last (`.github/scripts/pg-service-readings.py`), and `database_cost.py` shows the bytes of log between the two as the job's own service log, which it adds to no binary's window.
 A reading with no WAL position, as every reading from before the readers took it, a reading of another run of the server and a position that went back are `not read`, never 0.
 The checkpoints it does add up are the ones the spans request: two for each create that copies a database by file copy and succeeds, which opens a database's lifetime whatever the helper did after it, none for one whose span's `strategy` attribute is `wal_log`, and one for each drop that succeeds and ends a database's lifetime.
-A create span with no `strategy` attribute is a file copy, since every helper's create names `strategy file_copy` (the rule above).
+A create span of a retained pre-cutover run with no `strategy` attribute is a file copy, since every helper's create named `strategy file_copy` then.
+A create span of a current-source run names its strategy, and with none its requests read `not read`.
 Each statement outcome is read independently of a helper's later failure.
 A failed create or drop counts zero only where its SQLSTATE and source location (`pg_file`, `pg_line`, `pg_routine`) exactly match an established pre-checkpoint site in `.github/scripts/database_cost_pg_sites.json`, on an accepted recorded or explicitly mapped build.
 The verified `dbcommands.c` source blob is `5eb6caffe6d1aaadc60ce0efb40eb41d50df2302` for the supported PostgreSQL packages 18.6-1.pgdg12+2 and 18.7-1.pgdg13+5.
@@ -308,11 +309,14 @@ The first phase covers API race leg 3 alone; the seed phase uses seed-operation 
 Work outside a phase has its own table and remains in the complete package record.
 
 `database_cost.py` has four commands.
-`collect` downloads one attempt of a CI run through `gh`: its jobs, each job's `go-test-events-<job id>` artifact and the job logs it reads.
+`collect` downloads one attempt of a CI run through `gh`: its jobs, each job's `go-test-events-<job id>` artifact, the run's `bazel-reached` artifact, each `bazel-bep-<job>-<unit>-<leg>` artifact that its source's units name, and the job logs it reads.
 `report` writes `database-cost.md` from what `collect` wrote, and `check` builds the document again from the same inputs and fails on each figure or row that differs.
 The users file is the output of `.github/scripts/database-users.sh --rule` at the measured head, each line a package's directory and the rule that lists it (`deps`, `name` or `both`); `report` writes its SHA-256 and that head into the method section, and `check` refuses a users file of another digest.
 A figure counts only on complete evidence.
-Each job whose workflow plan runs a listed package must be a measurement, status `completed` and conclusion `success`, whose artifact holds every event file, wrapper row, span file and own-server reading its plan expects, and a job that is not a measurement is named with its status and conclusion and gives no time.
+Each job must be a measurement, status `completed` and conclusion `success`, and a job that is not one is named with its status and conclusion and gives no time.
+For a retained native run, its workflow plan names the event files, wrapper rows, span files and own-server readings its artifact must hold.
+For a run of the merged tree, the pinned source's selector units, the run's `bazel-reached` selection, each leg's saved `targets.txt` and its BEP file name the Go targets it was to run, and `go_legs.py` names the packages of the native legs ([the note](../../.github/ci-notes/ci-database-cost.md#the-expected-workload-and-live-evidence-of-a-current-run)).
+Each such target must hold an uncached BEP result, a live timeline, a wrapper row, its spans and its readings.
 An execution that ran no test binary, a cached one, one of `[no test files]` or a failed build, gives no time.
 The method's facts come from the runs, never from fixed text: each run's event, head and attempt, and each measured job's workload, cache restore outcome (an exact hit, a hit on a fallback key, or a miss) and test population, which `check` computes again and fails on where they differ.
 A cut (`report --cut`) compares, on each side, the slower of that side's runs, and refuses runs that did not merge their heads into one `main` commit.

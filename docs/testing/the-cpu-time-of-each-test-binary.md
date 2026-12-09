@@ -1,12 +1,36 @@
 # The CPU time of each test binary
 
-Each `.github/actions/bazel-test` step of the CI jobs that run a database-using Go package passes `go-cpu-exec: .github/scripts/go-cpu-exec.py`, so Bazel runs each test binary under `--run_under=<wrapper> --bazel` (with `GO_CPU_DIR` writable through `--sandbox_writable_path`); a native `go test` or `go run` of such a job runs its binary through the wrapper as go's `-exec`, which the workflow's `GOFLAGS` names.
+Each `.github/actions/bazel-test` step of the CI jobs that run a database-using Go package passes `go-cpu-exec: .github/scripts/go-cpu-exec.py`, so Bazel runs each test binary under `--run_under=<wrapper> --bazel`; a native `go test` or `go run` of such a job runs its binary through the wrapper as go's `-exec`, which the workflow's `GOFLAGS` names.
 On a runner, `pi-legion`'s `label-texts.sh` runs each of its test binaries through the wrapper itself.
 `.github/ci-notes/ci-database-cost.md`, "The CPU time of each envoy-go test binary", lists the jobs.
-The wrapper runs the binary unchanged and exits as it did, and then writes one JSON row for it: one for each `rules_go` test executable under Bazel.
-The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the Go jobs of `envoy-go` keep the runner's facts in `cpu/runner/`.
-An `envoy-go` job's artifact also keeps Postgres timing in `pg/`: `roundtrips-<service>.tsv` has the measurements for one service, `services.tsv` maps invocations that use a service other than `postgres`, and `mode.txt` names the mode.
-`go-test-events-check` and the `coverage` command read only the top-level `*.jsonl` files for test events; CPU records are in `cpu/`, and database cost spans in `database-cost/`.
+The wrapper preserves the binary's arguments, semantic environment values, unrelated inherited descriptors, signal forwarding and exit or signal status.
+The Bazel recording path forwards stdout and stderr bytes unchanged on their own channels while feeding their stream live to `go tool test2json -t -p <import path>`.
+It waits for the converter's initial `start` event before starting the binary, so a cold tool start does not turn a short test into a replay.
+The native `-exec` path does not tee the streams: `go test`, or `label-texts.sh`'s own `go tool test2json -t`, supplies timed events upstream.
+A non-Go Bazel executable bypasses recording, and without either `GO_CPU_DIR` or `RUNNER_TEMP` the wrapper execs the binary directly and writes nothing.
+
+The job keeps the rows in its artifact `go-test-events-<job id>`, in `cpu/<id>.json`.
+Each Bazel Go binary's live events are `live/<id>.jsonl` beside `cpu/`.
+The same `<id>` is its `GO_CPU_PARENT`, and its spans are `database-cost/<id>-<pid>.jsonl`.
+The action makes `cpu/`, `live/` and `database-cost/` sandbox-writable and gives the wrapper the job's `GO_CPU_PG_COUNTERS=$RUNNER_TEMP/pg-counters`, its workspace path and its unit and leg.
+The counter helper is read-only test input; its before/after readings remain inside the CPU row.
+Job service readings remain `pg-service/before.json` and `pg-service/after.json`.
+All these paths are relative to the uploaded `go-test-events/` directory.
+The Go jobs of `envoy-go` also keep the runner's facts in `cpu/runner/`.
+An `envoy-go` job's artifact keeps Postgres timing in `pg/`: `roundtrips-<service>.tsv` has the measurements for one service, `services.tsv` maps invocations that use a service other than `postgres`, and `mode.txt` names the mode.
+
+The action's post-run `go tool test2json -p` conversion writes `bazel-<unit>-<leg>-<package>-<target>.jsonl` at the artifact's top level for an unsharded, single-run, single-attempt target in one configuration, with slashes in `<package>` replaced by hyphens.
+`.github/scripts/bazel-go-test-events.py` reads the BEP `testResult` entries, not a guessed list of `test.log` paths.
+The `bazel-bep-<job>-<unit>-<leg>` artifact keeps each log at `testlogs/<configuration>/<original path below testlogs/>`, with its sibling test.xml and undeclared outputs.
+`<configuration>` is the actual directory between `bazel-out/` and `/testlogs/`.
+For a result with run/shard directories, a retried target or a target in multiple configurations, the event filename appends `--<configuration>` and each on-disk `run_*` or `shard_*` directory in order.
+A retried target also appends `--attempt_<k>` from that result's BEP attempt number, including the final attempt whose on-disk log is `test.log`.
+For example, a shard retry writes `bazel-<unit>-<leg>-<package>-<target>--<configuration>--shard_1_of_2--attempt_2.jsonl`.
+Bazel's `test_attempts/attempt_1.log`, `attempt_1.xml` and `attempt_1.outputs/` stay at those original relative paths under `testlogs/<configuration>/`.
+The helper's `event_filename(row, rows, unit, leg)` is the filename contract; `results(out)` returns the BEP identities and original, relative and copied paths it uses.
+It has no per-test `Time`: it records what ran, not when it ran.
+Database-cost timeline readers follow the CPU row's `live` path and never count both event files or timestamp a replay.
+`go-test-events-check` and the CPU `coverage` command still read only the top-level `*.jsonl` files.
 
 A row holds the job's id (`job`) and the step's (`step`), the binary's directory (`cwd`, relative to the workspace), its base name and arguments (`binary`, `args`), its wall seconds, and its user and system CPU seconds (`user_s`, `sys_s`).
 Those CPU seconds are the binary's own and those of every process it started and waited for: the `go build` that a test runs, a database it starts, a `go run` it makes.
@@ -15,6 +39,28 @@ Those CPU seconds are the binary's own and those of every process it started and
 A test binary's environment carries `GO_CPU_PARENT`, so a wrapper that a test starts below it writes `parent`, the id of the row above it.
 A row also holds the binary's own pid (`pid`), so a test binary's span file is `database-cost/<id>-<pid>.jsonl`: the wrapper gives a test binary its row's `id` as `GO_CPU_PARENT`.
 A test binary that runs its tests and whose environment names a Postgres server also gets `postgres`: for each server, its checkpoint counters before and after the binary, or the reason they were not read (the wrapper's header).
+
+Only Bazel rows also hold:
+
+- `live`: `live/<id>.jsonl`, or null with a fixed `live_unread` reason.
+  Its lines are exactly the live converter's JSON events, with `Action`, `Package`, `Test`, RFC 3339 nanosecond `Time`, `Elapsed` and `Output` where standard test2json emits them.
+  A failed or partial capture has `live: null`, never a complete timeline.
+
+- `target`: Bazel's `TEST_TARGET`; `package_dir`: its workspace-relative package directory; `import_path`: the package's import path from the nearest `go.mod`, or null when unresolved.
+  A nested module uses its own `go.mod`, not the outer module's path.
+
+- `shard` and `shards`: integer `TEST_SHARD_INDEX` and `TEST_TOTAL_SHARDS`, or null when Bazel omits them.
+  The shard index is zero-based.
+
+- `run`: integer `TEST_RUN_NUMBER`, or null when absent; `attempt`: null with `attempt_unread: "Bazel does not expose the test attempt"`.
+  Bazel 8.9.0 exposes repeated runs but no retry-attempt environment variable.
+  A reader resolves an attempt only through unambiguous BEP execution evidence, not by treating a run as an attempt.
+
+- `unit` and `leg`: the action's strings from `GO_CPU_UNIT` and `GO_CPU_LEG`; `test_xml`: the original `XML_OUTPUT_FILE` path, which retains Bazel's configuration/run/shard directory identity.
+  The unique row id keeps different targets, shards, repeated runs and attempts from overwriting each other's live files or spans.
+
+The wrapper's header lists the fixed `live_unread` reasons.
+Missing live events, an unresolved import path or an ambiguous BEP identity is missing evidence, not zero database work.
 
 A row is in one class, tested in this order:
 
@@ -46,9 +92,11 @@ python3 .github/scripts/go_cpu_record.py coverage --run <run id>
 `python3 .github/scripts/go_cpu_record.py roundtrips --runs <id>` reads the nine `envoy-go` jobs with a Postgres service and reports idle and loaded round trips by service and test invocation.
 The docstring in [`.github/scripts/go_cpu_record.py`](../../.github/scripts/go_cpu_record.py) describes how `roundtrips` selects job executions, measures binding and checks the controls.
 
-The rows hold each binary's arguments, directory, times and exit status, and not its output.
-Of the environment, a row holds three values: `job` from `GITHUB_JOB`, `step` from `GITHUB_ACTION` (the step's `id`, or a name such as `__run_2` for a step with none) and `parent` from `GO_CPU_PARENT`.
-`postgres` names the variables that name each server, never their values.
+The CPU rows hold each binary's arguments, directory, times and exit status, and not its output; Bazel's live event files hold the converter's output separately.
+The shared row fields take `job` from `GITHUB_JOB`, `step` from `GITHUB_ACTION` (the step's `id`, or a name such as `__run_2` for a step with none) and `parent` from `GO_CPU_PARENT`.
+Bazel rows also keep the identity fields above.
+`postgres` names the variables that name each server, never their values: `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, `LEGION_TEST_PG_DSN`, `DISPATCH_BENCH_DATABASE_URL` and `DISPATCH_PG_STAT_DATABASE_URL`.
+The last variable includes the API pg-stat server selected through a target's `DISPATCH_TEST_DATABASE_URL_FROM` environment attribute, without changing that attribute or its URL.
 The artifact keeps each binary's whole argument list, anyone can download it for 90 days, and GitHub's log masking does not reach it, so a secret given to a binary as an argument would be published.
 So no binary of these jobs takes a secret in its arguments.
 No workflow file of these jobs uses a `secrets.` context.
