@@ -94,7 +94,7 @@ func TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan(t *testing.T) {
 // read embeddings_cosine, the shared index that holds most of their vectors, and the issue, ask
 // and message arms each read the index of its own kind's vectors alone (migrations
 // 20261206023335 to 20261206023337), since a kind that holds a small share of the shared graph is
-// sorted exactly rather than walked there at production's counts (dispatch://INFRA-6601). Each of
+// sorted exactly rather than walked there at production's counts. Each of
 // those three is partial on the arm's own `kind = '…' and embedding is not null`, so a plan that
 // reads it is the arm's own.
 var searchMeaningArmIndexes = map[string]string{

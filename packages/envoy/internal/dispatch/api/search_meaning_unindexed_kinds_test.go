@@ -256,20 +256,23 @@ func TestASearchOfCommentsOrDocumentsAloneTakesNoMeaningSlot(t *testing.T) {
 	requireBusy(t, "a search naming no kind, every meaning slot held", searchRequest(t, hold.handler, "q=astrolabe"))
 }
 
-// searchAnswerWithoutRun is a search's 200 answer to target as alice, as JSON, less the two
-// members that name the run and not the answer: its record's id and how long it took.
-func searchAnswerWithoutRun(t *testing.T, handler http.Handler, target string) (answer map[string]any, total int) {
+// searchAnswerWithoutRun is a search's 200 answer to target as alice, as JSON, less the members
+// each read makes afresh (dropFreshSearchMembers), with its total and how many rows its page
+// holds: /api/v1's results or /api/v2's items.
+func searchAnswerWithoutRun(t *testing.T, handler http.Handler, target string) (answer map[string]any, total float64, rows int) {
 	t.Helper()
 	response := serveSearch(handler, searchAs(target, "alice", ""))
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
 	answer = decodeBody[map[string]any](t, response)
-	delete(answer, "search_id")
-	delete(answer, "took_ms")
-	return answer, decodeBody[struct {
-		Total int `json:"total"`
-	}](t, response).Total
+	dropFreshSearchMembers(answer)
+	page, listed := answer["results"].([]any)
+	if !listed {
+		page, _ = answer["items"].([]any)
+	}
+	total, _ = answer["total"].(float64)
+	return answer, total, len(page)
 }
 
 // TestASearchOfCommentsOrDocumentsAloneAnswersWhatKeywordsOnlyAnswers holds runSearch's keyword
@@ -336,14 +339,13 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersWhatKeywordsOnlyAnswers(t *test
 					target = v2
 				}
 				asked := target(query)
-				implicit, _ := searchAnswerWithoutRun(t, handler, asked)
+				implicit, _, _ := searchAnswerWithoutRun(t, handler, asked)
 				query["keywords_only"] = []string{"true"}
 				keywordsOnly := target(query)
-				words, total := searchAnswerWithoutRun(t, handler, keywordsOnly)
-				pageKinds, _ := answeredResults(t, keywordsOnly, serveSearch(handler, searchAs(keywordsOnly, "alice", "")))
-				if total == 0 || row.empty != (len(pageKinds) == 0) {
-					t.Fatalf("%s answered %d rows of a total of %d, want a total above 0 and an empty page: %t",
-						keywordsOnly, len(pageKinds), total, row.empty)
+				words, total, rows := searchAnswerWithoutRun(t, handler, keywordsOnly)
+				if total == 0 || row.empty != (rows == 0) {
+					t.Fatalf("%s answered %d rows of a total of %v, want a total above 0 and an empty page: %t",
+						keywordsOnly, rows, total, row.empty)
 				}
 				if !reflect.DeepEqual(implicit, words) {
 					got, _ := json.Marshal(implicit)

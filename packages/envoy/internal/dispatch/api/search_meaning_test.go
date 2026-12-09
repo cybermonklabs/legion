@@ -957,18 +957,7 @@ func TestALongBlocksTailIsFoundByMeaning(t *testing.T) {
 
 	// The piece holding the tail is the only window mapped to a match: it is a later piece of
 	// one block, so the passage it holds is past the block's first window.
-	windows := windowTexts(t, database, "message_block", "message/"+message.ID)
-	piece := ""
-	for suffix, held := range windows {
-		if strings.Contains(held, tail) {
-			piece = suffix
-			embedder.vectors[held] = angledVector(0.9, 2)
-		}
-	}
-	if piece == "" || strings.HasSuffix(piece, "/p1") || !strings.Contains(piece, "/p") {
-		t.Fatalf("the window holding the tail is %q of %d windows, want a piece of the long block past its first", piece, len(windows))
-	}
-	block := strings.Split(piece, "/p")[0]
+	block := embedLongBlocksTail(t, database, embedder, "message_block", "message/"+message.ID, tail)
 	processAllPending(t, database, embedder)
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
@@ -1006,18 +995,7 @@ func TestALongDocumentBlocksTailIsFoundByMeaningAtACut(t *testing.T) {
 	// holding the tail is the only window mapped to a match: it is a later piece of one block, so
 	// the passage it holds is past where a whole-text row ever reached.
 	windowOwedOwners(t, w.served.deps)
-	windows := windowTexts(t, w.database, "document_block", artifact.ID)
-	piece := ""
-	for suffix, held := range windows {
-		if strings.Contains(held, tail) {
-			piece = suffix
-			w.embedder.vectors[held] = angledVector(0.9, 2)
-		}
-	}
-	if piece == "" || strings.HasSuffix(piece, "/p1") || !strings.Contains(piece, "/p") {
-		t.Fatalf("the window holding the tail is %q of %d windows, want a piece of the long block past its first", piece, len(windows))
-	}
-	block := strings.Split(piece, "/p")[0]
+	block := embedLongBlocksTail(t, w.database, w.embedder, "document_block", artifact.ID, tail)
 	processAllPending(t, w.database, w.embedder)
 	cut := w.cut(t)
 	w.fill(t, cut)
@@ -1039,6 +1017,25 @@ func TestALongDocumentBlocksTailIsFoundByMeaningAtACut(t *testing.T) {
 	if want := "#b-" + text.EncodeBlockID(block); !strings.HasSuffix(hit.Href, want) {
 		t.Fatalf("href = %q, want it to end at the block that matched (%s)", hit.Href, want)
 	}
+}
+
+// embedLongBlocksTail maps the one window of ownerKey's windows of kind that holds tail to a
+// vector near the query, fails t unless that window is a piece of one long block past its first
+// (itemblocks' pieces, `<block>/p<n>`), and answers that block's id.
+func embedLongBlocksTail(t *testing.T, database *store.Store, embedder *fakeEmbedder, kind, ownerKey, tail string) string {
+	t.Helper()
+	windows := windowTexts(t, database, kind, ownerKey)
+	piece := ""
+	for suffix, held := range windows {
+		if strings.Contains(held, tail) {
+			piece = suffix
+			embedder.vectors[held] = angledVector(0.9, 2)
+		}
+	}
+	if piece == "" || strings.HasSuffix(piece, "/p1") || !strings.Contains(piece, "/p") {
+		t.Fatalf("the window holding the tail is %q of %d windows, want a piece of the long block past its first", piece, len(windows))
+	}
+	return strings.Split(piece, "/p")[0]
 }
 
 // TestAnOptionIsTheHitThroughTheWindowHoldingItsQuestion: an ask's parts stand in one window,
