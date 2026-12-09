@@ -61,14 +61,12 @@
       "reads": "the ledger's pending review and the readers of it before the batch runs",
       "anchors": [
         ["envoy/internal/dispatch/docs/ledger.go", "func (l *Ledger) PendingReview("],
-        [
-          "envoy/internal/dispatch/api/standing_review_advice.go",
-          "ledger.PendingReview(artifactID)"
-        ]
+        ["envoy/internal/dispatch/api/write_advice.go", "ledger.PendingReview(artifactID)"]
       ],
       "mode": "go typed",
       "held": [],
-      "later": ["docs#TestPendingCarryHasTheSameProvenanceAsItsStoredReview"]
+      "later": ["docs#TestPendingCarryHasTheSameProvenanceAsItsStoredReview"],
+      "removed": "https://github.com/cybermonklabs/legion/pull/8371 deleted one reader of it, the standing-review advice of an ask (api/standing_review_advice.go)"
     },
     {
       "id": "G7",
@@ -87,29 +85,11 @@
     {
       "id": "G8",
       "reads": "an ask's standing-review advice, whose carried_from_version is omitted for an own act",
-      "anchors": [
-        ["envoy/internal/dispatch/api/standing_review_advice.go", "type standingReview struct {"],
-        [
-          "envoy/internal/dispatch/api/standing_review_advice.go",
-          "json:\"carried_from_version,omitempty\""
-        ]
-      ],
+      "anchors": [],
       "mode": "go typed",
-      "held": [
-        [
-          "envoy/internal/dispatch/api/standing_review_advice_test.go",
-          "TestAskAdviceNamesThePersonsReviewOfTheCurrentVersion"
-        ],
-        [
-          "envoy/internal/dispatch/api/standing_review_advice_test.go",
-          "TestAskAdviceNamesACarriedReviewAndTheVersionThePersonApproved"
-        ],
-        [
-          "envoy/internal/dispatch/api/standing_review_advice_test.go",
-          "TestAskAdviceNamesTheApprovalAnAnchorsSnapshotCarries"
-        ]
-      ],
-      "later": ["api#TestStandingReviewAdviceKeepsItsOmission"]
+      "held": [],
+      "later": [],
+      "removed": "https://github.com/cybermonklabs/legion/pull/8371 deleted the advice and its tests (api/standing_review_advice.go): no answer of Dispatch carries a standing-review member"
     },
     {
       "id": "G9",
@@ -494,18 +474,11 @@
     {
       "id": "C10",
       "reads": "the standing-review advice schema's optional carried_from_version",
-      "anchors": [
-        ["contracts/schemas/dispatch-openapi.json", "\"StandingReview\""],
-        ["contracts/schemas/dispatch-openapi-v2.json", "\"StandingReview\""]
-      ],
+      "anchors": [],
       "mode": "json schema open",
-      "held": [
-        [
-          "contracts/src/approval-readers.test.ts",
-          "the published documents close what each one closes"
-        ]
-      ],
-      "later": ["api#TestStandingReviewAdviceKeepsItsOmission"]
+      "held": [],
+      "later": [],
+      "removed": "https://github.com/cybermonklabs/legion/pull/8371 deleted the StandingReview schema from both published documents"
     },
     {
       "id": "T1",
@@ -615,12 +588,12 @@
         ["envoy-client/src/dispatch-commands/reviews.ts", "approval"],
         ["envoy-client/src/dispatch-commands/document-targets.ts", "approval"],
         ["envoy-client/src/dispatch-commands/render-issue.ts", "approval"],
-        ["envoy-client/src/dispatch-commands/documents.ts", "approval"],
-        ["envoy-client/src/dispatch-commands/advice.ts", "carried_from_version"]
+        ["envoy-client/src/dispatch-commands/documents.ts", "approval"]
       ],
       "mode": "ts json",
       "held": [],
-      "later": ["CLI approval-readers.test.ts#review provenance and digest are printed separately"]
+      "later": ["CLI approval-readers.test.ts#review provenance and digest are printed separately"],
+      "removed": "https://github.com/cybermonklabs/legion/pull/8371 deleted the advice reader's carried_from_version (dispatch-commands/advice.ts); the entry's other readers stand"
     },
     {
       "id": "T8",

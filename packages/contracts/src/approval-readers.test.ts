@@ -18,9 +18,12 @@ import * as contract from "./dispatch-api";
  *   reads (`reads`), the source it describes (`anchors`, each `[file, text]`: the file and the
  *   text it cites there), how it parses (`mode`), the tests in this tree that hold the entry
  *   (`held`, each `[file, name]`), and the tests the change that alters its shape adds (`later`,
- *   named so that change knows what it owes). The tests read an entry's `id` and its `anchors`,
- *   and `REPLAYS` below holds each contract parser's replays under the id of its entry. `reads`,
- *   `mode`, `held` and `later` are the inventory's record: no test reads them.
+ *   named so that change knows what it owes). Where a later change deleted the reader, or a part
+ *   of it, the entry keeps its id and says what went and the pull request that took it
+ *   (`removed`); an entry whose whole reader went anchors, holds and owes nothing. The tests read
+ *   an entry's `id` and its `anchors`, and `REPLAYS` below holds each contract parser's replays
+ *   under the id of its entry. `reads`, `mode`, `held`, `later` and `removed` are the inventory's
+ *   record: no test reads them.
  * - `shape_parsers`: each exported contract schema that reaches the three shapes: the approval,
  *   the artifact that nests it, the version, or a field of the review payload or of the version.
  *   A test below holds it to this package's exports, and the deployed scans look for these names.
@@ -823,25 +826,15 @@ describe("the contract parsers replayed over what Dispatch's routes answered", (
     }
   });
 
-  // C8, C9 and C10: the /api/v1 document closes none of these objects and the /api/v2 document
-  // closes each, which is the one place a validator of an old document refuses a member Dispatch
-  // adds (envoy-client's approval-readers test replays it with a validator). The standing-review
-  // advice already names an optional carried_from_version in both, which the approval's new member
-  // does not change.
+  // C8 and C9: the /api/v1 document closes none of these objects and the /api/v2 document closes
+  // each, which is the one place a validator of an old document refuses a member Dispatch adds
+  // (envoy-client's approval-readers test replays it with a validator).
   test("the published documents close what each one closes", () => {
     for (const name of V1_SHAPES) {
       expect(V1.components.schemas[name]?.additionalProperties, name).toBeUndefined();
     }
     for (const name of V2_SHAPES) {
       expect(V2.components.schemas[name]?.additionalProperties, name).toBe(false);
-    }
-    for (const document of [V1, V2]) {
-      const standing = document.components.schemas.StandingReview as {
-        properties?: Record<string, Json>;
-        required?: string[];
-      };
-      expect(standing.properties?.carried_from_version?.type).toBe("integer");
-      expect(standing.required ?? []).not.toContain("carried_from_version");
     }
   });
 });
