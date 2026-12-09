@@ -57,7 +57,7 @@ An end of a selection in an item's marker, task box, quote prefix or indent befo
 A selection of only a marker moves that item as the caret there does.
 An item with no words counts when the selection reaches the place after its marker and task box, including from the start of its line.
 An item and its descendants move together.
-`Shift+Tab` also changes the indentation and numbers of later siblings to keep them as its children.
+`Shift+Tab` also changes the indentation and numbers of later siblings to keep them as its children, and the indentation of the parent item's later blocks, such as another sublist or a paragraph, to keep them in the moved item.
 When the first of those children has nothing after its marker and its line comes straight after the moved item's last paragraph, Dispatch writes a blank line before it so the Markdown keeps that item.
 Other lines stay unchanged.
 Dispatch uses the parent item's marker and following whitespace to set the Markdown indentation.

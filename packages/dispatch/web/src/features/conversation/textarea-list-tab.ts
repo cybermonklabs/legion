@@ -265,6 +265,32 @@ function locateLine(
   return candidate.empty ? probeLine(text, line, candidate) : undefined;
 }
 
+/** Moves each line with words of `text` from `start` to `end`, inside `quotes` quotes, by `shift`
+ *  columns, adding the changes to `edits`. */
+function shiftLines(
+  text: string,
+  start: number,
+  end: number,
+  shift: number,
+  quotes: number,
+  edits: SourceEdit[]
+): void {
+  if (shift === 0) return;
+  let lineStart = start;
+  for (const source of text.slice(start, end).split("\n")) {
+    const at = lineStart;
+    lineStart += source.length + 1;
+    const indent = indentation(source, quotes);
+    if (source.slice(indent.indentEnd).trim() === "") continue;
+    const width = Math.max(0, indent.indent + shift);
+    const extra = indent.needsQuoteSpace && width > 0 ? 1 : 0;
+    const spaces = " ".repeat(width + extra);
+    if (source.slice(indent.prefixEnd, indent.indentEnd) !== spaces) {
+      edits.push({ end: at + indent.indentEnd, start: at + indent.prefixEnd, text: spaces });
+    }
+  }
+}
+
 /** Re-indents the source lines of `item`, whose marker `head` reads: its marker line by `by`, with
  *  `token` as its marker, and each later line with words by as far as the item's content moves.
  *  Adds the changes to `edits` and returns the column the item's content then starts at and
@@ -283,41 +309,23 @@ function moveItem(
   const itemEnd = item.position?.end.offset;
   if (itemEnd === undefined) return undefined;
   const end = original(itemEnd);
-  const itemStart = head.at - head.indentEnd;
   const nextIndent = head.indent + by;
   const nextBase = head.baseColumn + (head.needsQuoteSpace && nextIndent > 0 ? 1 : 0);
   const nextWidth = markerWidth(token, head.padding, nextBase + nextIndent);
-  const continuationShift = nextIndent + nextWidth - head.indent - head.width;
-  let lineStart = itemStart;
-  for (const source of text.slice(itemStart, end).split("\n")) {
-    const at = lineStart;
-    lineStart += source.length + 1;
-    if (source.trim() === "") continue;
-    const indent = indentation(source, quotes);
-    if (source.slice(indent.indentEnd).trim() === "") continue;
-    const shift = at === itemStart ? by : continuationShift;
-    if (at === itemStart && head.split !== undefined) {
-      edits.push({
-        end: head.at,
-        start: head.split.start,
-        text: `\n${head.split.prefix}${" ".repeat(nextIndent)}`,
-      });
-    } else if (shift !== 0) {
-      const width = Math.max(0, indent.indent + shift);
-      const extra = indent.needsQuoteSpace && width > 0 ? 1 : 0;
-      const spaces = " ".repeat(width + extra);
-      if (source.slice(indent.prefixEnd, indent.indentEnd) !== spaces) {
-        edits.push({
-          end: at + indent.indentEnd,
-          start: at + indent.prefixEnd,
-          text: spaces,
-        });
-      }
-    }
-    if (at === itemStart && token !== head.token) {
-      edits.push({ end: head.at + head.token.length, start: head.at, text: token });
-    }
+  if (head.split !== undefined) {
+    edits.push({
+      end: head.at,
+      start: head.split.start,
+      text: `\n${head.split.prefix}${" ".repeat(nextIndent)}`,
+    });
+  } else {
+    shiftLines(text, head.at - head.indentEnd, head.end, by, quotes, edits);
   }
+  if (token !== head.token) {
+    edits.push({ end: head.at + head.token.length, start: head.at, text: token });
+  }
+  const continuationShift = nextIndent + nextWidth - head.indent - head.width;
+  shiftLines(text, head.end, end, continuationShift, quotes, edits);
   return { column: nextBase + nextIndent + nextWidth, end };
 }
 
@@ -373,12 +381,16 @@ function continuesParagraph(
  *  next one lifted, move with their subtrees to its content column, so they stay at their level
  *  as its children. Where the first of those items has nothing after its marker and its line
  *  follows the paragraph the lifted item ends with, a blank line goes before it, so CommonMark
- *  keeps it as an item. Adds the changes to `edits` and returns where the list's last item ends. */
+ *  keeps it as an item. The blocks `after`, which follow the list in `parent`'s item, move by as
+ *  far as the last lifted item's content column stands from `parent`'s, so they stay in the
+ *  lifted item, where the Proof editor puts them. Adds the changes to `edits` and returns where
+ *  the last line it moves ends. */
 function liftItems(
   text: string,
   list: List,
   lifted: readonly number[],
   parent: ListMarker,
+  after: readonly Block[],
   quotes: number,
   original: (offset: number) => number,
   edits: SourceEdit[],
@@ -420,7 +432,16 @@ function liftItems(
     }
     end = moved.end;
   }
-  return end;
+  const first = after[0]?.position?.start.offset;
+  const lastBlock = after.at(-1)?.position?.end.offset;
+  const shift = column - (parent.baseColumn + parent.indent + parent.width);
+  if (end === undefined || first === undefined || lastBlock === undefined || shift === 0) {
+    return end;
+  }
+  const start = original(first);
+  const blocksEnd = original(lastBlock);
+  shiftLines(text, text.lastIndexOf("\n", start - 1) + 1, blocksEnd, shift, quotes, edits);
+  return blocksEnd;
 }
 
 /** The edit that makes `edits`, in order of `start` and apart, to `text` from `start` to `end`. */
@@ -456,7 +477,8 @@ function joinEdits(
   return { end, map, replacement, start };
 }
 
-/** Moves the item's source subtree and, on lift, adopts its later siblings at their old depth. */
+/** Moves the item's source subtree and, on lift, adopts its later siblings at their old depth
+ *  and the blocks after its list in its parent item. */
 export function listTabEdit(
   text: string,
   caret: number,
@@ -482,7 +504,9 @@ export function listTabEdit(
   const edits: SourceEdit[] = [];
   if (outdent) {
     const index = found.list.children.indexOf(found.item);
-    const end = liftItems(text, found.list, [index], other, quotes, original, edits);
+    const blocks = otherItem.children;
+    const after = blocks.slice(blocks.indexOf(found.list) + 1);
+    const end = liftItems(text, found.list, [index], other, after, quotes, original, edits);
     return end === undefined ? undefined : joinEdits(text, start, end, edits);
   }
   if (!fits(found.item, found.depth + 2)) return unchanged;
@@ -680,9 +704,9 @@ function sinkItem(
 /** Maps selection ends in marker lines to item words, then plans selected sibling runs from one
  *  tree and re-indents each moved subtree once. A marker-only selection becomes a caret at the
  *  words and moves that item. Descendants of moved items are never revisited. Lifts adopt
- *  following siblings under the last lifted item. The disjoint source edits share one
- *  replacement and position map, so the browser owns a single insertText and Undo. A caret
- *  retains `listTabEdit`'s behavior. */
+ *  following siblings, and the blocks after their list in its parent item, under the last lifted
+ *  item. The disjoint source edits share one replacement and position map, so the browser owns
+ *  a single insertText and Undo. A caret retains `listTabEdit`'s behavior. */
 export function listSelectionTabEdit(
   text: string,
   from: number,
@@ -706,7 +730,32 @@ export function listSelectionTabEdit(
     quotes: number,
     depth: number
   ): void => {
-    for (const node of nodes) {
+    // The last list of `nodes` with items to lift, at `nodes[pending.at]`. Its lift waits for the
+    // blocks that follow it in `parent`'s item, which go into its last lifted item.
+    let pending:
+      | { readonly at: number; readonly lifted: readonly number[]; readonly list: List }
+      | undefined;
+    /** Lifts the pending list's items, with the blocks of `nodes` after it and before `end`. */
+    const liftPending = (end: number) => {
+      if (parent === undefined || pending === undefined) return;
+      const before = edits.length;
+      const after = nodes.slice(pending.at + 1, end);
+      const { lifted, list } = pending;
+      const lift = liftItems(
+        text,
+        list,
+        lifted,
+        parent,
+        after,
+        quotes,
+        original,
+        edits,
+        selectionMarker
+      );
+      if (lift === undefined) edits.length = before;
+    };
+    for (let at = 0; at < nodes.length; at++) {
+      const node = nodes[at];
       const start = node.position?.start;
       if (start?.offset !== undefined && original(start.offset - start.column + 1) > to) break;
       if (node.type === "blockquote") visit(node.children, undefined, quotes + 1, depth + 1);
@@ -755,11 +804,14 @@ export function listSelectionTabEdit(
         else visit(item.children, head, quotes, depth + 2);
       }
       if (parent !== undefined && lifted.length > 0) {
-        const before = edits.length;
-        const end = liftItems(text, node, lifted, parent, quotes, original, edits, selectionMarker);
-        if (end === undefined) edits.length = before;
+        // By then this list stands in the pending list's last lifted item, and the Proof editor
+        // lifts its items out of that item with the blocks after it: the pending list takes
+        // only the blocks up to this one.
+        liftPending(at);
+        pending = { at, lifted, list: node };
       }
     }
+    liftPending(nodes.length);
   };
   visit(tree, undefined, 0, 0);
   if (!touched) return undefined;

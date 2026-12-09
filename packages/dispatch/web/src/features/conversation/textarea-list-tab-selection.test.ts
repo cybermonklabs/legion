@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test";
 import { maxBlockNesting } from "@legion/proof-editor/block-nesting";
+import { fromMarkdown } from "mdast-util-from-markdown";
 
-import { type MarkdownItems, markdownItems } from "../../__tests__/markdown-list-items";
+import {
+  itemWords,
+  type MarkdownItems,
+  type MarkdownNode,
+  markdownItems,
+} from "../../__tests__/markdown-list-items";
 import { listSelectionTabEdit, listTabEdit, textareaListKey } from "./textarea-list-tab";
 import { applyEdit, itemDepth } from "./textarea-list-tab-fixture";
 
@@ -116,6 +122,81 @@ for (const [before, after, items] of [
       expect(moved.slice(edit.map(from), edit.map(to))).toBe("First");
       expect(edit.map(from + 3)).toBe(moved.indexOf("First") + 3);
       expect(edit.map(before.indexOf("Tail"))).toBe(moved.indexOf("Tail"));
+    });
+  }
+}
+
+/** The words of each paragraph right in the list item CommonMark reads whose own words are
+ *  `words`, or undefined where no item has them. */
+function itemParagraphs(markdown: string, words: string): readonly string[] | undefined {
+  const find = (node: MarkdownNode): MarkdownNode | undefined => {
+    if (node.type === "listItem" && itemWords(node) === words) return node;
+    for (const child of node.children ?? []) {
+      const found = find(child);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  };
+  return find(fromMarkdown(markdown))
+    ?.children?.filter((child) => child.type === "paragraph")
+    .map((paragraph) => (paragraph.children ?? []).map((child) => child.value ?? "").join(""));
+}
+
+// Shift+Tab lifts an item out of its parent with what follows it there: the later items of its
+// list, and the parent's later blocks, such as another sublist or a paragraph. Those blocks move
+// by as far as the lifted item's content column stands from the parent's, so they stay in the
+// lifted item, where the Proof editor puts them. A caret in Bravo and a selection from Alpha's
+// line start into Bravo's words both lift Bravo alone, and each later word keeps its characters.
+for (const [before, after, items, paragraphs] of [
+  [
+    "- Alpha\n  1. Bravo\n  - [ ] Charlie\n- Delta",
+    "- Alpha\n1. Bravo\n   - [ ] Charlie\n- Delta",
+    [
+      ["Alpha", null],
+      ["Bravo", null],
+      ["[ ] Charlie", "Bravo"],
+      ["Delta", null],
+    ],
+    ["Bravo"],
+  ],
+  [
+    "- Alpha\n  - Bravo\n  1. Charlie\n- Delta",
+    "- Alpha\n- Bravo\n  1. Charlie\n- Delta",
+    [
+      ["Alpha", null],
+      ["Bravo", null],
+      ["Charlie", "Bravo"],
+      ["Delta", null],
+    ],
+    ["Bravo"],
+  ],
+  [
+    "- Alpha\n  1. Bravo\n\n  more\n- Delta",
+    "- Alpha\n1. Bravo\n\n   more\n- Delta",
+    [
+      ["Alpha", null],
+      ["Bravo", null],
+      ["Delta", null],
+    ],
+    ["Bravo", "more"],
+  ],
+] satisfies readonly (readonly [string, string, MarkdownItems, readonly string[]])[]) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} Shift+Tab keeps the parent's later blocks in the lifted item: ${JSON.stringify(before)}`, () => {
+      const caret = before.indexOf("Bravo") + 3;
+      const edit =
+        mode === "caret"
+          ? listTabEdit(before, caret, true)
+          : listSelectionTabEdit(before, 0, caret, true);
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = applyEdit(before, edit);
+      expect(moved).toBe(after);
+      expect(markdownItems(moved)).toEqual(items);
+      expect(itemParagraphs(moved, "Bravo")).toEqual(paragraphs);
+      for (const word of ["Bravo", "Charlie", "more", "Delta"]) {
+        const at = before.indexOf(word);
+        if (at !== -1) expect(edit.map(at + 3)).toBe(moved.indexOf(word) + 3);
+      }
     });
   }
 }
@@ -525,6 +606,22 @@ for (const { text, first, last, presses } of [
       ],
     ],
     text: "> - Alpha\n > - Bravo\n> - Charlie\n> - Delta",
+  },
+  {
+    first: "Bravo",
+    last: "Charlie",
+    presses: [
+      [
+        true,
+        [
+          ["Alpha", null],
+          ["Bravo", null],
+          ["[ ] Charlie", null],
+          ["Delta", null],
+        ],
+      ],
+    ],
+    text: "- Alpha\n  1. Bravo\n  - [ ] Charlie\n- Delta",
   },
 ] satisfies readonly { first: string; last: string; presses: readonly Press[]; text: string }[]) {
   test(`selection moves as in the editor: ${JSON.stringify(text)} ${first}..${last}`, () => {
