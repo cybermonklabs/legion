@@ -1472,7 +1472,7 @@ app refuses it first. Keep `allowedNamespaces` to the namespaces whose pods call
 `loadBalancerSourceRanges` to the load balancer's own ranges; a `/0` range is refused.
 
 For Google sign-in with cookie identity, use a Google web client whose OAuth consent screen is External.
-Dispatch admits Workspace accounts whose verified ID token's `hd` matches `signInDomain`.
+A Workspace account needs an ID token whose `hd` matches `signInDomain` and whose email Google verified.
 An outside Google-verified email needs an invitation: a direct project access entry, membership in a listed group, or an admin registration.
 Invited people start as limited members unless an admin registered them as full.
 Dispatch sends no `hd` hint to Google's account chooser.
