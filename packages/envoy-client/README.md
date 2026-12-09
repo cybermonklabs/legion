@@ -23,6 +23,16 @@ An explicit omission at a cut has an empty snapshot that keeps that cut and show
 Hosts can remove Stop-withdrawn message ids locally without changing ordinary history reads or
 the shared answer cache.
 
+## Turn-end stale-ask reminder
+
+`src/stale-asks.ts` (`@legion/envoy-client/stale-asks`) decides the turn-end reminder of a session's old open asks for the three host adapters, the Envoy plugins of Oh My Pi, Claude Code and Codex CLI: each reads its session's open asks (`GET /api/v1/asks/open?author_session=<id>`) when a main agent's turn ends, and `evaluateStaleAsks` answers whether to continue that turn once, with what prompt, and what the session's ledger holds next.
+It makes no request and reads no clock: the host passes the snapshot, the ledger and its time.
+An open ask is old at 24 hours (`DEFAULT_STALE_ASK_SECONDS`); `ENVOY_STALE_ASK_HOURS` sets that age in hours, at least one second once floored, `0` turns the check off, and an unset, empty or unreadable value reads as the default (`staleAskThresholdSeconds`).
+An old ask is due unless a reminder named it less than that same span before the snapshot's `as_of` (the host's time where `as_of` is unreadable), so one left open because its facts still hold is named again one span later and not at every turn's end.
+The prompt lists the due asks and then the session's other open asks, each oldest first, with its age, kind, whom it waits on, owner, question head, id and link, and ends with the instructions for the cases its due asks are in: a question (check its facts, rewrite it with `dispatch edit-ask`, close it with `dispatch resolve-ask` or leave it open), an approval request (which Dispatch refuses to reword, so its instructions never name that command, and which `dispatch request-approval` hands back), a person's reply (answered in the ask's thread first), and an approval request a newer version moved (handed back by `dispatch request-approval`, never by a reply); a Codex prompt adds how to run those commands through the `envoy` MCP server's `dispatch` tool.
+It lists at most 20 asks in at most 8,000 characters, with the owner cut to 80 characters and the question to its first line of 120 (`sanitizeAskQuestionHead`, the rule of Oh My Pi's run-end self-check), and the header, the instructions and the overflow line are reserved first, so the line that does not fit ends the list and one `+N more` line counts the rest and names `dispatch open-asks`.
+Claude Code and Codex keep the ledger in `stale-asks.json` in the directory the host passes for its session (`readStaleAskLedger` and `writeStaleAskLedger`, which makes that directory owner-only and writes through `writeAtomically`), while Oh My Pi keeps it in the session transcript (`STALE_ASKS_PROMPTED_ENTRY`, `packages/pi-envoy/src/stale-asks-stop.ts`): each ask id and the time a reminder last named it, stamped only for a due ask the prompt listed and pruned to the asks the snapshot holds, and a missing or malformed ledger reads as empty.
+
 ## Running the suite
 
 `bun run test` runs two `bun test` commands, each with the row-deadline preload
@@ -384,26 +394,28 @@ through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
 (`src/__tests__/nats-stall.test.ts`) and `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:session`
 (`test/session-stall.ts`, whose name `bun test` does not discover). The newer-subject delivery row
 (`src/__tests__/newer-subject-delivery.test.ts`) runs the same way, through
-`LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`. Each script is the command its
-step in the `envoy-session-stall` job queues in that job's harness pool, with the one guard of that
-command, its `--timeout`, and the row-deadline preload. `bun run test` is not that command: its
-first command's guard, 45000 ms, is far shorter than the stack's start when it builds natsd and
-the listener itself: under the calibrated load a run of the pi-envoy freeze row spent up to
-558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
+`LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`. Each script is the command of its Bazel
+target (`//packages/envoy-client:bun_test_nats_stall`, `:bun_test_session_stall` and
+`:bun_test_newer_subject_delivery`), which the `envoy-session-stall` job's step "Run the reached
+session-stall suites with Bazel" runs, with the one guard of that command, its `--timeout`, under
+the step's `--test_timeout=900`, and the row-deadline preload. `bun run test` is not that
+command: its first command's guard, 45000 ms, is far shorter than the stack's start when it builds
+natsd and the listener itself: under the calibrated load a run of the pi-envoy freeze row spent up
+to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
 
 `LEGION_ENVOY_STACK_BIN`, when set and not empty, names an absolute directory holding `natsd` and
 `listener` built from this checkout (from `packages/envoy`,
 `go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener`): each stack starts those two
 and builds nothing, and refuses to start when the value is not absolute or either binary is not a
-regular file there. The `envoy-session-stall` job links the two once into such a directory before
-its pool starts and sets the variable on each step whose suite starts this stack, so none of those
-suites links them beside rows that read real clocks. The three scripts' guards are sized on stacks
-started that way, so run them as the job does: link the two first and add
-`LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start that builds the two itself can take
-longer under load than the guard leaves it.
+regular file there. The `envoy-session-stall` job links the two once into such a directory in a
+step before its Bazel step, which passes the variable to each target it runs
+(`--test_env=LEGION_ENVOY_STACK_BIN`), so none of those suites links them beside rows that read
+real clocks. The three scripts' guards are sized on stacks started that way, so run them as the
+job does: link the two first and add `LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start
+that builds the two itself can take longer under load than the guard leaves it.
 
-`@legion/envoy-client/test/dispatch-stack` (Bun only, not built, in `test/`) is the same shape for
-a real Dispatch server: it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
+`test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
+a real Dispatch server: by default it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
 own scratch directory, makes a database of its own on the server `DISPATCH_TEST_DATABASE_URL`
 names and drops it at the end, starts the server, which migrates that database as it boots, and
 answers its URL and the agent bearer token it minted for the run. Among the tests that run on it,
@@ -415,7 +427,7 @@ role its session holds on the issue, not the role the call names, and what the C
 and `src/__tests__/typed-block-insert.live.test.ts` proves that `dispatch doc-edit`'s insert
 anchored on a paragraph of a requirement lands inside that requirement; each is the real CLI
 writing to that server, the server's record and the client's sentence together. They share
-`@legion/envoy-client/test/dispatch-cli-live` (Bun only, not built, in `test/`), which holds the
+`test/dispatch-cli-live.ts` (also imported by relative path, not a package export), which holds the
 real CLI's `docEdit`, `docEditOps` (one edit of the operations a row names) and `read`, `runAs`
 (one run of the CLI as the session a row names, with its exit status and both streams),
 `holdRoles` (an issue's role holders, published as the Legion daemon publishes them), the
@@ -436,6 +448,10 @@ LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
 
 CI runs each in `ci.yaml`'s `envoy-session-stall` job, which is the one lane of this package with
 both a PostgreSQL and a Go.
+
+The manual real-Actions probe uses the same Dispatch process and database lifecycle without starting brokers.
+Its driver and candidate checkouts are pinned separately.
+[`docs/ci-results.md`](docs/ci-results.md#real-actions-result-proof) gives its inputs, command, receipts and cleanup.
 
 ## The listener's relay socket
 
@@ -2072,11 +2088,36 @@ that the command did not read, and each field that an answer named in `Dispatch-
 words (`absentFieldWords`), or it says `nothing`. `ABSENT_FIELD_WORDS` holds words for each
 member that `asof.AbsentFields` (`packages/envoy/internal/dispatch/asof/absent.go`) names, and a
 test of `dispatch-as-of.test.ts` reads that file and fails on a member with no words and on words
-for no member. A member that a newer Dispatch names and this table does not is named by its JSON
-Pointer. Every age and window counts from the cut. `answers` lists what people wrote in the 72
+for no member.
+It also holds words for members that a later server leaves out, so that the readers already deployed can read that server's answers.
+The test's reader-first list names those keys, and the test fails once `AbsentFields` names one of them, until that key leaves the list.
+The matcher also supports a pointer that names an array element by its index, such as
+`/open_asks/0/options/1/id`.
+It treats that index as `*` (`options/*/id`) and selects the longest matching suffix.
+Whole-pointer entries take precedence, so `/token` means the document token, not a block token.
+Version-token pointers mean version tokens, not block tokens.
+An unknown field keeps its original JSON Pointer.
+Every age and window counts from the cut. `answers` lists what people wrote in the 72
 hours before the cut, and says so. `open-asks` counts each age from the cut. `inbox` counts its
 bands and ages from the cut, and leaves out its `Later` band, because no event records a snooze.
 `read` prints no present-tense route or claim line for a field that the answer left out.
+
+Without an explicit version, `doc-read` checks the version with the highest number, regardless of list order.
+If kind is omitted and that version carries `sha256`, it reads the version's bytes instead of the text route.
+It does not infer file versus image, select an earlier version, or invent a missing token.
+If the newest version stores neither Markdown nor bytes, the command preserves Dispatch's refusal.
+An issue read's document list describes an omitted kind as `left out at <cut>`.
+A project read lists only the project's documents that no issue holds.
+The later server leaves out only the kind of an issue's document, so a project read prints each kind as before.
+The picture reader also explains the omission and does not show an unknown-kind artifact as a picture.
+Known-kind document and picture rendering stays unchanged.
+A bare reference to a project's document (`--project` with `--artifact`) reads the project's document route first (`resolveArtifact`, `src/dispatch-commands/document-targets.ts`).
+It skips the list of the project's documents that no issue holds only where the route's answer settles the reference, and at a cut it reads each of the two at the cut.
+It skips the list where the route's document has the reference as its id, or as its slug while the reference has no UUID's shape in any spelling: Dispatch's artifact ids are UUIDs, so no other artifact outranks that document.
+So at a cut such a read's `Left out at` line names only the fields Dispatch left out of that document, and no longer those it left out of the project's other documents, which the list answered.
+It reads the list after a slug that has a UUID's shape in any spelling: in Dispatch's own spelling of an id, lower case with hyphens, such a slug can be another artifact's id, and a slug in another spelling reads the list too, where it changes nothing.
+It reads it after a filename, which can be another artifact's id, or a picture's or file's filename too, which makes the reference ambiguous.
+It reads it after Dispatch's 404, where only the list names the document, or the documents a refusal lists.
 
 A read that sends no `as_of` reads the present, but Dispatch answers a token that carries a cut at
 that cut whatever the read sends. `DispatchClient` tells such a read the cut its answer names and
@@ -2103,6 +2144,85 @@ from GitHub. Dispatch's refusals of a read at a cut print in words before Dispat
 and keep their code and status: `AS_OF_NOT_SERVED`, `INVALID_AS_OF`, `AS_OF_TOKEN_NOT_SERVED`, and
 `AS_OF_SEARCH_NOT_FILLED`, which names the time that the keyword table reaches where Dispatch
 sends it (`Dispatch-As-Of-Filled-Through`), and otherwise says that the table reaches no time yet.
+
+#### Real producer fixtures for omitted kinds
+
+`test/kind-at-cut/capture.sh --server <stamped-build-dir> --out <dir>` starts that directory's server and web build.
+It builds nothing and checks the running `/healthz` commit against the build's full `COMMIT`.
+It creates its own database on `DISPATCH_TEST_DATABASE_URL`, following `test/dispatch-stack.ts`.
+Never give it a live database or a session-store DSN.
+Run the builds and captures in one build Job, not in the development pod.
+The caller sets `LEGION_PROOF_DEADLINE_MS` to the Job's proof deadline in epoch milliseconds.
+Both output directories must be empty.
+
+Build each commit from a separate checkout whose history contains that commit and the build script's release-floor tag.
+The producer fixture uses `0d1dbd8b19ef7fbd0911654cf2b0534aa8dabaa3`.
+The base server and base CLI use `ad514705991b18e8d0997ff5c80fca92e62a7c39`.
+From the reader checkout, with dependencies installed:
+
+```sh
+# PRODUCER_SOURCE and BASE_SOURCE name the two prepared source checkouts.
+bash "$PRODUCER_SOURCE/packages/envoy/scripts/build-dispatch-build.sh" \
+  --commit 0d1dbd8b19ef7fbd0911654cf2b0534aa8dabaa3 --out "$TMPDIR/kind-at-cut-builds/producer"
+bash "$BASE_SOURCE/packages/envoy/scripts/build-dispatch-build.sh" \
+  --commit ad514705991b18e8d0997ff5c80fca92e62a7c39 --out "$TMPDIR/kind-at-cut-builds/base"
+export KIND_AT_CUT_BASE_BUILD="$TMPDIR/kind-at-cut-builds/base"
+# Set DISPATCH_TEST_DATABASE_URL and LEGION_PROOF_DEADLINE_MS for this Job.
+bash packages/envoy-client/test/kind-at-cut/capture.sh \
+  --server "$TMPDIR/kind-at-cut-builds/producer" --out "$TMPDIR/kind-at-cut-output/producer"
+bash packages/envoy-client/test/kind-at-cut/capture.sh \
+  --server "$TMPDIR/kind-at-cut-builds/base" --out "$TMPDIR/kind-at-cut-output/base"
+mkdir -p packages/envoy-client/test/kind-at-cut/captured
+cp "$TMPDIR/kind-at-cut-output/producer/capture.json" packages/envoy-client/test/kind-at-cut/captured/producer.json
+cp "$TMPDIR/kind-at-cut-output/base/capture.json" packages/envoy-client/test/kind-at-cut/captured/base.json
+```
+
+Each output directory holds `capture.json` and `server.log`.
+Install only the two `capture.json` files, without rewriting their data.
+`recordings.ts` fails with the regeneration command when an input is missing.
+It never skips a regression or substitutes a hand-authored response.
+
+The three scenarios follow `packages/envoy/internal/dispatch/api/as_of_converted_document_test.go` at `d6685b59c3512fdbdcf36df84750414fb8fc7d28`: bytes-backed plan, picture-backed plan, and typeless-newest Verification document.
+The only application-state SQL writes are the legacy seeds, before conversion.
+Their SQL comes from `apitest.SeedRoleDocumentAsFile` and `seedEmptyVersion` at `d6685b59c3512fdbdcf36df84750414fb8fc7d28`.
+Each seeded artifact and version is named with its helper, statement and parameters under `seeds`.
+The seed keeps bytes inline, with no creation event, and the typeless seed adds version 2 without content or a hash.
+Project and issue creation, ordinary-file uploads, the bytes project's own document, asks, gates and Markdown conversion all use real HTTP routes.
+That document, `handbook.md`, belongs to no issue, so the `project-list` command lists it at the cut.
+Its upload answer is under `reads` as `create-bytes-project-document`.
+The remaining SQL only reads the capture database's clock.
+Cleanup stops the exact owned processes, closes SQL and drops only the owned database.
+On SIGINT or SIGTERM, `capture.sh` sends its capture SIGTERM, waits for it, and exits 130 or 143.
+`capture.ts` and `replay.ts` exit 130 or 143 after one stop (`test/kind-at-cut/lifetime.ts`).
+A repeated signal of either kind waits for that same stop and keeps the first signal's status.
+That stop first waits for each acquisition under way, such as the database being made, to settle, with no deadline of its own, and then releases it with everything else.
+Once the stop has begun, no server or reader starts, and a reader that the stop ended is recorded as no run.
+Child environments carry fixture credentials and no inherited Dispatch, Envoy or NATS settings.
+
+`capture.json` records each answer's serving commit, method, route, status, status text, HTTP version and raw header pairs.
+`body_base64` preserves the whole body, including binary bytes.
+The headers include `Dispatch-As-Of` and `Dispatch-As-Of-Absent` exactly as returned.
+`reads` indexes the named before-conversion, present and historical route answers.
+`runs` holds the base build's actual `dispatch.js` invocations, exit statuses, signal, both streams as base64 and HTTP exchanges.
+Its `picture_lines` are extracted from actual CLI stdout.
+The picture calls come from versioned artifact addresses in an ask's question, not from `readPictures`.
+The test compares every current-server command's whole stdout, stderr and exit status against these base runs.
+The raw inbox gate capture uses header identity, because the shared machine credential cannot read a person's inbox.
+The CLI's own inbox invocation retains its real refusal.
+
+To replay the retained installed bundle without downloading a release, use the immutable `dispatch.js` already supplied to the Job:
+
+```sh
+LEGION_PROOF_DEADLINE_MS=<epoch-ms> bun packages/envoy-client/test/kind-at-cut/replay.ts \
+  --capture packages/envoy-client/test/kind-at-cut/captured/producer.json \
+  --bundle <retained-pi-envoy-21.89.1-dispatch.js> --out "$TMPDIR/kind-at-cut-retained-replay"
+```
+
+`replay.json` retains the bundle hash, every invocation, stdout, stderr, exit status, picture-result lines and requested route.
+An uncaptured request receives no invented HTTP answer, is recorded in `failures`, and fails the replay.
+For a live replay during capture, set `KIND_AT_CUT_REPLAY_BUNDLE=<retained-dispatch.js>` on the producer capture command.
+That run writes the extra bundle's real responses and outputs to `retained-reader.json` beside `capture.json`.
+Keep these replay reports and server logs in build storage rather than installing them as response fixtures.
 
 ### `dispatch proxy`
 
@@ -2138,7 +2258,7 @@ requests.
 
 The proxy sends two kinds of request, and refuses every other one:
 
-- a GET whose path starts with `/api/`
+- a GET whose path starts with `/api/` or is exactly `/metrics`, with or without a query string
 - a POST to `/api/v1/issues/<key>/comments` that carries an `Idempotency-Key` header
 
 It sends no other write. A tool reads much and writes little. Where a `dispatch` command sends a

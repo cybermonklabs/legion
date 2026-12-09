@@ -428,6 +428,30 @@ func (c *HTTPClient) SetAcceptanceStatus(ctx context.Context, write AcceptanceWr
 	return response.issue(), nil
 }
 
+// SetStatusMarked writes the issue's status as SetStatusAt does, marked with writeID, through POST
+// /api/v2/issues/{key}/status-writes with the body {status, expected_sequence, write_id, actor}:
+// Dispatch writes the status as its PATCH does, fenced on issue.LastSeq, and stores writeID on the
+// write's own issue event (issue.updated, or issue.closed for done) and on no other. It goes
+// through Dispatch's keyed layer as SetAcceptanceStatus does, under statusWriteKey(writeID,
+// issue.LastSeq, keyRound), so its error, nil included, reads as a Verdict (VerdictOf) and a 2xx
+// that names no key back is an *Error whose verdict is Unsettled. It calls the /api/v2 path
+// because there a Dispatch that does not serve the route answers its router's own 404 NO_ROUTE
+// (NoRouteAtV2), a code no handler answers; under /api/v1 the router's code, NOT_FOUND, is a
+// handler's too.
+func (c *HTTPClient) SetStatusMarked(ctx context.Context, issue Issue, status, writeID string, keyRound int) (Issue, error) {
+	var response issueResponse
+	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(issue.Key)+"/status-writes",
+		statusWriteKey(writeID, issue.LastSeq, keyRound), markedStatusWrite{
+			Status:           status,
+			ExpectedSequence: issue.LastSeq,
+			WriteID:          writeID,
+			Actor:            c.actor(issue.Key),
+		}, &response); err != nil {
+		return Issue{}, err
+	}
+	return response.issue(), nil
+}
+
 // ReleaseClaim clears the issue's Dispatch claim through DELETE /api/v1/issues/{key}/claim, as
 // the daemon's own session. The actor body is required, not an extra: Dispatch's route decodes
 // the request and refuses one that carries no Content-Type: application/json, which request sets
@@ -573,12 +597,30 @@ func (c *HTTPClient) PutStepRating(ctx context.Context, key, id string, write St
 // pair off its rule; a Dispatch older than the route answers its router's 404 (NoRoute), which the
 // outbox's row waits on.
 func (c *HTTPClient) PutStepExperiment(ctx context.Context, key, id string, write StepWrite, experiment StepExperiment) error {
-	identity := StepWrite{Task: write.Task, Step: write.Step, Kind: write.Kind, Role: write.Role, Type: write.Type,
-		Agent: write.Agent, Generation: write.Generation}
 	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/steps/"+url.PathEscape(id)+"/experiment", stepExperimentWrite{
-		StepWrite:      identity,
+		StepWrite:      write.identity(),
 		StepExperiment: experiment,
 		Actor:          c.actor(key),
+	}, nil)
+}
+
+// PutStepCommits writes the commits of a run onto the record id of the issue key, through the
+// record's commits route, PUT /api/v1/issues/{key}/steps/{id}/commit-set, as the daemon's own
+// session: the commit the run started at, its task's head then, and the commit it ended at, the one
+// the ending completion or review decision named, else its task's head then. The body is the run's
+// identity out of write, of which Dispatch sets each field the record does not hold yet, and the
+// commits, and no other field: the start and the end are the record's own write, which the outbox
+// sends first (the daemon's publishStepRecord), so a Dispatch older than this route takes the
+// record and only the commits wait. The commits have a route of their own because the step route
+// ignores a member it does not declare, so a commit sent there would be answered 200 and lost.
+// Dispatch answers the step route's refusals, and 400 STEP_INPUT for a commit that is not 40
+// lowercase hexadecimal digits; a Dispatch older than the route answers its router's 404 (NoRoute),
+// which the outbox's row waits on.
+func (c *HTTPClient) PutStepCommits(ctx context.Context, key, id string, write StepWrite, commits StepCommits) error {
+	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/steps/"+url.PathEscape(id)+"/commit-set", stepCommitsWrite{
+		StepWrite:   write.identity(),
+		StepCommits: commits,
+		Actor:       c.actor(key),
 	}, nil)
 }
 
