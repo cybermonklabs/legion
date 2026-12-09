@@ -696,9 +696,11 @@ session, and pi-legion reads the refusal as a content filter, as it reads every 
 Oh My Pi left a refusal where it is, pi-legion records it with Oh My Pi
 (`ctx.models.recordFailure`) and makes no switch of its own. Oh My Pi cools every OpenAI route
 for `retry.cyberPolicyCooldownMs` (one hour by default) and sends no request to one while that
-cooldown runs; the first run after it ends serves on the session's own model again. Nothing else
-ends that cooldown (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): no prompt
-of the daemon's, no message and no input. pi-legion keeps no cooldown and no deadline, and makes
+cooldown runs; the first turn after it ends serves on the session's own model again, in the same
+task: the run on the fallback ends before that turn's request, and the session goes on with the
+task in a new run on its own model, with no prompt of the daemon's between. Nothing else ends that
+cooldown (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): no prompt of the
+daemon's, no message and no input. pi-legion keeps no cooldown and no deadline, and makes
 no return of its own. The daemon sends the task again on the ladder above, as for every error that
 clears, and the re-sent prompt and the `provider-errors` notice name `OpenAI's cyber_policy refusal
 of this session's content`. The return sends the session's history to OpenAI again, the refused
