@@ -122,8 +122,8 @@ const slowCleanFilter = "sleep 300; cat"
 // through, under a budget that ends once the git holds the lock: what the row reads is the
 // production stop's own SIGTERM reaching a real git that holds a real lock. The budget is the
 // caller's context's, on a fake clock the row moves once the lock is there (fakeBudget), so a git
-// the machine is slow to start is not stopped before it takes the lock, as one under a budget of a
-// real second was; the command's own Timeout is the row's share of what is left of the test
+// the machine is slow to start is not stopped before it takes the lock, as a budget of a real
+// second would stop it; the command's own Timeout is the row's share of what is left of the test
 // binary's deadline (testwait.Remaining), a bound of real time the row never reaches. That the git
 // left on its SIGTERM, and not on the SIGKILL the stop sends a group that outlives
 // procgroup.StopGrace, is read from the git's own wait status, not from a clock: git's lockfile
@@ -325,11 +325,11 @@ func stoppedAtTheIndexLock(t *testing.T, jj, work string, files int) (time.Durat
 	t.Logf("`jj status` over %d files took .git/index.lock %s in, the cancel landed there, and the run returned %s later, %s in all",
 		files, took.Sub(started), ended.elapsed-took.Sub(started), ended.elapsed)
 	t.Logf("RunCommand = %q, %v", ended.out, ended.err)
-	// The git index lock is read apart from the rest: it is the one this issue is about, the one
-	// a later git or jj of the repository fails on. jj's own `.jj` locks are not that — a
-	// workspace holding an empty .jj/git_import_export.lock and .jj/working_copy/working_copy.lock
-	// ran `jj status` to a clean exit and removed both (measured in an issue pod on 2026-11-12
-	// with jj 0.45.1) — and a clean `jj status` leaves none of the three, so what this names is
+	// The git index lock is read apart from the rest: it is the one a later git or jj of the
+	// repository fails on. jj's own `.jj` locks are not that — a workspace holding an empty
+	// .jj/git_import_export.lock and .jj/working_copy/working_copy.lock ran `jj status` to a clean
+	// exit and removed both (measured in an issue pod on 2026-11-12 with jj 0.45.1) — and a clean
+	// `jj status` leaves none of the three, so what this names is
 	// what the stop left.
 	indexLock := filepath.Join(".git", "index.lock")
 	if _, err := os.Stat(filepath.Join(work, indexLock)); err == nil {

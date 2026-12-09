@@ -157,7 +157,7 @@ func TestRunCommandStopsItsCommandTheSameWay(t *testing.T) {
 		// So the span starts at the group's departure, the event the grace ends on: the first
 		// moment a signal 0 to the group answers ESRCH, as the grace's own question does. It does
 		// not start at the budget's end, because an exited leader stays in its group, a zombie,
-		// until Wait reaps it, and a Wait the machine was slow to run kept the group there past
+		// until Wait reaps it, and a Wait the machine is slow to run keeps the group there past
 		// half the grace with nothing wrong in the stop. The span ends where RunCommand answered,
 		// read on the run's own goroutine. The departure is read by a poll, which can only see it
 		// late: a late poll makes the span shorter, so it can turn a failing run into a passing
@@ -191,7 +191,7 @@ func TestRunCommandStopsItsCommandTheSameWay(t *testing.T) {
 		// SIGTERM rather than leave it to the SIGKILL, and this row — which reads only that the
 		// helper is gone — would pass on the opposite of what it claims.
 		//
-		// The helper runs for as long as its marker does, which is until the row's temporary
+		// The helper runs for as long as its trapped file does, which is until the row's temporary
 		// directory is removed, and not for commandLives' minute: the row waits for it to be gone
 		// for a share of what is left of the test binary's deadline (testwait.Until), which is
 		// longer than a minute, so a helper that lived a minute would leave on its own inside that
