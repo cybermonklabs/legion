@@ -95,7 +95,7 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					return engine.recordPass(ctx, tx, s, phase.Testing, phase.Implementing, nil, false)
+					return engine.recordPass(ctx, tx, s, phase.Testing, phase.Implementing, stepPlace(2), nil, false)
 				})
 			}
 

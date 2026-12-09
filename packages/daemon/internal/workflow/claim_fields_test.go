@@ -53,7 +53,7 @@ func TestAHookPromptNamesTheAgentOfItsRolesStep(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return engine.fireHook(ctx, tx, s, hook, phase.Reviewing, phase.Testing, 1, map[string]int{"reviewing-testing": 1}, nil)
+				return engine.fireHook(ctx, tx, s, hook, phase.Reviewing, phase.Testing, stepPlace(2), 1, map[string]int{"reviewing-testing": 1}, nil)
 			})
 			rows := issueOutboxOf(t, pool, issue.Key, string(record.OutboxKindHookPrompt))
 			if len(rows) != 1 {

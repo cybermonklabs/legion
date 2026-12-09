@@ -4,6 +4,9 @@ body: |-
   implementer:a`. The two steps run as one agent in one claim and session, and a later
   step's task names each earlier report. Moves back between two steps of the same phase
   count under their self-pair, such as `implementing-implementing`, which hooks can name.
+  A hook that watches a move back prompts the agent of the step the move goes back to: for a
+  role at two steps, that step's own agent, such as `implementer` when a tester's fail returns
+  the work to step 1 of `implementer reviewer implementer tester`.
 time: 2026-12-03T07:05:27Z
 custom:
     Issue: INFRA-4377

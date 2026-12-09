@@ -273,3 +273,52 @@ func TestAWorkBackHookReachesTheNumberedImplementerBeforeItsNextRunStarts(t *tes
 		t.Fatalf("the run started after the hook = %+v, want the same numbered worker on a newer run of %+v", next, implemented.Ref)
 	}
 }
+
+// A move back between two steps of one phase prompts the agent of the step it goes back to. The
+// owner's line `implementer reviewer implementer tester` names no key, so step 1's agent is the
+// implementer and step 3's a second agent of the role, implementer-2, on a claim of its own
+// (record.NameAgents). implementer-2's move back to implementing from step 3 returns the task to
+// step 1, and the hook it fires reaches the claim the next run at step 1 starts on, the
+// implementer's, and not implementer-2, whose step the move leaves.
+//
+// Negative control: fireHook reads the workers on the place the move leaves (its line
+// `arrived.walk.Place = place` read as `arrived.walk.Place = s.walk.Place`), and the prompt
+// reaches implementer-2's claim.
+func TestAMoveBackWithinOnePhasePromptsTheAgentOfTheStepItReturnsTo(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	engine.cfg.Hooks = []Hook{{Name: "work-back", On: HookEventWorkBack, Every: 1,
+		Roles: []claim.Role{claim.RoleImplementer}, Prompt: saySoFar}}
+	root := stepRoot(t, pool, phase.Admitted)
+	apply := applyFacts(t, pool, engine)
+	mustTake(t, "the owner's plan", apply(planID(root.Key, root.Generation, 1), ownersPlan(t, root.Key, root.Generation, 1,
+		givenTask(t, "Build the widget.", "implementer", "reviewer", "implementer", "tester"))))
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	first := entryOf(t, pool, root.Key, claim.RoleImplementer)
+	completesAs(t, pool, engine, claim.RoleImplementer, first.Claim, "implement", 1, "head")
+	completesAs(t, pool, engine, claim.RoleReviewer, agentClaim(t, root.Key, "reviewer"), "review", 1, "head")
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+	second := entryOf(t, pool, root.Key, claim.RoleImplementer)
+	if first.Claim != agentClaim(t, root.Key, "implementer") || first.Ref.Position() != 1 ||
+		second.Claim != agentClaim(t, root.Key, "implementer-2") || second.Ref.Position() != 3 || second.Mark != record.RunOpen {
+		t.Fatalf("the implementer's runs = %+v at step 1 and %+v at step 3, want the implementer's ended run at step 1 and implementer-2's open run at step 3", first, second)
+	}
+
+	applyRefusingNothing(t, pool, engine, intake.BackwardMove{Issue: root.Key, Requester: claim.RoleImplementer, To: phase.Implementing,
+		Reason: "step 1's schema needs changing", By: second.Claim})
+
+	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
+	prompts := hookPrompts(t, pool)
+	if len(prompts) != 1 {
+		t.Fatalf("the move back wrote the hook prompts %+v, want one", prompts)
+	}
+	reached, err := record.ClaimOrOwn("legion", root.Key, prompts[0].Role, prompts[0].Claim)
+	if err != nil || prompts[0].Role != claim.RoleImplementer || reached != first.Claim {
+		t.Fatalf("the hook prompt %+v reaches %q (%v), want step 1's claim %q, where the work goes back to", prompts[0], reached, err, first.Claim)
+	}
+	next := entryOf(t, pool, root.Key, claim.RoleImplementer)
+	if next.Ref.Position() != 1 || next.Ref.Starts() <= first.Ref.Starts() || next.Claim != first.Claim || next.Mark != record.RunOpen {
+		t.Fatalf("the run started after the hook = %+v, want a newer run of step 1 %+v on the claim the prompt reached", next, first.Ref)
+	}
+}
