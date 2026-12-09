@@ -142,7 +142,7 @@ func TestASessionRelayRoleCopyKeepsItsHandoffOptOut(t *testing.T) {
 	subject := contracts.LegacyAgentSubject(target)
 	client := rig.deps.client
 	ack, err := client.PublishStoredAckWithHeader(testwait.Context(t), subject, forward, bus.ForwardMsgID(forward.DedupeKey, subject),
-		nats.Header{"Envoy-Handoff": []string{"false"}})
+		bus.Keep{}, nats.Header{"Envoy-Handoff": []string{"false"}})
 	if err != nil {
 		t.Fatalf("store the forwarded role message on the former holder's subject: %v", err)
 	}

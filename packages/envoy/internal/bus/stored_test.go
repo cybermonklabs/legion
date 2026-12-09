@@ -84,12 +84,14 @@ func TestStoredPublishHeadersSurviveReadbackWithoutChangingTheMessageID(t *testi
 	}{
 		{
 			name: "on the envelope topic", subject: item.Topic, msgID: ForwardMsgID(item.DedupeKey, item.Topic),
-			publish: func(header nats.Header) (StoredAck, error) { return client.PublishAckWithHeader(ctx, item, header) },
+			publish: func(header nats.Header) (StoredAck, error) {
+				return client.PublishAckWithHeader(ctx, item, Keep{}, header)
+			},
 		},
 		{
 			name: "on another stored subject", subject: KeptRoleSubject("header-test"), msgID: "keep-header",
 			publish: func(header nats.Header) (StoredAck, error) {
-				return client.PublishStoredAckWithHeader(ctx, KeptRoleSubject("header-test"), item, "keep-header", header)
+				return client.PublishStoredAckWithHeader(ctx, KeptRoleSubject("header-test"), item, "keep-header", Keep{}, header)
 			},
 		},
 		{
@@ -97,7 +99,7 @@ func TestStoredPublishHeadersSurviveReadbackWithoutChangingTheMessageID(t *testi
 			publish: func(header nats.Header) (StoredAck, error) {
 				forwardCtx, cancel := context.WithTimeout(ctx, time.Minute)
 				defer cancel()
-				forward, err := client.StartRequestStoredWithinWithHeader(forwardCtx, contracts.LegacyAgentSubject("ses_header_forward"), item, "forward-header", header)
+				forward, err := client.StartRequestStoredWithinWithHeader(forwardCtx, contracts.LegacyAgentSubject("ses_header_forward"), item, "forward-header", Keep{}, header)
 				if err != nil {
 					return StoredAck{}, err
 				}

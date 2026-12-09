@@ -518,13 +518,10 @@ func storedHandoffOptOut(header nats.Header) bool {
 	return header.Get(handoffHeader) == "false"
 }
 
-func messagePublish(client *bus.Client, optedOut bool) storedPublish {
-	if !optedOut {
-		return client.PublishAckWithin
-	}
-	header := handoffHeaders(true)
+func messagePublish(client *bus.Client, keep bus.Keep, optedOut bool) storedPublish {
+	header := handoffHeaders(optedOut)
 	return func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
-		return client.PublishAckWithHeader(ctx, item, header)
+		return client.PublishAckWithHeader(ctx, item, keep, header)
 	}
 }
 
