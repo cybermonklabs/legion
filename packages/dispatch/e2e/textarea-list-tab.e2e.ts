@@ -632,6 +632,42 @@ test("Tab and Shift+Tab move a bare marker and keep the focus", async ({ page })
   await expectCaret(field, source.length);
 });
 
+// SLOW(>=2s): Opens a real comment and moves a selection of two list items in and out.
+// A selection that touches two items moves both, as the document editor moves them, and keeps
+// the same words selected; one undo takes back the last press.
+test("comment: Tab and Shift+Tab move every list item a selection touches", async ({ page }) => {
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "comment");
+  const flat = "- One\n- Two\n- Three";
+  const nested = "- One\n  - Two\n  - Three";
+  const selected = async (text: string) =>
+    expect(
+      await field.evaluate((element) => {
+        if (!(element instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
+        return [element.selectionStart, element.selectionEnd];
+      })
+    ).toEqual([text.indexOf("Two"), text.length]);
+  await field.fill(flat);
+  await field.focus();
+  await field.evaluate(
+    (element, [start, end]) => {
+      if (!(element instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
+      element.setSelectionRange(start, end);
+    },
+    [flat.indexOf("Two"), flat.length]
+  );
+  await field.press("Tab");
+  await expect(field).toHaveValue(nested);
+  await expect(field).toBeFocused();
+  await selected(nested);
+  await field.press("Shift+Tab");
+  await expect(field).toHaveValue(flat);
+  await expect(field).toBeFocused();
+  await selected(flat);
+  await field.press("ControlOrMeta+z");
+  await expect(field).toHaveValue(nested);
+});
+
 // SLOW(>=2s): Opens the real decline dialog and presses Tab in plain text, outside any list.
 // Outside a list, Tab moves from the note to Cancel.
 test("decline note: Tab from plain text reaches Cancel", async ({ page }) => {
