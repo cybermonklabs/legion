@@ -137,8 +137,8 @@ func ompCases(t *testing.T) []ompCase {
 		{name: "subagent", id: "ses-subagent", title: "Legion tester · LEGION-7", parent: "/sessions/--work--/ses-tester.jsonl", claimed: tester,
 			skip: "it is a subagent's session"},
 		{name: "mismatched", id: "ses-mismatched", title: "Legion tester · LEGION-7", claimed: string(token(t, "LEGION-7", claim.RoleReviewer)),
-			skip: "its envoy-role-claim names " + string(token(t, "LEGION-7", claim.RoleReviewer))},
-		{name: "unclaimed", id: "ses-unclaimed", title: "Legion tester · LEGION-7", skip: "its envoy-role-claim names no role"},
+			skip: "its envoy-role-claim " + string(token(t, "LEGION-7", claim.RoleReviewer))},
+		{name: "unclaimed", id: "ses-unclaimed", title: "Legion tester · LEGION-7", skip: "its envoy-role-claim no role"},
 		{name: "untitled", id: "ses-untitled", claimed: tester, skip: "it has no title"},
 		{name: "foreign", id: "ses-foreign", title: "Fix the flaky test", claimed: tester, skip: "names no Legion role and issue"},
 		{name: "registered", id: "ses-registered", title: "Legion tester · LEGION-7", claimed: tester, role: claim.RoleTester, issue: "LEGION-7"},
@@ -272,7 +272,7 @@ func TestBackfillRecordsNumberedAgentTokenAndSkipsMismatchedClaims(t *testing.T)
 			if found {
 				t.Errorf("%s: recorded %+v; want the mismatched claim skipped", tc.id, got)
 			}
-			if lines := log.lines("path="+path, "its envoy-role-claim names "+string(tc.token)); len(lines) != 1 {
+			if lines := log.lines("path="+path, "its envoy-role-claim "+string(tc.token)); len(lines) != 1 {
 				t.Errorf("%s: skip lines = %q; want one naming the mismatched claim and path", tc.id, lines)
 			}
 			continue
