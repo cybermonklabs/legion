@@ -20,10 +20,16 @@ import (
 // corpus's document tokens, and TestRendererVersionGoldenHoldsTheCorpus holds this build to both.
 // A hash also moves when the corpus itself gains or loses a document, which changes nothing a
 // stored rendering holds: that writes the new hash and leaves this number where it is. Only a
-// change to what the renderer writes of a document the corpus already held raises it, and a change
-// to the parser can be one: the writer keeps a run's spelling only where the run reads back as
-// written (inlineWithEscapes), so a parser change that moves what a run reads back as moves what
-// the renderer writes of it, and raises this number too.
+// change to what the renderer writes of a document raises it, whether or not the corpus holds such
+// a document, and a change to the parser can be one: the writer keeps a run's spelling only where
+// the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
+// reads back as moves what the renderer writes of it, and raises this number too.
+//
+// Version 5 writes inline HTML right after a hard break in a paragraph four columns in where Go's
+// reader would read that line at its start as a block of HTML (indentHTMLLine), and judges each
+// later line of such a value after the line above it (writeInlineHTML). Earlier builds at version 4
+// wrote every one of those lines as the tree holds them and later ones as version 5 does, so a
+// rendering stamped 4 can hold either.
 //
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
@@ -38,7 +44,7 @@ import (
 // release's 100-stamped versions again rather than serving them as its own. A read-only build
 // keeps this number below MathRendererVersion.
 // TestRendererVersionPassesMathRendererVersionExactlyWhereTheBuildCreatesMath holds that rule.
-const RendererVersion = 4
+const RendererVersion = 5
 
 // MathRendererVersion is the fixed first stamp for the math grammar: a stored rendering stamped
 // at or above it reads with its formulas as math nodes, and one stamped below it with every dollar
