@@ -810,7 +810,7 @@ type LockWait struct {
 // session by (holderRefusal). A session the census reads carries XactAge, XactAgeAtMost or
 // neither, never both, so a reader of its xact_age never takes an upper bound for an age. The
 // runner's lock watch sets no XactAgeAtMost (lockWaitQuery): a LockWait holder carries the age
-// Postgres shows as XactAge, as on main, which for an idle holder is only an upper bound.
+// Postgres shows as XactAge, which for an idle holder is only an upper bound.
 // Autovacuum is an autovacuum worker, which the census tells apart however much Postgres hides
 // (lockHolders).
 type Session struct {
