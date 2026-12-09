@@ -1,0 +1,32 @@
+kind: Added
+body: |-
+  Dispatch's pre-deploy census (`envoy-dispatch census`) refuses every pending migration except
+  the 424 files `main` held at `20f7ea15e3` — which it exempts by name
+  (`internal/dispatch/store/held_exempt.txt`), so a migration added later with an old version is
+  held to the list — that takes ACCESS EXCLUSIVE on a relation on which the release before it holds
+  locks with too few gaps for a migration's lock: 30 tables, among them `artifacts`, `issues`,
+  `comments`, `asks`, `graph_tuples` and `graph_nodes`, derived in code from two `pg_locks` reads:
+  the 3,000-sample read of granted `AccessShareLock` holders on 2026-12-03 and the 44,228-sample
+  read of granted locks of any mode on 2026-12-06, which adds `priority_tuples` and `server_processes`,
+  by the rule `(1 - p)^n >= 0.01` over `n = pgmigrate.AttemptsWithin(pgmigrate.LockTimeout)`
+  attempts (`p < 28.03%` at `n = 14`; `internal/dispatch/store/held_tables.go`). The census reads each
+  statement with Postgres's own parser as PostgreSQL 18 locks it, an index's lock as its table's,
+  reading boolean option values in `reindex` and `vacuum` as Postgres's `defGetBoolean` does and
+  failing closed on unreadable values; a test holds that reading to the locks PostgreSQL 18.7
+  takes. Statements the census cannot read (`do`, `call`, extension statements, drops with
+  `cascade`, unknown statement kinds, a migration that does not parse, a statement that calls a
+  function outside `pg_catalog` now, or one that runs a function or fires a trigger that a pending
+  migration creates, replaces or enables) fail closed wherever the database holds any listed relation,
+  refused once naming the unread kinds and every held relation present, and asking for the
+  statements written inline. A write that fires an already-enabled trigger stays admitted, and
+  so does a pending function reached only through an operator, a cast, a view or rule, a default,
+  a check, a policy, an expression index or a helper that an existing trigger's function calls:
+  no migration is written that way, and the census reads the forms a migration author writes.
+  A refusal of a known lock names the statement's kind, the table, the
+  measurement and the form to write instead: a table of its own for an added column, a view under
+  a new name for a changed view, or a form that takes no ACCESS EXCLUSIVE. A table comes off the
+  list only in the pull request that makes its reads short, with the measurement run again
+  (`cmd/dispatch/README.md`, "Relations read without a gap"). The broker's census is unchanged.
+time: 2026-12-03T09:47:27Z
+custom:
+  Issue: pr6918

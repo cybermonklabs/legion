@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The two migrations of the newest-event pair: the columns, then the fill
@@ -31,9 +29,9 @@ const (
 //
 // The database is migrated through the migration before the pair's column migration, the store
 // of the release before, and holds issues as that release writes them: each with last_seq > 0 and
-// its events up to last_seq. The census is the one a deploy takes (census with the options
-// store.Census gives, pgmigrate.CensusOptions{}, so its own limits apply) over the embedded
-// migrations through the fill, so its only pending migrations are the pair's two. The report must
+// its events up to last_seq. The census is the one a deploy takes, with its own limits and held
+// relations (deployCensus, Census's own wiring), over the embedded migrations through the
+// fill, so its only pending migrations are the pair's two. The report must
 // hold exactly those two as pending, each with no refusal and a census count of 0, and end
 // `census: ok`; a refusal fails the test with each refusal and the whole report. Then the store's
 // runner applies the two over the same set, and each seeded issue must hold last_event_at_seq =
@@ -71,7 +69,7 @@ func TestTheDeploysCensusAdmitsBothMigrationsOverIssuesWithEvents(t *testing.T) 
 	}
 
 	migrations := migrationsThrough(t, issuesLastEventAtFillVersion)
-	report, err := census(ctx, store.Pool.Config().ConnString(), migrations, pgmigrate.CensusOptions{})
+	report, err := deployCensus(ctx, store.Pool.Config().ConnString(), migrations)
 	if err != nil {
 		t.Fatalf("census: %v", err)
 	}

@@ -369,9 +369,10 @@ type lockOrderStatement struct {
 
 // theRunnersPause reads the pause the runner has armed on fake between two attempts at a
 // migration - a deadline at retryPause(attempt) from the fake's moment, for an attempt before the
-// last - and moves the fake to it when move is true, so the runner makes its next attempt. It
-// answers that pause, and zero where the runner has armed none. The reading and the move are one
-// hold of the fake's lock (clocktest.Fake.SetWhen), so no timer is armed between them.
+// last of the threeAttemptCount that threeAttempts allows - and moves the fake to it when move is
+// true, so the runner makes its next attempt. It answers that pause, and zero where the runner has
+// armed none. The reading and the move are one hold of the fake's lock (clocktest.Fake.SetWhen),
+// so no timer is armed between them.
 //
 // The runner arms such a pause only once an attempt has returned a lock timeout (SQLSTATE 55P03)
 // and rolled back, holding nothing, so the arming is the fact that the attempt gave up at the
@@ -382,7 +383,7 @@ type lockOrderStatement struct {
 func theRunnersPause(fake *clocktest.Fake, move bool) time.Duration {
 	var pause time.Duration
 	fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-		for attempt := 1; attempt < pgmigrate.LockTimeoutAttempts; attempt++ {
+		for attempt := 1; attempt < threeAttemptCount; attempt++ {
 			if due := now.Add(retryPause(attempt)); slices.ContainsFunc(armed, due.Equal) {
 				pause = retryPause(attempt)
 				return due, move
@@ -414,9 +415,10 @@ func theRunnersPause(fake *clocktest.Fake, move bool) time.Duration {
 // The runner's form: each migration is applied through Locking.RetryLockTimeouts around
 // applyMigrationOnce, as applyMigration applies it, so an attempt whose lock wait the lock_timeout
 // the migration sets ends is one the runner tries again and not a verdict of the test. The store's
-// lock discipline runs under production's Timeout on a clocktest.Fake (underLocking), so the pause
-// between two attempts passes only where the test moves the fake, and the test waits out no pause
-// on the wall clock.
+// lock discipline runs under production's Timeout and threeAttempts' retry budget on a
+// clocktest.Fake (underLocking), so the runner makes at most threeAttemptCount attempts at a
+// migration, the pause between two attempts passes only where the test moves the fake, and the
+// test waits out no pause on the wall clock.
 //
 // The fake moves only where the test holds no write, and only past a pause the runner has armed
 // (theRunnersPause). While the test holds other open, a migration waiting behind it can give up at
@@ -522,13 +524,14 @@ func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migra
 		}
 	}
 
+	db.locking = threeAttempts
 	fake := underLocking(db, 0)
 	type attempt struct {
 		name   string
 		number int
 		err    error
 	}
-	attempted := make(chan attempt, len(set)*pgmigrate.LockTimeoutAttempts)
+	attempted := make(chan attempt, len(set)*threeAttemptCount)
 	type applied struct {
 		name string
 		err  error
@@ -540,7 +543,7 @@ func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migra
 			number := 0
 			err := db.locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 				number++
-				err := db.applyMigrationOnce(ctx, migrations, migration)
+				err := db.applyMigrationOnce(ctx, db.locking, migrations, migration)
 				attempted <- attempt{migration.Name, number, err}
 				return err
 			})
@@ -751,7 +754,7 @@ func applyMigrationsAsync(t *testing.T, ctx context.Context, db *Store, from, th
 			if migration.Version < from || migration.Version > through {
 				continue
 			}
-			err := db.applyMigrationOnce(ctx, migrations, migration)
+			err := db.applyMigrationOnce(ctx, db.locking, migrations, migration)
 			attempts = append(attempts, migrationAttempt{migration.Name, err})
 			if err != nil {
 				break

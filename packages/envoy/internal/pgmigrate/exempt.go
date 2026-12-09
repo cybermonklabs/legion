@@ -647,18 +647,24 @@ func (c *classifier) read(tx pgx.Tx, query string, arg any, dest ...any) (bool, 
 	})
 }
 
-// readInSavepoint runs a catalog read in a savepoint of tx, the census's transaction, as
-// lockBoundOf and censusTable do. It returns false where the read finds no row or Postgres
-// raises an error: PostgreSQL 18 raises errors for some names (to_regtype('int('),
-// to_regclass('x.y.z.w')), which refuse the form the read is for. The savepoint keeps the
-// census's transaction usable after one. Any other error is returned.
+// readInSavepoint runs a catalog read in a savepoint of tx, the census's transaction
+// (savepointRead).
 func (c *classifier) readInSavepoint(tx pgx.Tx, query func(pgx.Tx) error) (bool, error) {
-	nested, err := tx.Begin(c.ctx)
+	return savepointRead(c.ctx, tx, query)
+}
+
+// savepointRead runs read in a savepoint of tx, the census's transaction, as lockBoundOf and
+// censusTable read. found is false where read returns pgx.ErrNoRows or a *pgconn.PgError:
+// PostgreSQL 18 raises errors for some names (to_regtype('int('), to_regclass('x.y.z.w')), which
+// refuse the form the read is for, and the savepoint keeps the census's transaction usable after
+// one. Any other error is returned.
+func savepointRead(ctx context.Context, tx pgx.Tx, read func(pgx.Tx) error) (found bool, err error) {
+	nested, err := tx.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("savepoint: %w", err)
 	}
-	err = query(nested)
-	if rollback := nested.Rollback(c.ctx); err == nil {
+	err = read(nested)
+	if rollback := nested.Rollback(ctx); err == nil {
 		err = rollback
 	}
 	var pgErr *pgconn.PgError
