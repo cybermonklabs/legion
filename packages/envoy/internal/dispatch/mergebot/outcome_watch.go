@@ -24,16 +24,21 @@ func (b *Bot) watchGroups(ctx context.Context, repo string, now time.Time, state
 		group := groups[(start+offset)%len(groups)]
 		state.afterGroup = group
 		watched := state.groups[group]
-		if _, err := b.groupRuns(ctx, repo, group, watched.members, state, runs); err != nil {
-			if !errors.Is(err, errOutcomeReadBudget) {
-				log.Warn("dispatch: merge bot: record the group's failed runs", "group", group, "error", err)
-			}
-			continue
-		}
+		_, err := b.groupRuns(ctx, repo, group, watched.members, state, runs)
 		active := slices.ContainsFunc(state.read.Groups, func(g QueueGroup) bool { return g.GroupSHA == group })
-		read := runs[group]
 		waiting := slices.ContainsFunc(state.ended, func(h endedHead) bool { return h.group == group })
-		if !active && !waiting && (now.Sub(watched.seen) > OutcomeReach ||
+		expired := now.Sub(watched.seen) >= OutcomeReach
+		if err != nil {
+			if active || waiting || !expired {
+				if !errors.Is(err, errOutcomeReadBudget) {
+					log.Warn("dispatch: merge bot: record the group's failed runs", "group", group, "error", err)
+				}
+				continue
+			}
+			log.Warn("dispatch: merge bot: watched group expired unread", "group", group, "waited", now.Sub(watched.seen), "error", err)
+		}
+		read := runs[group]
+		if !active && !waiting && (expired ||
 			len(read.runs) > 0 && !slices.ContainsFunc(read.runs, func(r GroupRun) bool { return !r.Completed })) {
 			delete(state.groups, group)
 			for _, run := range read.runs {

@@ -58,6 +58,7 @@ go_test(
         "order_test.go",
         "outcome_budget_test.go",
         "outcome_schedule_test.go",
+        "outcome_watch_test.go",
         "partial_queue_end_test.go",
         "pass_heartbeat_test.go",
         "pending_evaluations_test.go",
