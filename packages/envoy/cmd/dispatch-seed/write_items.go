@@ -38,8 +38,8 @@ const askQuestionBlock = "b1"
 // writes an ask records them (api/references.go's queueAskParts). The insert owes that index
 // (migration 20261101143212's asks_item_blocks_owed trigger), so an ask the seed left unindexed
 // is work a started server would do for itself, rewriting rows a measurement is being read from.
-// A mention the question carries is then a row of `refs`, the ask's own, and a row of
-// `ask_block_refs`, held by the part the text is in.
+// A mention a standalone question carries is then a row of `refs`, the ask's own, and a row of
+// `ask_block_refs`, held by the part the text is in. A block question belongs to its document.
 //
 // The opening event is written in the ask's own transaction, as the create route writes it
 // (api/asks.go), because its payload carries the question the row was written with. Every read
@@ -62,6 +62,17 @@ const askQuestionBlock = "b1"
 // still owes it (checkNoAsksOwed).
 func (r *seedRun) writeAsks(ctx context.Context) error {
 	seqs := r.askEventSeqs()
+	// The expert-press budget counts ask-owned references. A block question can cite a target,
+	// but its document owns that citation, so only standalone questions share this budget.
+	referenceAsks := len(r.plan.asks)
+	if r.sizes.expertPress {
+		for _, ask := range r.plan.asks {
+			if ask.BlockDoc >= 0 {
+				referenceAsks--
+			}
+		}
+	}
+	referenceIndex := 0
 	// An ask costs a part index as a comment costs a block index, so the asks go in the smaller
 	// batches the indexed items are written in.
 	return r.inBatches(ctx, "asks", len(r.plan.asks), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
@@ -72,7 +83,12 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 		batch := make([]askRow, 0, to-from)
 		owners := make([]store.Owner, 0, to-from)
 		for index := from; index < to; index++ {
-			row, err := r.drawAsk(index)
+			cites := share(index, len(r.plan.asks), r.sizes.AskMentions) > 0
+			if r.sizes.expertPress && r.plan.asks[index].BlockDoc < 0 {
+				cites = share(referenceIndex, referenceAsks, r.sizes.AskMentions) > 0
+				referenceIndex++
+			}
+			row, err := r.drawAsk(index, cites)
 			if err != nil {
 				return err
 			}
@@ -249,8 +265,8 @@ type askRow struct {
 	resolution  *model.AskResolution
 }
 
-// drawAsk draws the ask at index of the plan: its question, its options, its anchor's words, and
-// its answer or its resolution, in that order, from the run's random source.
+// drawAsk draws the ask at index of the plan: its question, with a citation where cites is true,
+// its options, its anchor's words, and its answer or its resolution, in that order.
 //
 // A resolved ask holds the resolution the resolve route records (api's recordResolution, through
 // docs.WriteAskResolution), and an ask the plan withdrew (askPlan.Withdrawn) the one its issue's
@@ -260,11 +276,11 @@ type askRow struct {
 // of the run falls where it did. The ask's node states the resolution either way (askStoreWrite),
 // and every read of a marked ask's resolution reads it from there. A decline is a delivery's
 // (transitionAsk).
-func (r *seedRun) drawAsk(index int) (askRow, error) {
+func (r *seedRun) drawAsk(index int, cites bool) (askRow, error) {
 	ask := r.plan.asks[index]
 	row := askRow{plan: ask, index: index}
 	mention := ""
-	if nth := share(index, len(r.plan.asks), r.sizes.AskMentions); nth > 0 {
+	if cites {
 		mention = r.plan.mentionText(index%len(mentionKinds), index)
 	}
 	row.question = r.plan.askQuestion(r.random, mention, itemBodyBytes)
