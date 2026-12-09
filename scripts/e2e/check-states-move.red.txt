@@ -171,9 +171,9 @@ e2e scripts/e2e/review-range.sh round-1-names-no-commit,round-2-names-the-commit
 go packages/daemon/internal/daemon ^TestAReviewDecisionDeliveredTwiceActsOnce$ packages/daemon/internal/daemon/review_reads_test.go
 go packages/daemon/internal/daemon ^TestADecidingReviewOutsideARoundDecidesNoLaterRound$ packages/daemon/internal/daemon/review_reads_test.go
 go packages/daemon/internal/daemon ^TestADecidingReviewBetweenRoundsDecidesNoLaterRound$ packages/daemon/internal/daemon/review_reads_test.go
-# RH_MODE must be unset or empty: only the complete default run reaches the real tester's
-# completion and the reviewer it starts. The script does not filter cases.
-e2e scripts/e2e/role-holders-real-sessions.sh 1d-a-role-the-daemon-starts-is-listed scripts/e2e/role-holders-real-sessions.sh packages/daemon/internal/daemon/role_holders_real_sessions_live_test.go packages/daemon/internal/daemon/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/envoy/testcheckout/testcheckout.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+# Only the default run (RH_MODE unset or empty) reaches the tester's completion and reviewer.
+# The script runs all cases. Read proof RED by hand: setup failure is not a failed assertion.
+e2e scripts/e2e/role-holders-real-sessions.sh 1d-a-role-the-daemon-starts-is-listed,proof scripts/e2e/role-holders-real-sessions.sh packages/daemon/internal/daemon/role_holders_real_sessions_live_test.go packages/daemon/internal/daemon/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/envoy/testcheckout/testcheckout.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
 # No e2e script runs TestStepModelsLive, so it runs on a cmd line, as go test with the tag e2e.
 # LEGION_TEST_OMP and LEGION_TEST_CLAUDE must name the executable builds pinned by .omp-pin and
 # .claude-code-pin (.github/actions/install-omp and .github/actions/install-claude-code).
@@ -311,3 +311,5 @@ bun packages/pi-shared ^a\sphase\scompletion\scannot\ssubmit\sa\sverdict\sor\smi
 bun packages/pi-shared ^wake_at\sis\sa\scheck\sreport's:\sa\sphase\scompletion\scarrying\sone\sis\srefused,\ssince\sthe\sdaemon\sreads\snone\sthere$ packages/pi-shared/src/legion-phase-ops.test.ts
 bun packages/pi-shared ^read_record\sand\shandoff_complete\sask\sfor\stheir\sown\sissue's\srecord\sand\snever\sfor\sthe\sproject$ packages/pi-shared/src/legion-phase-ops.test.ts
 cmd . ci-router-outputs .github/scripts/ci-router-outputs.test.sh -- bash .github/scripts/ci-router-outputs.test.sh
+go packages/daemon/internal/workflow ^TestTheTestingMoveWaitsForCanonicalRepositoryStates$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/envoy/testcheckout/testcheckout.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/workflow ^TestTheTestingMoveReadsTheCanonicalRepositoryKey$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/envoy/testcheckout/testcheckout.go packages/contracts/fixtures/dispatch-events/check-state-changed.json

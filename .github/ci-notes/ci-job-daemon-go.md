@@ -175,10 +175,13 @@ checks name, each a `go_test_part` (`bazel/go/defs.bzl`) of its package's target
     (`TestTheTesterMoveReadsNothingOfDispatchButTheHandoff`,
     `TestAPhaseCompletionCarriesNoVerdict`).
   - `//packages/daemon/internal/workflow:workflow_check_states_test`, the state-driven testing
-    move, the tested head, both settings for CI checks, testing steps and an early failing state
+    move, the tested head, both settings for CI checks, testing steps, an early failing state and
+    lower-case canonical repository keys without stale-name or unrelated-repository fallback
     (`TestOnlyTheStateEventMovesTheTester`, `TestTheMoveReadsTheStatesAtTheTestedHead`,
     `TestJudgeStates`, `TestTheTestingMoveStateTable`, `TestATestingStepPassesWhenItsChecksPass`,
-    `TestAFailStateBeforeTheTesterCompletesStartsNothing`).
+    `TestAFailStateBeforeTheTesterCompletesStartsNothing`,
+    `TestTheTestingMoveWaitsForCanonicalRepositoryStates`,
+    `TestTheTestingMoveReadsTheCanonicalRepositoryKey`).
 - **`daemon-go/check-states-race`**, under `--config=race` as the race legs run:
   - `//packages/daemon/internal/intake:intake_check_states_test`, the decode of the check-state
     event (`TestTheIntakeDecodesACheckStateChangedEvent`).

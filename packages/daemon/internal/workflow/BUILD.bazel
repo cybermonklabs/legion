@@ -476,6 +476,8 @@ go_test_part(
             "TestTheTestingMoveStateTable",
             "TestATestingStepPassesWhenItsChecksPass",
             "TestAFailStateBeforeTheTesterCompletesStartsNothing",
+            "TestTheTestingMoveWaitsForCanonicalRepositoryStates",
+            "TestTheTestingMoveReadsTheCanonicalRepositoryKey",
         ]),
     ],
 )

@@ -101,7 +101,9 @@ func judgeStates(head record.HeadStates, leaveCI bool, movedTo string) (testingJ
 // record is the one witness of the head the tester tested: the pull request's head can have moved
 // while the tester worked (a merge forward asked of the implementer while the issue stays in
 // testing, say), so the move never substitutes that head for the one the tester recorded. The
-// route refuses a tester's completion of testing that names no commit.
+// route refuses a tester's completion of testing that names no commit. The repository is the
+// recorded identity, spelled as the record spells it: decideTesting reads the states under its
+// key (ghrepo.Renames.CanonicalKey).
 func testedHead(issue record.Issue, row record.PhaseRow, pr *record.PullRequest) (repo, head string) {
 	repo, head = issue.Repo, row.HandoffCommit
 	if pr != nil {
@@ -218,7 +220,10 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row 
 		}
 		return e.testingWaits(ctx, tx, issue, row, atCompletion, testingMove{Head: head, WaitsFor: waitsForFence, Serial: serial})
 	}
-	held, err := e.store.HeadStates(ctx, tx, issue.Key, repo, head)
+	// Dispatch keys each state by the configured rename's new name, lower-cased, and lower-cases a
+	// name no rename moves as well. The move reads that key alone, so a state set under an old name
+	// is never a fallback, and the recorded repository stays as the record spells it.
+	held, err := e.store.HeadStates(ctx, tx, issue.Key, e.cfg.RepositoryRenames.CanonicalKey(repo), head)
 	if err != nil {
 		return err
 	}

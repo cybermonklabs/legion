@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/checkstatetest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -467,6 +468,100 @@ func TestATestingStepPassesWhenItsChecksPass(t *testing.T) {
 		}
 		if tested == 0 {
 			t.Fatalf("the steps %v of the walk %s hold no step of the type testing, so nothing was tested", w.Steps, walk.name)
+		}
+	}
+}
+
+// With only old-name states held, the completed tester waits for the canonical set even though
+// its serial fence is reached. The canonical event then decides the move, not the conflicting
+// old-name state that is still held.
+func TestTheTestingMoveWaitsForCanonicalRepositoryStates(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		stale, canonical intake.DispatchCheckState
+		want             phase.Phase
+	}{
+		{"an old pass cannot replace a canonical fail", passOf("k1", "tester"), stateOf("k1", "no", "fail"), phase.Implementing},
+		{"an old fail cannot replace a canonical pass", stateOf("k1", "no", "fail"), passOf("k1", "tester"), phase.Reviewing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newStatesRig(t, phase.Testing)
+			r.engine.cfg.RepositoryRenames = ghrepo.MustRenames(ghrepo.MustRename("SjAwHaR/LeGiOn", "CyBeRmOnKlAbS/LeGiOn"))
+			r.states(headOne, 1, ofSet(tc.stale, "k1"))
+			r.complete(headOne, 1)
+			r.waitsFor(headOne, "set")
+
+			applyStates(t, r.pool, r.engine, "LEGION-208", "cybermonklabs/legion", headOne, 2, ofSet(tc.canonical, "k1"))
+			assertPhase(t, r.pool, tc.want)
+			if tc.want == phase.Implementing {
+				r.movedBackFailing(headOne, failingOf("k1", "no", "fail"))
+			} else if starts := len(roleStartsOf(t, r.pool, "LEGION-208", claim.RoleReviewer)); starts != 1 {
+				t.Fatalf("the canonical pass started the reviewer %d times, want once", starts)
+			}
+			if held := r.held(headOne).States["k1"]; held.State != tc.stale.State {
+				t.Fatalf("the old-name state changed: got %+v, want %q", held, tc.stale.State)
+			}
+		})
+	}
+}
+
+// The move reads the key Dispatch publishes for the pull request's recorded repository: a
+// configured rename's new name where the record names the old one, lower-cased. Conflicting
+// states under the record's spelling, the rename's old name or an unrelated repository decide
+// nothing, either way round. The issue and pull request keep their recorded repository names.
+func TestTheTestingMoveReadsTheCanonicalRepositoryKey(t *testing.T) {
+	t.Parallel()
+	renamed := ghrepo.MustRenames(ghrepo.MustRename("SjAwHaR/LeGiOn", "CyBeRmOnKlAbS/LeGiOn"))
+	for _, spelling := range []struct {
+		name, recorded, canonical string
+		// staleUnder is each key a conflicting state is held under before the canonical one, in order.
+		staleUnder []string
+		renames    ghrepo.Renames
+	}{
+		{"the record's casing", "SjAwHaR/LeGiOn", statesRepo, []string{"SjAwHaR/LeGiOn"}, ghrepo.Renames{}},
+		{"a rename's old name", statesRepo, "cybermonklabs/legion", []string{statesRepo}, renamed},
+		{"a rename's old name in another casing", "SjAwHaR/LeGiOn", "cybermonklabs/legion", []string{statesRepo, "SjAwHaR/LeGiOn"}, renamed},
+		{"a rename's new name", "cybermonklabs/legion", "cybermonklabs/legion", []string{statesRepo}, renamed},
+		{"a rename's new name in another casing", "CyBeRmOnKlAbS/LeGiOn", "cybermonklabs/legion", []string{statesRepo, "CyBeRmOnKlAbS/LeGiOn"}, renamed},
+		{"an unrelated repository", statesRepo, statesRepo, []string{"acme/unrelated"}, ghrepo.Renames{}},
+	} {
+		for _, tc := range []struct {
+			name             string
+			stale, canonical intake.DispatchCheckState
+			want             phase.Phase
+		}{
+			{"a stale pass beside a canonical fail", passOf("k1", "tester"), stateOf("k1", "no", "fail"), phase.Implementing},
+			{"a stale fail beside a canonical pass", stateOf("k1", "no", "fail"), passOf("k1", "tester"), phase.Reviewing},
+		} {
+			t.Run(spelling.name+": "+tc.name, func(t *testing.T) {
+				r := newStatesRig(t, phase.Testing)
+				r.engine.cfg.RepositoryRenames = spelling.renames
+				recorded := recordedPR(t, r.pool, "LEGION-208")
+				recorded.Repo = spelling.recorded
+				seedPR(t, r.pool, recorded)
+				serial := int64(1)
+				for _, stale := range spelling.staleUnder {
+					applyStates(t, r.pool, r.engine, "LEGION-208", stale, headOne, serial, ofSet(tc.stale, "k1"))
+					serial++
+				}
+				applyStates(t, r.pool, r.engine, "LEGION-208", spelling.canonical, headOne, serial, ofSet(tc.canonical, "k1"))
+				r.complete(headOne, serial)
+				if tc.want == phase.Implementing {
+					r.movedBackFailing(headOne, failingOf("k1", "no", "fail"))
+				} else {
+					assertPhase(t, r.pool, phase.Reviewing)
+					if starts := len(roleStartsOf(t, r.pool, "LEGION-208", claim.RoleReviewer)); starts != 1 {
+						t.Fatalf("the canonical pass started the reviewer %d times, want once", starts)
+					}
+				}
+				if pr := recordedPR(t, r.pool, "LEGION-208"); pr.Repo != recorded.Repo || pr.Number != recorded.Number || pr.Branch != recorded.Branch || pr.HeadSHA != recorded.HeadSHA {
+					t.Fatalf("the testing move changed the recorded pull request: got %+v, want %s#%d on %s at %s", pr, recorded.Repo, recorded.Number, recorded.Branch, recorded.HeadSHA)
+				}
+				if issue := issueOf(t, r.pool, r.engine, "LEGION-208"); issue.Repo != statesRepo || issue.GitHubRepo != statesRepo {
+					t.Fatalf("the testing move changed the recorded issue repositories: got %q and %q, want %q", issue.Repo, issue.GitHubRepo, statesRepo)
+				}
+			})
 		}
 	}
 }

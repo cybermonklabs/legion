@@ -11,8 +11,12 @@ body: |-
     record's serial. Where the tester's completion waits so with no serial 1 held, as for an issue
     whose first state events came before the workflow recorded it, the daemon reads the issue's
     event log on from its cursor as the boot's catch-up does, and the move decides once that read
-    holds every serial through the record's;
-    at the head the record names, it then waits while a check of the head's set has no state, or no
+    holds every serial through the record's.
+    The move reads the states under Dispatch's key: the configured rename's new repository name,
+    lower-cased, and the recorded repository name lower-cased where no rename applies. The recorded
+    issue, pull request and tested head keep their names. Old-name states are never a fallback,
+    even while no canonical state set is held.
+    At the head the record names, the move waits while a check of the head's set has no state, or no
     result while its CI job runs, whatever the other checks read. Once every check holds a state it
     ends at, the issue goes on to the task's next step, `reviewing` in the default steps, when every
     check reads yes there, and otherwise back to the step the completion's `returnTo` named, or the
