@@ -6096,10 +6096,10 @@ describe("data routing", () => {
   // The regression a declaration must never cause: a profile that bills another account keeps
   // its own gate model and is never reviewed by, or failed over to, the declared account's. Both
   // profiles here name the built-in `anthropic`, each with its own key, so no provider id tells
-  // their accounts apart: the profile does. omp's settings are per agent directory, and the gate
-  // reads the declaration from the operator layers of its own (askgate.ts), so each bind below
-  // stands for one profile's process, with what that profile declares: the default profile its
-  // pair, and the `pbc` profile nothing.
+  // their accounts apart: the profile does. The gate reads the declaration from omp's operator
+  // layers alone (askgate.ts), and a launcher gives each profile its own local overlay, so each
+  // bind below stands for one profile's process, with what that profile's overlay declares: the
+  // default profile its pair, and the `pbc` profile nothing.
   test("a profile on its own account is reviewed by its own gate model while another profile's pair is declared", async () => {
     enterRow();
     const personalAsked: string[] = [];
@@ -6124,7 +6124,8 @@ describe("data routing", () => {
     expect(pbcAsked).toEqual(["anthropic/pbc/claude-fable-5-1"]);
   });
   // The same regression inside one profile: a session whose account is off the declared pair
-  // keeps its own gate model, and the pair's models in its chain are never asked.
+  // keeps its own gate model. Neither the pair's models in its chain are asked, nor its own
+  // model id on the pair's account (the gateway serves `gpt-5.5` under `openai` too).
   test("a gate model off the declared pair never fails over onto the pair", async () => {
     enterRow();
     const asked: string[] = [];
@@ -6132,7 +6133,7 @@ describe("data routing", () => {
       roles: { askgate: CODEX },
       primary: CODEX,
       sharedAccounts: ONE_KEY,
-      fallbacks: [GATE, SIBLING],
+      fallbacks: [GATE, { provider: "openai", id: "gpt-5.5" }],
       complete: refusedOn("openai-codex", asked),
     });
     await g.device("t1", "dispatch_comment", COMMENT);
