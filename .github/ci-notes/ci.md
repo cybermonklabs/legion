@@ -308,6 +308,58 @@ The native ShellCheck and boundary actions instead read the S/event and P/mode p
 ShellCheck is the `shellcheck` rows' `ci_tool`, and the Go of the Go checks the Go SDK Bazel fetched, so no step installs either (#where-a-jobs-tools-come-from-and-the-steps-that-became-targets).
 `//.github/scripts:check_azure_cli_lock_test` is no manual target: it is the check's harness, whose first case runs the check over the files it reads, and the arm64 configuration's `test/test` subtracts it from `//.github/scripts:all`, as it subtracts `:ci_citations_test`, so the lint job alone runs it.
 
+## The local consumer of the required-target quality plan
+
+`bazel/prepush.sh <commit> <default-branch-ref>` checks the named pushed commit H, not the caller's edited checkout or index.
+It resolves the locally available default tip T and their merge base B.
+It creates a private detached worktree of H and clears the caller's eight Git context variables.
+It reads the graph, CI workflow, configuration catalog and tool pins from H.
+A head without CI's `bazel-shards -- plan` step or the planner's source tree is incomplete.
+There is no affected-target fallback or separate local selection list.
+
+The consumer first runs `bazel run --config=ci //tools/bazelci/cmd/lint-inputs -- collect --head H --base B --event local --out DIR`.
+DIR is its invocation-owned scratch directory's `lint-inputs` subdirectory.
+The collector prepares committed facts and source blobs, not targets or verdicts.
+The consumer passes DIR as `LEGION_LINT_INPUTS_DIR` to planning and execution.
+The catalog's lint configurations forward it with `--repo_env=LEGION_LINT_INPUTS_DIR`.
+Caller variables, including `GITHUB_EVENT_NAME`, `GITHUB_ACTIONS` and `CI`, cannot choose the event.
+
+The next command is `bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- plan --quality`.
+It supplies H's configuration catalog, workflow and cold-seconds file, one shard per architecture, the empty local event name, B and registry mode `head`.
+The shared planner alone filters the catalog's quality-marked pattern sets and applies its normal run policy and query rules.
+The consumer reads its existing plan and label files without selecting another subset.
+Without B, collection uses `--no-base`.
+Planning uses that flag only when H's own planner help declares it.
+Otherwise the run is incomplete with the missing-mode reason.
+The missing-base reason remains visible even when whole-tree checks can run.
+
+For each shard, browser and lint entry, in plan order, the consumer runs `bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- run`.
+It passes the plan, job, entry, worktree and verified Bazel, with invocation-owned `keep`, `results` and `cache` directories.
+The shared runner constructs each configuration's command and retains its keep-going flags.
+Preparation, queries, drivers and check commands use one batch output base.
+The setup-bazel bootstrap verifies bazelisk and Bazel against H's `.github/ci-tools.yaml` and `.bazelversion`.
+Their installation and native disk/repository caches live under `PREPUSH_CACHE`.
+No receipt or custom result cache decides whether a check runs.
+
+The native `bazel-cache verdict` reader follows each group's kept BEP on Linux.
+It records failed selected targets in `groups/<n>/native-failures` before the consumer prints their verdicts.
+The consumer aggregates those records into `PREPUSH_FAILURE_MARKER`.
+Exit 1 from the shared runner alone establishes no check failure.
+Without a confirmed failed check in native events, it is incomplete.
+A pass requires terminal native results for every planned label and no incomplete result from the runner.
+The runner's documented incomplete status prints each target and its reason.
+Missing events, unreadable results and undocumented statuses are incomplete, never passes.
+A known FAIL outranks incomplete results in the same entry, later entries and cancellation.
+The consumer exits 0 for pass, 1 for FAIL and 3 for incomplete.
+
+Native BEP, action profiles, execution logs and the authoritative plan survive in the evidence directory.
+The consumer removes only its private worktree, its registration and its scratch directory, with bounded Git and removal commands.
+Cancellation or failed evidence retention keeps scratch for recovery.
+`PREPUSH_SCRATCH_PARENT`, `PREPUSH_FAILURE_MARKER`, `worktrees/head` and `groups/<n>/native-failures` preserve the push step's recovery paths.
+`bazel/prepush.test.sh` exercises committed fixtures through the real native verdict reader.
+Its `--mutant exit-one-is-failure` and `--mutant incomplete-is-pass` modes plant those two wrong verdict mappings.
+Each mode must fail the harness.
+
 ## Why the Azure CLI lock check reads two files
 
 `.github/scripts/check-azure-cli-lock.sh` holds `packages/daemon/docker/azure-cli/requirements.txt`, the lock the worker image installs azure-cli from, to `packages/daemon/docker/azure-cli/requirements.in` beside it.

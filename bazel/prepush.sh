@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Direct consumer of H's CI export. Selection, command construction and native verdicts
-# belong to H's shared tools; this file supplies private Git/Bazel invocation plumbing.
+# Direct consumer of H's required-target plan. H's shared tools select targets,
+# construct commands and read native verdicts; this file supplies Git/Bazel plumbing.
 exec >&2
 if [ "$#" -ne 2 ]; then
   echo 'usage: bazel/prepush.sh <commit> <default-branch-ref>'
@@ -75,7 +75,7 @@ cleanup() {
         ;;
     esac
   done
-  if [ "$preserve_scratch" = true ] || [ -e "$scratch/keep" ] ||
+  if [ "$preserve_scratch" = true ] || [ -e "$scratch/retain" ] ||
     { [ "$consumer_started" = true ] && [ ! -e "$scratch/aggregation-complete" ]; }; then
     echo "prepush: recovery scratch retained: $scratch (groups/*/native-failures)"
   elif ! timeout -k 1 3 "$PREPUSH_RM_COMMAND" -rf -- "$scratch"; then
@@ -91,7 +91,7 @@ stop() {
   trap '' INT TERM HUP
   # Do not erase records a killed follower has not yet aggregated, even if the disk is full.
   preserve_scratch=true
-  touch "$scratch/keep" || true
+  touch "$scratch/retain" || true
   if [ -n "$child" ]; then
     kill -TERM "$child" 2>/dev/null || true
     wait "$child" || child_status=$?
@@ -175,7 +175,7 @@ def missing(why):
 def keep_scratch():
     # Absence of aggregation-complete also fences cleanup when no file can be written.
     try:
-        (scratch / "keep").touch()
+        (scratch / "retain").touch()
     except OSError:
         pass
 
@@ -188,15 +188,15 @@ def clean_env(given):
 
 
 env = clean_env(os.environ)
-# A fixed local event and invocation-owned paths, never a caller's CI selection inputs.
-for name in ("GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH", "EVERY_JOB", "TWO_BUILDS_ALONE",
-             "FORMAL_MODELS_ALONE", "COMMAND", "STARTUP_FLAGS", "FLAGS", "GO_CPU_EXEC",
-             "LEGION_LINT_INPUTS_DIR", "BAZEL_DIFF"):
-    env.pop(name, None)
-env.update(HEAD=head, BASE=base, NO_BASE_REASON=no_base, RUNNER_TEMP=str(scratch / "worktrees"),
-           BAZEL_SELECT_DIR=str(scratch / "select"), BAZEL_REACHED_DIR=str(scratch / "reached"),
-           BAZEL_AFFECTED_DIR=str(scratch / "affected"), EVENT_FIELDS=str(scratch / "event-fields.json"),
-           CI_TOOLS_MANIFEST=str(workspace / ".github/ci-tools.yaml"))
+# Neither the planner's event nor the collector's local mode comes from the caller.
+for name in list(env):
+    if name.startswith(("GITHUB_", "ACTIONS_", "RUNNER_")) or name in (
+            "CI", "LEGION_LINT_INPUTS_DIR", "CI_TOOLS_MANIFEST"):
+        env.pop(name)
+tmp = scratch / "tmp"
+tmp.mkdir(exist_ok=True)
+env["TMPDIR"] = str(tmp)
+env["CI_TOOLS_MANIFEST"] = str(workspace / ".github/ci-tools.yaml")
 
 
 class Stopped(Exception):
@@ -229,11 +229,10 @@ def finish(process):
     return status
 
 
-def run(argv, *, capture=False, env=None, output=None):
-    process = start(argv, env=globals()["env"] if env is None else env,
-                    stdin=subprocess.DEVNULL,
+def run(argv, *, capture=False, merge_stderr=False, output=None):
+    process = start(argv, stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE if capture else output or sys.stderr,
-                    stderr=sys.stderr)
+                    stderr=subprocess.STDOUT if merge_stderr else sys.stderr)
     data, _ = process.communicate()
     active.discard(process)
     return process.returncode, data
@@ -275,37 +274,34 @@ def aggregate():
 
 
 def supported_interface():
-    document = yaml.safe_load((workspace / ".github/workflows/ci.yaml").read_text())
-    steps = document["jobs"]["changes"]["steps"]
-    # Recognize the actual shared route, not its admission or selection logic.
-    calls = []
-    for step in steps:
-        words = shlex.split(str(step.get("run", "")), comments=True)
+    if not (workspace / "tools/bazelci/cmd/bazel-shards").is_dir():
+        return False
+    workflow = workspace / ".github/workflows/ci.yaml"
+    if not workflow.is_file():
+        return False
+    document = yaml.safe_load(workflow.read_text())
+    for step in document.get("jobs", {}).get("changes", {}).get("steps", []):
+        words = shlex.split(str(step.get("run", "")).replace("\\\n", " "), comments=True)
         for index, word in enumerate(words):
-            if word.removeprefix("./") == "bazel/bazel-select.sh" and index + 1 < len(words):
-                calls.append(words[index + 1])
-            elif word.removeprefix("./") == "bazel/affected.sh":
-                calls.append("affected")
-    wanted = ["event-fields", "plan", "affected", "answer"]
-    return [word for word in calls if word in wanted] == wanted
+            if word == "//tools/bazelci/cmd/bazel-shards" and words[index + 1:index + 3] == ["--", "plan"]:
+                return True
+    return False
 
 
-def bootstrap(with_diff):
+def bootstrap():
     global tool_root
-    # Cache installations by H's pin bytes, not by a second version/digest table. A pin
-    # change gets its own installation; tampered bytes at that installation still refuse.
+    # H's pin bytes name the installation. The installer still verifies cached bytes.
     pins = b"\0".join((workspace / path).read_bytes()
                       for path in (".bazelversion", ".github/ci-tools.yaml"))
     tool_root = cache / "tools" / hashlib.sha256(pins).hexdigest() / f"{sys.platform}-{os.uname().machine}"
-    # The installer's own status reaches the report, so its reason is never rewritten as 1.
     shell = '''source "$1" || exit 1
-setup_bazel_install "$2" "$3" "$4" "$5" || exit $?
-printf '%s\\0' "$PATH" "$BAZELISK_HOME" "$BAZELISK_VERIFY_SHA256" > "$6"
+setup_bazel_install "$2" "$3" "$4" false || exit $?
+printf '%s\\0' "$PATH" "$BAZELISK_HOME" "$BAZELISK_VERIFY_SHA256" > "$5"
 '''
     exported = scratch / "bootstrap-env"
     status, _ = run(["bash", "-c", shell, "prepush-bootstrap",
                      workspace / ".github/actions/setup-bazel/bootstrap.sh", workspace,
-                     tool_root / "bin", tool_root / "bazelisk", "true" if with_diff else "false", exported])
+                     tool_root / "bin", tool_root / "bazelisk", exported])
     if status:
         missing(f"setup-bazel exited {status}")
         return False
@@ -314,286 +310,19 @@ printf '%s\\0' "$PATH" "$BAZELISK_HOME" "$BAZELISK_VERIFY_SHA256" > "$6"
         raise ValueError("setup-bazel left incomplete exported facts")
     env.update(zip(("PATH", "BAZELISK_HOME", "BAZELISK_VERIFY_SHA256"),
                    (os.fsdecode(value) for value in values[:3])))
-    env["BAZEL_DIFF"] = str(tool_root / "bin/bazel-diff")
     return True
 
 
-def select(verb, **options):
-    return run(["bash", workspace / "bazel/bazel-select.sh", verb], **options)[0]
-
-
-def groups_of(record):
-    if type(record.get("schema")) is not int or record["schema"] != 1:
-        raise ValueError("unsupported effective schema")
-    decision = record["decision"]
-    say(f"interface=affected; mode={decision.get('mode')}; reason={decision.get('why')}")
-    if (decision.get("head") != head or decision.get("base") != (base or None)
-            or decision.get("event") != "local" or decision.get("selector_failed") is not False
-            or decision.get("changes_unresolved") is not None
-            or not isinstance(decision.get("changes_outputs"), dict)):
-        raise ValueError("CI decision has failed selection, unresolved facts or unequal H/B/event")
-    catalog = record["catalog"]
-    if catalog.get("present") is not True or catalog.get("error") is not None:
-        raise ValueError(f"quality catalog missing or unreadable: {catalog.get('error')}")
-    pairs, sets = record["pairs"], catalog["sets"]
-    if not isinstance(pairs, list) or not isinstance(sets, list):
-        raise ValueError("CI pairs or catalog sets are not arrays")
-    by_id = {}
-    for entry in sets:
-        identity = (entry["configuration"], entry["set"])
-        if (not isinstance(identity[0], str) or type(identity[1]) is not int
-                or identity in by_id or type(entry.get("quality")) is not bool
-                or entry.get("error") is not None or not isinstance(entry.get("from"), str)
-                or not isinstance(entry.get("outside_unit"), list)
-                or not isinstance(entry.get("differs"), list)):
-            raise ValueError("invalid quality catalog facts")
-        by_id[identity] = entry
-        if entry["quality"] and (entry.get("unit_found") is not True or entry["outside_unit"]
-                or not any(f"{pair['job']}/{pair['unit']}" == entry["from"] for pair in pairs)):
-            raise ValueError(f"unmatched claimed quality membership: {identity!r} from {entry['from']}")
-    if not any(entry["quality"] for entry in sets):
-        raise ValueError("catalog has no quality marks; an empty selection is not proved")
-    grouped = {}
-    go_environments = {}
-    for pair in pairs:
-        name = f"{pair['job']}/{pair['unit']} leg={pair.get('leg')} step={pair.get('step')}"
-        if pair.get("admitted") is False:
-            say(f"not admitted: {name}")
-            continue
-        labels = pair.get("labels")
-        if not isinstance(labels, list) or any(not isinstance(label, str) for label in labels):
-            missing(f"{name}: unknown labels")
-            continue
-        quality, classes = [], pair.get("quality", {})
-        for label in labels:
-            covering = classes.get(label, [])
-            if not covering:
-                missing(f"{name}: {label}: no covering catalog membership")
-                continue
-            marked = False
-            valid = True
-            for membership in covering:
-                entry = by_id.get((membership.get("configuration"), membership.get("set")))
-                if (entry is None or type(membership.get("quality")) is not bool
-                        or membership["quality"] != entry["quality"] or membership.get("from") != entry["from"]):
-                    valid = False
-                    break
-                marked |= membership["quality"]
-            if not valid:
-                missing(f"{name}: {label}: invalid catalog membership")
-            elif marked:
-                quality.append(label)
-                say(f"selected quality: {label}; {name}; inputs={json.dumps(pair.get('inputs'), sort_keys=True)}")
-            else:
-                say(f"excluded behavior (CI/off-pod): {label}; {name}; inputs={json.dumps(pair.get('inputs'), sort_keys=True)}")
-        if pair.get("admitted") is not True:
-            missing(f"{name}: unresolved admission")
-            continue
-        if not quality:
-            # Unknown execution facts on behavior-only work cannot run behavior here.
-            if not labels and pair.get("complete") is not True:
-                missing(f"{name}: empty labels without a complete CI export")
-            continue
-        if pair.get("complete") is not True or pair.get("unresolved"):
-            missing(f"{name}: unresolved execution data {pair.get('unresolved')}")
-            continue
-        inputs = pair["inputs"]
-        for field in ("startup-flags", "flags"):
-            words = inputs[field]
-            if not isinstance(words, list) or any(not isinstance(word, str) or word.split() != [word] for word in words):
-                raise ValueError(f"{name}: {field} cannot round-trip through invocation without changing argv")
-        if inputs["command"] not in ("test", "build") or not isinstance(inputs["go-cpu-exec"], str):
-            missing(f"{name}: unsupported invocation inputs")
-            continue
-        if any(word.split("=", 1)[0] in ("--output_base", "--batch", "--nobatch")
-               for word in inputs["startup-flags"]):
-            missing(f"{name}: CI startup flags conflict with the owned batch output base")
-            continue
-        blocks = pair["env"]
-        for level in ("workflow", "job", "step"):
-            for key, value in blocks[level].items():
-                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or not isinstance(value, str):
-                    raise ValueError(f"{name}: unresolved environment {level}.{key}")
-        started = {**env, **blocks["workflow"], **blocks["job"]}
-        setup = pair.get("setup_bazel_calls", [])
-        if any(type(call.get("export_go_env")) is not bool for call in setup):
-            missing(f"{name}: unresolved setup-bazel environment export")
-            continue
-        if any(call["export_go_env"] for call in setup):
-            environment_key = json.dumps(started, sort_keys=True)
-            if environment_key not in go_environments:
-                status, data = run(["go", "env", "-json", "GOCACHE", "GOMODCACHE", "GOROOT"],
-                                   env=started, capture=True)
-                go_environments[environment_key] = json.loads(data) if status == 0 else {}
-            go_env = go_environments[environment_key]
-            if not all(isinstance(go_env.get(key), str) and go_env[key] for key in ("GOCACHE", "GOMODCACHE", "GOROOT")):
-                missing(f"{name}: setup-bazel's required host Go environment is unavailable")
-                continue
-            started.update(go_env)
-        started.update(blocks["step"])
-        if any(value == "unresolved" for value in pair.get("forwarded", {}).values()):
-            missing(f"{name}: unresolved forwarded environment")
-            continue
-        if inputs["go-cpu-exec"] and not all(started.get(key) for key in ("GITHUB_JOB", "GITHUB_ACTION")):
-            missing(f"{name}: CPU wrapper requires unavailable GitHub job/action facts")
-            continue
-        started = clean_env(started)
-        key = json.dumps([inputs, started], sort_keys=True)
-        if key not in grouped:
-            grouped[key] = (inputs, started, [])
-        grouped[key][2].extend(label for label in quality if label not in grouped[key][2])
-    return list(grouped.values())
-
-
-def report_native(path, labels):
-    global failed
-    report = json.loads(path.read_text())
-    # Accept only the documented native outcome fields, never a Bazel subprocess status.
-    targets = report["targets"]
-    if report.get("outcome") == "FAIL":
-        failed = True
-    if report.get("outcome") not in ("PASS", "FAIL", "INCOMPLETE") or type(report.get("complete")) is not bool:
-        raise ValueError("malformed native verdict")
-    seen = set()
-    for target in targets:
-        if target["label"] not in labels or target["label"] in seen:
-            raise ValueError("native verdict has an unexpected or duplicate requested target")
-        seen.add(target["label"])
-        if target["outcome"] == "FAIL":
-            failed = True
-        elif target["outcome"] != "PASS" or target["complete"] is not True:
-            missing(f"{target['label']}: {target.get('reasons')}")
-        configurations = target["configurations"]
-        for configuration in configurations:
-            say(f"{target['label']} configuration={configuration['configuration']}: "
-                f"{configuration['outcome']}; complete={configuration['complete']}; reasons={configuration['reasons']}")
-        say(f"{target['label']}: {target['outcome']}; complete={target['complete']}; reasons={target['reasons']}")
-    if seen != set(labels) or report["complete"] is not True or report["outcome"] == "INCOMPLETE":
-        missing(f"native result incomplete: {report.get('reasons')}; missing={sorted(set(labels) - seen)}")
-
-
-def execute_groups(groups):
-    global failed
-    # The producer is a prerequisite, not a collector reimplemented by this consumer.
-    producer = "//tools/bazelci/cmd/lint-inputs"
-    status, data = run([env["BAZEL"], "query", "--output=label", producer], capture=True)
-    if status or (data or b"").decode().splitlines() != [producer + ":lint-inputs"]:
-        missing(f"selected native quality checks lack declared producer {producer}")
-        return
-    carrier = scratch / "lint-inputs"
-    collect = [env["BAZEL"], "run", "--config=ci", producer, "--", "collect", "--head", head]
-    collect.extend(["--base", base] if base else ["--no-base"])
-    status, _ = run([*collect, "--event", "local", "--out", carrier])
-    if status:
-        missing(f"lint-inputs preparation exited {status}")
-        return
-    status, _ = run([env["BAZEL"], "build", "--config=ci", "//tools/bazelci/cmd/bazel-cache"])
-    if status:
-        missing(f"native verdict reader build exited {status}")
-        return
-    status, data = run([env["BAZEL"], "info", "--config=ci", "bazel-bin"], capture=True)
-    if status:
-        missing(f"native reader output location exited {status}")
-        return
-    reader = Path(os.fsdecode(data).strip()) / "tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
-    if not reader.is_file() or not os.access(reader, os.X_OK):
-        missing(f"H's built native verdict reader is unavailable: {reader}")
-        return
-    for number, (inputs, started, labels) in enumerate(groups, 1):
-        directory = scratch / "groups" / str(number)
-        directory.mkdir()
-        requested, bep = directory / "requested.txt", directory / "bep.json"
-        requested.write_text("".join(label + "\n" for label in labels))
-        started = dict(started, LEGION_LINT_INPUTS_DIR=str(carrier),
-                       COMMAND=inputs["command"], STARTUP_FLAGS=" ".join(inputs["startup-flags"]),
-                       FLAGS=" ".join(inputs["flags"]), GO_CPU_EXEC=inputs["go-cpu-exec"])
-        cpu = directory / "cpu"
-        cpu.mkdir()
-        argv_path, verdict = directory / "argv", directory / "verdict.json"
-        with argv_path.open("wb") as output:
-            status = run(["bash", workspace / "bazel/bazel-select.sh", "invocation", "--workspace", workspace,
-                          "--go-cpu-dir", cpu, "--bep-file", bep, "--target-pattern-file", requested,
-                          "--output_base", cache / "output-base", "--batch", "--keep_going", "--lint-inputs-env",
-                          "--execution_log_compact_file", directory / "execution.log", "--profile", directory / "profile.json"],
-                         env=started, output=output)[0]
-        if status:
-            missing(f"group {number}: shared invocation refused, exit {status}")
-            continue
-        raw = argv_path.read_bytes()
-        if not raw.endswith(b"\0"):
-            missing(f"group {number}: shared invocation supplied no complete argv")
-            continue
-        argv = [os.fsdecode(word) for word in raw.split(b"\0")[:-1]]
-        # A regular, stable inode exists before the native Linux follower starts.
-        bep.touch()
-        native_marker = directory / "native-failures"
-        with verdict.open("wb") as output:
-            if sys.platform.startswith("linux"):
-                read_fd, write_fd = os.pipe()
-                try:
-                    follower = start([reader, "verdict", "--requested", requested, "--follow",
-                                      "--failure-marker", native_marker, bep], stdin=read_fd,
-                                     stdout=output, stderr=sys.stderr)
-                    producer_process = start([env["BAZEL"], *argv], env=started,
-                                             stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr)
-                    producer_status = finish(producer_process)
-                except BaseException:
-                    end_children()
-                    raise
-                finally:
-                    os.close(read_fd)
-                    os.close(write_fd)  # EOF follows producer exit/reap, including on cancellation.
-                reader_status = finish(follower)
-            else:
-                producer_status = run([env["BAZEL"], *argv], env=started)[0]
-                reader_status = run([reader, "verdict", "--requested", requested, bep], output=output)[0]
-        if not sys.platform.startswith("linux") and reader_status == 0:
-            # Completed-BEP platforms have no live marker CLI. Retain its native report before output.
-            report = json.loads(verdict.read_text())
-            records = [{"label": target["label"], "configuration": configuration["configuration"],
-                        "reasons": configuration["reasons"]}
-                       for target in report["targets"] for configuration in target["configurations"]
-                       if configuration["outcome"] == "FAIL"]
-            native_marker.write_text("".join(json.dumps(record) + "\n" for record in records))
-        aggregate()
-        if reader_status == 3 and sys.platform.startswith("linux"):
-            failed = True
-            keep_scratch()
-            say(f"FAIL: group {number}: native reader confirmed failure but could not record it (exit 3)")
-        elif reader_status:
-            missing(f"group {number}: native verdict reader exited {reader_status}")
-        else:
-            report_native(verdict, labels)
-        if producer_status:
-            missing(f"group {number}: Bazel exited {producer_status}; only native check evidence supplies FAIL")
-        for name in ("bep.json", "profile.json", "execution.log"):
-            path = directory / name
-            if not path.is_file() or path.stat().st_size == 0:
-                missing(f"group {number}: missing native {name}")
-
-
-def main():
-    cache.mkdir(parents=True, exist_ok=True)
-    if not supported_interface():
-        say("interface=unsupported; mode=unknown")
-        missing("unsupported CI interface; required-target integration is not implemented")
-        return
-    say("interface=affected (H's CI definition)")
-    with open(env["EVENT_FIELDS"], "wb") as output:
-        status = run(["bash", workspace / "bazel/bazel-select.sh", "event-fields", "--local"], output=output)[0]
-    plan_status = select("plan") if status == 0 else status
-    plan = json.loads((scratch / "select/plan.json").read_text()) if plan_status == 0 else {}
-    mode = plan.get("mode")
-    say(f"mode={mode if mode is not None else 'unknown'}")
-    setup_ok = bootstrap(mode == "query")
-    # Every Bazel call uses the one verified launcher/output base and native caches. The
-    # shared invocation supplies its own --batch/output_base; the wrapper never repeats them.
+def bazel_wrapper():
+    # One verified launcher, batch output base and native disk/repository caches for
+    # preparation, queries, drivers and the commands the shared runner constructs.
     rc = scratch / "cache.bazelrc"
     rc.write_text("".join(f"common --{name}={shlex.quote(str(cache / directory))}\n"
                           for name, directory in (("disk_cache", "disk-cache"), ("repository_cache", "repository-cache"))))
     wrapper = scratch / "bounded/bazel"
     wrapper.write_text('''#!/usr/bin/env python3
 import os
+from pathlib import Path
 import sys
 args = sys.argv[1:]
 commands = {"query", "cquery", "aquery", "build", "test", "run", "info", "clean", "mod", "version"}
@@ -606,31 +335,231 @@ if not any(word == "--batch" for word in startup):
     extra.append("--batch")
 if not any(word == "--output_base" or word.startswith("--output_base=") for word in startup):
     extra.append("--output_base=" + os.environ["PREPUSH_OUTPUT_BASE"])
+# The shared runner owns execution flags. Add only the native action-profile evidence,
+# beside the BEP whose path the runner supplied, without changing target membership.
+if "--" not in args:
+    bep = next((word.split("=", 1)[1] for word in args if word.startswith("--build_event_json_file=")), None)
+    if bep and not any(word == "--profile" or word.startswith("--profile=") for word in args):
+        args.append("--profile=" + str(Path(bep).parent / "profile.json.gz"))
 os.execv(os.environ["PREPUSH_BAZEL"], [os.environ["PREPUSH_BAZEL"], *extra, *args])
 ''')
     wrapper.chmod(0o700)
     env.update(BAZEL=str(wrapper), PREPUSH_BAZEL=str(tool_root / "bin/bazel"), PREPUSH_BAZEL_RC=str(rc),
                PREPUSH_OUTPUT_BASE=str(cache / "output-base"))
-    affected_status = None
-    if mode == "query" and setup_ok:
-        (scratch / "affected").mkdir(exist_ok=True)
-        with (scratch / "affected/reached.txt").open("wb") as output:
-            affected_status = run(["bash", workspace / "bazel/affected.sh", base, head], output=output)[0]
-        if affected_status:
-            missing(f"affected preparation exited {affected_status}")
-    env["OUTCOMES"] = (f"plan={'success' if plan_status == 0 else 'failure'} "
-                       f"setup={'success' if setup_ok else 'failure'} "
-                       f"affected={'skipped' if affected_status is None else 'success' if affected_status == 0 else 'failure'}")
-    answer_status = select("answer")
-    effective_status = select("effective") if answer_status == 0 and setup_ok else 1
-    if plan_status or answer_status or effective_status:
-        missing(f"selector failed: plan={plan_status}, answer={answer_status}, effective={effective_status}")
+
+
+def documented_incomplete_status():
+    # This head predates the distinct status unless its own CLI documentation says
+    # otherwise. Unknown statuses are incomplete too, never guessed passes or FAILs.
+    comments = []
+    for name in ("main.go", "run.go"):
+        path = workspace / "tools/bazelci/cmd/bazel-shards" / name
+        if path.is_file():
+            comments.extend(line.lstrip()[2:].strip() for line in path.read_text().splitlines()
+                            if line.lstrip().startswith("//"))
+    text = " ".join(comments)
+    statuses = {int(match[1]) for match in re.finditer(r"\b(\d+)\s+[^;.\n]*\bincomplete\b[^;.\n]*", text)
+                if int(match[1]) not in (0, 1, 2)}
+    return next(iter(statuses)) if len(statuses) == 1 else None
+
+
+def plan_entries(path):
+    plan = json.loads(path.read_text())
+    if plan.get("head") != head or plan.get("ci_base_sha", "") != base or plan.get("registry_mode") != "head":
+        raise ValueError("required-target plan has unequal H/B or registry mode")
+    entries = []
+    for job in ("shard", "browser", "lint"):
+        for entry in plan[job]:
+            for group in entry["groups"]:
+                if any(word.split("=", 1)[0] in ("--output_base", "--batch", "--nobatch")
+                       for word in group.get("startup_flags", [])):
+                    raise ValueError(f"{group['configuration']}: startup flags conflict with the owned batch output base")
+                labels = (path.parent / group["labels_file"]).read_text().split()
+                if len(labels) != group["count"] or not labels or len(labels) != len(set(labels)):
+                    raise ValueError(f"{group['configuration']}: planned labels disagree with count or are empty/duplicated")
+                say(f"planned {job}/{entry['entry']}: {group['configuration']}, {len(labels)} labels")
+            entries.append((job, entry))
+    return entries
+
+
+def report_native(path, labels):
+    global failed
+    report = json.loads(path.read_text())
+    if report.get("outcome") not in ("PASS", "FAIL", "INCOMPLETE") or type(report.get("complete")) is not bool:
+        raise ValueError("malformed native verdict")
+    seen, confirmed = set(), False
+    for target in report["targets"]:
+        if target["label"] not in labels or target["label"] in seen:
+            raise ValueError("native verdict has an unexpected or duplicate requested target")
+        seen.add(target["label"])
+        if target["outcome"] == "FAIL":
+            failed = confirmed = True
+        elif target["outcome"] != "PASS" or target["complete"] is not True:
+            missing(f"{target['label']}: {target.get('reasons')}")
+        for configuration in target["configurations"]:
+            say(f"{target['label']} configuration={configuration['configuration']}: "
+                f"{configuration['outcome']}; complete={configuration['complete']}; reasons={configuration['reasons']}")
+        say(f"{target['label']}: {target['outcome']}; complete={target['complete']}; reasons={target['reasons']}")
+    if seen != set(labels) or report["complete"] is not True or report["outcome"] == "INCOMPLETE":
+        missing(f"native result incomplete: {report.get('reasons')}; missing={sorted(set(labels) - seen)}")
+    return confirmed
+
+
+def native_reader():
+    status, _ = run([env["BAZEL"], "build", "--config=ci", "//tools/bazelci/cmd/bazel-cache"])
+    if status:
+        missing(f"native verdict reader build exited {status}")
+        return None
+    status, data = run([env["BAZEL"], "info", "--config=ci", "bazel-bin"], capture=True)
+    if status:
+        missing(f"native reader output location exited {status}")
+        return None
+    reader = Path(os.fsdecode(data).strip()) / "tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
+    if not reader.is_file() or not os.access(reader, os.X_OK):
+        missing(f"H's built native verdict reader is unavailable: {reader}")
+        return None
+    return reader
+
+
+def execute_entries(path, entries, reader):
+    global failed
+    number = 0
+    incomplete_status = documented_incomplete_status()
+    for job, entry in entries:
+        followers = []
+        try:
+            # The runner owns the command order. Observe every group before it starts,
+            # so a kill cannot lose a confirmed failure between native events and output.
+            for group in entry["groups"]:
+                number += 1
+                directory = scratch / "groups" / str(number)
+                directory.mkdir()
+                requested = path.parent / group["labels_file"]
+                labels = requested.read_text().split()
+                kept = scratch / "keep" / (group["configuration"] + "-0000")
+                kept.mkdir(parents=True)
+                bep = kept / "bep.json"
+                bep.touch()
+                verdict = directory / "verdict.json"
+                native_marker = directory / "native-failures"
+                output = verdict.open("wb")
+                follower, write_fd = None, None
+                if sys.platform.startswith("linux"):
+                    read_fd, write_fd = os.pipe()
+                    try:
+                        follower = start([reader, "verdict", "--command", group["command"], "--requested", requested, "--follow",
+                                          "--failure-marker", native_marker, bep],
+                                         stdin=read_fd, stdout=output, stderr=sys.stderr)
+                    finally:
+                        os.close(read_fd)
+                followers.append((follower, write_fd, output, verdict, requested, labels, bep, native_marker))
+            run_status, _ = run([env["BAZEL"], "run", "--config=ci", "//tools/bazelci/cmd/bazel-shards", "--", "run",
+                                 "--plan", path, "--job", job, "--entry", entry["entry"],
+                                 "--keep", scratch / "keep", "--results", scratch / "results",
+                                 "--cache", scratch / "cache", "--root", workspace, "--bazel", env["BAZEL"]])
+        except BaseException:
+            end_children()
+            raise
+        finally:
+            # A pipe's EOF follows the producer's exit/reap, including cancellation.
+            for _, write_fd, _, _, _, _, _, _ in followers:
+                if write_fd is not None:
+                    os.close(write_fd)
+        completed = []
+        for group, (follower, _, output, verdict, requested, labels, bep, native_marker) in zip(entry["groups"], followers):
+            try:
+                if follower is not None:
+                    reader_status = finish(follower)
+                else:
+                    reader_status = run([reader, "verdict", "--command", group["command"], "--requested", requested, bep], output=output)[0]
+            finally:
+                output.close()
+            if follower is None and reader_status == 0:
+                # Completed-BEP platforms retain the same native records before output.
+                report = json.loads(verdict.read_text())
+                records = [{"label": target["label"], "configuration": configuration["configuration"],
+                            "reasons": configuration["reasons"]}
+                           for target in report["targets"] for configuration in target["configurations"]
+                           if configuration["outcome"] == "FAIL"]
+                native_marker.write_text("".join(json.dumps(record) + "\n" for record in records))
+            completed.append((reader_status, follower, verdict, labels, bep, native_marker))
+        if any(status == 3 and follower is not None for status, follower, _, _, _, _ in completed):
+            failed = True
+            keep_scratch()
+        # Join every follower before aggregating. Another group's marker must not be
+        # marked aggregated while that follower can still append a failed target.
+        aggregate()
+        entry_failed = False
+        for reader_status, follower, verdict, labels, bep, native_marker in completed:
+            if native_marker.exists() and native_marker.stat().st_size:
+                entry_failed = True
+            if reader_status == 3 and follower is not None:
+                failed = entry_failed = True
+                keep_scratch()
+                say("FAIL: native reader confirmed failure but could not record it (exit 3)")
+            elif reader_status:
+                missing(f"{bep}: native verdict reader exited {reader_status}")
+            else:
+                try:
+                    entry_failed = report_native(verdict, labels) or entry_failed
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    missing(f"{bep}: unreadable native verdict: {error}")
+            for name in ("bep.json", "profile.json.gz", "execution-log.binpb.zst"):
+                native_path = bep.parent / name
+                if not native_path.is_file() or native_path.stat().st_size == 0:
+                    missing(f"{native_path}: missing or empty native {name}")
+        context = f"{job}/{entry['entry']}"
+        if run_status == 1 and not entry_failed:
+            missing(f"{context}: run exited 1 without a confirmed failed check")
+        elif run_status not in (0, 1):
+            if run_status == incomplete_status:
+                missing(f"{context}: run reported incomplete (exit {run_status}); see target reasons above")
+            else:
+                missing(f"{context}: run exited undocumented status {run_status}")
+        if entry_failed:
+            say(f"{context}: FAIL")
+
+
+def main():
+    cache.mkdir(parents=True, exist_ok=True)
+    if not supported_interface():
+        missing("H has no required-target planner")
         return
-    groups = groups_of(json.loads((scratch / "select/effective.json").read_text()))
-    if groups:
-        execute_groups(groups)
+    say("interface=required-target (H's CI definition)")
+    if not bootstrap():
+        return
+    bazel_wrapper()
+    carrier = scratch / "lint-inputs"
+    collect = [env["BAZEL"], "run", "--config=ci", "//tools/bazelci/cmd/lint-inputs", "--", "collect", "--head", head]
+    collect.extend(["--base", base] if base else ["--no-base"])
+    status, _ = run([*collect, "--event", "local", "--out", carrier])
+    if status:
+        missing(f"lint-inputs preparation exited {status}")
+        return
+    env["LEGION_LINT_INPUTS_DIR"] = str(carrier)
+    planner = [env["BAZEL"], "run", "--config=ci", "//tools/bazelci/cmd/bazel-shards", "--"]
+    if not base:
+        _, help_text = run([*planner, "plan", "--help"], capture=True, merge_stderr=True)
+        if not re.search(rb"(?m)^\s*--?no-base(?:\s|=|$)", help_text or b""):
+            missing("H's planner has no no-base mode")
+            return
+    path = scratch / "plan/plan.json"
+    path.parent.mkdir()
+    argv = [*planner, "plan", "--quality", "--configurations", ".github/ci/configurations.json",
+            "--workflow", ".github/workflows/ci.yaml", "--cold-seconds", ".github/ci/cold-seconds.tsv",
+            "--shards-x64", "1", "--shards-arm64", "1", "--event-name", ""]
+    argv.extend(["--base", base] if base else ["--no-base"])
+    status, _ = run([*argv, "--registry-mode", "head", "--out", path, "--bazel", env["BAZEL"], "--root", workspace])
+    if status:
+        missing(f"required-target plan exited {status}")
+        return
+    entries = plan_entries(path)
+    if entries:
+        reader = native_reader()
+        if reader is not None:
+            execute_entries(path, entries, reader)
     else:
-        say("no eligible quality labels in the successful CI export")
+        say("no entries in the successful required-target plan")
 
 
 try:
@@ -653,7 +582,7 @@ finally:
             missing(f"native failure aggregation failed: {error}")
     try:
         evidence.mkdir(parents=True, exist_ok=False)
-        for name in ("groups", "select", "affected"):
+        for name in ("groups", "plan", "keep", "results"):
             source = scratch / name
             if source.exists():
                 shutil.copytree(source, evidence / name)

@@ -13,19 +13,14 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# Direct consumer over isolated committed fixtures and a stand-in Bazel; no product tests.
+# Direct consumer over committed fixtures and a stand-in Bazel, with the real native reader.
 harness_test(
     name = "prepush_test",
     src = "prepush.test.sh",
     data = [
-        "bazel-select.sh",
-        "bazel_patterns.py",
         "prepush.sh",
-        "//.github/scripts:ci-ok-classes.jq",
-        "//.github/scripts:ci_ok_classes.py",
-        "//.github/scripts:ci_router_outputs.py",
-        "//.github/scripts:fetch-depth-if-shallow.sh",
         "//.github/scripts:test-lib.sh",
+        "//tools/bazelci/cmd/bazel-cache",
     ],
 )
 
