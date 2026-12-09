@@ -489,6 +489,53 @@ func TestAReplyFromTheSessionARetryReachedIsStoredOnItsAttempt(t *testing.T) {
 	}
 }
 
+// The other side of the two tests above: a body reply naming the replying session's own attempt
+// that no Stop withdrew stays on that attempt, even where a later attempt of the message exists.
+// Here the session accepted attempt 1, and the person's retry then opened attempt 2 to the same
+// session as an Aside; the reply naming attempt 1 is stored on attempt 1, and attempt 2 holds no
+// reply. The attempt-order model leaves this case to this test (packages/pi-shared/src/
+// attempt-table.ts, ORDER_BOUNDS: the agent's reply runs only where attempt 1 is withdrawn).
+func TestAReplyNamingAnAttemptNoStopWithdrewStaysOnItAfterARetry(t *testing.T) {
+	t.Parallel()
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			w := newStopOrderWorld(t, version)
+			created := postAgentMessage(t, w.handler, interruptTestSession, map[string]any{"body": "Please summarise the last run.", "delivery": "steer"}, "alice")
+			if created.Code != http.StatusCreated {
+				t.Fatalf("send: %d %s", created.Code, created.Body)
+			}
+			message := decodeBody[model.Message](t, created)
+			if accepted := acceptDelivery(t, w.handler, message.ID, 1, interruptTestSession); accepted.Code != http.StatusOK {
+				t.Fatalf("accept attempt 1 of %s: %d %s", message.ID, accepted.Code, accepted.Body)
+			}
+			retry := retryDelivery(t, w.handler, message.ID, "aside", "alice")
+			if retry.Code != http.StatusCreated {
+				t.Fatalf("retry: %d %s, want 201", retry.Code, retry.Body)
+			}
+			if retried := decodeBody[model.MessageDelivery](t, retry); retried.Attempt != 2 || retried.SessionID != interruptTestSession {
+				t.Fatalf("retry = %+v, want attempt 2 to %s", retried, interruptTestSession)
+			}
+
+			reply := httptest.NewRecorder()
+			w.handler.ServeHTTP(reply, w.answerAs(interruptTestSession, message, 1, map[string]any{"body": "The last run passed."}))
+			if reply.Code != http.StatusCreated {
+				t.Fatalf("reply naming attempt 1: %d %s, want 201", reply.Code, reply.Body)
+			}
+			answer := decodeBody[model.Message](t, reply)
+			attempts := w.attempts(message)
+			if len(attempts) != 2 {
+				t.Fatalf("attempts after the reply = %+v, want two", attempts)
+			}
+			if first := attempts[0]; first.Attempt != 1 || first.ReplyID == nil || *first.ReplyID != answer.ID || first.WithdrawnAt != nil {
+				t.Fatalf("attempt 1 after the reply = %+v, want reply %s and no withdrawal", first, answer.ID)
+			}
+			if second := attempts[1]; second.Attempt != 2 || second.ReplyID != nil {
+				t.Fatalf("attempt 2 after the reply = %+v, want no reply", second)
+			}
+		})
+	}
+}
+
 // An error report and a command outcome name the attempt the plugin handled, and keep it. After a
 // Stop withdrew attempt 1 and the session accepted the retry's attempt 2, an error report naming
 // attempt 1 is answered 200 that attempt as the Stop left it, and a command outcome naming attempt
