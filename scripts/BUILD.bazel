@@ -214,6 +214,7 @@ exports_files(
     [
         "assemble-third-party-notices.sh",
         "daemon-contract-order.sh",
+        "e2e/automatic-upgrade-kind.sh",
         "e2e/burstable-kind.sh",
         "e2e/claude-backend-tmux.sh",
         "e2e/controller-sweep-kind.sh",

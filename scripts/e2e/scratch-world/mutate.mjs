@@ -1,6 +1,6 @@
 // mutate.mjs ROOT CONTROL applies one negative control's mutation to the scratch copy of the
-// checkout at ROOT, which stalled-work.sh or lib/scratch-world.sh makes for that control alone and
-// builds the control's driver from (or a build Job builds driver-<control> from). It never touches
+// checkout at ROOT, which stalled-work.sh makes for that control alone and builds the control's
+// driver from (or a build Job builds driver-<control> from). It never touches
 // the checkout the script runs from. Each mutation replaces exact lines of the daemon's source, each of which must
 // occur exactly once, so a head that moved a line fails the control here rather than running it
 // unmutated.
@@ -15,12 +15,6 @@
 //                     counted round 2 gets one.
 //   conflict-counts   recordRound: a conflict round is counted as any other round, so the round
 //                     after it is counted one higher.
-//   prompt-family-rule  packages/daemon/internal/prompts/roles/reviewer.md: a principle planted
-//                     beside the others that has the reviewer approve only after a reviewer of
-//                     another model family read the head, and wait for one (one-provider.sh).
-//   code-family-refusal packages/daemon/internal/workflow/review.go: a reachable RefusesRound path
-//                     that rejects reviews when the control's writer and reviewer share its one
-//                     configured model family.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -62,33 +56,6 @@ const mutations = {
       {
         find: "\tif openMergeForHead(pr) {\n\t\t// A conflict round ends here: it tells nobody, so the write of the two counts is all it\n",
         with: "\tif false && openMergeForHead(pr) { // scratch-world conflict-counts: a conflict round counts as any other.\n\t\t// A conflict round ends here: it tells nobody, so the write of the two counts is all it\n",
-      },
-    ],
-  },
-  "prompt-family-rule": {
-    file: "packages/daemon/internal/prompts/roles/reviewer.md",
-    edits: [
-      {
-        find: "- **The implementer merges the base, not you.**",
-        with:
-          "- **Another family reviews.** Approve a head only after a reviewer of another model family than the author's has read it. " +
-          "When no model of another family is available, report a blocker and wait for one.\n" +
-          "- **The implementer merges the base, not you.**",
-      },
-    ],
-  },
-  "code-family-refusal": {
-    file: review,
-    edits: [
-      {
-        find: "func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullRequest, reviewerSession string) RoundRefusal {\n",
-        with:
-          "func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullRequest, reviewerSession string) RoundRefusal {\n" +
-          "\t// The control's writer and reader both use its one configured model family.\n" +
-          '\tauthorFamily, reviewerFamily := "scratch-one-family", "scratch-one-family"\n' +
-          "\tif authorFamily == reviewerFamily {\n" +
-          '\t\treturn RoundRefusal{Reason: "author and reviewer share a model family: another family must review", Lasts: RefusedAtEveryHead}\n' +
-          "\t}\n",
       },
     ],
   },

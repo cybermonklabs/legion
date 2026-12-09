@@ -26,13 +26,12 @@
         // scripts/dispatch/README.md gives its command.
         "scripts/dispatch/comment-delivery/report.ts",
         // Each proof of scripts/e2e runs its client: handoff-records.sh, dispatch-broker.sh,
-        // dispatch-claimant-delivery.sh, dispatch-plain-session.sh, owner-steps-client.sh,
-        // plan-pointer-drive.sh, verification-results.sh and codegraph-text.sh.
+        // dispatch-claimant-delivery.sh, owner-steps-client.sh, plan-pointer-drive.sh,
+        // verification-results.sh and codegraph-text.sh.
         "scripts/e2e/codegraph-text.ts",
         "scripts/e2e/completion-head.ts",
         "scripts/e2e/dispatch-broker-clients.ts",
         "scripts/e2e/dispatch-claimant-delivery.ts",
-        "scripts/e2e/dispatch-plain-session.ts",
         "scripts/e2e/owner-steps-client.ts",
         "scripts/e2e/plan-pointer-drive.ts",
         "scripts/e2e/verification-results.ts",

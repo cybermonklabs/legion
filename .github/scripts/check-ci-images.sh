@@ -388,6 +388,7 @@ REACH = (
     "scripts/e2e/stage1-skeleton.sh",
     "packages/envoy/deploy/scripts/compose-2.12.2_test.sh",
     "scripts/e2e/issue-pod-start-kind.sh",
+    "scripts/e2e/automatic-upgrade-kind.sh",
     "scripts/e2e/role-profile-kind.sh",
     "scripts/e2e/lib/kind-sandbox.sh",
     "scripts/e2e/tar-pin.sh",

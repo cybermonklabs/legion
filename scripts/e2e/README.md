@@ -39,8 +39,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-session-settings.sh](docs/dispatch-session-settings.md)
 
-## [dispatch-plain-session.sh](docs/dispatch-plain-session.md)
-
 ## [multi-repo-acceptance.sh](docs/multi-repo-acceptance.md)
 
 ## [burstable-kind.sh](docs/burstable-kind.md)
@@ -112,8 +110,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
 ## [mode-switch.sh](docs/mode-switch.md)
-
-## [one-provider.sh](docs/one-provider.md)
 
 ## [stalled-work.sh](docs/stalled-work.md)
 
@@ -256,8 +252,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/live-rig.sh](docs/lib/live-rig.md)
 
 ## [lib/controller-rig.sh](docs/lib/controller-rig.md)
-
-## [lib/scratch-world.sh](docs/lib/scratch-world.md)
 
 ## [lib/h2-settings.ts](docs/lib/h2-settings.md)
 

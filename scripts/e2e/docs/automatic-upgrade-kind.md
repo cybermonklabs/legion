@@ -14,7 +14,7 @@ bash scripts/e2e/automatic-upgrade-kind.sh --control discard-work  # one control
 gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=automatic-upgrade-kind
 ```
 
-The live proof of `c-automatic-upgrades` (dispatch://INFRA-6331's Verification): an ordinary automatic upgrade keeps a task's work, its session and its open person request, and resumes the task, with no controller.
+The live proof that an ordinary automatic upgrade keeps a task's work, its session and its open person request, and resumes the task, with no controller.
 The driver is `packages/daemon/internal/daemon/automatic_upgrade_live_test.go` (`-tags e2e`), with its world in `automatic_upgrade_world_live_test.go` and the `legion.yaml` of each boot in `automatic_upgrade_config_test.go`.
 It runs on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor from [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh), `legion-upgrade-<pid>`, as [`role-profile-kind.sh`](./role-profile-kind.md#role-profile-kindsh) does.
 The whole daemon boots its own Sandbox runtime and runs one task of a scratch project: one root in implementing, whose implementer runs on Oh My Pi in an issue pod.

@@ -33,14 +33,14 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
    - each requirement that step 2 found unmet, except one another open sibling carries, which stays pending
    - a `before_merge` check with no pass at that head, other than a failed `ci_check`. A name that no run answers, other than a held-back job's, and a check whose `run` is a whole test suite have wrong words: send each to the architect's topic on your `Legion addressing` line as a finding instead.
    - a defect that you see in the work, such as a bot thread that needs a fix
-   - a finding that a review named as a defect of the change and that the work did not fix. A smaller finding is no defect, since a defect holds the close: step 8 puts it on the `Fast-follow` line.
+   - a finding that a review named as a defect of the change and that the work did not fix. A smaller finding is no defect, since a defect holds the close: step 7 records it in the learnings comment.
 
    Only the implementer while the issue stands in the `retro` phase uses `report_defect`, and only where the task does not direct the finding to the root architect.
    Give the issue, the defect with its evidence, and the last step's head as 40 lower-case hex.
    For a defect about a check, give the check's block id.
    An answer of `recorded`, `same` or `joined` records the defect for the issue's next change; the report starts no change and moves no phase.
    Never call `request_backward_move`, and do not wait for an architect's answer.
-7. **Record the learnings** as one comment on the issue, with the declined threads and the runs still going of step 3. Where the deployment's instructions name another destination for learnings, send the learnings there too. With nothing to record, write no comment. Use `dispatch comment --help` for the write. Give each point this form, and after the points add `## Declined threads` and `## Runs still going` where step 3 names any:
+7. **Record the learnings** as one comment on the issue, with the declined threads and the runs still going of step 3 and the smaller findings of step 6. Where the deployment's instructions name another destination for learnings, send the learnings there too. With nothing to record, write no comment. Use `dispatch comment --help` for the write. Give each point this form, and after the points add `## Declined threads`, `## Runs still going` and `## Smaller findings` where steps 3 and 6 name any:
 
    ```md
    ## Retro learnings
@@ -54,11 +54,9 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
    Replaces: <a wrong instruction and its path>, or nothing.
    ```
 
-8. **Update the body.** Change only these lines, leaving every other line as it is:
-   - the path lines, where the repository requires body lines derived from the pull request's changed paths. Its pull request template, contributing guide, agent guide and body-reading workflow say so. List the paths changed at the last step's head.
-   - the `Fast-follow` line, where the body has one, with each smaller finding of step 6 that it does not hold yet.
+8. **Update the body.** Change only the path lines, where the repository requires body lines derived from the pull request's changed paths. Its pull request template, contributing guide, agent guide and body-reading workflow say so. List the paths changed at the last step's head. Leave every other line as it is.
 
-   With neither, skip this step. Save the body in a directory that you make with `mktemp -d`. Stop unless the read is not empty. Write the body back through GitHub's API. Use `gh api --help` for the write. A body edit changes no commit, so no result or approval moves.
+   Without such lines, skip this step. Save the body in a directory that you make with `mktemp -d`. Stop unless the read is not empty. Write the body back through GitHub's API. Use `gh api --help` for the write. A body edit changes no commit, so no result or approval moves.
 9. **Complete** with the `legion` tool's `handoff_complete`, with a summary of two sentences for the architect. Rate the plan that the issue ran, its steps and the roles that worked them. Give `plan_rating` from 1 (the plan cost the work) to 5 (the plan fit the work). Give `plan_reason`, one sentence that cites the step records. Send neither where your tool takes neither field. The daemon refuses a missing, single, off-scale, blank, over-2,000-character or unsupported rating. A refusal records nothing: fix it, and complete again.
 
 ## When the retro stops
