@@ -53,9 +53,10 @@ const CoverageFirstBackoff = 10 * time.Second
 
 // coverageRecountTimeout bounds a complete pass, not a transaction. The pass repairs all 256
 // ranges of each window kind and of each kind counted by parts (rowPartKinds), 1,792 ranges, at
-// most countsPassWorkers at once, before reconciling them. Its five-minute budget leaves six
-// minutes between starts (recountSchedule), so a completed pass follows an untriggered write within
-// eleven minutes. Scale measurements must check the pass as well as its individual transactions.
+// most countsRecountWorkers at once (countsPassWorkers in a fill), before reconciling them. Its
+// five-minute budget leaves six minutes between starts (recountSchedule), so a completed pass
+// follows an untriggered write within eleven minutes. Scale measurements must check the pass as
+// well as its individual transactions.
 const coverageRecountTimeout = 5 * time.Minute
 
 // countsWorkTimeout budgets a transaction's whole work, with countsRollbackMargin for rollback:
@@ -251,7 +252,8 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 	return tx.Commit(ctx)
 }
 
-// countsPassWorkers bounds the transactions one fill or recount runs at once (passTransactions).
+// countsPassWorkers bounds the transactions one fill or recount runs at once (passTransactions):
+// a fill runs this many, and a recount countsRecountWorkers.
 // A pass's time is its rows': at scale 4 of coverage-scale.sh's corpus, 3,980,264 items, a fill on
 // one connection spent 50.0 s of its 76.9 s in the 1,024 window part statements, about 12.7 µs a
 // window row, each row's heap page a random one of the table's, and 20.5 s in the refresh's
@@ -265,6 +267,20 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 // most four of the 63 at any moment, each given back within 4 s, and cannot deadlock the pool; and
 // it keeps at most four of the database server's backends busy at once.
 const countsPassWorkers = 4
+
+// countsRecountWorkers is how many transactions a recount runs at once, fewer than a fill's: a
+// recount runs every 11 minutes beside the writes it counts, and its reads write too. The first
+// read of a row version no vacuum has seen prunes its page and sets its hint bits, and with data
+// checksums on the first such change of a page since a checkpoint writes the whole page to the
+// log. In coverage-scale.sh's state all, where every page of embeddings holds such a version, the
+// first reads of 32 document_block parts (8,911 rows) at scale 0.1 wrote 7,230 WAL records on a
+// test Postgres, where the same reads in state fresh wrote 83. At scale 4, in state all, a recount
+// of four transactions at once read every page in 26.2 s where one connection took 93.4 s, and
+// the scale test's two writers of window rows and its fold beside it each took up to 1.04 s,
+// within 3 ms of one another, where beside the recount on one connection none took over 92.8 ms.
+// Two halve the rate of those writes; the fill, which runs once and leaves nothing to serve until
+// it ends, keeps countsPassWorkers.
+const countsRecountWorkers = 2
 
 // passTransactions runs one pass's transactions, at most limit at once. start runs a transaction
 // on a goroutine of its own, under a hold mark of its own (store.ForConcurrentWorker), and the
@@ -457,10 +473,10 @@ func refreshIssueStates(pass *passTransactions, c clock.Clock, deadline time.Tim
 // recountGroups first refreshes issues and recounts the absolute groups. A pass then commits every
 // window part and every row part before its final reconciliation; a failed or cancelled pass never
 // reconciles or marks a fill complete. A later pass repairs all parts again. The refresh's batches
-// and then the parts run up to passWorkers transactions at once (passTransactions), and each step
-// starts once every transaction of the step before has ended.
+// and then the parts run up to passWorkers(fill) transactions at once (passTransactions), and each
+// step starts once every transaction of the step before has ended.
 func (d CountsDeps) recountGroups(ctx context.Context, c clock.Clock, deadline time.Time, fill bool) error {
-	pass := newPassTransactions(ctx, d.passWorkers())
+	pass := newPassTransactions(ctx, d.passWorkers(fill))
 	defer pass.close()
 	if err := refreshIssueStates(pass, c, deadline, d.Store); err != nil {
 		return err
@@ -900,13 +916,17 @@ func (d CountsDeps) clock() clock.Clock {
 }
 
 // passWorkers is how many transactions a pass of d runs at once (passTransactions):
-// countsPassWorkers, or one where partRepaired is set, which can run between two of the pass's
-// part transactions only while they run one at a time.
-func (d CountsDeps) passWorkers() int {
-	if d.partRepaired != nil {
+// countsPassWorkers for a fill and countsRecountWorkers for a recount, or one where partRepaired
+// is set, which can run between two of the pass's part transactions only while they run one at a
+// time.
+func (d CountsDeps) passWorkers(fill bool) int {
+	switch {
+	case d.partRepaired != nil:
 		return 1
+	case fill:
+		return countsPassWorkers
 	}
-	return countsPassWorkers
+	return countsRecountWorkers
 }
 
 // repaired runs partRepaired, where it is set, for part of kind.

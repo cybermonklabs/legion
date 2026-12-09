@@ -18,10 +18,12 @@ import (
 
 // passTracer follows the transactions of the pool it traces (storetest.Traced): how many are open
 // at once, at most, and how many are open now, from each connection's begin to the end of its
-// commit or rollback, whatever that answered; and how many statements of each class
-// (passStatementClass) started. A class it holds back holds the first want statements of that
-// class each at its start, inside its transaction, until want of them have started, so a pass that
-// can run want transactions at once runs them, and one that cannot leaves the hold unreached.
+// commit or rollback, whatever that answered, or to the end of a begin that failed, which opened
+// none (pgx sends no rollback for it: a begin the pass's cancellation cuts off is one); and how
+// many statements of each class (passStatementClass) started. A class it holds back holds the
+// first want statements of that class each at its start, inside its transaction, until want of
+// them have started, so a pass that can run want transactions at once runs them, and one that
+// cannot leaves the hold unreached.
 type passTracer struct {
 	mu      sync.Mutex
 	open    map[uint32]bool
@@ -95,8 +97,9 @@ func (p *passTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data p
 	return ctx
 }
 
-func (p *passTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
-	if sql, _ := ctx.Value(passTracerSQL{}).(string); sql != "commit" && sql != "rollback" {
+func (p *passTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	sql, _ := ctx.Value(passTracerSQL{}).(string)
+	if sql != "commit" && sql != "rollback" && (sql != "begin" || data.Err == nil) {
 		return
 	}
 	p.mu.Lock()
@@ -163,6 +166,40 @@ func TestAPassRunsItsWorkersTransactionsAtOnceAndNoMore(t *testing.T) {
 	requireMainsAnswer(t, database, "after a fill of four transactions at once")
 }
 
+// TestARecountRunsItsRecountWorkersTransactionsAtOnceAndNoMore holds a recount, which runs beside
+// the writes it counts, to countsRecountWorkers transactions at once, fewer than a fill's
+// countsPassWorkers: its refresh's batches and its parts' repairs each reach countsRecountWorkers
+// at once, held at their first statements until that many have started, and at no moment are more
+// open. When the recount returns no transaction of it is open.
+func TestARecountRunsItsRecountWorkersTransactionsAtOnceAndNoMore(t *testing.T) {
+	t.Parallel()
+	if countsRecountWorkers >= countsPassWorkers {
+		t.Fatalf("a recount runs %d transactions at once and a fill %d, want the recount fewer", countsRecountWorkers, countsPassWorkers)
+	}
+	database := storetest.Open(t)
+	insertPartRows(t, database.Pool, "document_block", "10000000#a", "80000000#a")
+	fillCounts(t, database)
+	seedStaleIssues(t, database, "RWRK", 5*coverageRefreshBatch)
+	tracer := newPassTracer()
+	tracer.hold("refresh", countsRecountWorkers)
+	tracer.hold("window part", countsRecountWorkers)
+	counts := quietCounts(&store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)})
+	if err := counts.recount(store.WithTransactionTracking(context.Background())); err != nil {
+		t.Fatalf("the recount: %v", err)
+	}
+	for _, class := range []string{"refresh", "window part"} {
+		most, open, started, reached := tracer.reading(class)
+		if !reached {
+			t.Errorf("%s: %d statements started, and %d were never open at once", class, started, countsRecountWorkers)
+		}
+		if most > countsRecountWorkers || open != 0 {
+			t.Errorf("the recount had %d transactions open at once and %d open once it returned, want at most %d and none", most, open, countsRecountWorkers)
+		}
+	}
+	requireWindowLedger(t, database)
+	requireMainsAnswer(t, database, "after a recount of two transactions at once")
+}
+
 // TestAPartWaitsForItsOwnLockAloneAndReplacesWhatItsHolderCommitted holds the transaction lock of
 // one window part (partLock) from another transaction, as another process's repair of that part
 // holds it, and replaces that part's ledger with a wrong count under it. A recount waits for that
@@ -212,7 +249,7 @@ func TestAPartWaitsForItsOwnLockAloneAndReplacesWhatItsHolderCommitted(t *testin
 }
 
 // TestTwoProcessesPassesAtOnceLeaveEveryPartExact runs two recounts at once, each on a pool of its
-// own as two server processes run them, each its countsPassWorkers transactions at once, twice,
+// own as two server processes run them, each its countsRecountWorkers transactions at once, twice,
 // while a writer inserts and deletes windows and document versions across the parts with their
 // triggers on. Before them rows of every ledger were written with their tables' triggers off, so
 // both passes repair parts that drifted. However the two passes' repairs of each part interleave,
