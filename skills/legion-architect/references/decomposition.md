@@ -34,7 +34,7 @@ A refused release is answered as `skill://legion-architect/references/release-re
 - `--project` is the key's prefix (`ACME-3` → `ACME`).
   `--parent` is `$LEGION_ISSUE`, never a child of yours: that child's own architect files its children.
 
-- Pass no `--assignee` unless a person names one: the default keeps the tree's questions in one Inbox.
+- Pass no `--assignee` unless a person names one: the default keeps the tree's questions in one Inbox while no explicit recipient overrides it.
 
 - As a child's own architect, in the turn you file its children, send one `envoy_publish` to the agent that holds its plan: its planner where its task names one, else its implementer, at `notifications.role.<token>`.
   The message names each child you filed, with its key and repository, and says the plan now covers only this issue's own part and the join with those children's work.

@@ -2,7 +2,7 @@ import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
-import type { Suggestion } from "../../api/types";
+import type { Actor, Suggestion } from "../../api/types";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -34,8 +34,9 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { composerNameOf } from "../conversation/composer-names";
+import { DECIDED_REPLY_WORDS } from "../conversation/composer-words";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
-import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
+import { KeptReplyOffer, KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { KeptReply } from "../conversation/KeptReply";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { passageItem, ReplyQuote } from "../conversation/ReplyQuote";
@@ -366,6 +367,38 @@ function DeletedCommentEdit({ commentId }: { commentId: string }): ReactNode {
   );
 }
 
+/**
+ * A never-sent reply stays visible after its suggestion is accepted or rejected, which leaves its
+ * thread no reply: the card draws it with `KeptReplyOffer`, after words that say the suggestion was
+ * decided (`DECIDED_REPLY_WORDS`). Discard removes it from `unsent-drafts.ts`.
+ * Pending, refused and stopped sends retain their composer instead.
+ */
+function KeptReplyToDecided({
+  accepted,
+  actor,
+  mutationKey,
+}: {
+  accepted: boolean;
+  /** The suggestion's author. */
+  actor: Actor;
+  mutationKey: MutationKey;
+}): ReactNode {
+  return (
+    <KeptReplyOffer
+      lead={
+        <>
+          {DECIDED_REPLY_WORDS.before}
+          <AgentName actor={actor} inline />
+          {DECIDED_REPLY_WORDS.answered}
+          {DECIDED_REPLY_WORDS.decided[accepted ? "accepted" : "rejected"]}
+          {DECIDED_REPLY_WORDS.kept}
+        </>
+      }
+      mutationKey={mutationKey}
+    />
+  );
+}
+
 export function ThreadCard({
   actionFailure,
   artifactSlug,
@@ -473,6 +506,11 @@ export function ThreadCard({
         Edit
       </button>
     ) : null;
+  const heldReply = useHeldSend(replyMutationKey);
+  const unsentReply = useUnsentDrafts().useKept(
+    replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
+  );
+  const decidedWithNoSend = rootDeleted === null && terminalSuggestion && heldReply === undefined;
   /* Mounted while the card is expanded, under the thread's reply send name, so a reply still
      out or refused - which the held-send store keeps for the thread - is there each time the
      card expands. A closed issue takes a reply as it takes any comment, so the composer shows
@@ -484,11 +522,14 @@ export function ThreadCard({
      byline does (`replyParent`). `contents`, so the composer's own box is the one laid out. It
      sits next to the newest message: under the root in Newest first, at the foot of the thread
      in Oldest first. Its Cancel reply, and Escape in its field, close the thread and keep the
-     draft for it, typed or refused or stopped, which the closed card says (`keptReply`). It
-     answers the card's own comment alone, which leaves the page with the card, so no line of it
-     can outlive the comment it names, and it is handed no `listed`. */
+     draft for it, typed or refused or stopped, which the closed card says (`keptReply`). Once
+     the suggestion is accepted or rejected, the card draws no composer for a reply typed and
+     never sent: it draws that reply's words instead, open or closed, with Discard my draft
+     (`KeptReplyToDecided`). The composer answers the card's own comment alone, which leaves
+     the page with the card, so no line of it can outlive the comment it names, and it is
+     handed no `listed`. */
   const replyComposer =
-    expanded && rootDeleted === null ? (
+    expanded && rootDeleted === null && !decidedWithNoSend ? (
       <div className="contents" hidden={hideReplyComposer}>
         <MentionComposer
           box="margin-thread-reply"
@@ -513,13 +554,14 @@ export function ThreadCard({
   // with it, until the reader opens the thread again: nothing is sent until they press. Under a
   // root its author deleted the card draws no reply composer, so no Reply goes on with the reply:
   // its own words are drawn instead, open or closed, saying the comment was deleted and giving
-  // no word of it, with Discard my draft (`KeptReplyToDeleted`).
-  const heldReply = useHeldSend(replyMutationKey);
-  const unsentReply = useUnsentDrafts().useKept(
-    replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
-  );
+  // no word of it, with Discard my draft (`KeptReplyToDeleted`). Under a suggestion accepted or
+  // rejected, with no send of the reply held, no reply composer remains. Its typed draft is
+  // drawn instead, open or closed, with Discard my draft (`KeptReplyToDecided`).
   const keptReply =
-    rootDeleted === null && !expanded && (heldReply?.status === "refused" || unsentReply) ? (
+    rootDeleted === null &&
+    !expanded &&
+    !decidedWithNoSend &&
+    (heldReply?.status === "refused" || unsentReply) ? (
       <div className="mt-2 flex flex-wrap items-center gap-3">
         <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">
           <KeptReply actor={root.author} press={reopenControl ?? "Reply"} />
@@ -538,6 +580,14 @@ export function ThreadCard({
   const keptReplyToDeleted =
     rootDeleted === null || replyMutationKey === undefined ? null : (
       <KeptReplyToDeleted actor={root.author} mutationKey={replyMutationKey} parentKind="comment" />
+    );
+  const keptReplyToDecided =
+    !decidedWithNoSend || replyMutationKey === undefined ? null : (
+      <KeptReplyToDecided
+        accepted={rootSuggestion?.accepted === true}
+        actor={root.author}
+        mutationKey={replyMutationKey}
+      />
     );
   // Quote reply on the thread's words: the host's, else the card's own reply composer, which the
   // press opens on a folded card. None while the thread takes no reply: a decided suggestion's,
@@ -814,6 +864,7 @@ export function ThreadCard({
         )}
         {keptReply}
         {keptReplyToDeleted}
+        {keptReplyToDecided}
         {composerFirst ? null : replyComposer}
         {expanded ? null : renderDeliveries?.(root)}
         {actionFailure === undefined ? null : (

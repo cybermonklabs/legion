@@ -13,27 +13,72 @@ import (
 // tree does not hold already (validateTransformed). The zero ValidDocument is a splice whose
 // shape cannot be read.
 func (d ValidDocument) Splice(r Range, with *Node) (*Node, error) {
+	out, _, err := d.SpliceCut(r, with)
+	return out, err
+}
+
+// CutRows records the rows a splice cut and shortened, as it built them (SpliceCut): the
+// remainders of the rows at its range's start and end, and the empty header row it gives a table
+// whose header row it removed, which stands for that header. Each is the row in the returned
+// tree, recorded only where it holds fewer cells than the row it stands for held, and nil
+// otherwise. Rows copied or inserted whole are not recorded, even when they move into a removed
+// row's position. The zero value records no rows.
+type CutRows struct {
+	start, end, header *Node
+}
+
+func (rows CutRows) holds(row *Node) bool {
+	return row == rows.start || row == rows.end || row == rows.header
+}
+
+// keepRow records in row out, the remainder a splice builds of node, where node is a row: the
+// boundary row at its range's start (CutRows.start) or end (CutRows.end). The splice changes out
+// no further once it keeps it, so out is recorded only where it holds fewer cells than node, and
+// row is nil otherwise (shortenedRow).
+func keepRow(row **Node, node, out *Node) {
+	if isTableRow(node) {
+		*row = shortenedRow(node, out)
+	}
+}
+
+func shortenedRow(original, out *Node) *Node {
+	if out != nil && len(out.Children) < len(original.Children) {
+		return out
+	}
+	return nil
+}
+
+func isTableRow(node *Node) bool {
+	return node.Type == "table_row" || node.Type == "table_header_row"
+}
+
+// SpliceCut is Splice with the rows it cut recorded for PadTables (CutRows). Each fitting attempt
+// records the nodes it builds; only a successful attempt supplies the returned CutRows.
+func (d ValidDocument) SpliceCut(r Range, with *Node) (*Node, CutRows, error) {
+	var cut CutRows
 	if err := spliceShape(d.doc, r, with); err != nil {
-		return nil, err
+		return nil, cut, err
 	}
 	doc := d.doc
 	if err := validateTransformed(with, doc); err != nil {
-		return nil, err
+		return nil, cut, err
 	}
 	if r.From == r.To {
-		return insertAt(doc, r.From, with)
+		out, err := insertAt(doc, r.From, with, &cut)
+		return out, cut, err
 	}
 	selection, err := selectRange(doc, r)
 	if err != nil {
-		return nil, err
+		return nil, cut, err
 	}
 	if out, ok, err := spliceInlineSelection(doc, selection, r, with); err != nil || ok {
-		return out, err
+		return out, cut, err
 	}
-	if out, ok, err := joinAcrossBoundary(doc, selection, r, with); err != nil || ok {
-		return out, err
+	if out, ok, err := joinAcrossBoundary(doc, selection, r, with, &cut); err != nil || ok {
+		return out, cut, err
 	}
-	return ascend(doc, selection, r, with)
+	out, err := ascend(doc, selection, r, with, &cut)
+	return out, cut, err
 }
 
 func spliceShape(doc *Node, r Range, with *Node) error {
@@ -350,7 +395,7 @@ type insertionBoundary struct {
 // insertAt applies ProseMirror's point-insertion fitting. Textblock points
 // retain inline replacements and split around inserted blocks; other points
 // insert at the deepest block-container child boundary that accepts them.
-func insertAt(doc *Node, pos int, with *Node) (*Node, error) {
+func insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
 	var inline *nodeLocation
 	var boundaries []insertionBoundary
 	walk(doc, func(node *Node, path []int, start, end int) bool {
@@ -388,7 +433,7 @@ func insertAt(doc *Node, pos int, with *Node) (*Node, error) {
 			last:       *inline,
 			parentPath: append([]int(nil), inline.path[:len(inline.path)-1]...),
 		}
-		return ascend(doc, selection, Range{From: pos, To: pos}, with)
+		return ascend(doc, selection, Range{From: pos, To: pos}, with, rows)
 	}
 
 	for index := len(boundaries) - 1; index >= 0; index-- {
@@ -473,15 +518,21 @@ func spliceInlineSelection(doc *Node, selection spliceSelection, r Range, with *
 	return out, true, nil
 }
 
-func ascend(doc *Node, selection spliceSelection, r Range, with *Node) (*Node, error) {
+// ascend fits the replacement into the innermost parent of the range that holds it (fitContent),
+// recording in rows what that fit made of the rows it cut.
+func ascend(doc *Node, selection spliceSelection, r Range, with *Node, rows *CutRows) (*Node, error) {
 	openingItem := enclosingListItem(doc, selection.first.path)
 	for path := selection.parentPath; ; path = path[:len(path)-1] {
-		candidate, ok, err := fitContent(nodeAtPath(doc, path), selection, path, r, with, openingItem)
+		candidate, cut, ok, err := fitContent(nodeAtPath(doc, path), selection, path, r, with, openingItem)
 		if err != nil {
 			return nil, err
 		}
 		if ok {
-			return replaceFittedContent(doc, path, candidate)
+			out, err := replaceFittedContent(doc, path, candidate)
+			if err == nil {
+				*rows = cut
+			}
+			return out, err
 		}
 		if len(path) == 0 {
 			return nil, fmt.Errorf("%w: %w", ErrSchema, ErrReplacementDoesNotFit)
@@ -489,23 +540,27 @@ func ascend(doc *Node, selection spliceSelection, r Range, with *Node) (*Node, e
 	}
 }
 
-func sliceBoundaries(parent *Node, selection spliceSelection, path []int, r Range) (*Node, *Node, error) {
-	before, err := beforeRange(parent, selection.first.path[len(path):], selection.first.pos, r.From)
+func sliceBoundaries(parent *Node, selection spliceSelection, path []int, r Range, rows *CutRows) (*Node, *Node, error) {
+	before, err := beforeRange(parent, selection.first.path[len(path):], selection.first.pos, r.From, rows)
 	if err != nil {
 		return nil, nil, err
 	}
-	after, err := afterRange(parent, selection.last.path[len(path):], selection.last.pos, r.To)
+	after, err := afterRange(parent, selection.last.path[len(path):], selection.last.pos, r.To, rows)
 	if err != nil {
 		return nil, nil, err
 	}
 	return before, after, nil
 }
 
-// fitContent applies the target parent's permitted Proof content shape.
-func fitContent(parent *Node, selection spliceSelection, path []int, r Range, with, openingItem *Node) (*Node, bool, error) {
-	before, after, err := sliceBoundaries(parent, selection, path, r)
+// fitContent applies the target parent's permitted Proof content shape, with what it made of the
+// rows it cut. fitReplacement fits nothing into a table or a row, so each row that beforeRange or
+// afterRange records lies inside the fragments, which combineFragments places whole: each stands
+// in the candidate.
+func fitContent(parent *Node, selection spliceSelection, path []int, r Range, with, openingItem *Node) (*Node, CutRows, bool, error) {
+	var cut CutRows
+	before, after, err := sliceBoundaries(parent, selection, path, r, &cut)
 	if err != nil {
-		return nil, false, err
+		return nil, CutRows{}, false, err
 	}
 	var kept []*Node
 	if before != nil {
@@ -513,7 +568,7 @@ func fitContent(parent *Node, selection spliceSelection, path []int, r Range, wi
 	}
 	replacement, fits := fitReplacement(parent, with, openingItem, kept)
 	if !fits {
-		return nil, false, nil
+		return nil, CutRows{}, false, nil
 	}
 	candidate := cloneNode(parent)
 	candidate.Children = combineFragments(before, replacement, after)
@@ -521,18 +576,21 @@ func fitContent(parent *Node, selection spliceSelection, path []int, r Range, wi
 		candidate.Children = []*Node{{Type: "paragraph"}}
 	}
 	if err := candidate.Validate(); err != nil {
-		return nil, false, nil
+		return nil, CutRows{}, false, nil
 	}
-	return candidate, true, nil
+	return candidate, cut, true, nil
 }
 
+// combineFragments is the children a fit writes: the fragment before the range, the replacement,
+// and the fragment after it, each fragment built and normalized along the path it cut
+// (beforeRange, afterRange).
 func combineFragments(before *Node, replacement []*Node, after *Node) []*Node {
 	var children []*Node
-	if before = normalizeFragment(before); before != nil {
+	if before != nil {
 		children = append(children, before.Children...)
 	}
 	children = append(children, replacement...)
-	if after = normalizeFragment(after); after != nil {
+	if after != nil {
 		children = append(children, after.Children...)
 	}
 	return children
@@ -613,7 +671,7 @@ func replaceNodeAtPath(root *Node, path []int, replacement *Node) {
 
 // joinAcrossBoundary applies ProseMirror's close rule when an inline range
 // spans distinct textblocks.
-func joinAcrossBoundary(doc *Node, selection spliceSelection, r Range, with *Node) (*Node, bool, error) {
+func joinAcrossBoundary(doc *Node, selection spliceSelection, r Range, with *Node, rows *CutRows) (*Node, bool, error) {
 	if !inlineDocument(with) || samePath(selection.first.path, selection.last.path) {
 		return nil, false, nil
 	}
@@ -626,7 +684,7 @@ func joinAcrossBoundary(doc *Node, selection spliceSelection, r Range, with *Nod
 	if err != nil || !ok {
 		return nil, ok, err
 	}
-	return joinSiblingsAtBoundary(doc, selection.parentPath, leftPath, rightPath, mergedTextblock)
+	return joinSiblingsAtBoundary(doc, selection.parentPath, leftPath, rightPath, mergedTextblock, rows)
 }
 
 // buildMergedTextblock forms the ProseMirror close node: the open (left)
@@ -658,15 +716,17 @@ func buildMergedTextblock(doc *Node, selection spliceSelection, r Range, with *N
 // joinSiblingsAtBoundary replaces the shared parent's open/close child range
 // with the merged node, followed by the close side's unconsumed remaining
 // children re-emitted as siblings (ProseMirror never drops content past the
-// close boundary that the selection did not cover).
-func joinSiblingsAtBoundary(doc *Node, parentPath, leftPath, rightPath []int, mergedTextblock *Node) (*Node, bool, error) {
+// close boundary that the selection did not cover). It records in rows what it made of the rows it
+// cut, once the join stands: a parent that is a row holds both ends, and the join writes it again.
+func joinSiblingsAtBoundary(doc *Node, parentPath, leftPath, rightPath []int, mergedTextblock *Node, rows *CutRows) (*Node, bool, error) {
+	var cut CutRows
 	parent := nodeAtPath(doc, parentPath)
 	leftIndex, rightIndex := leftPath[0], rightPath[0]
-	merged, ok := closeOpenSide(parent.Children[leftIndex], leftPath[1:], mergedTextblock)
+	merged, ok := closeOpenSide(parent.Children[leftIndex], leftPath[1:], mergedTextblock, &cut)
 	if !ok {
 		return nil, false, nil
 	}
-	closeRemainder := closeSideRemainder(parent.Children[rightIndex], rightPath[1:])
+	closeRemainder := closeSideRemainder(parent.Children[rightIndex], rightPath[1:], &cut)
 	if holdsEmptyTypedBlock(closeRemainder) {
 		return nil, false, fmt.Errorf("%w: %w", ErrSchema, ErrJoinEmptiesTypedBlock)
 	}
@@ -679,9 +739,12 @@ func joinSiblingsAtBoundary(doc *Node, parentPath, leftPath, rightPath []int, me
 	}
 	children = append(children, outParent.Children[rightIndex+1:]...)
 	outParent.Children = children
+	keepRow(&cut.start, parent, outParent)
+	keepRow(&cut.end, parent, outParent)
 	if err := out.Validate(); err != nil {
 		return nil, false, err
 	}
+	*rows = cut
 	return out, true, nil
 }
 
@@ -695,7 +758,7 @@ func holdsEmptyTypedBlock(node *Node) bool {
 	return found
 }
 
-func closeOpenSide(node *Node, path []int, replacement *Node) (*Node, bool) {
+func closeOpenSide(node *Node, path []int, replacement *Node, rows *CutRows) (*Node, bool) {
 	if len(path) == 0 {
 		return cloneNode(replacement), true
 	}
@@ -703,17 +766,18 @@ func closeOpenSide(node *Node, path []int, replacement *Node) (*Node, bool) {
 	if index >= len(node.Children) {
 		return nil, false
 	}
-	child, ok := closeOpenSide(node.Children[index], path[1:], replacement)
+	child, ok := closeOpenSide(node.Children[index], path[1:], replacement, rows)
 	if !ok {
 		return nil, false
 	}
 	out := cloneNode(node)
 	out.Children = out.Children[:index]
 	out.Children = append(out.Children, child)
+	keepRow(&rows.start, node, out)
 	return out, true
 }
 
-func closeSideRemainder(node *Node, path []int) *Node {
+func closeSideRemainder(node *Node, path []int, rows *CutRows) *Node {
 	if len(path) == 0 {
 		return nil
 	}
@@ -721,7 +785,7 @@ func closeSideRemainder(node *Node, path []int) *Node {
 	if index >= len(node.Children) {
 		return nil
 	}
-	child := closeSideRemainder(node.Children[index], path[1:])
+	child := closeSideRemainder(node.Children[index], path[1:], rows)
 	out := cloneNode(node)
 	out.Children = out.Children[:0]
 	if child != nil {
@@ -730,10 +794,13 @@ func closeSideRemainder(node *Node, path []int) *Node {
 	for _, sibling := range node.Children[index+1:] {
 		out.Children = append(out.Children, cloneNode(sibling))
 	}
-	return normalizeFragment(out)
+	if out = normalizeCut(out, node, rows); out != nil {
+		keepRow(&rows.end, node, out)
+	}
+	return out
 }
 
-func beforeRange(node *Node, path []int, textblockStart, cut int) (*Node, error) {
+func beforeRange(node *Node, path []int, textblockStart, cut int, rows *CutRows) (*Node, error) {
 	if len(path) == 0 {
 		if cut == textblockStart {
 			return nil, nil
@@ -749,7 +816,7 @@ func beforeRange(node *Node, path []int, textblockStart, cut int) (*Node, error)
 	index := path[0]
 	out := cloneNode(node)
 	out.Children = out.Children[:index]
-	child, err := beforeRange(node.Children[index], path[1:], textblockStart, cut)
+	child, err := beforeRange(node.Children[index], path[1:], textblockStart, cut, rows)
 	if err != nil {
 		return nil, err
 	}
@@ -759,10 +826,12 @@ func beforeRange(node *Node, path []int, textblockStart, cut int) (*Node, error)
 	if len(out.Children) == 0 {
 		return nil, nil
 	}
+	out = normalizeCut(out, node, rows)
+	keepRow(&rows.start, node, out)
 	return out, nil
 }
 
-func afterRange(node *Node, path []int, textblockStart, cut int) (*Node, error) {
+func afterRange(node *Node, path []int, textblockStart, cut int, rows *CutRows) (*Node, error) {
 	if len(path) == 0 {
 		if cut == textblockStart+nodeSize(node) {
 			return nil, nil
@@ -778,7 +847,7 @@ func afterRange(node *Node, path []int, textblockStart, cut int) (*Node, error) 
 	index := path[0]
 	out := cloneNode(node)
 	out.Children = out.Children[index+1:]
-	child, err := afterRange(node.Children[index], path[1:], textblockStart, cut)
+	child, err := afterRange(node.Children[index], path[1:], textblockStart, cut, rows)
 	if err != nil {
 		return nil, err
 	}
@@ -788,6 +857,8 @@ func afterRange(node *Node, path []int, textblockStart, cut int) (*Node, error) 
 	if len(out.Children) == 0 {
 		return nil, nil
 	}
+	out = normalizeCut(out, node, rows)
+	keepRow(&rows.end, node, out)
 	return out, nil
 }
 
@@ -883,46 +954,37 @@ func listItemAttrs(item *Node) Attrs {
 	return Attrs{Core: core}
 }
 
-func normalizeFragment(node *Node) *Node {
-	if node == nil {
-		return nil
-	}
-	children := node.Children[:0]
-	for _, child := range node.Children {
-		if child = normalizeFragment(child); child != nil {
-			children = append(children, child)
-		}
-	}
-	node.Children = children
-	switch node.Type {
-	case "blockquote", "bullet_list", "ordered_list", "footnote_definition":
-		if len(node.Children) == 0 {
+// normalizeCut is out, which a splice built from original by cutting it, as the content rules
+// hold it: nil for a quote, list, footnote definition, list item, table, body row or cell left
+// with nothing, and a list item that lost its opening paragraph given an empty one. A table that
+// lost its header row gets an empty one, which stands for the header row the splice removed: it
+// is that row with its cells cut away, and rows records it. Only out itself is read. Its children
+// are whole nodes it kept, which stay as they were, an empty body row among them, and the one child
+// built along the cut, which was normalized as it was built.
+func normalizeCut(out, original *Node, rows *CutRows) *Node {
+	switch out.Type {
+	case "blockquote", "bullet_list", "ordered_list", "footnote_definition", "table_row", "table_cell", "table_header":
+		if len(out.Children) == 0 {
 			return nil
 		}
 	case "list_item":
-		if len(node.Children) == 0 {
+		if len(out.Children) == 0 {
 			return nil
 		}
-		if node.Children[0].Type != "paragraph" {
-			node.Children = append([]*Node{{Type: "paragraph"}}, node.Children...)
+		if out.Children[0].Type != "paragraph" {
+			out.Children = append([]*Node{{Type: "paragraph"}}, out.Children...)
 		}
 	case "table":
-		if len(node.Children) == 0 {
+		if len(out.Children) == 0 {
 			return nil
 		}
-		if node.Children[0].Type != "table_header_row" {
-			node.Children = append([]*Node{{Type: "table_header_row"}}, node.Children...)
-		}
-	case "table_row":
-		if len(node.Children) == 0 {
-			return nil
-		}
-	case "table_cell", "table_header":
-		if len(node.Children) == 0 {
-			return nil
+		if out.Children[0].Type != "table_header_row" {
+			header := &Node{Type: "table_header_row"}
+			out.Children = append([]*Node{header}, out.Children...)
+			rows.header = shortenedRow(original.Children[0], header)
 		}
 	}
-	return node
+	return out
 }
 
 func inlineRange(block *Node, blockStart, from, to int) ([]*Node, error) {

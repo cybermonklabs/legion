@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -775,6 +776,101 @@ func TestClosingAnIssueReleasesItsClaimAndAClosedIssueTakesNone(t *testing.T) {
 		Code string `json:"code"`
 	}](t, reclaim).Code; code != "ISSUE_CLOSED" {
 		t.Fatalf("claiming a closed issue code: %q", code)
+	}
+}
+
+// claimEventAncestors is the ancestors member of a claim or release event, failing the test when
+// the payload has none: a reader (the web app's issue map) takes a missing member as an event of
+// an older server and refreshes every map it holds, so a root's event must carry [] rather than
+// leave the member out.
+func claimEventAncestors(t *testing.T, event claimEventRow) []string {
+	t.Helper()
+	raw, ok := event.Payload["ancestors"].([]any)
+	if !ok {
+		t.Fatalf("%s (%v) carries no ancestors list: %+v", event.Type, event.Payload["reason"], event.Payload)
+	}
+	ancestors := make([]string, 0, len(raw))
+	for _, key := range raw {
+		text, ok := key.(string)
+		if !ok {
+			t.Fatalf("%s ancestors holds a non-string %v: %+v", event.Type, key, event.Payload)
+		}
+		ancestors = append(ancestors, text)
+	}
+	return ancestors
+}
+
+// A claim and a release name the issue's ancestors, parent first up to the root, as issue.created,
+// issue.updated and issue.closed do (newIssueEventPayload), so a reader that draws the tree above
+// the issue knows which of its maps the claim moved. The release a close makes carries them too,
+// and a root's claim and release carry [].
+func TestClaimAndReleaseEventsNameTheIssuesAncestors(t *testing.T) {
+	t.Parallel()
+	live := &liveRegistry{}
+	live.set("session-one")
+	handler, _, _ := claimHandler(t, live)
+	root := labelledIssueKey(t, handler, "TEST", "Move the billing ledger to the new store", nil, "")
+	parent := labelledIssueKey(t, handler, "TEST", "Copy the ledger's history", nil, root)
+	grandchild := labelledIssueKey(t, handler, "TEST", "Check the copied balances", nil, parent)
+	claim := func(key string) {
+		t.Helper()
+		if response := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
+			"actor": claimActorBody("session-one", "Implementer"),
+		}); response.Code != http.StatusOK {
+			t.Fatalf("claim %s: status=%d body=%s", key, response.Code, response.Body.String())
+		}
+	}
+	release := func(key string) {
+		t.Helper()
+		if response := bearerRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/claim", map[string]any{
+			"actor": claimActorBody("session-one", "Implementer"),
+		}); response.Code != http.StatusOK {
+			t.Fatalf("release %s: status=%d body=%s", key, response.Code, response.Body.String())
+		}
+	}
+
+	claim(grandchild)
+	release(grandchild)
+	claim(grandchild)
+	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+grandchild, map[string]string{
+		"status": "done",
+	}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("close %s: status=%d body=%s", grandchild, response.Code, response.Body.String())
+	}
+	claim(root)
+	release(root)
+
+	for _, want := range []struct {
+		key       string
+		types     []string
+		reasons   []string
+		ancestors []string
+	}{
+		{
+			key:       grandchild,
+			types:     []string{"issue.claimed", "issue.released", "issue.claimed", "issue.released"},
+			reasons:   []string{"claimed", "released", "claimed", "closed"},
+			ancestors: []string{parent, root},
+		},
+		{
+			key:       root,
+			types:     []string{"issue.claimed", "issue.released"},
+			reasons:   []string{"claimed", "released"},
+			ancestors: []string{},
+		},
+	} {
+		events := claimEvents(t, handler, want.key)
+		if len(events) != len(want.types) {
+			t.Fatalf("%s claim events: %+v, want %v", want.key, events, want.types)
+		}
+		for index, event := range events {
+			if event.Type != want.types[index] || event.Payload["reason"] != want.reasons[index] {
+				t.Fatalf("%s event %d: %s (%v), want %s (%s)", want.key, index, event.Type, event.Payload["reason"], want.types[index], want.reasons[index])
+			}
+			if got := claimEventAncestors(t, event); !slices.Equal(got, want.ancestors) {
+				t.Errorf("%s %s (%s) ancestors %q, want %q", want.key, event.Type, want.reasons[index], got, want.ancestors)
+			}
+		}
 	}
 }
 

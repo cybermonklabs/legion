@@ -46,12 +46,18 @@ const (
 	bodyFromCut     = "cut"
 )
 
+// BodySources are the ways the keyword version writer can obtain a version's body.
+var BodySources = []string{bodyFromEvent, bodyFromRow, bodyFromHistory, bodyFromBlocks, bodyFromCut}
+
 const (
 	kindIssue   = "issue"
 	kindComment = "comment"
 	kindMessage = "message"
 	kindAsk     = "ask"
 )
+
+// ItemKinds are the items for which the keyword version writer stores body versions.
+var ItemKinds = []string{kindIssue, kindComment, kindMessage, kindAsk}
 
 // versionRules holds the rule of each event type that can start a version (rules version 2).
 // Every other type is in unchangingTypes: TestEveryEventTypeIsSortedForTheKeywordFill holds each

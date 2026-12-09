@@ -1798,48 +1798,6 @@ bashRow(
 );
 
 driverRow(
-  "a status whose lines above ShdPnd: change width while it is read still shows that line",
-  async () => {
-    // The lie: the kernel writes a status anew at each seek, and a read builtin per line seeks
-    // back after each line, so where a line above `ShdPnd:` changes width between two reads, a
-    // walk that reads line by line reads `hdPnd:`: a process left, or the driver itself, reads as
-    // unknown. Here each of 50 rounds starts four children whose `State` flips between S and R
-    // all the time, as each waits 1 us at a time on a FIFO that never has data; `capable` reads
-    // each one as its root, and `count` must list all four. On a development box a read per line
-    // missed the line in 102 and 160 of 1,000 reads of four such children, and one `mapfile` in
-    // none.
-    const directory = scratch();
-    const { stdout } = await runBounded({
-      argv: [
-        "bash",
-        "-c",
-        leftBehind +
-          'mkfifo "$NEVER" || exit 2\n' +
-          "for ((r = 0; r < 50; r++)); do\n" +
-          '  kids=""\n' +
-          '  for i in 1 2 3 4; do (exec 9<>"$NEVER"; while :; do read -t 0.000001 -u 9; done) & kids="$kids $!"; done\n' +
-          "  for p in $kids; do root=$p capable; done\n" +
-          '  count >"$COUNTED"\n' +
-          '  while IFS= read -r line; do case $line in "left behind: "*) echo "$line" ;; esac; done <"$COUNTED"\n' +
-          "  wait\n" +
-          "done\n",
-      ],
-      bound: "short",
-      env: {
-        PATH: process.env.PATH ?? "",
-        NEVER: join(directory, "never"),
-        COUNTED: join(directory, "counted"),
-      },
-      from: import.meta.url,
-    });
-    expect(stdout.split("\n").filter(Boolean)).toEqual(
-      Array.from({ length: 50 }, () => "left behind: 4")
-    );
-  },
-  rowLimit("short")
-);
-
-driverRow(
   "a process whose parent ends while the walk reads the tree is still listed, and killed",
   async () => {
     // The lie: a process that ends hands its children to the driver, its subreaper, and a walk

@@ -146,11 +146,9 @@ DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
   bash packages/dispatch/e2e/acceptance/verification.sh
 ```
 
-`e2e/acceptance/write-guards.sh` drives the three guards on a write the same way, through the
-real CLI and the HTTP API beside it. A person approves an issue's specification and the question
-`dispatch ask` opens on that issue names the review: who gave it, when, that they approved, their
-reason, and the line asking the sender to say what changed since it. An agent uploads a document
-holding a question, the person answers it, and the agent uploads the body it composed again,
+`e2e/acceptance/write-guards.sh` drives the two guards on a write the same way, through the
+real CLI and the HTTP API beside it. An agent uploads a document holding a question, a person
+answers it, and the agent uploads the body it composed again,
 writing the same question with no `#id`: the uploaded block takes the live block's id, so the
 issue still holds that one answered ask and the settlement writes the answer onto the block
 again. An upload naming a token the live document has moved past is refused `409 PRECONDITION_FAILED`,
@@ -159,9 +157,8 @@ non-zero, nothing is written, and the same upload naming the token `dispatch doc
 taken. A replacement that names no token at all is taken unchecked, since no deployed `dispatch`
 command could name one, so that check runs against the one
 server the rest of the script drives. Its inputs are `DISPATCH_URL`, the bearer, `PROJECT` and
-`DEV_SIGNIN_LOGIN`, which is required here because the review and the answer are a person's
-writes. It writes three issues in
-`PROJECT` and closes all three, also when a check fails. Against `bun run dispatch:local`:
+`DEV_SIGNIN_LOGIN`, which is required here because the answer is a person's write. It writes two
+issues in `PROJECT` and closes both, also when a check fails. Against `bun run dispatch:local`:
 
 ```bash
 DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE DEV_SIGNIN_LOGIN=alice \

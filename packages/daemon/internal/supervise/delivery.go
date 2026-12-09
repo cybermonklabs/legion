@@ -1383,11 +1383,6 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return m.confirmByQuestion(ctx, news)
 		}
 	}
-	// Every role of an issue works one jj workspace, so a phase task that adopts its working copy
-	// waits while another claim of the issue is in a turn or sending, while any claim of the issue
-	// reports background work running, or while this claim's own agent says it is in a turn
-	// (adoptionHeld).
-	//
 	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
 	// held the same way, whatever adopts answers: the start moves that one working copy too, and
 	// the branch moved whether or not this daemon mints the role's identity.
@@ -2500,13 +2495,10 @@ func (m *Machine) adopts(d Delivery) bool {
 	return m.deps.Identity != nil && m.claim.Role != claim.RoleController && d.Phase != ""
 }
 
-// issueInTurn names another claim of this claim's issue whose agent is in a turn now, or whose
-// prompt is on its way to one, when there is such a claim. The answer is the state those claims'
-// machines keep (Deps.IssueInTurn reads StateWorking, which a turn's start sets and its end
-// clears, and the send in flight those machines publish beside it) rather than a second record of
-// who is in a turn kept beside them: the machines' own state is the only account that moves with
-// everything that ends a turn — the agent's own end of it, a process found dead, a suspension, a
-// close — where a record of turn times would have to be told of each of those again.
+// issueInTurn names another claim whose turn or send holds this claim's adoption, if any.
+// Deps.IssueInTurn identifies the holding turns and sends from the machines' own state,
+// rather than a second record of who is in a turn. That state moves with everything that
+// ends a turn, including an agent's end, a process found dead, a suspension or a close.
 func (m *Machine) issueInTurn() (claim.Token, bool) {
 	if m.deps.IssueInTurn == nil || m.claim.Issue == "" {
 		return "", false

@@ -119,7 +119,7 @@ func TestAFailedAttemptTheSessionAnswersRecordsTheSessionItReached(t *testing.T)
 		t.Fatalf("the message's attempts after the answer = %#v, want the one attempt flipped to sent", settled)
 	}
 	for _, session := range []string{mentioned, targeted} {
-		if _, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindSession, session); err != nil || !held {
+		if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindSession, session); err != nil || !held {
 			t.Errorf("the store holds a node of %s: %t (err %v), want one from the answer on", session, held, err)
 		}
 	}
@@ -138,7 +138,7 @@ func TestAFailedAttemptTheSessionAnswersRecordsTheSessionItReached(t *testing.T)
 // answer below the write that records it.
 func requireNoSessionNode(t *testing.T, database *store.Store, session, why string) {
 	t.Helper()
-	if _, held, err := graphstore.ReadNode(context.Background(), database.Pool, graphstore.KindSession, session); err != nil || held {
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindSession, session); err != nil || held {
 		t.Fatalf("the store holds a node of %s before the answer: %t (err %v), want none for %s", session, held, err, why)
 	}
 }

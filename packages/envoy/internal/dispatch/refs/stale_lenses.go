@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // staleLensesOn reads the row of each stale lens that is not gone (StaleSQL) whose current part_of
@@ -47,12 +48,14 @@ func StaleLensesOnSQL(columns, document string) string {
 // owner lock of the issue the address names. The api's reasoning writers take the same lock
 // first (lockIssueOwner, or lockReasoningOwners for a write that asserts a prevented_by and
 // for the pre-mortem conversion).
-func StaleLensesOn(ctx context.Context, q Queryer, document string) ([]graphstore.Node, error) {
+func StaleLensesOn(ctx context.Context, q store.Queryer, document string) ([]graphstore.Node, error) {
 	rows, err := q.Query(ctx, staleLensesOn(), document)
 	if err != nil {
 		return nil, fmt.Errorf("read the stale lenses on %s: %w", document, err)
 	}
-	lenses, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Node, error) { return graphstore.ScanNode(row) })
+	lenses, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Node, error) {
+		return graphstore.ScanNode[graphstore.LensAttributes](row)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read the stale lenses on %s: %w", document, err)
 	}

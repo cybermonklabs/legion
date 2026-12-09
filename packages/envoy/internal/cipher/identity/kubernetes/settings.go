@@ -324,6 +324,28 @@ func ParsePodAccount(setting, text, account string) (string, error) {
 	return account, nil
 }
 
+// ParsePodPrincipal reads a pod provider's principal as its account subject, for settings that
+// name the principal rather than the account alone. The provider owns both spellings, so a
+// setting cannot admit a principal the token exchange would spell differently.
+func ParsePodPrincipal(setting, text, principal string) (string, error) {
+	account, ok := strings.CutPrefix(principal, Principal(""))
+	if !ok {
+		return "", fmt.Errorf("%s must name a pod's account as a principal, account:system:serviceaccount:<namespace>:<name>, got %q", setting, text)
+	}
+	return ParsePodAccount(setting, text, account)
+}
+
+// ExchangeListings is this configuration's exchange listing, validated and spelled by the same
+// constructor Open uses, without reading issuer keys. The settings loader reads its fixed
+// names before opening providers so a declared handover cannot name an entry's fixed session.
+func (c Config) ExchangeListings() ([]exchange.Listing, error) {
+	provider, err := New(c)
+	if err != nil {
+		return nil, err
+	}
+	return provider.Listings(), nil
+}
+
 // parseAccounts reads setting's whitespace-separated
 // <service account>=<project>=<person>[=<session>] entries, the identities BROKER_EXCHANGE_ACCOUNTS
 // lists, in order. The project may be empty (<service account>==<person>), which is the shared

@@ -22,7 +22,7 @@ import type { DecisionsAsk } from "./decisions-parts";
  * an agent's decision a `decision` block of the spec, a person's decision the answered ask
  * itself, named by the ask's own address, or a `decision` block whose `decided_by` names the
  * person, and an ask its own id, so a tie resolves through the page's own rule for addressing a
- * node (`tree-drafts.ts`'s `treeContext`) and not through a rule written here.
+ * node (`target-naming.ts`'s `treeContext`) and not through a rule written here.
  *
  * The issue's key, a decision's address and one agent's decision as a case writes it are the
  * decision card's own fixture (`decision-card/decision-fixture.ts`), which its tests read without

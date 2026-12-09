@@ -66,6 +66,7 @@ export const TEXT_ROUTES = [
   ["PATCH", "/api/v2/asks/{id}", "text", ASK],
   ["POST", "/api/v2/broadcasts", "none", BODY],
   ["PATCH", "/api/v2/comments/{id}", "text", BODY],
+  ["PUT", "/api/v2/comments/{id}/body", "text", BODY],
   ["POST", "/api/v2/comments/{id}/replies", "text", REPLY],
   ["POST", "/api/v2/issues/{key}/asks", "issue", ASK],
   ["POST", "/api/v2/issues/{key}/comments", "issue", COMMENT],

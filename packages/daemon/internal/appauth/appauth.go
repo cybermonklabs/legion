@@ -1216,6 +1216,7 @@ func (m *Manager) appSlug(ctx context.Context, jwt string) (string, error) {
 }
 
 func (m *Manager) appHeaders(request *http.Request, jwt string) {
+	m.counter.RegisterApp(jwt)
 	request.Header.Set("Authorization", "Bearer "+jwt)
 	request.Header.Set("Accept", "application/vnd.github+json")
 	request.Header.Set("User-Agent", "legion-daemon")

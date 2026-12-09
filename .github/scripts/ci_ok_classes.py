@@ -36,8 +36,8 @@ def classes(document: dict, program: Path = PROGRAM) -> dict:
 
 
 def select_reads(expression: str) -> set[str]:
-    """The selector outputs an expression reads, preserving their spelling."""
-    return set(SELECT_READ.findall(str(expression)))
+    """The selector outputs an expression reads, in canonical lowercase spelling."""
+    return {name.lower() for name in SELECT_READ.findall(str(expression))}
 
 
 def native_fallbacks(document: dict, classified: dict) -> dict:
@@ -52,7 +52,5 @@ def native_fallbacks(document: dict, classified: dict) -> dict:
     return {
         job: output
         for job, output in selected.items()
-        if output in outputs and output.lower() not in {
-            name.lower() for name in select_reads(outputs[output])
-        }
+        if output in outputs and output.lower() not in select_reads(outputs[output])
     }

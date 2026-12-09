@@ -7,8 +7,15 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { keySpent, SendExpiredError, SendInterruptedError, SendStoppedError } from "./keyed-write";
+import {
+  keySpent,
+  SendExpiredError,
+  SendInterruptedError,
+  SendStoppedError,
+  stoppedErrorFor,
+} from "./keyed-write";
 import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } from "./tab-storage";
+import { DEFAULT_MADE } from "./write-words";
 
 /**
  * Where every write to Dispatch waits out a reload (`write-store.ts`). Every `POST` and `PATCH`
@@ -20,7 +27,7 @@ import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } fr
  * versioned format for every kind (`KeptWrite`): its key and whether it goes under it, its kind
  * and how it is shown, the login of the person who pressed it and when, the target its line is
  * ordered on, where it stood and its refusal, the request as it last went out, what its key has
- * carried, and its kind's own record.
+ * carried, what it does once it lands, and its kind's own record.
  * An entry that does not parse - another version's, or damaged - is dropped when the page loads,
  * as is every entry of another person's. While any of them the reader sees is unconfirmed the
  * page asks the browser to confirm leaving (`beforeunload`), since a closed tab would lose it; a
@@ -33,9 +40,10 @@ const ENTRY_PREFIX = "dispatch.write:";
 const FORMAT_VERSION = 1;
 
 /** How long after its press a write a reload interrupted is made again on its own. One kept longer
- *  comes back refused (`SendInterruptedError`), for the reader to Retry under its key or discard:
- *  something they did that long ago may no longer be what they mean. A write the reader never
- *  sees (`quiet`) is let go instead. */
+ *  comes back refused (`refusalFrom`) - not sent (`SendInterruptedError`) where no request of it
+ *  went out, not confirmed (`SendStoppedError`) where one did - for the reader to Retry under its
+ *  key or discard: something they did that long ago may no longer be what they mean. A write the
+ *  reader never sees (`quiet`) is let go instead. */
 export const KEPT_SEND_RESUME_MS = 5 * 60_000;
 
 /** Whether a write pressed at `pressedAt` that a reload interrupted is made again on its own now. */
@@ -78,8 +86,9 @@ export type KeptField =
   | { readonly name: string; readonly value: string }
   | { readonly name: string; readonly file: true };
 
-/** The request's method, path and optional message source, with its JSON body or upload form. */
-export type KeptRequest = Pick<WriteRequest, "messageSource" | "method" | "path"> &
+/** The request's method, path, precondition (`ifMatch`) and optional message source, with its
+ *  JSON body or upload form. */
+export type KeptRequest = Pick<WriteRequest, "ifMatch" | "messageSource" | "method" | "path"> &
   ({ readonly body?: unknown } | { readonly form: readonly KeptField[] });
 
 /** One write as it is kept: everything a reload needs to make it again, show it and order it. */
@@ -118,6 +127,15 @@ export interface KeptWrite {
    *  this release is the first to write; `load` is the one place that reads an entry an older
    *  release wrote, which holds none (`KeptEntry`). */
   readonly keyed: boolean;
+  /** What the write does once it lands, in the reader's words (`Write.made`), which a row says it
+   *  may have been once it ends without Dispatch's verdict. Every write kept here holds the field,
+   *  which this release is the first to write; `load` is the one place that reads an entry an
+   *  older release wrote, which holds none (`KeptEntry`). */
+  readonly made: string;
+  /** The surface subject the write belongs to (`WriteBase.subject`), when its press named one,
+   *  so a surface drawn after a reload can take its kept write up again (`useKeyedWrite`).
+   *  Missing on writes that name none and on entries an older release kept. */
+  readonly subject?: string;
   readonly detail: unknown;
 }
 
@@ -144,6 +162,10 @@ const keptFieldShape = shape.either(
 ) satisfies Shape<KeptField>;
 
 const keptRequestFields = {
+  // The entity tag a conditional write is held to (`WriteRequest.ifMatch`), which a reload sends
+  // again as it was read: an entry an older release wrote holds none, and one whose tag is not a
+  // string is dropped rather than made without it.
+  ifMatch: shape.optional(shape.string),
   messageSource: shape.optional(shape.oneOf(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)),
   method: shape.oneOf(...WRITE_METHODS),
   path: shape.string,
@@ -154,17 +176,20 @@ const keptRequestShape = shape.either(
   shape.record({ ...keptRequestFields, body: shape.unknown })
 ) satisfies Shape<KeptRequest>;
 
-/** An entry as it is read back: a kept write, whose `carried` and `keyed` can be missing, and
- *  the format's version. The version stands still while a field is only added: the release
- *  before this one writes `carried` and no `keyed`, and the one before that wrote neither, so an
- *  entry of theirs holds every other field this shape names and still loads here, and an entry
- *  this one writes holds every field those releases read, and so still loads there. Every entry
- *  this release writes holds both fields; a missing one is an entry of an older shape, and `load`
- *  is the one place that converts it, so this shape is the only one that has either absent and
- *  nothing downstream of `load` reads one. */
-type KeptEntry = Omit<KeptWrite, "carried" | "keyed"> & {
+/** An entry as it is read back: a kept write, whose `carried`, `keyed`, `made` and `subject` can
+ *  be missing, and the format's version. The version stands still while a field is only added:
+ *  the release before this one writes `carried` and `keyed` and no `made` or `subject`, the one
+ *  before that `carried` alone, and the one before that none of them, so an entry of theirs holds
+ *  every other field this shape names and still loads here, and an entry this one writes holds
+ *  every field those releases read, and so still loads there. Every entry this release writes
+ *  holds `carried`, `keyed` and `made`, and `subject` only where its press named one
+ *  (`KeptWrite.subject`); a missing one of the first three is an entry of an older shape, and
+ *  `load` is the one place that converts it, so this shape is the only one that has any of them
+ *  absent and nothing downstream of `load` reads one. */
+type KeptEntry = Omit<KeptWrite, "carried" | "keyed" | "made"> & {
   readonly carried?: WriteMethod | null;
   readonly keyed?: boolean;
+  readonly made?: string;
   readonly version: typeof FORMAT_VERSION;
 };
 
@@ -177,11 +202,13 @@ const keptEntryShape = shape.record({
   kind: shape.string,
   label: shape.string,
   login: shape.string,
+  made: shape.optional(shape.string),
   presentation: shape.oneOf(...PRESENTATIONS),
   pressedAt: shape.number,
   request: shape.nullable(keptRequestShape),
   sent: shape.boolean,
   state: keptStateShape,
+  subject: shape.optional(shape.string),
   target: shape.nullable(shape.string),
   version: shape.oneOf(FORMAT_VERSION),
 }) satisfies Shape<KeptEntry>;
@@ -200,11 +227,16 @@ export function keptRefusal(error: Error): KeptRefusal {
  *  the write it refused, `carried` the method of the request that went out under that key -
  *  `null` where nothing went out, which is the store's own record of the key
  *  (`KeptWrite.carried`) and not what a kept request says, since a write waiting its turn is kept
- *  with the request it is planned as - and `now` the time it is read back: a write that ended
- *  without Dispatch's verdict under a key Dispatch has forgotten since comes back expired, since
- *  a Retry of it is now a new write rather than the same one asked again. Which writes those are
- *  is `keySpent`'s to say, the same question the retry loop asks before each attempt: a `PUT` or
- *  a `DELETE` sends no key, and a key nothing went out under has never been seen by Dispatch. */
+ *  with the request it is planned as - and `now` the time it is read back. A write a reload
+ *  interrupted is not sent (`SendInterruptedError`) only where nothing went out under its key:
+ *  one whose request went out may have landed, so it comes back as one the reader stopped
+ *  (`SendStoppedError`), with a Retry under the same key for a keyed method and, for a `PUT` or a
+ *  `DELETE` (which sends no key and may have been made all the same), the unkeyed change and
+ *  Retry wording (`unkeyedStoppedError`). A write that ended without Dispatch's
+ *  verdict under a key Dispatch has forgotten since comes back expired, since a Retry of it is
+ *  now a new write rather than the same one asked again. Which writes those are is `keySpent`'s
+ *  to say, the same question the retry loop asks before each attempt: a `PUT` or a `DELETE`
+ *  sends no key, and a key nothing went out under has never been seen by Dispatch. */
 export function refusalFrom(
   kept: KeptRefusal,
   key: string,
@@ -214,9 +246,10 @@ export function refusalFrom(
   const spent = keySpent(carried, key, now);
   switch (kept.kind) {
     case "interrupted":
-      return spent ? new SendExpiredError() : new SendInterruptedError();
+      if (spent) return new SendExpiredError();
+      return carried === null ? new SendInterruptedError() : stoppedErrorFor(carried);
     case "stopped":
-      return spent ? new SendExpiredError() : new SendStoppedError();
+      return spent ? new SendExpiredError() : stoppedErrorFor(carried);
     case "api":
       return new ApiError(kept.status, { code: kept.code ?? undefined, error: kept.message });
     case "error":
@@ -274,20 +307,25 @@ export class WriteStorage {
     return write.state.status === "refused" || write.presentation === "quiet";
   }
 
-  /** Keeps `write` under its key, replacing what was kept there. One the storage refuses to write
-   *  (full, or refused the page) removes what was kept under its key before rather than leaving
-   *  it to stand for it, so a reload never resumes a state the write has left - a write the reader
-   *  stopped never comes back as one still being tried. */
-  keep(write: KeptWrite): void {
-    if (this.#retired) return;
+  /** Keeps `write` under its key, replacing what was kept there, and says whether a reload will
+   *  find it there: `false` where the page has no storage, or once this storage is retired. One the
+   *  storage refuses to write (full, or refused the page) removes what was kept under its key
+   *  before rather than leaving it to stand for it, so a reload never resumes a state the write has
+   *  left - a write the reader stopped never comes back as one still being tried - and is `false`
+   *  too. */
+  keep(write: KeptWrite): boolean {
+    if (this.#retired) return false;
     const name = `${ENTRY_PREFIX}${write.key}`;
+    let kept = this.#storage !== undefined;
     try {
       this.#storage?.setItem(name, JSON.stringify({ ...write, version: FORMAT_VERSION }));
     } catch {
       // The write is still made; only its reload is lost.
       removeEntry(this.#storage, name);
+      kept = false;
     }
     this.#confirm(write.key, WriteStorage.#settled(write));
+    return kept;
   }
 
   /** Keeps nothing of `write`, and confirms leaving while it is out all the same: an upload
@@ -317,12 +355,13 @@ export class WriteStorage {
 
   /** Every write `login` kept, in press order. An entry that is not one of this format's, or one
    *  another person kept, is dropped. The one place an entry of an older shape becomes a write of
-   *  this one: it holds no `carried`, or no `keyed`, and each is read as the release that wrote
-   *  it read it, so none of the writes it kept is decided differently here. A write is marked
+   *  this one: it holds no `carried`, no `keyed`, or no `made`, and each is read as the release
+   *  that wrote it read it, so none of the writes it kept is decided differently here, and one
+   *  with no `made` is `saved`, the word that release said of every write. A write is marked
    *  `sent` only as `writeUnderKey` tells the store an attempt's request has gone out, while its
    *  request is kept from the press, before its turn comes: so a kept request says what went out
    *  only where `sent` says one did, and a key nothing went out under has never been seen by
-   *  Dispatch. An entry this release wrote holds both fields, `null` included, and is read as it
+   *  Dispatch. An entry this release wrote holds every field, `null` included, and is read as it
    *  was written. */
   load(login: string): KeptWrite[] {
     const storage = this.#storage;
@@ -338,7 +377,7 @@ export class WriteStorage {
         removeEntry(storage, name);
         continue;
       }
-      const { carried: keptCarried, keyed, version: _version, ...write } = entry;
+      const { carried: keptCarried, keyed, made, subject, version: _version, ...write } = entry;
       // What that older release derived, read only where the entry itself holds no record: one
       // this release wrote is read as written, the `null` of a key nothing went out under too.
       const derived = write.sent && write.request !== null ? write.request.method : null;
@@ -353,6 +392,8 @@ export class WriteStorage {
         ...write,
         carried,
         keyed: keyed ?? (method === null || goesUnderKey(method)),
+        made: made ?? DEFAULT_MADE,
+        ...(subject === undefined ? {} : { subject }),
       });
     }
     return loaded.sort((a, b) => a.pressedAt - b.pressedAt);

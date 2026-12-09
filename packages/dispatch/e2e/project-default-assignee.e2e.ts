@@ -19,13 +19,13 @@ import { asUser } from "./users";
 
 /**
  * dispatch://INFRA-3090 from the browser: every project names a default assignee, and the person
- * a question reaches is three steps resolved as the question is read - the person it was handed
- * to, the assignee of its issue, then the default assignee of its project
+ * a question reaches is three steps resolved as the question is read - its explicit recipient,
+ * the assignee of its issue, then the default assignee of its project
  * (`askedOfPersonExpression`, `packages/envoy/internal/dispatch/api/ask_rows.go`). So no question
  * reaches nobody.
  *
  * This row drives the last two steps between two people's open Inboxes, with no reload at all: a
- * question on an issue nobody holds sits in the list of the person its project names, moves when
+ * question without an explicit recipient on an unassigned issue sits in the project default's list, moves when
  * that default moves, and moves back when somebody is written on the issue itself. Each move
  * reaches the open pages over the live socket alone. Each reader holds one Inbox read that names
  * no assignee, so both lists hold the question, with the person it waits on, all along; what
@@ -37,7 +37,7 @@ import { asUser } from "./users";
  *
  * The second row holds the issue page and the document page to the same move: each draws whose
  * turn the question is, where it is not the reader's own, from its own ask list, which the
- * default write reads again when it holds a question nobody handed on
+ * default write reads again when it holds a question without an explicit recipient
  * (`issueAskListsDecidedByDefault` and `DOCUMENT_ASK_LISTS_DECIDED_BY_DEFAULT`, beside
  * `inboxRowsDecidedByDefault`).
  */
@@ -75,16 +75,14 @@ async function conversationCard(page: Page, issueKey: string, askId: string): Pr
 // SLOW(>=2s): two browser contexts and three pages, then two live moves, each of which both open
 // Inboxes and their counts must follow with no reload and none of which the page may send a read
 // for before the write's event reaches it.
-test("a question on an issue nobody holds follows its project's default assignee between two open Inboxes", async ({
+test("a question without an explicit recipient on an unassigned issue follows its project's default assignee between two open Inboxes", async ({
   browser,
 }, testInfo) => {
   // CORE names alice: a project created by a person names that person when the call names
   // nobody, which is the step the server took here.
   const project = await createProject({ key: "CORE", name: "Core" });
   expect(project.default_assignee).toBe("alice");
-  // The issue holds nobody, so its question reaches the project's default and no earlier step of
-  // the chain can answer for it. A create always lands on a person, so it is created and then
-  // cleared.
+  // Clear the issue's assignee so its question follows the project's default.
   const created = await createIssue({ project: "CORE", title: "Nobody holds this" }, asker);
   const issue = await patchIssue(created.key, { assignee: null }, asker);
   expect(issue.assignee).toBeNull();
@@ -149,8 +147,8 @@ test("issue and document pages follow a default move: a question's card names th
   // CORE names alice, as the row above has it.
   const project = await createProject({ key: "CORE", name: "Core" });
   expect(project.default_assignee).toBe("alice");
-  // A question on an issue nobody holds, and one on a project document: no step of the chain
-  // above the project's default answers for either.
+  // A question without an explicit recipient on an unassigned issue, and one on a project
+  // document: no step of the chain above the project's default answers for either.
   const created = await createIssue({ project: "CORE", title: "Nobody holds this" }, asker);
   const issue = await patchIssue(created.key, { assignee: null }, asker);
   expect(issue.assignee).toBeNull();

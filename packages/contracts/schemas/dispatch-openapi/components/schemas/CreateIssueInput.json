@@ -119,6 +119,10 @@
     },
     "title": {
       "type": "string"
+    },
+    "unassigned": {
+      "description": "Create the issue without an assignee; cannot be combined with a non-null assignee.",
+      "type": "boolean"
     }
   },
   "required": [

@@ -26,11 +26,13 @@
 // for a pod, the listed workflow for a run, the listed Google account for a machine, the person
 // for a sign-in and for a dev box. A session name belongs to one principal, so a pod's
 // replacement and a workflow's next run keep writing under the name their predecessor held, and
-// a caller of any other principal is refused it, but for a pod of an account the broker pairs
-// with the holder's (BROKER_SESSION_ACCOUNT_PAIRS, oauthstore.Store.BindSession), whose claim
-// takes the name. Instance is the second rule beside it, and the only thing that separates two
-// callers of one principal: the pod uid a registration has to name for a pod of a free-session
-// entry to write under a session name.
+// a caller of any other principal is refused it unless its account is paired with the holder's
+// (BROKER_SESSION_ACCOUNT_PAIRS, oauthstore.Store.BindSession), or it is a registered pod whose
+// session, holder, account and registrar match a declared handover (BROKER_SESSION_HANDOVERS,
+// oauthstore.Store.BindExchangeSession). Neither exception takes a fixed or reserved name.
+// Instance is the second rule beside it, and the only thing that separates two callers of one
+// principal: the pod uid a registration has to name for a pod of a free-session entry to write
+// under a session name.
 package exchange
 
 import (

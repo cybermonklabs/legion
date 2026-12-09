@@ -25,8 +25,7 @@
 # -timeout bounds each package's test binary, not the run, since go test runs the packages
 # several at a time, so a caller that must bound the run sets a limit of its own (under Bazel,
 # the harness's test timeout does).
-# `--skip PATTERN` is go test's -skip, which leaves tests out of the run. No CI step passes it:
-# the envoy-go jobs run the module's tests as Bazel targets and count their skips with --report.
+# `--skip PATTERN` is go test's -skip, which leaves tests out of the run.
 # go test reports nothing for a test -skip leaves out, so it is neither run nor counted as a skip
 # here.
 # `--count-table` runs every PACKAGE and counts the skips of DEFAULT_PACKAGES' packages (less

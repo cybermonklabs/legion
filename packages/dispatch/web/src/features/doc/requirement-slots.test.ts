@@ -218,6 +218,55 @@ test("a mutation inside either slot is ignored, and one inside the content hole 
   ).toBe(false);
 });
 
+test("header attributes are ignored with or without requirement slots, but root, content and selection mutations are not", () => {
+  for (const withSlots of [true, false]) {
+    const view = install(withSlots).construct(block("requirement", "r1", "Words."));
+    const dom = view.dom as HTMLElement;
+    const header = dom.querySelector(":scope > [data-proof-block-summary]");
+    const name = dom.querySelector("[data-proof-block-summary] > [data-proof-block-name]");
+    const content = view.contentDOM;
+    if (header === null || name === null || content === undefined || content === null) {
+      throw new Error("the requirement view has no header, name or content hole");
+    }
+    const paragraph = document.createElement("p");
+    const words = document.createTextNode("Words.");
+    paragraph.append(words);
+    content.append(paragraph);
+    const nameWords = document.createTextNode("requirement");
+    name.append(nameWords);
+
+    for (const target of [header, name]) {
+      expect(
+        view.ignoreMutation?.({ target, type: "attributes" } as never),
+        `withSlots=${withSlots}`
+      ).toBe(true);
+    }
+    for (const target of [dom, content, paragraph]) {
+      expect(
+        view.ignoreMutation?.({ target, type: "attributes" } as never),
+        `withSlots=${withSlots}`
+      ).toBe(false);
+    }
+    for (const target of [dom, header, name, content, paragraph, words]) {
+      expect(view.ignoreMutation?.({ target, type: "selection" }), `withSlots=${withSlots}`).toBe(
+        false
+      );
+    }
+    for (const target of [dom, header, name, content, paragraph]) {
+      expect(
+        view.ignoreMutation?.({ target, type: "childList" } as never),
+        `withSlots=${withSlots}`
+      ).toBe(false);
+    }
+    for (const target of [nameWords, words]) {
+      expect(
+        view.ignoreMutation?.({ target, type: "characterData" } as never),
+        `withSlots=${withSlots}`
+      ).toBe(false);
+    }
+  }
+});
+
 test("an event whose target is inside a slot is stopped, and one inside the content hole is not", () => {
   const view = install(true).construct(block("requirement", "r1", "Words."));
   const dom = view.dom as HTMLElement;

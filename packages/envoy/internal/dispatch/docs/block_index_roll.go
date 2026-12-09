@@ -436,7 +436,7 @@ type blockIndexCursorEvidence struct {
 
 // checkTheEventLogUnderTheCursor reads and judges this build's cursor evidence through the pool
 // before a tick and through its transaction under the event log's lock before processing events.
-func (s *Service) checkTheEventLogUnderTheCursor(ctx context.Context, q Queryer) (blockIndexCursorEvidence, error) {
+func (s *Service) checkTheEventLogUnderTheCursor(ctx context.Context, q store.Queryer) (blockIndexCursorEvidence, error) {
 	var evidence blockIndexCursorEvidence
 	switch err := q.QueryRow(ctx, `
 		select event_id, event_at from block_index_event_cursors where build_commit = $1

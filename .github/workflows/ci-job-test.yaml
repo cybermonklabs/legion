@@ -210,8 +210,6 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-samples.test.sh .github/scripts/dispatch-browser-samples.test.sh
       - name: Test the browser lane's shard record
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-shard-record.test.sh .github/scripts/dispatch-browser-shard-record.test.sh
-      - name: Test the race memory sampler
-        run: .github/scripts/harness-pool.sh start .github/scripts/race_memory.test.sh .github/scripts/race_memory.test.sh
       - name: Test the wrapper and the reader of the bun test reports
         run: .github/scripts/harness-pool.sh start .github/scripts/bun_test_reports.test.sh .github/scripts/bun_test_reports.test.sh
       - name: Test the workflow file check's bun test reports rule
@@ -251,8 +249,6 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/go-cache-working-set.test.sh .github/scripts/go-cache-working-set.test.sh
       - name: Test the testcontainers link check
         run: .github/scripts/harness-pool.sh start .github/scripts/testcontainers_links.test.sh .github/scripts/testcontainers_links.test.sh
-      - name: Test the Go legs' package lists
-        run: .github/scripts/harness-pool.sh start .github/scripts/go-legs.test.sh .github/scripts/go-legs.test.sh
       - name: Test the go.work.sum check over fixture workspaces and a file proxy
         run: .github/scripts/harness-pool.sh start .github/scripts/check-go-work-sum.test.sh .github/scripts/check-go-work-sum.test.sh
       - name: Test the Go CPU record's wrapper and runner
@@ -370,6 +366,7 @@ jobs:
       - name: Run the reached tooling checks with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: tooling-checks
           changes: ${{ inputs.ci-ok-changes }}
           unit: tooling-checks

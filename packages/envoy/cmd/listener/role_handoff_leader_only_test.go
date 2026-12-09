@@ -203,14 +203,15 @@ func TestARolePublishReachesTheLiveHolderWhoseCachedRecordLapsesBetweenLookAndJu
 // Dispatch marks a send with a Legion role and aims it at the role's stopped agent, while the
 // role's holder is live and this listener's cache last saw it one registration ago. The send route
 // reads the claim from the leader before the send's target (answerRoleSend) and finds the holder,
-// and its resolution of that holder (handOffOrKeepRoleSend) reads the holder's record from the
-// session bucket stream's leader whatever the cache holds. The leader holds the holder's newer
-// registration, live, so the send is kept for the holder, 202 kept, the kept lane's handover
-// gives it to the holder, and the stopped agent's daemon is handed nothing. When the resolution
-// took the cache's answer while that read live (cachedThenLeaderHolderSessions), it looked the
-// cached registration up live and judged it lapsed, and the send was handed to the stopped agent's
-// daemon, 200: the live holder never received it. Control: with the cached registration live when
-// judged too, the same send is kept for the holder and reaches it.
+// and its resolution of that holder (resolveRoleHolderFromLeaders, in answerRoleSend) reads the
+// holder's record from the session bucket stream's leader whatever the cache holds. The leader
+// holds the holder's newer registration, live, so the send is kept for the holder, 202 kept, the
+// kept lane's handover gives it to the holder, and the stopped agent's daemon is handed nothing.
+// When the resolution took the cache's answer while that read live
+// (cachedThenLeaderHolderSessions), it looked the cached registration up live and judged it
+// lapsed, and the send was handed to the stopped agent's daemon, 200: the live holder never
+// received it. Control: with the cached registration live when judged too, the same send is kept
+// for the holder and reaches it.
 func TestAMarkedSendReachesTheLiveHolderWhoseCachedRecordLapsesBetweenLookAndJudgement(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

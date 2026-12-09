@@ -578,6 +578,13 @@ func (f *CodeFlow) session(ctx context.Context, issuer *codeFlowIssuer, token *o
 	if err != nil {
 		return Session{}, fmt.Errorf("oidc: ID token rejected (%s): %w", Reason(err), err)
 	}
+	var profile struct {
+		Name json.RawMessage `json:"name"`
+	}
+	if err := verified.Claims(&profile); err != nil {
+		return Session{}, fmt.Errorf("oidc: ID token rejected (malformed): %w", err)
+	}
+	claims.Name = jsonString(profile.Name)
 	if f.hostedDomain != "" {
 		if err := readWorkspaceClaims(verified, &claims); err != nil {
 			return Session{}, fmt.Errorf("oidc: ID token rejected (malformed): %w", err)

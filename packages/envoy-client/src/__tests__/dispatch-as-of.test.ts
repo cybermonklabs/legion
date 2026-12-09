@@ -675,7 +675,13 @@ const ABSENT_FIELDS = join(
 /** The keys of `ABSENT_FIELD_WORDS` this reader words before the server leaves them out: the
  *  reader ships first, so the clients already deployed can read that server's answers. Remove a
  *  key once `AbsentFields` names it; the roster test fails until then. */
-const READER_FIRST_WORDS = ["kind", "role", "approval", "versions/*/token"];
+const READER_FIRST_WORDS = [
+  "kind",
+  "role",
+  "approval",
+  "versions/*/token",
+  "snippet_tree_task_comments",
+];
 
 describe("the words of the Left out at line", () => {
   test("name each field absent.go's AbsentFields can name, and no field it does not", () => {

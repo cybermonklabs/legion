@@ -256,7 +256,8 @@ export function useInboxSelection({
   const takenHere = useRef<Set<string>>(new Set());
   // The one dismiss write every control on this list shares, the row's own and the bar's: the
   // write takes the row - and every control drawn on it - off the page, so its refusal is the
-  // page's to show rather than the row's (`useInboxDismiss`).
+  // page's to show rather than the row's (`useInboxDismiss`), and so is a press of this view a
+  // reload ended without Dispatch's verdict.
   const dismissWrite = useInboxDismiss({
     onSettled: (ids, refused) => {
       for (const id of ids) {
@@ -264,6 +265,7 @@ export function useInboxSelection({
         else takenHere.current.add(id);
       }
     },
+    show: showDismissed ? "dismissed" : "inbox",
   });
   // Where the next range runs from. Select all and Clear selection leave no anchor, so the
   // next shift-click marks or unmarks its own row alone and becomes the anchor.

@@ -2,13 +2,8 @@
 
 The host-side helpers a stage proof sources for its rig: bounded waits, ports, the processes the run starts, and their teardown.
 Stage 1 and the Claude Code backend proof source it, as do the docs site's broker and operator-walkthrough recorders and pi-legion's skill-scenario rig.
-Eight of the fifteen call sites [`lib/loopback-dsn.py`](./loopback-dsn.md#libloopback-dsnpy) counts source it too, for [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s two helpers, which this file sources for them: six of the first seven, the eighth ([`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh)) and the twelfth, pi-legion's skill-scenario rig.
-`envoy-session-delivery.sh` is the sixth: it sources `lib/loopback-dsn.sh` and [`lib/port-file.sh`](./port-file.md#libport-filesh) on its own, and keeps an `await_port_file` and a `keep_port` of its own.
-[`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh) is the ninth: it sources `lib/loopback-dsn.sh` on its own, and sources no rig.
-`busy-relaunch-delivery.sh` is the tenth and `approved-version-news.sh` the eleventh: each has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
-`hook-prompt-two-builds.sh` is the thirteenth: it sources `lib/loopback-dsn.sh` on its own, and sources no rig.
-`left-session-claims.sh` is the fourteenth: it has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
-`merger-queued-conflict.sh` is the fifteenth: it has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
+Some call sites that [`lib/loopback-dsn.py`](./loopback-dsn.md#libloopback-dsnpy) lists source it for [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s helpers, which this file sources for them.
+[`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh) says which call sites have those helpers through this file, which source them on their own, and which have them through [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh).
 
 ```sh
 . "$root/scripts/e2e/lib/rig.sh"     # sourced, never run

@@ -41,9 +41,10 @@ import { barAction, controlRow } from "./filters";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { pendingWrites } from "./keyed-writes";
 import { pauseClock } from "./page-clock";
+import { spendPageClock } from "./round-trips";
 import { settledValue } from "./settled";
 import { expectControlSizes, readBar } from "./table-controls";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
 const PRIORITIES_PATH = "/priorities";
@@ -3055,6 +3056,8 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
       await page.keyboard.press("Tab");
     };
 
+    await page.clock.install();
+
     // A description Parse takes: one word at its end, and the rest read back as it was written,
     // its blocks of the same kinds and no character of it escaped.
     await page.goto(`/priorities/${kept.id}`);
@@ -3077,6 +3080,17 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
       "Ship **every** host, *then* check. Done."
     );
 
+    // Every write of a priority the page sends from here on, from its request until it ends: the
+    // server is read for what a keystroke wrote (`stored`) only once no such write is still out.
+    const writesOut = new Set<Request>();
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (request.method() !== "GET" && pathname.startsWith("/api/v1/priorities/")) {
+        writesOut.add(request);
+      }
+    });
+    page.on("requestfinished", (request) => writesOut.delete(request));
+    page.on("requestfailed", (request) => writesOut.delete(request));
     for (const [priority, text, words, where] of [
       // Drawn as the server reads it, its own characters, stars and all.
       [deep, NESTED, "*a *a *a", "a description nested 4,000 deep"],
@@ -3085,9 +3099,16 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
       await page.goto(`/priorities/${priority.id}`);
       await readOnly(words, where);
       await typeInto(words);
-      // A save starts on the blur at once and lands within a second here; five seconds after
-      // it, a write that was coming has landed, so its absence is read once the wait is over.
-      await page.waitForTimeout(5_000);
+      // A save starts on the blur at once, and the editor's timed write leaves half a second
+      // after the last key (the rows below hold it with `pauseClock`), so five seconds of the
+      // page's clock cover both.
+      await spendPageClock(
+        page,
+        5_000,
+        () => writesOut.size,
+        0,
+        `a write after a keystroke in ${where} never ended`
+      );
       soft(await stored(priority.id), `a keystroke in ${where} writes nothing`).toBe(text);
     }
   } finally {
@@ -4099,6 +4120,19 @@ async function lateThenStop(cell: TableCell, tried: () => number): Promise<void>
   await stop.first().click();
 }
 
+/** Five seconds of the cell's page's clock after she leaves the field, and then every write of
+ *  the field the page had sent by then answered (`spendPageClock`): a write starts on the leave
+ *  at once, and one a page timer made later would fall due within those five seconds. */
+async function spendFiveSecondsAfterLeave(cell: TableCell): Promise<void> {
+  await spendPageClock(
+    cell.page,
+    5_000,
+    () => cell.writes.every((write) => write.status !== undefined),
+    true,
+    "a write of the field the page sent was never answered"
+  );
+}
+
 /** Holds each read of the priorities the page sends, `GET /api/v1/priorities` with no query,
  *  from her first write of the field until her next one leaves after `stopped`: the first write
  *  of the field the page sends once the row has said her write stopped. It stands for a live feed
@@ -4203,9 +4237,7 @@ const tableCells: {
       await cell.page.getByText("first host").first().click();
       await cell.page.keyboard.type("x");
       await cell.page.keyboard.press("Tab");
-      // A write starts on the leave at once and lands within a second here; five seconds after
-      // it, a write that was coming has landed, so its absence is read once the wait is over.
-      await cell.page.waitForTimeout(5_000);
+      await spendFiveSecondsAfterLeave(cell);
       expect(await tableStored(cell)).toBe(BOB_HTML);
       expect(cell.writes).toEqual([]);
     },
@@ -4352,9 +4384,7 @@ const tableCells: {
       await cell.page.getByText("first host").first().click();
       await cell.page.keyboard.type("x");
       await cell.page.keyboard.press("Tab");
-      // A write starts on the leave at once and lands within a second here; five seconds after
-      // it, a write that was coming has landed, so its absence is read once the wait is over.
-      await cell.page.waitForTimeout(5_000);
+      await spendFiveSecondsAfterLeave(cell);
       expect(await tableStored(cell)).toBe(BOB_HTML);
       expect(cell.writes.length).toBe(before);
     },

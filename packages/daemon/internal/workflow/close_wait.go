@@ -988,7 +988,7 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
-	return e.leave(ctx, tx, written, "done")
+	return e.leave(ctx, tx, written, "done", "Legion (the checks of its goal passed)")
 }
 
 // closeLingeringMember writes the close of the issue of s, its task that merges, a member of a

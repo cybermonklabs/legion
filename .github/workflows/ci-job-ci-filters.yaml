@@ -72,6 +72,7 @@ jobs:
       - name: Run the reached workflow checks with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: ci-filters
           changes: ${{ inputs.ci-ok-changes }}
           unit: ci-filters

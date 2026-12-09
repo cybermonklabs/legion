@@ -2932,7 +2932,7 @@ check "a .dockerignore without the test-file line, under data that leave test fi
 check "  naming the test file the build reads and the data leave out" \
   "$(contains "$out" "ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image) does not cover packages/app (docker/Dockerfile${colon}3): packages/app/src/deep/nested_test.go is built into the image")"
 
-# That a brace is a literal rather than an expansion is workflow_paths.test.sh's rule; these two
+# workflow_paths.py treats a brace as a literal rather than an expansion; these two
 # assert what this checker does with one: it refuses it in a GitHub paths filter by name, and it
 # leaves the sources a .dockerignore brace does not drop owed.
 echo "case: braces in a GitHub path filter are refused, and a .dockerignore reads them literally"

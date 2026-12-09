@@ -43,12 +43,13 @@ var routeCacheControls = map[string]string{
 	"GET /api/v2/projects/{key}/controller": "private, no-store",
 }
 
-// routesWithTheirOwnValidator are the five /api/v2 reads that make their own validator: each
-// handler reads its validator from a metadata row or from its own answer and sets it
-// (answerNotModified), and the layer passes that tag through rather than hashing the body, so it
-// is the same tag for each content coding.
+// routesWithTheirOwnValidator are the six /api/v2 reads that make their own validator: each handler
+// reads its validator from a metadata row, from its own answer, or, for a comment's body, from the
+// revision and a SHA-256 of its whole answer, and sets it (answerNotModified), and the layer passes
+// that tag through rather than hashing the body, so it is the same tag for each content coding.
 var routesWithTheirOwnValidator = map[string]bool{
 	"GET /api/v2/artifacts/{id}/comments": true,
+	"GET /api/v2/comments/{id}/body":      true,
 	"GET /api/v2/issues/{key}/comments":   true,
 	"GET /api/v2/issues/{key}/events":     true,
 	"GET /api/v2/issues/{key}/references": true,

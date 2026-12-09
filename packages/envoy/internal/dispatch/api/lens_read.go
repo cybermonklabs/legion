@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -373,7 +374,7 @@ func scanLensRows(rows pgx.Rows, err error) ([]lensRow, error) {
 // id, nil for one it asked for that is gone or that the reader may not see.
 type lensWalk struct {
 	ctx    context.Context
-	q      refs.Queryer
+	q      store.Queryer
 	viewer any
 	rows   map[string]*lensRow
 }
@@ -504,7 +505,7 @@ func (w *lensWalk) chainFrom(seed string, visited map[string]bool) (chain walked
 // lensChildren is the findings and the risks of the lenses whose ids are ids, by lens, each one
 // the reader bound at viewer may see, with the ids of the checks each risk's prevented_by tuples
 // point at, by risk address.
-func lensChildren(ctx context.Context, q refs.Queryer, viewer any, ids []string) (map[string][]lensFindingRead, map[string][]riskRead, map[string][]string, error) {
+func lensChildren(ctx context.Context, q store.Queryer, viewer any, ids []string) (map[string][]lensFindingRead, map[string][]riskRead, map[string][]string, error) {
 	findings, risks, checks := map[string][]lensFindingRead{}, map[string][]riskRead{}, map[string][]string{}
 	rows, err := q.Query(ctx, lensFindingsQuery, ids, graphstore.StateGone, viewer)
 	if err != nil {
@@ -569,7 +570,7 @@ func lensChildren(ctx context.Context, q refs.Queryer, viewer any, ids []string)
 // any; the findings and the risks of every lens answered, one statement each; and one call of the
 // registry (refs.Nodes) for the place of every lens answered that stands elsewhere than on the node
 // or on a lens the read holds, and every check a risk names.
-func readLenses(ctx context.Context, q refs.Queryer, who model.Actor, address string) (nodeLenses, error) {
+func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address string) (nodeLenses, error) {
 	notFound := errorf(apicode.NotFound, "no node %q", address)
 	kind, id, ok := decodeNodeAddress(address)
 	if !ok || !slices.Contains(lensStandsOnKinds, kind) {
@@ -720,7 +721,7 @@ var pinnedKinds = refs.PinnedKinds()
 // the revision a `dispatch://` address pins, as GET /api/v1/references reads one (pinnedBlockNode,
 // pinnedItemBlockNode), which is the address a lens on it answers as its on; unpinned, or pinned
 // to a version or a revision that did not hold it, it is no node, which found false says.
-func lensReadNode(ctx context.Context, q refs.Queryer, who model.Actor, kind, id, address string) (model.GraphNode, bool, error) {
+func lensReadNode(ctx context.Context, q store.Queryer, who model.Actor, kind, id, address string) (model.GraphNode, bool, error) {
 	if kind == graphstore.KindArtifact {
 		return documentAtAddress(ctx, q, who, id)
 	}

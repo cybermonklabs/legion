@@ -191,6 +191,9 @@ func TestAWalkAcrossAStreamMadeAgainFails(t *testing.T) {
 		}
 		first := created()
 		require.NoError(t, js.DeleteStream("KV_made_again"))
+		// The stream was its account's last, so the delete's own goroutine can still be removing
+		// the account's streams directory when the create comes (testnats.AwaitStreamDeleteCleanups).
+		testnats.AwaitStreamDeleteCleanups(t)
 		second := created()
 		require.False(t, first.IsZero())
 		require.True(t, second.After(first), "the stream made again was created at %s, the first at %s", second, first)

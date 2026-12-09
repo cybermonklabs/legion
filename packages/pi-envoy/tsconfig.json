@@ -11,6 +11,7 @@
       "@legion/envoy-client/delivery": ["../envoy-client/src/delivery.ts"],
       "@legion/envoy-client/errors": ["../envoy-client/src/errors.ts"],
       "@legion/envoy-client/machine": ["../envoy-client/src/machine.ts"],
+      "@legion/envoy-client/stale-asks": ["../envoy-client/src/stale-asks.ts"],
       "@legion/envoy-client/tool-contract": ["../envoy-client/src/tool-contract.ts"],
       "@legion/envoy-client/transport": ["../envoy-client/src/transport.ts"],
       "@legion/pi-shared/*": ["../pi-shared/src/*"],

@@ -56,7 +56,7 @@ func (row mentionRow) untouched(other mentionRow) bool {
 }
 
 // readMentionRows reads the rows of refs where holds, keyed by the SQL expression key.
-func readMentionRows(t *testing.T, q Queryer, key, where string, args ...any) map[string]mentionRow {
+func readMentionRows(t *testing.T, q store.Queryer, key, where string, args ...any) map[string]mentionRow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select `+key+`, r.xmin::text, to_jsonb(r)::text,
@@ -82,13 +82,13 @@ func readMentionRows(t *testing.T, q Queryer, key, where string, args ...any) ma
 }
 
 // refsRows is every row of refs, keyed by its primary key.
-func refsRows(t *testing.T, q Queryer) map[string]mentionRow {
+func refsRows(t *testing.T, q store.Queryer) map[string]mentionRow {
 	t.Helper()
 	return readMentionRows(t, q, `r.from_kind || '/' || r.from_id || ' -> ' || r.to_kind || '/' || r.to_id`, `true`)
 }
 
 // documentRows is every mention row of the document, keyed by the id of the issue it cites.
-func documentRows(t *testing.T, q Queryer, document string) map[string]mentionRow {
+func documentRows(t *testing.T, q store.Queryer, document string) map[string]mentionRow {
 	t.Helper()
 	return readMentionRows(t, q, `r.to_id`, `r.from_kind = 'artifact' and r.from_id = $1`, document)
 }
@@ -252,7 +252,7 @@ func writeVersion(t *testing.T, tx pgx.Tx, document string, number int, cut cutT
 
 // requireFreshness fails the test unless reference_excerpt_freshness holds one row for document,
 // at version want, or none where want is 0.
-func requireFreshness(t *testing.T, q Queryer, step, document string, want int) {
+func requireFreshness(t *testing.T, q store.Queryer, step, document string, want int) {
 	t.Helper()
 	var rows, version int
 	if err := q.QueryRow(context.Background(), `

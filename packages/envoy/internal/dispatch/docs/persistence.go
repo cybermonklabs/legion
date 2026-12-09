@@ -470,7 +470,7 @@ func clearSettlementPendingRow(ctx context.Context, tx pgx.Tx, room string) erro
 // settlementPending reports whether room owes a settlement. Shutdown's drain uses this to skip
 // settling a document that already has none owed, rather than spending its budget repeating work
 // a settlement already finished.
-func settlementPending(ctx context.Context, q Queryer, room string) (bool, error) {
+func settlementPending(ctx context.Context, q store.Queryer, room string) (bool, error) {
 	var pending bool
 	if err := q.QueryRow(ctx, `
 		select exists(select 1 from doc_settlements_pending where artifact_id = $1)
@@ -815,7 +815,7 @@ const headVersion = `coalesce(
 	0
 )`
 
-func (p *PgVersioned) head(ctx context.Context, q Queryer, room string) (persistence.Version, error) {
+func (p *PgVersioned) head(ctx context.Context, q store.Queryer, room string) (persistence.Version, error) {
 	var version int64
 	if err := q.QueryRow(ctx, `select `+headVersion, room).Scan(&version); err != nil {
 		return 0, fmt.Errorf("read document head: %w", err)

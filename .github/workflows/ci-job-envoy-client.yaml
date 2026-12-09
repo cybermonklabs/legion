@@ -62,6 +62,7 @@ jobs:
       - name: Run the reached Envoy client targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-client
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-client

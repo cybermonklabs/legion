@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // SessionGroup is one of the Delivery page's session groups (LEGION-682, migration 0093): a
@@ -36,14 +37,6 @@ const SessionGroupValuePrefix = "group:"
 
 func (g SessionGroup) ParentAgentValue() string {
 	return SessionGroupValuePrefix + g.ID
-}
-
-// Querier is what a read in this package needs of its connection: the pool, or a transaction
-// already open on it, which a group write's checks run inside (store.Pool refuses a second
-// connection to a caller holding one).
-type Querier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 var ErrSessionGroupNotFound = errors.New("no such session group")
@@ -107,7 +100,7 @@ func scanSessionGroup(row pgx.Row) (SessionGroup, error) {
 	return group, nil
 }
 
-func ListSessionGroups(ctx context.Context, q Querier) ([]SessionGroup, error) {
+func ListSessionGroups(ctx context.Context, q store.Queryer) ([]SessionGroup, error) {
 	rows, err := q.Query(ctx, `select `+sessionGroupColumns+` `+sessionGroupFrom+`
 		group by g.id order by lower(g.name), g.id`)
 	if err != nil {
@@ -128,7 +121,7 @@ func ListSessionGroups(ctx context.Context, q Querier) ([]SessionGroup, error) {
 // sessionGroupByID reads one group, by its id, with its sessions (scanSessionGroup).
 const sessionGroupByID = `select ` + sessionGroupColumns + ` ` + sessionGroupFrom + ` where g.id = $1::uuid group by g.id`
 
-func getSessionGroup(ctx context.Context, q Querier, id string) (SessionGroup, error) {
+func getSessionGroup(ctx context.Context, q store.Queryer, id string) (SessionGroup, error) {
 	group, err := scanSessionGroup(q.QueryRow(ctx, sessionGroupByID, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SessionGroup{}, ErrSessionGroupNotFound

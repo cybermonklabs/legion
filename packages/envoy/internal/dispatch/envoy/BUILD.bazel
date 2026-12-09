@@ -31,6 +31,7 @@ go_test(
         "google_identity_test.go",
         "identity_unchecked_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":envoy"],
     deps = [
         "//packages/envoy/internal/clock",
@@ -40,4 +41,13 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
     ],
+)
+
+# Real listener answers decoded by //packages/envoy/listenerwire:listenerwire_test
+# (fixtures_test.go), named in its data.
+# keep
+filegroup(
+    name = "reads_listenerwire",
+    srcs = glob(["testdata/*.json"]),
+    visibility = ["//packages/envoy/listenerwire:__pkg__"],
 )

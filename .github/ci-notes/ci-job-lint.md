@@ -60,14 +60,18 @@ held the report behind the Bazel steps would cover only the readers named today,
 
 ## Why the boundary step ends before the quality report starts
 
-The boundary step, "Dispatch reaches Envoy through public packages", installs golangci-lint with
-`GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-<version>" go install`, which writes the binary into
-that directory, and runs it. The quality report runs golangci-lint from the same directory
-(`tools/quality/internal/run/env.go#DefaultCache`), and where no binary is there it builds one in a
-staging directory, deletes the directory and renames the staging directory onto it
-(`tools/quality/internal/tools/golangci.go#golangciInstall`). So a report that started during the
-step's install could delete or replace the binary the step then runs, or run one the install had
-not finished writing. Each golangci-lint run also takes a lock, `golangci-lint.lock` in the
+The boundary step, "Dispatch reaches Envoy through public packages", installs golangci-lint into
+`$RUNNER_TEMP/quality-cache/golangci-lint-<version>-<goversion>`, then runs it.
+It reads `<goversion>` with `go env GOVERSION` and runs `go install` in a staging directory outside
+the repository, both with `GOWORK=off` and an empty `GOFLAGS`.
+This matches the quality report's cache key and Go context
+(`tools/quality/internal/run/env.go#DefaultCache` and
+`tools/quality/internal/tools/golangci.go#golangciInstall`), so the report reuses the binary.
+A version-only directory, or one for another Go version, would not be reused.
+Both installers rename a staging directory into place only after the build succeeds, so the
+cached binary is complete.
+If they ran at once, either could replace that directory before the other starts its binary.
+Each golangci-lint run also takes a lock, `golangci-lint.lock` in the
 temporary directory, and a second run that cannot take it within 5 seconds fails with "parallel
 golangci-lint is running" (`acquireFileLock` in golangci-lint v2.15.0's `pkg/commands/run.go`):
 neither the step nor the report passes `--allow-parallel-runners`. Run at once, the two could fail

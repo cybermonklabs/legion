@@ -861,11 +861,11 @@ describe("codex queue", () => {
 })
 
 describe("the Codex thread a tool call comes from", () => {
-  test("is the _meta threadId Codex sends, else its turn metadata's thread_id", () => {
+  test("is only the _meta threadId Codex sends, never alternate turn metadata", () => {
     expect(callingThread({ threadId: "t-1", "x-codex-turn-metadata": { thread_id: "t-2" } })).toBe(
       "t-1",
     )
-    expect(callingThread({ "x-codex-turn-metadata": { thread_id: "t-2" } })).toBe("t-2")
+    expect(callingThread({ "x-codex-turn-metadata": { thread_id: "t-2" } })).toBeUndefined()
     expect(callingThread({ progressToken: 1 })).toBeUndefined()
     expect(callingThread(undefined)).toBeUndefined()
     expect(callingThread({ threadId: "" })).toBeUndefined()

@@ -54,7 +54,7 @@ export function installInboxApiMocks(): InboxApiMocks {
 export const FIXTURE_PROJECT_DEFAULT = "carol";
 
 /** Resolves a fixture row's `waiting_on_person` the way the server resolves it
- *  (`coalesce(a.asked_of, i.assignee, p.default_assignee)`): whoever the ask was handed to, else
+ *  (`coalesce(a.asked_of, i.assignee, p.default_assignee)`): the explicit recipient, else
  *  the assignee of its issue, else `projectDefault`, the default assignee of the project the ask
  *  belongs to - its issue's, or for a question on a project document that document's. A row that
  *  names the field itself is left alone, so a test can say who waits on it outright. Every Inbox
@@ -77,9 +77,9 @@ export function withWaitingOnPerson(
 
 /** A single open ask on an issue, overridable per test. The person the row waits on is resolved
  *  as the server resolves it (`coalesce(a.asked_of, i.assignee, p.default_assignee)`), so an
- *  override that moves the issue's assignee, or hands the ask to somebody, moves that person
- *  with it, and an issue nobody holds falls to `projectDefault` as the server's third step does;
- *  an override naming `waiting_on_person` itself wins. */
+ *  override that names an explicit recipient moves that person. An assignee override moves it
+ *  only without an explicit recipient; an issue nobody holds falls to `projectDefault` then.
+ *  An override naming `waiting_on_person` itself wins. */
 export function issueAsk(
   overrides: Partial<InboxRow> = {},
   projectDefault: string | null = FIXTURE_PROJECT_DEFAULT

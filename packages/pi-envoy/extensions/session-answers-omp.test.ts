@@ -1577,11 +1577,14 @@ test.skipIf(skipped)(
       { twoCopies: true, warm: true }
     );
 
-    // Both copies ran: each asked for the open asks as its turn started.
-    expect(session.seen.filter((request) => request.path === "/api/v1/asks/open")).toHaveLength(2);
     const [first, ...rest] = session.turns;
     if (first === undefined) throw new Error("no turn 1");
     expect(rest).toEqual([]);
+    // Both copies ran: each asked for the open asks as its turn started (before turn 1), while
+    // the turn-end stale-ask check coordinated across copies to make one stop-time read (after).
+    const openAsks = session.seen.filter((request) => request.path === "/api/v1/asks/open");
+    expect(openAsks.filter((request) => request.index < first.index)).toHaveLength(2);
+    expect(openAsks.filter((request) => request.index > first.index)).toHaveLength(1);
     expect(session.answers).toHaveLength(1);
     const read = session.answers[0] as Seen;
     expect(read.answeredAfter).toBeDefined();

@@ -205,7 +205,7 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	// A has_kind tuple to a kind id no lens_kind node holds, through the lens route, which writes
 	// a lens's kind: refused, naming the kind, with nothing stored.
 	const unknown = "catalogue-test-unknown-kind"
-	if _, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindLensKind, unknown); err != nil || held {
+	if _, held, err := graphstore.ReadNode[graphstore.LensKindAttributes](ctx, database.Pool, graphstore.KindLensKind, unknown); err != nil || held {
 		t.Fatalf("read the lens_kind %s before the write: held %t, %v; want no node to hold it", unknown, held, err)
 	}
 	stored := func() (lenses, tuples int) {
@@ -248,7 +248,7 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 // the catalogue's shape (cybermonklabs/legion#4177's project clause reads it as the catalogue).
 func requireEverySeededConstraintIsOneKindsSource(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
-	constraints, err := graphstore.NodesOfKind(ctx, database.Pool, graphstore.KindConstraint)
+	constraints, err := graphstore.NodesOfKind[graphstore.ConstraintAttributes](ctx, database.Pool, graphstore.KindConstraint)
 	if err != nil {
 		t.Fatalf("read the constraint nodes: %v", err)
 	}

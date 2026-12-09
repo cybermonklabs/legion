@@ -134,6 +134,7 @@ jobs:
         id: leg
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race-api
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs
@@ -207,6 +208,7 @@ jobs:
           # why: docs/testing/a-database-a-go-test-creates.md#a-database-a-go-test-creates
           DISPATCH_TEST_PG_TOOLS: docker exec -i -e PGPASSWORD ${{ job.services.postgres.id }}
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race-api
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs

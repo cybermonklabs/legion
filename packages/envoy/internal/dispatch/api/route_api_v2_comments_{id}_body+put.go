@@ -1,0 +1,43 @@
+package api
+
+import (
+	"net/http"
+)
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{
+		Method: http.MethodPut, Pattern: "/comments/{id}/body", Auth: authAny, Versions: onlyV2,
+		Description: "Replace a comment's body, its author alone (403 NOT_AUTHOR), over the body its editor read: " +
+			"If-Match names the ETag GET /api/v2/comments/{id}/body answered. Once the edit holds the comment's owner " +
+			"lock it reads the body as that GET would answer it then and compares that answer's ETag, which covers the " +
+			"block ids and their index as well as the body, so of two saves made at one ETag only the first is " +
+			"written, and a save over a read made before an index of the comment's blocks is refused though the body " +
+			"stands: an If-Match naming no ETag of the body the comment holds now - a weak tag names none - is 409 " +
+			"PRECONDITION_FAILED, whose message names the ETag it holds, and writes nothing, and a request with no " +
+			"If-Match, or with *, is 400 PRECONDITION_REQUIRED. blocks are the ids the editor carried, each block's id " +
+			"and where its span starts in body, in UTF-16 code units, in body order, at the revision of the ETag " +
+			"If-Match names, " +
+			"so each block keeps its id and a link to a block stays on it; without them the ids follow the text. A " +
+			"session names itself in actor where its credential proves none; a person's own credential - a browser " +
+			"cookie, or a personal token holding the person scope - is that person and names nothing. The body it " +
+			"replaces is kept and GET /api/v2/comments/{id}/corrections reads it, and the edit appends comment.edited. " +
+			"A comment of a closed issue is edited too, and a deleted one is 409 POST_DELETED. Answers what GET " +
+			"/api/v2/comments/{id}/body answers once the edit is written, under its ETag; a body equal to the stored " +
+			"one, sent with no blocks or with the comment's current blocks where they start, answers the body as it " +
+			"stands and writes nothing. 400 INVALID_COMMENT for an empty body, or blocks naming an id the comment does " +
+			"not hold, naming one twice, or giving a from outside the body, inside a character or out of order, 400 " +
+			"CAP_EXCEEDED past a bound, 404 COMMENT_NOT_FOUND.",
+		Handler:  s.putCommentBodyV2,
+		Resource: "body", Kind: kindSingleton,
+		Body:  requestBody{Kind: bodyJSON, Type: commentBodyInput{}},
+		Shape: routeShape{Status: http.StatusOK, Response: commentBodyV2{}},
+		Scope: scopeProject, ProjectOf: projectPathComment,
+		IDs: v2CommentIDs(),
+		// The thread's margin record is projected again (projectThreadMark), held to its size bound.
+		Refusals: documentRefusals(
+			undeclaredKeyRefusal, commentMissingRefusal, ifMatchMissingRefusal, notAuthorRefusal, commentInvalidRefusal,
+			valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal, commentBodyMovedRefusal,
+			documentPastSizeBoundRefusal,
+		),
+	}
+})

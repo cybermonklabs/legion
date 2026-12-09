@@ -186,9 +186,8 @@ export interface CheckStanding {
  * **The latest evidence at the basis decides.** A check with no result that counts for something
  * reads No result, and one whose payload carries no `pass_stands` reads Could not read, as
  * `checkState` reads them. Else, where a result stands for something at the basis, the newest
- * of them is the check's state: a fail there is Failed, whatever older pass the server still
- * counts as standing (`pass_stands` says yes for any pass at a basis, later fails or not), and a
- * pass there is Passed. A newer result at another commit, or at one Dispatch could not place,
+ * of them is the check's state: a fail there is Failed, and a pass there is Passed.
+ * A newer result at another commit, or at one Dispatch could not place,
  * says nothing about the basis, so it neither hides a fail there nor turns a pass there over;
  * and a result recorded against words the check no longer has stands for nothing, since it is
  * evidence about a check that no longer reads that way. The results read sends no verdict but

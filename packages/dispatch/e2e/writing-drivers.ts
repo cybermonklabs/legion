@@ -13,6 +13,7 @@ import {
   requestApproval,
 } from "./api";
 import { pressMenuItem, startAskBack } from "./ask-card";
+import { doorRowsFault } from "./door-rows";
 import {
   barAction,
   composer,
@@ -41,6 +42,7 @@ import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 import {
   ANCHOR,
+  AUTOSAVED_DOOR_ROWS,
   type BoxWorld,
   type BoxWorldOptions,
   type CommentRecipients,
@@ -474,15 +476,14 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await clearLine();
       for (const door of ["[[", "@", "#"] as const) {
         await page.keyboard.type(`${door}${QUERY}`);
-        if (door === "#") {
-          // Autosave can make this document's own issue match. Keep the target first.
-          await expect.poll(async () => (await pickerRows(list))[0]).toBe(DOOR_ROWS[door][0]);
-          expect((await pickerRows(list)).every((row) => row.startsWith("Issues: "))).toBe(true);
-        } else {
-          await expect
-            .poll(() => pickerRows(list), { message: `the ${door} door's rows` })
-            .toEqual(DOOR_ROWS[door]);
-        }
+        // Autosave can make this spec and its issue match; only the complete host tail may follow.
+        await expect
+          .poll(
+            async () =>
+              doorRowsFault(await pickerRows(list), DOOR_ROWS[door], AUTOSAVED_DOOR_ROWS[door]),
+            { message: `the ${door} door's rows` }
+          )
+          .toBeUndefined();
         await clearLine();
       }
       await page.keyboard.type(`@${OFF_ISSUE_PERSON}`);

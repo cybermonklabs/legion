@@ -394,3 +394,25 @@ func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 		t.Errorf("GET %s under the token with no cut %s, want 403 %s", liveSocketPattern, why, contracts.DispatchReadOnlyToken)
 	}
 }
+
+func TestPeopleDirectoryRefusesATimeCutToken(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	cut := asof.CutAt(databaseClock(t, rig.database).Add(-time.Hour))
+	const token = "cut-token-at-people-directory"
+	sayCutToken(t, rig, caller, token, cut)
+	response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/people", token, nil))
+	if why := cutTokenRefusalDifference(response, cut, "GET /api/v1/people"); why != "" {
+		t.Fatalf("people directory under a cut token %s", why)
+	}
+
+	const uncut = "present-token-at-people-directory"
+	control := ciphertokentest.NarrowedAnswers(t, caller.jkt, brokerTestSession, time.Now().Add(time.Hour).Unix())["machine-login"]
+	control.Person = brokerTestPerson
+	rig.broker.Says(uncut, control)
+	present := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/people", uncut, nil))
+	if present.Code != http.StatusOK {
+		t.Fatalf("people directory under a present token: %d %s", present.Code, present.Body.String())
+	}
+}

@@ -204,10 +204,9 @@ func (f relayedFrame) listener() string {
 // silent. A message carrying the connection probe's header (bus.ConnectionProbeHeader) is no frame:
 // it is answered done before anything is decoded, as the plugins' shared consumer delivery
 // answers it, unless the stand-in is silent, and counted in probed rather than collected; the last
-// probe's reply subject is kept in probeReply. Once it is closed (close), by its test's cleanup or
-// by a test that stops the session early, it reports no answer the closed connection cut short: a
-// frame the listener delivers just as the test ends meets that close, and its reply has no session
-// left to reach (closedUnder). Its flushes, its subscription's and each reply's, wait for the
+// probe's reply subject is kept in probeReply. After explicit close, connection closure and flush
+// cancellation do not fail the test (closedUnder). All live errors and all other errors after
+// close still fail it. Its subscription and reply flushes wait for the
 // server's answer up to the shared give-up (flushes, testnats.Context), made once on the test's
 // goroutine since the replies run on the subscription's.
 type sessionStandIn struct {
@@ -279,11 +278,13 @@ func (s *sessionStandIn) close() {
 	s.conn.Close()
 }
 
-// closedUnder reports whether err is the closed connection of a stand-in that was closed (close):
-// its test is over, or stopped the session, and the answer has no session left to reach. Any
-// other failure to answer is the test's.
+// closedUnder accepts natsgo.ErrConnectionClosed or context.Canceled only after close marks
+// shutdown. Cleanup closes the connection before canceling flushes (testnats.Context). A flush
+// already parked in its select wakes on connection closure. If it reaches the select after both
+// close and cancellation, either case can win. Every error while live, and deadline or unrelated
+// errors after shutdown, still fail the test.
 func (s *sessionStandIn) closedUnder(err error) bool {
-	return s.closed.Load() && errors.Is(err, natsgo.ErrConnectionClosed)
+	return s.closed.Load() && (errors.Is(err, natsgo.ErrConnectionClosed) || errors.Is(err, context.Canceled))
 }
 
 // reply sends word as the answer to frame, and fails the test when it cannot, unless the stand-in

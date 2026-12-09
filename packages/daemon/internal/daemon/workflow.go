@@ -444,6 +444,9 @@ type workflowRuntime struct {
 	// the reading of the token manager the workflow makes itself, and nil beside a token source
 	// a test supplies, whose calls nothing counts.
 	rates *rateReader
+	// receipts belongs to the owned token manager and REST transport, and closes after they stop.
+	// A supplied token source owns no stream, so this is nil when ownsTransport is false.
+	receipts *githubrate.ReceiptStream
 	// ownsTransport says the workflow put the process's REST client on its rate counter's
 	// transport (countingTokens), which stop gives back, so no later boot or test inherits it. A
 	// workflow over a supplied token source put nothing there, and resets nothing.
@@ -839,6 +842,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	tokens := suppliedTokens
 	var owned *appauth.Manager
 	var rates *rateReader
+	var receipts *githubrate.ReceiptStream
 	if tokens == nil {
 		// Every call the daemon makes to GitHub with an installation token counts on that
 		// installation (countingTokens): the manager's own and every workflow read's, all through
@@ -847,6 +851,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		// api.github.com).
 		var counter *githubrate.Counter
 		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, log)
+		receipts = githubrate.NewReceiptStream(githubrate.NativeIdentity("daemon", cfg.Revision), log, time.Now)
+		counter.SetReceiptStream(receipts)
 		tokens = owned
 		rates = newRateReader(owned, counter, cfg.GitHubApps, cfg.Project, githubAPI, log)
 	}
@@ -863,6 +869,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		}
 		if ownsTransport {
 			githubrest.SetTransport(nil)
+			receipts.Close()
 		}
 	}()
 	installs, ok := tokens.(appauth.Installations)
@@ -888,7 +895,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		mergeStateRunning: map[string]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
-		rates:           rates, ownsTransport: ownsTransport,
+		rates:           rates, receipts: receipts, ownsTransport: ownsTransport,
 	}
 	// A read of a default branch GitHub's rate limit refuses, answered from the branch held, is
 	// logged and read again once the limit has passed, wherever it is made.
@@ -3440,6 +3447,12 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 			return nil
 		})
 	}
+	if w.receipts != nil {
+		group.Go(func() error {
+			w.receipts.Run(running)
+			return nil
+		})
+	}
 	group.Go(func() error {
 		w.wakeAtLingerDeadlines(store.ForConcurrentWorker(running))
 		return nil
@@ -4176,5 +4189,6 @@ func (w *workflowRuntime) stop() {
 	if w.ownsTransport {
 		// An owned counter must not outlive this workflow in a later boot or test.
 		githubrest.SetTransport(nil)
+		w.receipts.Close()
 	}
 }

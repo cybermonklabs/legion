@@ -35,16 +35,14 @@ import (
 // exceptionNotice reads either form.
 const noticeExceptionSubjects = "notifications.envoy.exceptions." + notify.RoleTopicPrefix + ">"
 
-// The listener's own liveness windows for a role holder (packages/envoy/internal/session), read
-// through sessiontiming (the one public door onto the generated contracts numbers the listener
-// itself weighs), so they cannot drift from what the listener enforces. A session's last
-// registration keeps it live for listenerSessionTTL, the same declaration session.LiveWindow
-// reads (state.go); past it the holder reads unresponsive, keeps its role claim to the gone
-// horizon, and a delivery to it fails that attempt and releases nothing. listenerClaimStale is
-// the claim's own staleness window (claim.go, ClaimStaleAfter), and the plugin heartbeats every
-// pluginHeartbeat (sessiontiming.Heartbeat). A session that stops running can therefore stay a
-// registered holder for up to the longer of the two windows, and until then the listener accepts
-// a publish for it, forwards it, and reports it undelivered.
+// Registration and notice timings read through sessiontiming from the shared contracts
+// declarations. listenerSessionTTL is the live window the listener applies to a session's last
+// registration, the same declaration session.LiveWindow reads
+// (packages/envoy/internal/session/state.go). Past it a holder is unresponsive and keeps its role
+// claim to the gone horizon; a delivery to it fails that attempt and releases nothing.
+// listenerClaimStale is the contracts.SessionClaimStale duration that the daemon reads through
+// sessiontiming.ClaimStale for noticeReholdDelays; it is not a listener freshness window.
+// The plugin refreshes its registration every pluginHeartbeat (sessiontiming.Heartbeat).
 const (
 	listenerSessionTTL = sessiontiming.LiveWindow
 	listenerClaimStale = sessiontiming.ClaimStale
@@ -55,7 +53,7 @@ const (
 // waits the nth delay after the report of the one before it, except that a copy goes at once when
 // copyDueAtOnce says so. The first catches a quick relaunch, the second one heartbeat later, and
 // the last is sent once the clean stop of a stopped session's registration (daemon.go,
-// cleanSessionStop) has had time to land, past both windows with a minute to spare. A holder
+// cleanSessionStop) has had time to land, past both durations with a minute to spare. A holder
 // that is only unresponsive keeps the row on the outbox's backoff instead. That copy then either
 // reaches the relaunched session or is refused (notify.ErrNoHolder) and held by the executor
 // until a session holds the role again, so nothing is dropped while the architect's claim lives.

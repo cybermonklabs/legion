@@ -39,6 +39,15 @@ const authorOnlyTestKind = "graphstore_author_only_test"
 
 func init() { AdmitAuthorOnly(authorOnlyTestKind) }
 
+// authorOnlyTestAttributes is what a test of this package reads a node of authorOnlyTestKind as,
+// or a node of a kind NoAttributes declares (requireBaseLog reads both): neither carries an
+// attribute.
+type authorOnlyTestAttributes struct{}
+
+func (authorOnlyTestAttributes) HasSupertag(name string) bool {
+	return name == authorOnlyTestKind || NoAttributes{}.HasSupertag(name)
+}
+
 func TestABaseAttributeThatMovesIsStatedInTheLog(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()

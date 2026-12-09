@@ -450,7 +450,7 @@ function keepAnswer(client: QueryClient, query: Query): void {
  *  answer, whenever it arrived. An assignee comes with the person each Inbox row of the issue
  *  waits on as the newest Inbox answer for the issue names them, whichever answer the assignee
  *  comes from, where that Inbox answer holds the same assignee: Dispatch's answer for a row
- *  nobody handed on, which waits on the project's default while the issue has no assignee. Where
+ *  without an explicit recipient, which waits on the project's default while the issue has no assignee. Where
  *  the client keeps neither - its caches were written by hand - what they showed at the first
  *  pick of the run; undefined where not even that is known. */
 function confirmedOf(

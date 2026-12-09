@@ -210,7 +210,7 @@ func closureStatementRows(t *testing.T, database *store.Store, statement string,
 // documentMember is the member the references read answers for the document stored at refKey,
 // read through q, reached at depth 1 through via: kind artifact at the document's own address
 // (ArtifactRef).
-func documentMember(t *testing.T, q Queryer, refKey string, via model.ReferenceVia) Member {
+func documentMember(t *testing.T, q store.Queryer, refKey string, via model.ReferenceVia) Member {
 	t.Helper()
 	var issue, session *string
 	var project, slug, kind string

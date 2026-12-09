@@ -142,5 +142,5 @@ out of scope. The error **bodies** are generated, the six refusals richer than `
 included.
 
 Headers are not in the document either — `Idempotency-Key`, `Dispatch-Login`,
-`Idempotency-Replayed`, `Retry-After`, `If-None-Match`. They are the client's rules about how a
-request is sent, and they live in the transport above.
+`Idempotency-Replayed`, `Retry-After`, `If-None-Match`, `If-Match`, `ETag`. They are the client's
+rules about how a request is sent, and they live in the transport above.

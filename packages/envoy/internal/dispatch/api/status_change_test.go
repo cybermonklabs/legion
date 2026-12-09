@@ -402,7 +402,7 @@ func TestAStatusChangesCommentIsANodeOfTheStore(t *testing.T) {
 		t.Fatalf("the comment %s on %s names the node (%q, %q), want (%q, %q)",
 			id, child, deref(nodeKind), deref(nodeAddress), graphstore.KindComment, id)
 	}
-	node, held, err := graphstore.ReadNode(ctx, rig.database.Pool, graphstore.KindComment, id)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.database.Pool, graphstore.KindComment, id)
 	if err != nil || !held {
 		t.Fatalf("read the node of the comment %s: held=%t err=%v", id, held, err)
 	}

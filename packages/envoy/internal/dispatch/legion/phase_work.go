@@ -116,13 +116,10 @@ const sessionWrote = `issue_key is not null and actor->>'kind' = 'session' and a
 // Legion role wrote on the issue at all.
 //
 // The narrow shape (issues non-nil, PhaseWorkOf) reads issue_sessions through its primary key
-// issue_sessions_pkey and reads no row of events (dispatch://INFRA-7766). Its bound in rows read
-// is the sum over issues of their (issue, session) pairs — the answer's rows alone, independent of
-// how many events any issue holds. On production (2026-12-04, INFRA-1557's tree of 526 issues,
-// dispatch://INFRA-7766), the materialized scan of events before INFRA-7766 read 10,190 buffers
-// for an answer of 3,136 rows; locally on PostgreSQL 18.7 over 1.9 million events, reading the
-// tree's pairs through issue_sessions_pkey read 75 buffers. The whole-log shape (issues nil,
-// PhaseWorkKeys) keeps its statement over events from before INFRA-7766.
+// issue_sessions_pkey and reads no row of events. Its bound in rows read is the sum over issues of
+// their (issue, session) pairs — the answer's rows alone, independent of how many events any issue
+// holds. The whole-log shape (issues nil, PhaseWorkKeys) reads events: the distinct pairs of the
+// events that meet sessionWrote.
 func readSessionIssues(ctx context.Context, pool *store.Pool, issues []string) ([]sessionIssue, []string, error) {
 	query, args := `select distinct issue_key, actor->>'id' from events where `+sessionWrote, []any(nil)
 	if issues != nil {
@@ -163,12 +160,9 @@ type SessionEvent struct {
 }
 
 // FirstSessionEvents reads the earliest event each session wrote on each of issues from
-// issue_sessions through its primary key issue_sessions_pkey and reads no row of events
-// (dispatch://INFRA-7766). Its bound in rows read is the sum over issues of their (issue, session)
-// pairs — the answer's rows alone, independent of how many events any issue holds. On production
-// (2026-12-04, INFRA-1557's tree of 526 issues, dispatch://INFRA-7766), the grouped scan of events
-// before INFRA-7766 read 10,190 buffers for an answer of 3,136 rows; locally on PostgreSQL 18.7
-// over 1.9 million events, reading the tree's pairs through issue_sessions_pkey read 75 buffers.
+// issue_sessions through its primary key issue_sessions_pkey and reads no row of events. Its bound
+// in rows read is the sum over issues of their (issue, session) pairs — the answer's rows alone,
+// independent of how many events any issue holds.
 //
 // This package owns issue_sessions and holds both statements that read it (this one and
 // readSessionIssues' narrow shape); legion/metrics' readRoleEvents reads its rows here and keeps

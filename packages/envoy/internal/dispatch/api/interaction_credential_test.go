@@ -462,7 +462,7 @@ func requireARunOfNobodyIsReadByNobody(t *testing.T, handler http.Handler, serve
 	if err != nil {
 		t.Fatalf("record a run for model.Actor{}: %v", err)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindInteraction, nobodys.ID); err != nil || !held {
+	if node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, database.Pool, graphstore.KindInteraction, nobodys.ID); err != nil || !held {
 		t.Fatalf("the store holds the node of the run of model.Actor{}: %t (%v), want it written like any run", held, err)
 	} else {
 		t.Logf("the store holds the run of model.Actor{} as %s/%s at %s", node.Kind, node.ID, node.Visibility)

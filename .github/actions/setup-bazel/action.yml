@@ -14,13 +14,13 @@ description: >-
   what a fill on a bare runner saved
   (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel says why).
   It restores both from the Actions cache: neither where `restore-cache` is 'false', and the
-  shared repository cache alone where `restore-disk-cache` is 'false'. It restores and never
-  saves: the caches are saved only by .github/workflows/ci-caches.yaml, on a push to main, or a
-  dispatch of it on a branch, into that branch's scope (one shared repository cache per OS and
-  architecture, and one disk cache per job and architecture), so no pull request or merge group
-  writes what another run reads. `.bazelrc`'s ci configuration
-  runs every reached test again (--nocache_test_results), so a restored disk cache holds builds
-  and no test result a run would replay.
+  shared repository cache alone where `restore-disk-cache` is 'false'. The repository cache is
+  saved by .github/workflows/ci-caches.yaml into main's shared scope, and each job's disk cache
+  there too. A pull request from this repository also saves its own per-job disk cache after the
+  job succeeds; GitHub scopes that entry to the pull request, never to main or another pull
+  request, and ci.yaml's bazel-disk-superseded deletes the entries its newer saves supersede.
+  Forks and merge groups restore only. Bazel still runs on every invocation and decides which
+  builds and sandboxed test results have matching inputs; external tests always execute.
 inputs:
   job:
     description: >-
@@ -162,8 +162,17 @@ runs:
     # saves it under this key). The job id stands in brackets, since one job's id starts another's
     # (envoy-go, envoy-go-race): a prefix that ended in the bare id would also take the newest
     # entry of every job whose id it starts.
-    - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false'
+    - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/legion-bazel/disk-cache
+        key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}
+        restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-
+
+    # Unlike restore, actions/cache registers a post-job save. It runs after the tests, and only
+    # after a successful job and a cache miss; a hit never skips a Bazel invocation.
+    - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/legion-bazel/disk-cache
         key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}

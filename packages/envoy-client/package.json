@@ -209,6 +209,11 @@
       "bun": "./src/slack-post.ts",
       "default": "./dist/slack-post.js"
     },
+    "./stale-asks": {
+      "types": "./src/stale-asks.ts",
+      "bun": "./src/stale-asks.ts",
+      "default": "./dist/stale-asks.js"
+    },
     "./stream-topics": {
       "types": "./src/stream-topics.ts",
       "bun": "./src/stream-topics.ts",
@@ -300,7 +305,7 @@
     "test:newer-subject: --timeout 320000 is the one guard of the envoy-session-stall job's step that runs it (\"Run the reached session-stall suites with Bazel\", as //packages/envoy-client:bun_test_newer_subject_delivery), the guard test:stall:nats also has: six times the worst reading of what it runs, a run's 35.4 s under 131 busy loops on 4 CPUs (Bun's start and the describe's hooks 29.5 s of it, its row at most 7 126 ms), is 212.5 s, less than the guard, and the guard is less than the room one hang has in that job from the latest start of any of its targets on record, 739 s. Its readings are of stacks started from natsd and the listener linked before the run, as the job links them and sets LEGION_ENVOY_STACK_BIN; a start that links them itself can take longer under load than the guard leaves it. The step's comment in .github/workflows/ci-job-envoy-session-stall.yaml gives the room, the CI runs it read and the readings' Job."
   ],
   "scripts": {
-    "build": "bun build src/actor-text.ts src/askgate-marker.ts src/askgate-new-asks.ts src/bearer.ts src/broker-credential.ts src/consumer-delivery.ts src/delivery.ts src/delivery-ledger.ts src/dispatch-cli.ts src/dispatch-command.ts src/dispatch-config.ts src/dispatch-cwd.ts src/dispatch-execute.ts src/dispatch-first.ts src/dispatch-http.ts src/dispatch-picture-tools.ts src/dispatch-pictures.ts src/dispatch-session-directory.ts src/dispatch-session-state.ts src/dispatch-subscribe.ts src/envoy-config.ts src/envoy-settings.ts src/errors.ts src/excerpt.ts src/inbound-card.ts src/inbound-connection.ts src/inbound-outage.ts src/json-line-record.ts src/listener-relay.ts src/machine.ts src/nats-connection.ts src/nats-credential.ts src/process-ancestry.ts src/process-exit.ts src/process-group.ts src/relay-frame.ts src/relay-registration.ts src/secret-file.ts src/session-answers.ts src/session-settings.ts src/slack-post.ts src/stream-topics.ts src/tmux-place.ts src/tmux-place-cache.ts src/tmux-server.ts src/tool-contract.ts src/transport.ts --root src --outdir dist --target bun --format esm",
+    "build": "bun build src/actor-text.ts src/askgate-marker.ts src/askgate-new-asks.ts src/bearer.ts src/broker-credential.ts src/consumer-delivery.ts src/delivery.ts src/delivery-ledger.ts src/dispatch-cli.ts src/dispatch-command.ts src/dispatch-config.ts src/dispatch-cwd.ts src/dispatch-execute.ts src/dispatch-first.ts src/dispatch-http.ts src/dispatch-picture-tools.ts src/dispatch-pictures.ts src/dispatch-session-directory.ts src/dispatch-session-state.ts src/dispatch-subscribe.ts src/envoy-config.ts src/envoy-settings.ts src/errors.ts src/excerpt.ts src/inbound-card.ts src/inbound-connection.ts src/inbound-outage.ts src/json-line-record.ts src/listener-relay.ts src/machine.ts src/nats-connection.ts src/nats-credential.ts src/process-ancestry.ts src/process-exit.ts src/process-group.ts src/relay-frame.ts src/relay-registration.ts src/secret-file.ts src/session-answers.ts src/session-settings.ts src/slack-post.ts src/stale-asks.ts src/stream-topics.ts src/tmux-place.ts src/tmux-place-cache.ts src/tmux-server.ts src/tool-contract.ts src/transport.ts --root src --outdir dist --target bun --format esm",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
     "test": "bun run test:main && bun run test:long",
     "test:main": "bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline --path-ignore-patterns src/__tests__/dispatch-askgate.test.ts --path-ignore-patterns src/__tests__/askgate-record.test.ts --path-ignore-patterns src/__tests__/broker-credential-signins.test.ts --path-ignore-patterns src/__tests__/dispatch-write-outcomes.test.ts",
