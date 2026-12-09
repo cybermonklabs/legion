@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
@@ -100,12 +101,23 @@ const (
 type InterruptAnswer struct {
 	Outcome   StopOutcome
 	Withdrawn []string
-	Reason    string
+	// WithdrawnAttempts is parallel to Withdrawn: its i-th number is the attempt of the i-th
+	// message the session withdrew. It is nil for an answer that names no attempt, as a plugin
+	// built before the field answers; Dispatch then withdraws each message's newest attempt to the
+	// session at the press (api.recordWithdrawals).
+	WithdrawnAttempts []int32 `json:"withdrawn_attempts"`
+	Reason            string
 }
 
 // ParseInterruptAnswer mirrors the variant and field-presence rules of
 // parseAgentStreamInterruptAnswer in packages/contracts/src/agent-stream.ts. In particular a
 // forbidden field may not even be null. Other fields are extensions.
+//
+// withdrawn_attempts is optional on a stopped answer and forbidden on the other two. Where it is
+// present it holds one attempt for each id of withdrawn, in the same order, each a whole number
+// from 1 to the most message_deliveries.attempt (an integer column) holds; any other value makes
+// the answer unreadable. A Dispatch built before the field reads it as an extension and withdraws
+// each message's newest attempt, so a plugin that sends it still works against that server.
 func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(frame, &fields); err != nil {
@@ -119,6 +131,7 @@ func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
 	}
 	reason, hasReason := fields["reason"]
 	withdrawn, hasWithdrawn := fields["withdrawn"]
+	attempts, hasAttempts := fields["withdrawn_attempts"]
 	switch answer.Outcome {
 	case Stopped:
 		if hasReason {
@@ -142,12 +155,18 @@ func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
 			}
 			answer.Withdrawn = append(answer.Withdrawn, id)
 		}
+		if hasAttempts {
+			var ok bool
+			if answer.WithdrawnAttempts, ok = parseWithdrawnAttempts(attempts, len(answer.Withdrawn)); !ok {
+				return InterruptAnswer{}, false
+			}
+		}
 	case NothingToStop:
-		if hasReason || hasWithdrawn {
+		if hasReason || hasWithdrawn || hasAttempts {
 			return InterruptAnswer{}, false
 		}
 	case CannotStop:
-		if hasWithdrawn || json.Unmarshal(reason, &answer.Reason) != nil || answer.Reason == "" ||
+		if hasWithdrawn || hasAttempts || json.Unmarshal(reason, &answer.Reason) != nil || answer.Reason == "" ||
 			utf8.RuneCountInString(answer.Reason) > contracts.AgentStreamStopReasonChars {
 			return InterruptAnswer{}, false
 		}
@@ -155,6 +174,34 @@ func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
 		return InterruptAnswer{}, false
 	}
 	return answer, true
+}
+
+// parseWithdrawnAttempts reads a stopped answer's withdrawn_attempts: an array of length numbers,
+// each a whole number from 1 to contracts.AgentStreamWithdrawnAttemptMax, the most Dispatch's
+// integer attempt column holds. It reads each number as JSON.parse does, a float64, so 1.0 is
+// attempt 1 in both parsers and a number past float64's range is none. An empty array is a
+// non-nil slice: it names attempts, which an absent field does not.
+func parseWithdrawnAttempts(raw json.RawMessage, length int) ([]int32, bool) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if open, err := decoder.Token(); err != nil || open != json.Delim('[') {
+		return nil, false
+	}
+	attempts := make([]int32, 0, length)
+	for decoder.More() {
+		if len(attempts) == length {
+			return nil, false
+		}
+		token, err := decoder.Token()
+		number, ok := token.(float64)
+		if err != nil || !ok || number < 1 || number > contracts.AgentStreamWithdrawnAttemptMax || number != math.Trunc(number) {
+			return nil, false
+		}
+		attempts = append(attempts, int32(number))
+	}
+	if len(attempts) != length {
+		return nil, false
+	}
+	return attempts, true
 }
 
 // NATS is the production Source: core NATS, never JetStream.

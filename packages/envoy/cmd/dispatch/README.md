@@ -7926,11 +7926,14 @@ Stop and replay do not wait for the NATS connection lock or reply subscription c
 
 `200` echoes `turn_id` and the session's outcome.
 `stopped` always includes `withdrawn`, even when empty.
-The IDs name attempts to that session whose withdrawal is recorded, in the order reported by the session and without duplicates.
+The IDs name messages whose withdrawal is recorded on an attempt to that session, in the order reported by the session and without duplicates, so a message two of whose attempts were withdrawn is named once.
 Dispatch skips malformed IDs, unknown messages and messages with no attempt to that session.
 Dispatch also skips an attempt that its session already answered with a reply or a command outcome: it records no withdrawal of that attempt and leaves its message out of `withdrawn`.
 The Stop locks the attempt's row as it reads it, which is the lock a session's reply holds while it decides, so of a reply and a Stop the first to commit is the Send's outcome.
-Each new withdrawal marks the newest attempt to that session that existed when Stop was pressed, and appends one quiet `message.withdrawn` receipt.
+A `stopped` answer may name the attempt of each withdrawal in `withdrawn_attempts`, a list as long as `withdrawn` whose i-th whole number, from 1 to 2147483647, is the attempt of the i-th message; a list of another length or holding any other value makes the answer unreadable, and the field is refused on the other two outcomes.
+With it each new withdrawal marks exactly the named attempt, where that attempt is to that session and existed when Stop was pressed, and skips any other, so a session that withdrew a restored older attempt leaves the message's newer attempt unmarked; one answer may name two attempts of one message, and a repeated pair of message and attempt counts once.
+Without it, as a plugin built before the field answers, each new withdrawal marks the newest attempt to that session that existed when Stop was pressed, and a repeated message counts once; a Dispatch built before the field reads it as an extension and applies that rule.
+Each new withdrawal appends one quiet `message.withdrawn` receipt.
 A retry made after the press stays unmarked, for an answer in time and for a late one.
 The press time is the database's clock, which Dispatch reads beside the Stop request: the Stop does not wait for that read.
 When a `stopped` answer names a withdrawal and that read fails or does not end by the five-second deadline, Dispatch answers `500` and records no withdrawal; for a late reply it records nothing and logs `record_error`.
@@ -9510,6 +9513,8 @@ Each item below names a path with its method and identity, then its purpose.
     Dispatch asks the listener before the reply's transaction opens, and only when the attempt names another session; a lookup or a successor read the listener does not answer is `503 ENVOY_UNAVAILABLE`, and any other session, or the role's holder while it is not live, is `403 REPLY_FORBIDDEN`.
     The attempt's first stored reply stays its reply, and a later reply is answered as any second reply is (the stored reply; a message reply with `follow_up` is posted under the first).
     On `POST /api/v1/messages/{id}/reply` and `POST /api/v2/messages/{id}/replies`, a reply or an error report on an attempt that a Stop withdrew first posts nothing, stores no command outcome and appends no event, and answers `200` with the attempt as it stands (Stopping an agent turn, above).
+    The attempt answered is the one the reply names, except that a reply with a body and no `command_outcome` that names an attempt a Stop withdrew, or another session's attempt this session may not answer, is answered on the replying session's latest attempt of the message where that attempt is later than the one named: the `dispatch message --in-reply-to` that clients run names attempt 1, and a person's retry after a Stop opens a later attempt, to the same session or to the one the message's route reaches since.
+    An error report and a command outcome are answered on the attempt they name.
 
   A comment's record in its document's margin - its body and replies, or a suggestion's and its replacement - holds at most 256 KiB of text, and a document's margin 1 MiB:
   a comment, reply or suggestion that would leave either past its bound and bigger is `413 CAP_EXCEEDED`, naming the bound and both sizes.

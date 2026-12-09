@@ -267,7 +267,9 @@ const directCommandThread = `exists (
 // the answer that the ask's newest state event at the cut carries. A person's direct command that
 // its session accepted reads its attempt's recorded command outcome, else not sent where the
 // attempt holds an older host's stopped receipt or a Stop's withdrawal that no reply preceded,
-// else the outcome the session's reply words show, else not known.
+// else the outcome the session's reply words show, else not known. One the session took and did
+// not accept reads not sent where a Stop withdrew the latest attempt it took before the session
+// stored a reply, else not known.
 var itemRows = `
 	select 'answer' as kind, a.id::text as id, (n.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
@@ -316,7 +318,8 @@ var itemRows = `
 				legacy.outcome, ` + notKnown + `)
 		    when taken.delivery in ('steer', 'aside')
 			 and (m.in_reply_to is null or ` + directCommandThread + `)
-		    then ` + notKnown + ` else '' end
+		    then case when taken.withdrawn then ` + notSent + ` else ` + notKnown + ` end
+		    else '' end
 	from message_ids x
 	full join failed_receipt_ids s on s.id = x.id
 	join messages m on m.id::text = coalesce(x.id, s.id)
@@ -341,11 +344,15 @@ var itemRows = `
 	left join lateral (
 		-- Without an accept, the last taken Send or Aside identifies a command but proves no outcome.
 		-- Whoever asked for that attempt does not matter, since only the accept route decides a turn.
+		-- A Stop can withdraw that attempt before any accept, and then the command never ran:
+		-- withdrawn reads that withdrawal, on the same terms as the accepted attempt's, so a reply
+		-- stored first still wins over it (a command outcome needs an accept).
 		-- Keep the attempt walk keyed by message. Pushing the recipient's window into this
 		-- subquery lets the planner scan that same window again for every command.
-		select d.delivery
+		select d.delivery,
+		       d.withdrawn_at is not null and d.reply_id is null and d.command_outcome is null as withdrawn
 		from (
-			select attempt, delivery, session_id, state, created_at
+			select attempt, delivery, session_id, state, created_at, withdrawn_at, reply_id, command_outcome
 			from message_deliveries
 			where message_id = m.id and accepted.session_id is null and cmd.head is not null
 			order by attempt desc offset 0

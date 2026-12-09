@@ -3,12 +3,14 @@ package api
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -77,14 +79,23 @@ func (w stopOrderWorld) send(body string) model.Message {
 // built here, on the test's goroutine, for a test that may serve it on another.
 func (w stopOrderWorld) answerRequest(message model.Message, send stopOrderSend, kind, text string, outcome model.SessionAnswerCommandOutcome) *http.Request {
 	w.t.Helper()
+	fields := map[string]any{kind: text}
+	if send.outcome != "" {
+		fields["command_outcome"] = outcome
+	}
+	return w.answerAs(interruptTestSession, message, 1, fields)
+}
+
+// answerAs is session's answer naming attempt of message through the world's reply route, under
+// the shared agent token, with fields beside the actor and the attempt in its body.
+func (w stopOrderWorld) answerAs(session string, message model.Message, attempt int, fields map[string]any) *http.Request {
+	w.t.Helper()
 	path := "/api/v1/messages/" + message.ID + "/reply"
 	if w.version == 2 {
 		path = "/api/v2/messages/" + message.ID + "/replies"
 	}
-	body := map[string]any{"actor": map[string]any{"kind": "session", "id": interruptTestSession}, "attempt": 1, kind: text}
-	if send.outcome != "" {
-		body["command_outcome"] = outcome
-	}
+	body := map[string]any{"actor": map[string]any{"kind": "session", "id": session}, "attempt": attempt}
+	maps.Copy(body, fields)
 	request := newDispatchRequest(w.t, http.MethodPost, path, body, "")
 	request.Header.Set("Authorization", "Bearer agent-token")
 	return request
@@ -333,5 +344,186 @@ func TestAReplyThatCommitsWhileAStopWaitsForTheAttemptWins(t *testing.T) {
 			expectInterrupt(t, awaitResponse(t, stopped), "racing-turn", agentstream.Stopped, []string{}, "")
 			w.requireTheReplyStands(message, answer, row.send)
 		})
+	}
+}
+
+// The CLI's `dispatch message --in-reply-to`, as clients already run it, names attempt 1 whatever
+// attempt its session received. A person's retry of a Send a Stop withdrew opens attempt 2, and the
+// tests below hold the reply route to answering a body reply on the attempt the replying session
+// holds: attempt 2 where it is that session's, attempt 1 as the Stop left it where attempt 1 is
+// the session's latest, and the exact attempt an error report or a command outcome names.
+
+// withdrawnSend is alice's direct Send to the Stop's session, which a Stop then withdrew before
+// any accept, as attempt 1 stands after that Stop.
+func (w stopOrderWorld) withdrawnSend(body string) (model.Message, model.MessageDelivery) {
+	w.t.Helper()
+	created := postAgentMessage(w.t, w.handler, interruptTestSession, map[string]any{"body": body, "delivery": "steer"}, "alice")
+	if created.Code != http.StatusCreated {
+		w.t.Fatalf("send %q: %d %s", body, created.Code, created.Body)
+	}
+	message := decodeBody[model.Message](w.t, created)
+	expectInterrupt(w.t, w.stop("withdraw", message), "withdraw", agentstream.Stopped, []string{message.ID}, "")
+	withdrawn := w.attempts(message)
+	if len(withdrawn) != 1 || withdrawn[0].WithdrawnAt == nil || withdrawn[0].SessionID != interruptTestSession {
+		w.t.Fatalf("after the Stop: attempts %+v, want attempt 1 to %s withdrawn", withdrawn, interruptTestSession)
+	}
+	return message, withdrawn[0]
+}
+
+// retriedToTheSession is the person's retry of message, which opens attempt 2 to the same session,
+// and that session's accept of it.
+func (w stopOrderWorld) retriedToTheSession(message model.Message) {
+	w.t.Helper()
+	retry := retryDelivery(w.t, w.handler, message.ID, "steer", "alice")
+	if retry.Code != http.StatusCreated {
+		w.t.Fatalf("retry after the Stop: %d %s, want 201", retry.Code, retry.Body)
+	}
+	if retried := decodeBody[model.MessageDelivery](w.t, retry); retried.Attempt != 2 || retried.SessionID != interruptTestSession {
+		w.t.Fatalf("retry after the Stop = %+v, want attempt 2 to %s", retried, interruptTestSession)
+	}
+	if accepted := acceptDelivery(w.t, w.handler, message.ID, 2, interruptTestSession); accepted.Code != http.StatusOK {
+		w.t.Fatalf("accept attempt 2 of %s: %d %s", message.ID, accepted.Code, accepted.Body)
+	}
+}
+
+// attempts is every attempt of message, as its read lists them.
+func (w stopOrderWorld) attempts(message model.Message) []model.MessageDelivery {
+	w.t.Helper()
+	return readWithdrawnMessage(w.t, w.handler, message.ID).Deliveries
+}
+
+// requireAsTheStopLeftIt fails the test unless got is attempt was as the Stop left it: withdrawn
+// at the same time, in the same state, with no reply and no error.
+func requireAsTheStopLeftIt(t *testing.T, got, was model.MessageDelivery) {
+	t.Helper()
+	if got.Attempt != was.Attempt || got.WithdrawnAt == nil || !got.WithdrawnAt.Equal(*was.WithdrawnAt) ||
+		got.ReplyID != nil || got.State != was.State || got.Error != nil {
+		t.Fatalf("attempt %d = %+v, want it as the Stop left it: %+v", was.Attempt, got, was)
+	}
+}
+
+// After a Stop withdrew attempt 1 and the person retried the Send to the same session, that
+// session's reply naming attempt 1 is stored on attempt 2, the attempt it received: 201, attempt
+// 2's reply, and attempt 1 as the Stop left it. The reply's retry, naming attempt 1 again, is
+// answered attempt 2's stored reply.
+func TestAReplyNamingAWithdrawnAttemptIsStoredOnTheSessionsRetry(t *testing.T) {
+	t.Parallel()
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			w := newStopOrderWorld(t, version)
+			message, withdrawn := w.withdrawnSend("Please summarise the last run.")
+			w.retriedToTheSession(message)
+
+			reply := httptest.NewRecorder()
+			w.handler.ServeHTTP(reply, w.answerAs(interruptTestSession, message, 1, map[string]any{"body": "The last run passed."}))
+			if reply.Code != http.StatusCreated {
+				t.Fatalf("reply naming attempt 1: %d %s, want 201 and the reply stored on attempt 2", reply.Code, reply.Body)
+			}
+			answer := decodeBody[model.Message](t, reply)
+			if answer.InReplyTo == nil || *answer.InReplyTo != message.ID {
+				t.Fatalf("reply = %+v, want a reply to %s", answer, message.ID)
+			}
+			attempts := w.attempts(message)
+			if len(attempts) != 2 {
+				t.Fatalf("attempts after the reply = %+v, want two", attempts)
+			}
+			requireAsTheStopLeftIt(t, attempts[0], withdrawn)
+			if second := attempts[1]; second.Attempt != 2 || second.ReplyID == nil || *second.ReplyID != answer.ID ||
+				second.State != model.DeliveryStateSent || second.WithdrawnAt != nil {
+				t.Fatalf("attempt 2 after the reply = %+v, want reply %s, sent, not withdrawn", second, answer.ID)
+			}
+
+			again := httptest.NewRecorder()
+			w.handler.ServeHTTP(again, w.answerAs(interruptTestSession, message, 1, map[string]any{"body": "The last run passed."}))
+			if replay := decodeBody[replyRead](t, again); again.Code != http.StatusOK || replay.ID != answer.ID || !replay.Duplicate {
+				t.Fatalf("the reply's retry: %d %s, want 200 and attempt 2's stored reply %s marked duplicate", again.Code, again.Body, answer.ID)
+			}
+		})
+	}
+}
+
+// After a Stop withdrew attempt 1, the Send's next attempt can go to another session, the one the
+// message's route reaches once the first has ended; attempt 2 here is that retry's row, to a
+// session the listener names as no successor of the first. That session's reply naming attempt 1
+// is stored on its own attempt 2. The first session's late reply naming attempt 1, whose latest
+// attempt of the message is the withdrawn one, is answered 200 that attempt as the Stop left it and
+// stores nothing.
+func TestAReplyFromTheSessionARetryReachedIsStoredOnItsAttempt(t *testing.T) {
+	t.Parallel()
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			w := newStopOrderWorld(t, version)
+			message, withdrawn := w.withdrawnSend("Please summarise the last run.")
+			seedExec(t, w.database, "the retry's attempt to the session the route reaches now", `
+				insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+				values ($1, 2, 'steer', $2, 'sent')
+			`, message.ID, otherInterruptTestSession)
+
+			reply := httptest.NewRecorder()
+			w.handler.ServeHTTP(reply, w.answerAs(otherInterruptTestSession, message, 1, map[string]any{"body": "The last run passed."}))
+			if reply.Code != http.StatusCreated {
+				t.Fatalf("the second session's reply naming attempt 1: %d %s, want 201 and the reply stored on its attempt 2", reply.Code, reply.Body)
+			}
+			answer := decodeBody[model.Message](t, reply)
+			attempts := w.attempts(message)
+			if len(attempts) != 2 {
+				t.Fatalf("attempts after the reply = %+v, want two", attempts)
+			}
+			requireAsTheStopLeftIt(t, attempts[0], withdrawn)
+			if second := attempts[1]; second.SessionID != otherInterruptTestSession || second.ReplyID == nil || *second.ReplyID != answer.ID {
+				t.Fatalf("attempt 2 after the reply = %+v, want %s's attempt answered by %s", second, otherInterruptTestSession, answer.ID)
+			}
+
+			late := httptest.NewRecorder()
+			w.handler.ServeHTTP(late, w.answerAs(interruptTestSession, message, 1, map[string]any{"body": "A late answer."}))
+			if late.Code != http.StatusOK {
+				t.Fatalf("the first session's late reply: %d %s, want 200 and its withdrawn attempt", late.Code, late.Body)
+			}
+			requireAsTheStopLeftIt(t, decodeBody[model.MessageDelivery](t, late), withdrawn)
+			after := w.attempts(message)
+			requireAsTheStopLeftIt(t, after[0], withdrawn)
+			if after[1].ReplyID == nil || *after[1].ReplyID != answer.ID {
+				t.Fatalf("attempt 2 after the late reply = %+v, want its reply %s alone", after[1], answer.ID)
+			}
+		})
+	}
+}
+
+// An error report and a command outcome name the attempt the plugin handled, and keep it. After a
+// Stop withdrew attempt 1 and the session accepted the retry's attempt 2, an error report naming
+// attempt 1 is answered 200 that attempt as the Stop left it, and a command outcome naming attempt
+// 1, which no accept proves, is refused; attempt 2 holds no failure, reply or command outcome.
+func TestAnErrorReportOrACommandOutcomeKeepsTheAttemptItNames(t *testing.T) {
+	t.Parallel()
+	w := newStopOrderWorld(t, 1)
+	message, withdrawn := w.withdrawnSend("/cost")
+	w.retriedToTheSession(message)
+	before := w.attempts(message)[1]
+
+	report := httptest.NewRecorder()
+	w.handler.ServeHTTP(report, w.answerAs(interruptTestSession, message, 1, map[string]any{"error": "The session closed before it read this message."}))
+	if report.Code != http.StatusOK {
+		t.Fatalf("error report naming attempt 1: %d %s, want 200 and attempt 1", report.Code, report.Body)
+	}
+	requireAsTheStopLeftIt(t, decodeBody[model.MessageDelivery](t, report), withdrawn)
+
+	outcome := httptest.NewRecorder()
+	w.handler.ServeHTTP(outcome, w.answerAs(interruptTestSession, message, 1, map[string]any{
+		"body": "/cost ran in this session and printed nothing.", "command_outcome": model.SessionAnswerCommandRan,
+	}))
+	if got := decodeBody[refusalAnswer](t, outcome); outcome.Code != apicode.ReplyForbidden.V1Status() || got.Code != apicode.ReplyForbidden.V1Name() {
+		t.Fatalf("command outcome naming attempt 1: %d %s, want %d %s", outcome.Code, outcome.Body, apicode.ReplyForbidden.V1Status(), apicode.ReplyForbidden.V1Name())
+	}
+
+	attempts := w.attempts(message)
+	requireAsTheStopLeftIt(t, attempts[0], withdrawn)
+	if second := attempts[1]; second.State != before.State || second.Error != nil || second.ReplyID != nil || second.WithdrawnAt != nil {
+		t.Fatalf("attempt 2 after the answers naming attempt 1 = %+v, want it as it was: %+v", second, before)
+	}
+	var commandOutcome *string
+	if err := w.database.Pool.QueryRow(context.Background(), `
+		select command_outcome from message_deliveries where message_id = $1 and attempt = 2
+	`, message.ID).Scan(&commandOutcome); err != nil || commandOutcome != nil {
+		t.Fatalf("attempt 2's command outcome = %v (%v), want none", commandOutcome, err)
 	}
 }

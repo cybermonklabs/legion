@@ -1296,6 +1296,14 @@ func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
 // query and answers after the body's own checks, as it always has; /api/v2's decoder refuses such
 // a value before the handler runs, so it passes nil. It answers the reply, an answered attempt's
 // stored reply, the failed attempt, a withdrawn attempt as the Stop left it, or the refusal.
+//
+// A reply with a body and no command outcome that names an attempt the session cannot answer -
+// one a Stop withdrew, or another session's that the session may not answer - is answered on the
+// session's latest attempt of the message where that attempt is later than the one named. The
+// CLI's `dispatch message --in-reply-to`, as clients run it, names attempt 1 whatever attempt the
+// session received, and a person's retry after a Stop opens a later attempt, to the same session
+// or to the one the message's route reaches since. An error report and a command outcome come
+// from the plugin, which names the attempt it handled, and keep that attempt.
 func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, input messageReplyInput, followUp bool, followUpErr error) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -1408,6 +1416,35 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 	}
+	// The attempt a body reply is answered on is chosen here, with no row lock (the doc comment
+	// above says which), and only the attempt chosen is locked below and judged there again: the
+	// route locks one attempt row, after the issue and the message, the order recordWithdrawals
+	// takes them in, so a reply and a Stop never each hold an attempt the other waits for. A
+	// withdrawn attempt that is the session's latest is answered as the Stop left it. A Stop or a
+	// retry that commits between this read and the lock leaves the choice as it is, and the locked
+	// row is judged as it then stands.
+	answering := input.Attempt
+	if input.Body != nil && input.CommandOutcome == nil && fitsIntegerColumn(input.Attempt) {
+		var withdrawn bool
+		var named string
+		var later *int
+		err = tx.QueryRow(r.Context(), `
+			select d.withdrawn_at is not null, d.session_id, (
+				select max(l.attempt) from message_deliveries l
+				where l.message_id = d.message_id and l.session_id = $3 and l.attempt > d.attempt
+			)
+			from message_deliveries d where d.message_id = $1 and d.attempt = $2
+		`, message.ID, input.Attempt, actor.ID).Scan(&withdrawn, &named, &later)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			// No such attempt: the locked read below answers it.
+		case err != nil:
+			s.writeHandlerError(w, r, err)
+			return
+		case later != nil && (withdrawn || (named != actor.ID && !roleReply.allows(messageTarget(message.Target)))):
+			answering = *later
+		}
+	}
 	if input.InReplyToBlock != nil {
 		// Before the attempt row, as the accept route takes them: issue, message, attempt.
 		if err := lockReplyParentMessage(r.Context(), tx, message.ID); err != nil {
@@ -1425,7 +1462,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	attempt, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
 		select `+messageDeliveryColumns+`
 		from message_deliveries where message_id = $1 and attempt = $2 for update
-	`, message.ID, input.Attempt))
+	`, message.ID, answering))
 	if err != nil {
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
 		return
@@ -1504,7 +1541,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 				write_receipt_expired_at = null
 			where message_id = $1 and attempt = $2
 			returning `+messageDeliveryColumns,
-			message.ID, input.Attempt, *input.Error,
+			message.ID, attempt.Attempt, *input.Error,
 		))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -1541,7 +1578,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 				update message_deliveries set reply_id = $3, state = 'sent', error = null, write_receipt_due_at = null,
 					write_receipt_expired_at = null
 				where message_id = $1 and attempt = $2
-			`, message.ID, input.Attempt, reply.ID)
+			`, message.ID, attempt.Attempt, reply.ID)
 			return queueAnsweredDelivery(b, answeredDelivery{
 				session: attempt.SessionID, was: attempt.State,
 			}, actor, answered.CreatedAt, answered.ID)
@@ -1559,7 +1596,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		if _, err := tx.Exec(r.Context(), `
 			update message_deliveries set command_outcome = $3, command_outcome_at = now()
 			where message_id = $1 and attempt = $2 and command_outcome is null
-		`, message.ID, input.Attempt, *input.CommandOutcome); err != nil {
+		`, message.ID, attempt.Attempt, *input.CommandOutcome); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

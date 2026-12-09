@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -159,7 +160,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		write, cancelWrite := clock.WithTimeout(ctx, s.keyedRunLimit())
 		defer cancelWrite()
 		var withdrawn []string
-		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, press)
+		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer, press)
 		if err != nil {
 			recordError = true
 			s.writeHandlerError(w, r, err)
@@ -256,7 +257,7 @@ func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, ses
 		// This is not the keyed handler's commit. It must not share the
 		// handler's connection mark or try to change its already decided answer.
 		write, cancelWrite := clock.WithTimeout(store.ForConcurrentWorker(store.WithoutBeforeCommit(ctx)), s.keyedRunLimit())
-		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, answer.Withdrawn, press)
+		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, answer, press)
 		cancelWrite()
 	}
 	s.logAgentStop(ctx, "dispatch: late agent stop answer", actor, sessionID, turnID, string(answer.Outcome), "", now.Sub(started), counts, err != nil)
@@ -305,21 +306,42 @@ func (s *server) logAgentStop(ctx context.Context, message string, actor model.A
 
 // recordWithdrawals preserves the session's order for the response. The database takes locks
 // independently of that order: issue owners first (as message corrections and retries do), then
-// message rows by ID. The latest attempt at the press is read after those locks are held, and is
-// locked as it is read. That row lock is the one a session's reply holds while it decides
+// message rows by ID. The attempt to withdraw is read after those locks are held, and is locked as
+// it is read. That row lock is the one a session's reply holds while it decides
 // (answerMessageDelivery), so the first of the two to commit is the Send's answer: an attempt the
 // session already answered with a reply or a command outcome reached it, and is neither withdrawn
 // nor named in the result. It waits for the press time only once the answer names a message it
 // could withdraw, and a press-time read that failed or ran out its deadline fails the record.
-func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, press *pressTime) ([]string, withdrawalCounts, error) {
+//
+// An answer that names each withdrawal's attempt (agentstream.InterruptAnswer.WithdrawnAttempts)
+// withdraws exactly that attempt of each message, where it is an attempt to this session made at
+// or before the press; a named attempt of another session, or one the message does not have, is
+// skipped. So a session that withdrew a restored older attempt leaves the message's newer attempt
+// as it is. In that form a withdrawal is the pair of a message and an attempt, so one answer may
+// withdraw two attempts of one message (a restored attempt 1 and a handed attempt 2), and a
+// repeated pair is read once. An answer that names no attempt, from a plugin built before the
+// field, withdraws the newest attempt to the session at the press, and a repeated message is read
+// once. The result names each message once, at its first place in the answer, however many of its
+// attempts were withdrawn: the live view reads it as a list of messages, as it did before.
+func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, answer agentstream.InterruptAnswer, press *pressTime) ([]string, withdrawalCounts, error) {
+	ids, named := answer.Withdrawn, answer.WithdrawnAttempts
 	withdrawn := make([]string, 0, len(ids))
 	counts := withdrawalCounts{skipped: len(ids)}
 	if len(ids) == 0 {
 		return withdrawn, counts, nil
 	}
+	// A withdrawal is a message and the attempt the answer names of it, 0 where it names none, and
+	// each is read once: by the pair where the answer names attempts, by the message where it does
+	// not. wanted is parallel to valid: the named attempt, or nil where the answer names none, for
+	// which the newest attempt at the press is chosen.
+	type withdrawal struct {
+		id      uuid.UUID
+		attempt int32
+	}
 	valid := make([]string, 0, len(ids))
-	seen := make(map[uuid.UUID]struct{}, len(ids))
-	for _, id := range ids {
+	wanted := make([]*int32, 0, len(ids))
+	seen := make(map[withdrawal]struct{}, len(ids))
+	for i, id := range ids {
 		if len(id) != 36 {
 			continue
 		}
@@ -327,11 +349,17 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		if err != nil {
 			continue
 		}
-		if _, duplicate := seen[parsed]; duplicate {
+		key := withdrawal{id: parsed}
+		var attempt *int32
+		if named != nil {
+			key.attempt, attempt = named[i], &named[i]
+		}
+		if _, duplicate := seen[key]; duplicate {
 			continue
 		}
-		seen[parsed] = struct{}{}
+		seen[key] = struct{}{}
 		valid = append(valid, parsed.String())
+		wanted = append(wanted, attempt)
 	}
 	if len(valid) == 0 {
 		return withdrawn, counts, nil
@@ -365,25 +393,27 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if _, err := tx.Exec(ctx, `select id from messages where id = any($1::uuid[]) order by id for no key update`, valid); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawn messages: %w", err)
 	}
-	// The newest attempt at the press is chosen from every attempt, answered or not, and only then
-	// is its row locked and read again: the locked row is the newest version, which a reply that
-	// committed while this waited for the lock has written. The choice itself cannot move, since an
-	// attempt is opened only under its message's lock, which this transaction holds.
+	// The attempt is chosen from every attempt to the session at the press, answered or not: the
+	// one the answer names, or the newest where it names none. Only then is its row locked and read
+	// again: the locked row is the newest version, which a reply that committed while this waited
+	// for the lock has written. The choice itself cannot move, since an attempt is opened only
+	// under its message's lock, which this transaction holds.
 	rows, err := tx.Query(ctx, `
 		select m.id::text, m.issue_key, coalesce(m.target, ''), d.attempt, d.withdrawn_at is not null,
 			d.reply_id is not null or d.command_outcome is not null
-		from unnest($1::uuid[]) with ordinality as wanted(id, position)
+		from unnest($1::uuid[], $4::int[]) with ordinality as wanted(id, attempt, position)
 		join messages m on m.id = wanted.id
 		cross join lateral (
-			select attempt from message_deliveries
-			where message_id = m.id and session_id = $2
-				and created_at <= $3
-			order by attempt desc limit 1
-		) newest
-		join message_deliveries d on d.message_id = m.id and d.attempt = newest.attempt
+			select md.attempt from message_deliveries md
+			where md.message_id = m.id and md.session_id = $2
+				and md.created_at <= $3
+				and (wanted.attempt is null or md.attempt = wanted.attempt)
+			order by md.attempt desc limit 1
+		) chosen
+		join message_deliveries d on d.message_id = m.id and d.attempt = chosen.attempt
 		order by wanted.position
 		for no key update of d
-	`, valid, sessionID, pressedAt)
+	`, valid, sessionID, pressedAt, wanted)
 	if err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("read attempts to stop session: %w", err)
 	}
@@ -405,7 +435,10 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 			// reply beside a withdrawal.
 			continue
 		}
-		withdrawn = append(withdrawn, message.ID)
+		// Once per message, though two of its attempts may be withdrawn (the doc comment above).
+		if !slices.Contains(withdrawn, message.ID) {
+			withdrawn = append(withdrawn, message.ID)
+		}
 		if !alreadyWithdrawn {
 			changes = append(changes, messageEvent(message, "message.withdrawn", actor, model.MessageWithdrawnEventPayload{
 				MessageID: message.ID, Attempt: int(attempt), SessionID: sessionID, Target: target, TurnID: turnID,

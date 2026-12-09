@@ -887,6 +887,124 @@ func TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession(t *testing.T)
 	}
 }
 
+// setStoppedAttempts has the session's stand-in answer the next Stop by withdrawing the i-th
+// message of ids at the i-th attempt of attempts (withdrawn_attempts), as the JSON a plugin sends.
+func setStoppedAttempts(t *testing.T, stream *agentstream.Memory, session string, ids []string, attempts []int) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"v": 1, "outcome": "stopped", "withdrawn": ids, "withdrawn_attempts": attempts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream.SetInterrupt(session, body)
+}
+
+// restoredAndNewerAttempts is alice's message to the Stop's session with two attempts there, both
+// made before the Stop: attempt 1, the older one a restarted plugin restores, and attempt 2, the
+// person's retry, which the plugin hands to the session.
+func restoredAndNewerAttempts(t *testing.T, handler http.Handler) model.Message {
+	t.Helper()
+	message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
+	retry := retryDelivery(t, handler, message.ID, "steer", "alice")
+	if retry.Code != http.StatusCreated {
+		t.Fatalf("retry of %s: %d %s, want 201", message.ID, retry.Code, retry.Body)
+	}
+	if retried := decodeBody[model.MessageDelivery](t, retry); retried.Attempt != 2 || retried.SessionID != interruptTestSession {
+		t.Fatalf("retry = %+v, want attempt 2 to %s", retried, interruptTestSession)
+	}
+	return message
+}
+
+// requireWithdrawnAttempts fails the test unless exactly the attempts want (in ascending order) of
+// message hold a withdrawal, each named by one message.withdrawn of turn for the Stop's session.
+func requireWithdrawnAttempts(t *testing.T, handler http.Handler, database *store.Store, message model.Message, turn string, want ...int) {
+	t.Helper()
+	for _, attempt := range readWithdrawnMessage(t, handler, message.ID).Deliveries {
+		if withdrawn := slices.Contains(want, attempt.Attempt); (attempt.WithdrawnAt != nil) != withdrawn {
+			t.Errorf("attempt %d of %s = %+v, want withdrawn %t", attempt.Attempt, message.ID, attempt, withdrawn)
+		}
+	}
+	var named []int
+	for _, event := range withdrawalEvents(t, database) {
+		if event.Payload.MessageID != message.ID {
+			continue
+		}
+		if event.Payload.SessionID != interruptTestSession || event.Payload.TurnID != turn {
+			t.Errorf("withdrawal event %+v, want session %s and turn %s", event.Payload, interruptTestSession, turn)
+		}
+		named = append(named, event.Payload.Attempt)
+	}
+	slices.Sort(named)
+	if !slices.Equal(named, want) {
+		t.Errorf("message.withdrawn events of %s name attempts %v, want %v", message.ID, named, want)
+	}
+}
+
+// A session that withdrew a restored older attempt of a message names that attempt in its answer
+// (withdrawn_attempts), and the Stop withdraws that attempt alone: the message's newer attempt,
+// which the session was handed, keeps no withdrawal.
+func TestAStopWithdrawsTheAttemptItsAnswerNames(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	handler, database, _ := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
+	message := restoredAndNewerAttempts(t, handler)
+	setStoppedAttempts(t, stream, interruptTestSession, []string{message.ID}, []int{1})
+	expectInterrupt(t, postInterrupt(t, handler, "restored"), "restored", agentstream.Stopped, []string{message.ID}, "")
+	requireWithdrawnAttempts(t, handler, database, message, "restored", 1)
+}
+
+// An answer that names no attempt, as a plugin built before withdrawn_attempts answers, keeps the
+// rule it had: the newest attempt to the session at the press is withdrawn, here attempt 2.
+func TestAStopAnswerNamingNoAttemptWithdrawsTheNewestAttempt(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	handler, database, _ := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
+	message := restoredAndNewerAttempts(t, handler)
+	setStopped(t, stream, interruptTestSession, message.ID)
+	expectInterrupt(t, postInterrupt(t, handler, "newest"), "newest", agentstream.Stopped, []string{message.ID}, "")
+	requireWithdrawnAttempts(t, handler, database, message, "newest", 2)
+}
+
+// One answer can withdraw both attempts of a message, a restored attempt 1 and a handed attempt 2:
+// with withdrawn_attempts each pair of message and attempt is a withdrawal, a repeated pair is read
+// once, and the Stop's answer names the message once.
+func TestAStopAnswerNamingBothAttemptsOfAMessageWithdrawsBoth(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	handler, database, _ := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
+	message := restoredAndNewerAttempts(t, handler)
+	setStoppedAttempts(t, stream, interruptTestSession, []string{message.ID, message.ID, message.ID}, []int{2, 1, 2})
+	expectInterrupt(t, postInterrupt(t, handler, "both"), "both", agentstream.Stopped, []string{message.ID}, "")
+	requireWithdrawnAttempts(t, handler, database, message, "both", 1, 2)
+}
+
+// A named attempt that is not the answering session's, or that the message does not have, is
+// skipped: the Stop withdraws nothing, though the message has an attempt to that session, and its
+// answer names no message.
+func TestAStopAnswerSkipsANamedAttemptOfAnotherSessionOrNone(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	handler, database, _ := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
+	elsewhere := sendWithdrawalMessage(t, handler, "", interruptTestSession)
+	seedExec(t, database, "an attempt of the message to another session", `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+		values ($1, 2, 'steer', $2, 'sent')
+	`, elsewhere.ID, otherInterruptTestSession)
+	missing := sendWithdrawalMessage(t, handler, "", interruptTestSession)
+	for _, row := range []struct {
+		name    string
+		message model.Message
+	}{
+		{"another session's attempt", elsewhere},
+		{"an attempt the message does not have", missing},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			setStoppedAttempts(t, stream, interruptTestSession, []string{row.message.ID}, []int{2})
+			expectInterrupt(t, postInterrupt(t, handler, row.name), row.name, agentstream.Stopped, []string{}, "")
+			requireWithdrawnAttempts(t, handler, database, row.message, row.name)
+		})
+	}
+}
+
 func TestAStopWithdrawsTheNewestAttemptAtThePressDespiteAnAcceptedRetry(t *testing.T) {
 	t.Parallel()
 	testStopPreservesAnAcceptedRetry(t, 0)

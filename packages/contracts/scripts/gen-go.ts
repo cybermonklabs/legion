@@ -1284,6 +1284,7 @@ const (
 	AgentStreamTurnIDChars = ${AGENT_STREAM_LIMITS.turnIdChars}
 	AgentStreamStopReasonChars = ${AGENT_STREAM_LIMITS.stopReasonChars}
 	AgentStreamWithdrawnMessages = ${AGENT_STREAM_LIMITS.withdrawnMessages}
+	AgentStreamWithdrawnAttemptMax = ${AGENT_STREAM_LIMITS.withdrawnAttemptMax}
 )
 
 func AgentStreamFramesSubject(sessionID string) string {

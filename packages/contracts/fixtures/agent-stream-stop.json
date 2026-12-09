@@ -439,6 +439,47 @@
       }
     },
     {
+      "name": "stopped with withdrawals and their attempts",
+      "valid": true,
+      "value": {
+        "v": 1,
+        "outcome": "stopped",
+        "withdrawn": [
+          "11111111-1111-4111-8111-111111111111",
+          "22222222-2222-4222-8222-222222222222"
+        ],
+        "withdrawn_attempts": [1, 2]
+      }
+    },
+    {
+      "name": "stopped with two attempts of one message",
+      "valid": true,
+      "value": {
+        "v": 1,
+        "outcome": "stopped",
+        "withdrawn": [
+          "11111111-1111-4111-8111-111111111111",
+          "11111111-1111-4111-8111-111111111111"
+        ],
+        "withdrawn_attempts": [2, 1]
+      }
+    },
+    {
+      "name": "stopped with no withdrawals and no attempts",
+      "valid": true,
+      "value": { "v": 1, "outcome": "stopped", "withdrawn": [], "withdrawn_attempts": [] }
+    },
+    {
+      "name": "stopped with an attempt at the attempt column's most",
+      "valid": true,
+      "value": {
+        "v": 1,
+        "outcome": "stopped",
+        "withdrawn": ["11111111-1111-4111-8111-111111111111"],
+        "withdrawn_attempts": [2147483647]
+      }
+    },
+    {
       "name": "nothing to stop",
       "valid": true,
       "value": { "v": 1, "outcome": "nothing_to_stop" }
@@ -617,6 +658,114 @@
       }
     },
     {
+      "name": "stopped with fewer attempts than withdrawals",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "outcome": "stopped",
+        "withdrawn": [
+          "11111111-1111-4111-8111-111111111111",
+          "22222222-2222-4222-8222-222222222222"
+        ],
+        "withdrawn_attempts": [1]
+      }
+    },
+    {
+      "name": "stopped with more attempts than withdrawals",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "outcome": "stopped",
+        "withdrawn": ["11111111-1111-4111-8111-111111111111"],
+        "withdrawn_attempts": [1, 2]
+      }
+    },
+    {
+      "name": "stopped with an attempt and no withdrawal",
+      "valid": false,
+      "value": { "v": 1, "outcome": "stopped", "withdrawn": [], "withdrawn_attempts": [1] }
+    },
+    {
+      "name": "stopped with a null attempt list",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "outcome": "stopped",
+        "withdrawn": ["11111111-1111-4111-8111-111111111111"],
+        "withdrawn_attempts": null
+      }
+    },
+    {
+      "name": "stopped with an attempt list that is no list",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "outcome": "stopped",
+        "withdrawn": ["11111111-1111-4111-8111-111111111111"],
+        "withdrawn_attempts": 1
+      }
+    },
+    {
+      "name": "stopped with attempt 0",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "outcome": "stopped",
+        "withdrawn": ["11111111-1111-4111-8111-111111111111"],
+        "withdrawn_attempts": [0]
+      }
+    },
+    {
+      "name": "stopped with a negative attempt",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "outcome": "stopped",
+        "withdrawn": ["11111111-1111-4111-8111-111111111111"],
+        "withdrawn_attempts": [-1]
+      }
+    },
+    {
+      "name": "stopped with a fractional attempt",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "outcome": "stopped",
+        "withdrawn": ["11111111-1111-4111-8111-111111111111"],
+        "withdrawn_attempts": [1.5]
+      }
+    },
+    {
+      "name": "stopped with an attempt past the attempt column's most",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "outcome": "stopped",
+        "withdrawn": ["11111111-1111-4111-8111-111111111111"],
+        "withdrawn_attempts": [2147483648]
+      }
+    },
+    {
+      "name": "stopped with an attempt as a string",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "outcome": "stopped",
+        "withdrawn": ["11111111-1111-4111-8111-111111111111"],
+        "withdrawn_attempts": ["1"]
+      }
+    },
+    {
+      "name": "stopped with a null attempt",
+      "valid": false,
+      "value": {
+        "v": 1,
+        "outcome": "stopped",
+        "withdrawn": ["11111111-1111-4111-8111-111111111111"],
+        "withdrawn_attempts": [null]
+      }
+    },
+    {
       "name": "stopped with a reason",
       "valid": false,
       "value": { "v": 1, "outcome": "stopped", "withdrawn": [], "reason": "No stop." }
@@ -630,6 +779,16 @@
       "name": "nothing to stop with a null reason",
       "valid": false,
       "value": { "v": 1, "outcome": "nothing_to_stop", "reason": null }
+    },
+    {
+      "name": "nothing to stop with attempts",
+      "valid": false,
+      "value": { "v": 1, "outcome": "nothing_to_stop", "withdrawn_attempts": [] }
+    },
+    {
+      "name": "nothing to stop with a null attempt list",
+      "valid": false,
+      "value": { "v": 1, "outcome": "nothing_to_stop", "withdrawn_attempts": null }
     },
     {
       "name": "cannot stop without a reason",
@@ -659,6 +818,11 @@
       "name": "cannot stop with withdrawals",
       "valid": false,
       "value": { "v": 1, "outcome": "cannot_stop", "reason": "No stop.", "withdrawn": [] }
+    },
+    {
+      "name": "cannot stop with attempts",
+      "valid": false,
+      "value": { "v": 1, "outcome": "cannot_stop", "reason": "No stop.", "withdrawn_attempts": [] }
     }
   ]
 }
