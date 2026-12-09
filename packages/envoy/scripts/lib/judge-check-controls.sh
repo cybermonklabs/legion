@@ -63,7 +63,7 @@ run_named_go_test() { # <tree> <pkg> <run pattern> <log>
 go_test_passed() { # <exit code> <log>
 	[ "$1" = 0 ] &&
 		grep -qE '^--- PASS:' "$2" &&
-		! grep -qE '^--- SKIP:|\[no test files\]|testing: warning: no tests to run' "$2"
+		! grep -qE '\[build failed\]|\[setup failed\]|^[[:space:]]*--- SKIP:|\[no test files\]|testing: warning: no tests to run' "$2"
 }
 
 # go_test_failed_assertion returns 0 only when the Go test exited nonzero on an
@@ -72,7 +72,7 @@ go_test_passed() { # <exit code> <log>
 go_test_failed_assertion() { # <exit code> <log> [expected grep -E pattern]
 	[ "$1" != 0 ] &&
 		grep -qE '^--- FAIL:' "$2" &&
-		! grep -qE '\[build failed\]|\[setup failed\]|^--- SKIP:|testing: warning: no tests to run' "$2" &&
+		! grep -qE '\[build failed\]|\[setup failed\]|\[no test files\]|^[[:space:]]*--- SKIP:|testing: warning: no tests to run' "$2" &&
 		{ [ -z "${3:-}" ] || grep -qE "$3" "$2"; }
 }
 
@@ -92,7 +92,7 @@ run_control_test_and_assert() { # <label> <file-rel> <perl> <pkg> <regex> <patte
 	local rc=0
 	run_named_go_test "$CONTROL_TREE" "$pkg" "$regex" "$CONTROL_LOG" || rc=$?
 	local summary
-	summary="$(grep -E '^--- (PASS|FAIL|SKIP):|FAIL\t|\[build failed\]' "$CONTROL_LOG" | tail -n 4 | tr '\n' ' ')"
+	summary="$(grep -E '^[[:space:]]*--- (PASS|FAIL|SKIP):|[[:alnum:]_]+_test\.go:[0-9]+:|FAIL[[:space:]]|\[build failed\]|\[setup failed\]' "$CONTROL_LOG" | tr '\n' ' ')"
 	control "$label ($pkg::$regex): exit=$rc — $summary"
 	if go_test_failed_assertion "$rc" "$CONTROL_LOG" "$pat"; then
 		pass "$sentence — $summary"

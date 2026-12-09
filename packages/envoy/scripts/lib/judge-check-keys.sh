@@ -1014,7 +1014,7 @@ check_b4() {
 	# 1. Remove ONLY the parent request row lock (`for update` on requests in keyedTx) ->
 	#    TestJudgeKeyDecisionRaces/last-key-read-committed-false fails AND real-process commit-barrier race leaves 0 grants!
 	if run_control_test_and_assert b4-no-parent-lock internal/cipher/requests/keyed_runtime.go \
-		'$n = s/select enrollment_id,state,pending_expires_at<=clock_timestamp\(\) from requests where record_id=\$1 for update/select enrollment_id,state,pending_expires_at<=clock_timestamp() from requests where record_id=$1/g; die "parent lock seam != 1\n" unless $n == 1;' \
+		'$n = s/(select enrollment_id,state,pending_expires_at<=clock_timestamp\(\) from requests where record_id=\$1) for update/$1/g; die "parent lock seam != 1\n" unless $n == 1;' \
 		internal/cipher/requests '^TestJudgeKeyDecisionRaces$/^last-key-read-committed-false$' 'grants/events/audits = 0/0/0' \
 		"negative control (b4): removing only the parent row lock fails TestJudgeKeyDecisionRaces/last-key-read-committed-false with zero grants"; then
 		# Disable Runner.finish()'s post-hoc FinalizeKeyRequest retry in the real control broker copy
@@ -1197,7 +1197,8 @@ check_b5() {
 
 	# 3. Partial no-verdict handover (k1 granted, k2 fails 503 -> handed over).
 	model_answers "$(jq -nc --arg k1 "$k1" --arg k2 "$k2" '{per_key:{($k1):{verdict:"grant",purpose:"ordinary",reason:"b5 partial k1 ok"},($k2):{status:503}}}')"
-	ask 10m "b5 partial handover" "$k1" "$k2"
+	# A signed lifetime different from the live 10m grant cannot reuse it.
+	ask 8m "b5 partial handover" "$k1" "$k2"
 	local ph_id="$ASK_ID" ph_rec="$ASK_RECORD"
 	local ph_w=0 ph_ready=no
 	while [ "$ph_w" -lt 60 ]; do
@@ -1224,7 +1225,8 @@ check_b5() {
 		"
 	}
 	local snap_before snap_after persist_ok=0
-	[ "$ph_ready" = yes ] || persist_ok=1
+	[ "$ph_ready" = yes ] && [ "$ph_id" != "$gr_id" ] || persist_ok=1
+	observe "b5 partial handover: ready=$ph_ready request=$ph_id judged_grant_request=$gr_id lifetime=$ASK_LIFETIME"
 	snap_before="$(b5_snapshot)"
 
 	# Restart broker and read every row back again.
@@ -1240,6 +1242,11 @@ check_b5() {
 		contains "aud:$gr_id|request.judged|$JUDGE_ACTOR|$k1" "$snap_after" &&
 		contains "aud:$ph_id|request.key-handed-over|broker:handover|$k2" "$snap_after" || persist_ok=1
 	observe "b5 snapshot before/after restart identical=$([ "$snap_before" = "$snap_after" ] && echo yes || echo no)"
+	observe "b5 judged grant facts after restart: $(printf '%s\n' "$snap_after" | grep -F "key:$gr_id|$k1|")"
+	observe "b5 judged refusal facts after restart: $(printf '%s\n' "$snap_after" | grep -F "key:$dn_id|$k1|")"
+	observe "b5 partial no-verdict facts after restart: $(printf '%s\n' "$snap_after" | grep -F "key:$ph_id|$k2|")"
+	observe "b5 judged grant audit after restart: $(printf '%s\n' "$snap_after" | grep -F "aud:$gr_id|request.judged|$JUDGE_ACTOR|$k1")"
+	observe "b5 partial handover audit after restart: $(printf '%s\n' "$snap_after" | grep -F "aud:$ph_id|request.key-handed-over|broker:handover|$k2")"
 	assert "$persist_ok" "grant, refusal, and partial handover facts and audit rows persist identically across broker restart" \
 		"gr=$gr_id dn=$dn_id ph=$ph_id"
 

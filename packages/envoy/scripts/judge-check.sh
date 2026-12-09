@@ -545,6 +545,7 @@ proxy_config() { printf 'proxy = "%s"\n' "$(proxy_for "$1" "$2")"; }
 # response with a body. So both are read, and a status this cannot name is reported whole.
 call_s() { # <proxy password> <header value>
 	local CALL_OUT
+	: >"$WORK_DIR/call.out"
 	CALL_OUT="$(printf 'Authorization: Bearer %s' "$2" | curl -sS -o "$WORK_DIR/call.out" -w 'http_code=%{http_code}' --noproxy '' \
 		--cacert "$AIRLOCK_CA_CERT_FILE" -K <(proxy_config "$1" "$PROXY_ADDR") \
 		-H @- "$AIRLOCK_S_URL/ok" 2>&1 | tr '\n' ' ')"

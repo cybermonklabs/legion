@@ -61,6 +61,60 @@ check() { # <label> <command>...
 CHECK_NAME=judge-check
 # shellcheck source-path=SCRIPTDIR source=lib/check-stack.sh
 . "$script_dir/lib/check-stack.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/judge-check-controls.sh
+. "$script_dir/lib/judge-check-controls.sh"
+
+# Classify the Go output itself, including nested subtests. A skipped case is
+# neither a clean pass nor an assertion failure that proves a negative control.
+cat >"$work/go-pass.log" <<'EOF'
+=== RUN   TestRoot
+=== RUN   TestRoot/sub
+--- PASS: TestRoot (0.00s)
+    --- PASS: TestRoot/sub (0.00s)
+PASS
+EOF
+check "Go test classifier accepts a root and nested subtest that passed" \
+  go_test_passed 0 "$work/go-pass.log"
+cat >"$work/go-nested-skip.log" <<'EOF'
+=== RUN   TestRoot
+=== RUN   TestRoot/sub
+--- PASS: TestRoot (0.00s)
+    --- SKIP: TestRoot/sub (0.00s)
+PASS
+EOF
+check "Go test classifier rejects a root PASS with a nested SKIP" \
+  test "$(go_test_passed 0 "$work/go-nested-skip.log" && echo pass || echo refused)" = refused
+cat >"$work/go-assertion.log" <<'EOF'
+=== RUN   TestRoot
+=== RUN   TestRoot/sub
+    root_test.go:20: expected assertion
+--- FAIL: TestRoot (0.00s)
+    --- FAIL: TestRoot/sub (0.00s)
+FAIL
+EOF
+check "Go control classifier accepts a failed assertion with the expected text" \
+  go_test_failed_assertion 1 "$work/go-assertion.log" 'expected assertion'
+check "Go control classifier rejects a failed assertion with the wrong text" \
+  test "$(go_test_failed_assertion 1 "$work/go-assertion.log" 'different assertion' && echo assertion || echo refused)" = refused
+cat "$work/go-assertion.log" "$work/go-nested-skip.log" >"$work/go-fail-with-skip.log"
+check "Go control classifier rejects an assertion failure with a nested SKIP" \
+  test "$(go_test_failed_assertion 1 "$work/go-fail-with-skip.log" && echo assertion || echo refused)" = refused
+for go_bad_case in build setup no-files no-tests; do
+  case "$go_bad_case" in
+    build) go_bad_line='FAIL example [build failed]' ;;
+    setup) go_bad_line='FAIL example [setup failed]' ;;
+    no-files) go_bad_line='? example [no test files]' ;;
+    no-tests) go_bad_line='testing: warning: no tests to run' ;;
+  esac
+  cat "$work/go-pass.log" >"$work/go-pass-with-$go_bad_case.log"
+  printf '%s\n' "$go_bad_line" >>"$work/go-pass-with-$go_bad_case.log"
+  cat "$work/go-assertion.log" >"$work/go-fail-with-$go_bad_case.log"
+  printf '%s\n' "$go_bad_line" >>"$work/go-fail-with-$go_bad_case.log"
+  check "Go test classifier rejects a root PASS with $go_bad_case output" \
+    test "$(go_test_passed 0 "$work/go-pass-with-$go_bad_case.log" && echo pass || echo refused)" = refused
+  check "Go control classifier rejects an assertion failure with $go_bad_case output" \
+    test "$(go_test_failed_assertion 1 "$work/go-fail-with-$go_bad_case.log" && echo assertion || echo refused)" = refused
+done
 
 # --- (i) log_records. ---
 # log_records is the one JSON-lines reader every shared helper and proxy-chain check takes.
