@@ -22,6 +22,7 @@ import { gotoIssue } from "./issue-page";
 import { composer, wordsInField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { earlierReplies, recordBox, threadsCount } from "./issue-page-threads";
+import { answerTo } from "./keyed-writes";
 import { watchLiveSockets } from "./live-socket-watch";
 import { pauseClock } from "./page-clock";
 import { settledState, settledValue } from "./settled";
@@ -1011,6 +1012,14 @@ test("c-built: the reply-order control reverses the open thread, and the choice 
   test.setTimeout(LARGEST_ROW_MS);
   const seed = await seedLargestIssue();
   await onPageAt({ browser, context, page }, 1440, async (on) => {
+    // The record marks the reader's post read once its newest reply has stood on screen for a
+    // second (`useMarkThreadRead`), and the row reaches its reload at about that time, so the mark
+    // landed before the reload in some runs and after it in others (CI run 48333776785, shard-4).
+    // The row therefore waits for the mark. Each surface after it draws the post read, so U3
+    // folds the oldest of its three replies, and the row opens that fold before it reads the
+    // order. Before the reload the record folds none of the three replies it opened with unread,
+    // even once the mark lands (its held fold, F004 of #7291), so the checks there open nothing.
+    const marked = answerTo(on, "PUT", `/api/v1/me/threads/${seed.order.post}/read`);
     await gotoThreads(on, threadsPath(seed.key, seed.order.post, { choice: "all" }));
     await expect(openedRecord(on), "the reader's post opens").toBeVisible();
     expect(await replyOrder(on, recordTextboxes(on)), "Oldest first").toEqual([
@@ -1027,8 +1036,13 @@ test("c-built: the reply-order control reverses the open thread, and the choice 
       await replyOrder(on, recordTextboxes(on)),
       "Newest first, the box beside the newest"
     ).toEqual(["box", "reply 3", "reply 2", "reply 1"]);
+    expect((await marked).status(), "the post's read mark lands before the reload").toBe(204);
     await on.reload();
     await expect(openedRecord(on), "the post after a reload").toBeVisible();
+    await expect(foldControl(on), "the reloaded post folds its oldest reply").toHaveAccessibleName(
+      "Show 1 earlier reply"
+    );
+    await foldControl(on).click();
     expect(await replyOrder(on, recordTextboxes(on)), "Newest first after a reload").toEqual([
       "box",
       "reply 3",
@@ -1039,6 +1053,9 @@ test("c-built: the reply-order control reverses the open thread, and the choice 
     // The Inbox's reading pane of the same thread, and its View menu.
     await on.goto("/");
     const pane = await openInPane(on, replyRowId(seed.order.post));
+    const fold = pane.getByRole("button", { exact: true, name: "Show 1 earlier reply" });
+    await expect(fold, "the Inbox's pane folds the read post's oldest reply").toBeVisible();
+    await fold.click();
     expect(
       await verticalOrder(
         Object.fromEntries(
