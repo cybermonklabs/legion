@@ -260,9 +260,8 @@ export function sourcedLibraries(...paths: string[]): string[] {
   return sourcedLibrariesIn(checkout, paths);
 }
 
-/** {@link sourcedLibraries} for scripts read in the checkout `tree`, where `$root` names `tree`:
- *  the form a test takes for a tree of its own, laid out as the checkout is. */
-export function sourcedLibrariesIn(tree: string, paths: readonly string[]): string[] {
+/** {@link sourcedLibraries} for scripts read in the checkout `tree`, where `$root` names `tree`. */
+function sourcedLibrariesIn(tree: string, paths: readonly string[]): string[] {
   const read = new Set<string>();
   const pending = [...paths];
   for (let path = pending.pop(); path !== undefined; path = pending.pop()) {
