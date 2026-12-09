@@ -67,7 +67,7 @@ func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.
 		return tree, nil
 	}
 	if _, present := byPath["go.mod"]; present {
-		return "", occupiedDestination(m, []string{"go.mod"})
+		return "", occupiedDestination(ctx, m, []string{"go.mod"})
 	}
 	slices.SortFunc(pairs, func(a, b renamePair) int { return len(b.oldImport) - len(a.oldImport) })
 
