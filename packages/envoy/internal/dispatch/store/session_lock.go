@@ -47,14 +47,21 @@ const sessionLockTryBound = `select set_config('lock_timeout', $1, true)`
 // context ended inside its statement has had its connection closed by pgx already, and the
 // session's end frees whatever it held.
 func WaitForSessionLock(ctx context.Context, conn *pgxpool.Conn, lock string, args ...any) (held bool, err error) {
-	return waitForSessionLockUntil(ctx, conn, time.Time{}, lock, args...)
+	return waitForSessionLockUntil(ctx, conn, time.Time{}, "", lock, args...)
 }
+
+// sessionLockTryName is the statement that names the try sent with it in one batch
+// (WithHoldApplicationName): set_config's third argument makes application_name local to the
+// batch's transaction, so pg_stat_activity shows the name while the try waits and the
+// connection's own name again the moment the try ends, whatever it answers.
+const sessionLockTryName = `select set_config('application_name', $1, true)`
 
 // waitForSessionLockUntil is WaitForSessionLock, ending also at deadline where one is given: the
 // last try waits no longer than what is left before it, at least a millisecond, since a
 // lock_timeout of 0 waits for ever, and a try that ends at its lock_timeout at or past the
-// deadline answers that try's own error, having taken nothing.
-func waitForSessionLockUntil(ctx context.Context, conn *pgxpool.Conn, deadline time.Time, lock string, args ...any) (held bool, err error) {
+// deadline answers that try's own error, having taken nothing. A name that is not empty is the
+// application_name each try shows while it waits (sessionLockTryName).
+func waitForSessionLockUntil(ctx context.Context, conn *pgxpool.Conn, deadline time.Time, name, lock string, args ...any) (held bool, err error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return false, err
@@ -67,6 +74,9 @@ func waitForSessionLockUntil(ctx context.Context, conn *pgxpool.Conn, deadline t
 		}
 		try := &pgx.Batch{}
 		try.Queue(sessionLockTryBound, timeout)
+		if name != "" {
+			try.Queue(sessionLockTryName, name)
+		}
 		try.Queue(lock, args...)
 		err := conn.SendBatch(ctx, try).Close()
 		if err == nil {

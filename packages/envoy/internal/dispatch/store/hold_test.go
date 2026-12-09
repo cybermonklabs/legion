@@ -865,3 +865,69 @@ func TestAHoldItsTransactionsLockFindsIncompleteIsReadAndTakenAgain(t *testing.T
 		settledHolds(t, s, ctx, acquired)
 	})
 }
+
+// A hold made under WithHoldApplicationName waits under that name, so a reader of
+// pg_stat_activity finds its backend by name and statement, and the name lives no longer than each
+// try: once the hold has begun its transaction the connection shows its own name again, inside the
+// transaction and after it, and no backend of the database carries the hold's name.
+func TestAHoldsWaitsCarryItsNameAndLeaveTheConnectionItsOwn(t *testing.T) {
+	t.Parallel()
+	s, owner := heldStore(t)
+	const name = "dispatch-hold-named"
+	ctx := context.Background()
+	holder := connectApart(t, s)
+	held, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	defer held.Rollback(ctx)
+	if _, err := held.Exec(ctx, ownerLock, OwnerLockNamespace, owner.LockKey()); err != nil {
+		t.Fatalf("hold the owner: %v", err)
+	}
+	waiting := WithTransactionTracking(ctx)
+	type begun struct {
+		tx  pgx.Tx
+		err error
+	}
+	answered := make(chan begun, 1)
+	go func() {
+		tx, err := s.Pool.BeginHolding(WithHoldApplicationName(waiting, name), pgx.TxOptions{}, HoldOwners(owner))
+		answered <- begun{tx, err}
+	}()
+	testwait.Until(t, "the hold to wait behind the holder under its name", func() (int, bool) {
+		var waiters int
+		if err := s.Pool.QueryRow(ctx, `
+			select count(*) from pg_stat_activity
+			where datname = current_database() and application_name = $1 and query = $2 and `+lockwaittest.Waiting,
+			name, OwnerHoldStatement).Scan(&waiters); err != nil {
+			t.Fatalf("read the hold's wait: %v", err)
+		}
+		return waiters, waiters == 1
+	})
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatalf("let the owner go: %v", err)
+	}
+	result := testwait.Receive(t, "the hold to begin its transaction", answered)
+	if result.err != nil {
+		t.Fatalf("begin holding: %v", result.err)
+	}
+	defer result.tx.Rollback(ctx)
+	var inside string
+	if err := result.tx.QueryRow(ctx, `select current_setting('application_name')`).Scan(&inside); err != nil {
+		t.Fatalf("read the transaction's application_name: %v", err)
+	}
+	if inside != heldWaiterName {
+		t.Errorf("inside the held transaction the connection is named %q, want its own %q", inside, heldWaiterName)
+	}
+	if err := result.tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	var named int
+	if err := s.Pool.QueryRow(ctx, `
+		select count(*) from pg_stat_activity where datname = current_database() and application_name = $1`, name).Scan(&named); err != nil {
+		t.Fatalf("read the sessions named %q: %v", name, err)
+	}
+	if named != 0 {
+		t.Errorf("%d sessions still carry the hold's name after its transaction ended, want none", named)
+	}
+}

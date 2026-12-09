@@ -96,19 +96,18 @@ type issueConstraints struct {
 }
 
 // constraintAttributes are a constraint's fields as its row carries them: each one the body
-// names, by its attribute's name.
-func (input constraintInput) constraintAttributes() map[string]any {
-	attributes := map[string]any{}
-	for name, value := range map[string]string{
-		graphstore.AttributeStandard: input.Standard, graphstore.AttributeReference: input.Reference,
-		graphstore.AttributeMeasurement: input.Measurement, graphstore.AttributeValue: input.Value,
-		graphstore.AttributeTakenWhere: input.TakenWhere,
-	} {
-		if !blankText(value) {
-			attributes[name] = value
+// names, by its attribute's name; a blank field is one the row does not carry.
+func (input constraintInput) constraintAttributes() graphstore.ConstraintAttributes {
+	carried := func(value string) string {
+		if blankText(value) {
+			return ""
 		}
+		return value
 	}
-	return attributes
+	return graphstore.ConstraintAttributes{
+		Standard: carried(input.Standard), Reference: carried(input.Reference),
+		Measurement: carried(input.Measurement), Value: carried(input.Value), TakenWhere: carried(input.TakenWhere),
+	}
 }
 
 // namedOrNull is text where it holds something, and null where it is blank.

@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // documentCursor is the durable version the document a write was made on holds every update
@@ -150,7 +152,7 @@ func (read *appendGateRead) scan(row pgx.Row) error {
 // under the document's advisory lock that transaction's session holds. ceiling bounds the rows it
 // reads to those an interrupted prune's queued recovery leaves, nil for a read of every stored
 // row.
-func readAppendGate(ctx context.Context, q Queryer, room string, ceiling *int64) (appendGateRead, error) {
+func readAppendGate(ctx context.Context, q store.Queryer, room string, ceiling *int64) (appendGateRead, error) {
 	var read appendGateRead
 	if err := read.scan(q.QueryRow(ctx, appendGateStatement, room, ceiling)); err != nil {
 		return appendGateRead{}, err
@@ -252,7 +254,7 @@ func updateAge(observed time.Time) time.Duration {
 // (storedHistoryHolds); logger is the store's, which a decode of that history writes to when the
 // history does not fold (documentThrough). A room's own batch, which holds the document's lock at
 // session level, makes it with no transaction open instead (gateAppendChecking, appendRoomTx).
-func gateAppend(ctx context.Context, logger *slog.Logger, q Queryer, room string, through int64, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
+func gateAppend(ctx context.Context, logger *slog.Logger, q store.Queryer, room string, through int64, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
 	return gateAppendChecking(room, through, kind, updates, read, margin, func(head int64, run []BrowserUpdate) (bool, error) {
 		return storedHistoryHolds(ctx, logger, q, room, head, run, maxPending)
 	})
@@ -304,11 +306,15 @@ func gateAppendChecking(room string, through int64, kind appendKind, updates []B
 }
 
 // storedHistoryHolds reports whether room's stored history through head holds every item updates,
-// the run the append would store, builds on (historyTakes), reading that history through q, the
-// appending transaction, one row at a time. A compaction's fold keeps every item it folds, so it
-// holds what a room's update was made on; a rebuild's seed is a document of other items, which a
-// room's update parks on. logger is the store's (documentThrough).
-func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
+// the run the append would store, builds on: applied in the room's commit order to the document
+// that history decodes into (documentThrough), no update parks anything, neither an item whose
+// origin or predecessor is missing nor a delete of an item the history lacks. The history is
+// decoded once for the whole run, not once per update, read through q one row at a time. A
+// compaction's fold keeps every item it folds, so it holds what a room's update was made on; a
+// rebuild's seed is a document of other items, which a room's update parks on. A history that
+// already parks something answers false, as does a run it cannot apply: the run is admitted whole
+// or not at all. logger is the store's (documentThrough).
+func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
 	version := persistence.Version(head)
 	doc, err := documentThrough(logger, room, version, storedUpdates(ctx, q, room, version), maxPending)
 	if err != nil || doc == nil {

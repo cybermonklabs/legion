@@ -1258,7 +1258,7 @@ const preparedRowsStatement = `
 // to the head the first read named (their last is not that head's row); a document the rows could
 // not be applied to cleanly is dropped. A compaction that folded rows below d's version leaves the
 // row at it and the state it reads as is. Only a read that fails is an error.
-func (s *Service) currentPrepared(ctx context.Context, q Queryer, d *preparedDocument, budget int64) (bool, error) {
+func (s *Service) currentPrepared(ctx context.Context, q store.Queryer, d *preparedDocument, budget int64) (bool, error) {
 	var head DocumentStamp
 	var rowAt string
 	var bytes int64
@@ -1315,7 +1315,7 @@ func (s *Service) currentPrepared(ctx context.Context, q Queryer, d *preparedDoc
 // load's. The fork is the read itself, unless an earlier attempt needed the fork again after an
 // operation abandoned it (keepBase): then the fork is a copy and the read stays as the base a
 // rebuild of the fork copies (rebuildFork).
-func (s *Service) adoptPrepared(ctx context.Context, q Queryer, write *liveWrite, prepared *preparedDocument) (*crdt.Doc, error) {
+func (s *Service) adoptPrepared(ctx context.Context, q store.Queryer, write *liveWrite, prepared *preparedDocument) (*crdt.Doc, error) {
 	if !prepared.stored {
 		return nil, prepared.staleUnread("no stored document was prepared")
 	}
@@ -1358,7 +1358,7 @@ func parksMore(before, after crdt.PendingStats) bool {
 // place of loading the store inside the transaction (docTree, captureLiveTextAndAuthors,
 // prevalidationTree). The document stays the preparation's, for the transaction's fork read to
 // take up; the tree is a fresh read of it, the caller's.
-func (s *Service) preparedStoredTree(ctx context.Context, q Queryer, prepared *preparedDocument) (*pmdoc.Node, error) {
+func (s *Service) preparedStoredTree(ctx context.Context, q store.Queryer, prepared *preparedDocument) (*pmdoc.Node, error) {
 	if !prepared.stored {
 		return nil, prepared.staleUnread("no stored document was prepared")
 	}

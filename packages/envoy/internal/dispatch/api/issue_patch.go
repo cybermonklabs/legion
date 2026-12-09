@@ -27,6 +27,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// IssuePatchApplicationName is the application_name each transaction of writeIssue, the PATCH's
+// write core, shows under the test hooks, and each wait of the hold before it (patchHold, through
+// store.WithHoldApplicationName). This includes a PATCH, a status change's step (status_change.go)
+// and the parent status fix's write (parent_status_fix.go). The connection's own name returns when
+// each wait of the hold ends and when the transaction ends.
+const IssuePatchApplicationName = "dispatch-issue-patch"
+
 // issueUpdatedNow is the value every write that stamps an issue's updated_at itself sets it to:
 // the statement's own moment, clock_timestamp(), and never below what the row already holds. A
 // write's transaction begins before it takes the issue's locks, and now() is that beginning, so
@@ -454,10 +461,15 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	dependencyWrite := input.BlockedBy != nil || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
 	// The write's first locks are held before its transaction begins (patchHold), and a parent
 	// that moved between the read of it and its hold is read and held again, as
-	// lockPatchOwnersAndParent reads it again inside a transaction that waited for it.
+	// lockPatchOwnersAndParent reads it again inside a transaction that waited for it. Under the
+	// test hooks the hold's waits carry the write's name, as its transaction does below.
+	holdCtx := ctx
+	if s.deps.TestHooksEnabled {
+		holdCtx = store.WithHoldApplicationName(ctx, IssuePatchApplicationName)
+	}
 	var tx pgx.Tx
 	for attempt := 1; ; attempt++ {
-		tx, err = pool.BeginHolding(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, s.patchHold(ctx, pool, call, blockers, parentKey, dependencyWrite)...)
+		tx, err = pool.BeginHolding(holdCtx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, s.patchHold(ctx, pool, call, blockers, parentKey, dependencyWrite)...)
 		if !errors.Is(err, store.ErrHoldStale) {
 			break
 		}
@@ -469,6 +481,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if s.deps.TestHooksEnabled {
+		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
+			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
+		}
+	}
 	// A close withdraws the issue's open asks and a reopen restores them, writing their blocks
 	// into the issue's documents, which reach their rooms through the ledger's commit. That
 	// document work runs before the patch's first write, holding no transaction id; its
@@ -1123,7 +1140,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	appended = append(appended, event)
 	if previousClaim != nil {
-		released, err := s.queueEvent(ledger, claimEvent("issue.released", key, actor, after, previousClaim, "closed"))
+		released, err := s.queueEvent(ledger, claimEvent("issue.released", key, actor, after, previousClaim, "closed", payload.Ancestors))
 		if err != nil {
 			return issueWriteResult{}, err
 		}

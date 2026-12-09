@@ -170,7 +170,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	var marks []graphstore.Tuple
 	if fits {
 		var err error
-		if _, held, err = graphstore.ReadNode(r.Context(), tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
+		if _, held, err = graphstore.ReadNode[graphstore.NoAttributes](r.Context(), tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -325,10 +325,14 @@ func removalRoomHold(artifact model.Artifact) []store.HoldStep {
 		store.HoldKeys().Then(func(ctx context.Context, q store.Queryer) error {
 			// The owner is held, so a plain read of it is the one the transaction makes under its
 			// lock.
-			if _, open, err := ownerStatus(ctx, issueOwner(key), pooledOwnerRead(q)); err != nil || !open {
+			read := func(ctx context.Context, _ store.Owner, sql string, args []any, dest ...any) error {
+				return q.QueryRow(ctx, sql, args...).Scan(dest...)
+			}
+			if _, open, err := ownerStatus(ctx, issueOwner(key), read); err != nil || !open {
 				return store.ErrHoldEnds
 			}
-			if locked, err := loadArtifactRowByID(ctx, q, artifact.ID); err != nil || artifactRowIsUntouched(locked) != nil {
+			locked, err := scanArtifactOrNotFound(q.QueryRow(ctx, `select `+docs.ArtifactColumns+` from artifacts where id = $1`, artifact.ID))
+			if err != nil || artifactRowIsUntouched(locked) != nil {
 				return store.ErrHoldEnds
 			}
 			return nil

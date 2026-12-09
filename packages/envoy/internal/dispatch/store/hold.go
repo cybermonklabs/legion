@@ -97,9 +97,10 @@ func HoldKeys(keys ...AdvisoryKey) HoldStep { return HoldStep{keys: keys} }
 
 // Then runs check on the held connection once the step's keys are held and before any later
 // step's: a read of what a later step's keys were chosen from, which cannot move while the step's
-// keys are held, or work the transaction does in that place of its lock order. A check that finds
-// what the hold was built from moved answers ErrHoldStale; one that answers ErrHoldEnds ends the
-// hold at its step.
+// keys are held, or work the transaction does in that place of its lock order. The check reads
+// through q, the held connection, which is the only one its caller may use while its context is
+// marked as holding one. A check that finds what the hold was built from moved answers
+// ErrHoldStale; one that answers ErrHoldEnds ends the hold at its step.
 func (s HoldStep) Then(check func(ctx context.Context, q Queryer) error) HoldStep {
 	s.then = check
 	return s
@@ -114,12 +115,16 @@ func (s HoldStep) Within(budget time.Duration) HoldStep {
 	return s
 }
 
-// Queryer is what a hold's check reads through: the held connection, which is the only one its
-// caller may use while its context is marked as holding one.
-type Queryer interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
+type holdNameKey struct{}
+
+// WithHoldApplicationName is ctx under which a hold's waits (Pool.BeginHolding) show name as the
+// application_name of their backend in pg_stat_activity, so a test tells one writer's wait from
+// another's on the same statement. Each try sets the name for its own implicit transaction alone
+// (sessionLockTryName): the connection's own name is back the moment a try ends, whether the hold
+// then begins its transaction, ends without one or fails, so no pooled connection keeps it. The
+// transaction names itself, where its caller wants that, as it does without a hold.
+func WithHoldApplicationName(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, holdNameKey{}, name)
 }
 
 // The owner lock's three spellings for one owner, by its lock key (Owner.LockKey) as owner_lock
@@ -362,6 +367,7 @@ func (r *holdRun) begin(ctx context.Context, options pgx.TxOptions, steps []Hold
 		return nil, err
 	}
 	r.owners = map[string]bool{}
+	name, _ := ctx.Value(holdNameKey{}).(string)
 waits:
 	for index, step := range steps {
 		var deadline time.Time
@@ -369,7 +375,7 @@ waits:
 			deadline = time.Now().Add(step.budget)
 		}
 		for _, key := range keys[index] {
-			if held, err := waitForSessionLockUntil(ctx, r.conn, deadline, key.Session, key.Args...); err != nil {
+			if held, err := waitForSessionLockUntil(ctx, r.conn, deadline, name, key.Session, key.Args...); err != nil {
 				if held {
 					r.held = append(r.held, key)
 				}

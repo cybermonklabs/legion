@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // RebuildReport describes the durable history a rebuild replaced. SourceVersion is the artifact
@@ -327,7 +328,7 @@ func (s *Service) markRebuilding(artifactID string) error {
 
 // roomOpenForRebuild is holdRoomForRebuild's answer once the document is marked, the cause that a
 // room of it may be open or "" for none, read through q.
-func (s *Service) roomOpenForRebuild(ctx context.Context, q Queryer, artifactID string, open func(room string) bool, every bool) (string, error) {
+func (s *Service) roomOpenForRebuild(ctx context.Context, q store.Queryer, artifactID string, open func(room string) bool, every bool) (string, error) {
 	if open(artifactID) {
 		return roomOpenHere, nil
 	}
@@ -514,7 +515,7 @@ const (
 // to, read in q, and what the caller does next (next). One builder, so no refusal keeps advice
 // another has dropped. The one ErrDocumentLive refusal it does not build is "already being
 // rebuilt" (markRebuilding), which says only that a rebuild is running and offers no repair.
-func liveRebuildRefusal(ctx context.Context, q Queryer, artifactID, cause, next string) error {
+func liveRebuildRefusal(ctx context.Context, q store.Queryer, artifactID, cause, next string) error {
 	latest, err := savedVersionNumber(ctx, q, artifactID)
 	if err != nil {
 		return err
@@ -528,7 +529,7 @@ func liveRebuildRefusal(ctx context.Context, q Queryer, artifactID, cause, next 
 // write into a retired document names (RetiredDocumentError). A retired document takes no new
 // version, so its number stays the latest, and the version's own address
 // (GET /api/v1/artifacts/{id}/versions/{number}) answers a read of it.
-func savedVersionNumber(ctx context.Context, q Queryer, artifactID string) (int, error) {
+func savedVersionNumber(ctx context.Context, q store.Queryer, artifactID string) (int, error) {
 	var number int
 	if err := q.QueryRow(ctx, `
 		select coalesce(max(number), 0) from artifact_versions where artifact_id = $1

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // copiedAskSources finds the ask each block of blocks was copied from, keyed by block id, among the
@@ -447,7 +448,7 @@ func lockedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) (
 // (lockProjectIssueDependencies in package api, whose id is the same hashtext). Postgres computes
 // the order so it is hashtext's own; ties break by key so two colliding keys sit next to each
 // other.
-func ProjectsInLockOrder(ctx context.Context, q Queryer, projects []string) ([]string, error) {
+func ProjectsInLockOrder(ctx context.Context, q store.Queryer, projects []string) ([]string, error) {
 	if len(projects) == 0 {
 		return nil, nil
 	}

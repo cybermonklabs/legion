@@ -2,11 +2,8 @@
 
 The host-side helpers a stage proof sources for its rig: bounded waits, ports, the processes the run starts, and their teardown.
 Stage 1 and the Claude Code backend proof source it, as do the docs site's broker and operator-walkthrough recorders and pi-legion's skill-scenario rig.
-Most of the callers [`lib/loopback-dsn.py`](./loopback-dsn.md#libloopback-dsnpy) names source it too, for [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s helpers, which this file sources for them: the proofs of that page's first group but `envoy-session-delivery.sh`, [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) and pi-legion's skill-scenario rig.
-`envoy-session-delivery.sh` sources `lib/loopback-dsn.sh` and [`lib/port-file.sh`](./port-file.md#libport-filesh) on its own, and keeps an `await_port_file` and a `keep_port` of its own.
-[`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh) sources `lib/loopback-dsn.sh` on its own, and sources no rig.
-Each of `busy-relaunch-delivery.sh`, `approved-version-news.sh`, `left-session-claims.sh` and `merger-queued-conflict.sh` has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
-Each of `hook-prompt-two-builds.sh` and Envoy's transaction recipe, `packages/envoy/scripts/short-transactions.sh`, sources `lib/loopback-dsn.sh` on its own, and sources no rig.
+Some call sites that [`lib/loopback-dsn.py`](./loopback-dsn.md#libloopback-dsnpy) lists source it for [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s helpers, which this file sources for them.
+[`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh) says which call sites have those helpers through this file, which source them on their own, and which have them through [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh).
 
 ```sh
 . "$root/scripts/e2e/lib/rig.sh"     # sourced, never run

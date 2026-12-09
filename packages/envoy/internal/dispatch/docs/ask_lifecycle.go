@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // BlockRef names one block of one document: the document's artifact id and the block's id.
@@ -56,7 +57,7 @@ const issueDocumentIDs = `select a.id::text from artifacts a where a.issue_key =
 // reads it on the pool before its transaction, to prepare those documents for its first attempt
 // (Service.WithPrepared); WriteIssueAskStates reads it again under the owner's lock, and that read
 // decides.
-func IssueDocuments(ctx context.Context, q Queryer, issueKey string) ([]string, error) {
+func IssueDocuments(ctx context.Context, q store.Queryer, issueKey string) ([]string, error) {
 	rows, err := q.Query(ctx, issueDocumentIDs, issueKey)
 	if err != nil {
 		return nil, fmt.Errorf("list the issue's documents: %w", err)

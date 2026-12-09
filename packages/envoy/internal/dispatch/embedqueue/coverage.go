@@ -101,6 +101,9 @@ func issueItems(of string) string {
 // own rows (windowEmbedded, windowUnembedded).
 var windowCoverageKinds = []string{"document_block", "comment_block", "message_block", "ask_part"}
 
+// WindowCoverageKinds is the set of window kinds the coverage pass counts separately.
+func WindowCoverageKinds() []string { return slices.Clone(windowCoverageKinds) }
+
 // windowItems is the test a row of embeddings meets to be an item of a window kind the report
 // counts: a row of a window kind (windowCoverageKinds), since a window exists only while the
 // write that made it says so, whose text has something to embed (somethingToEmbed).

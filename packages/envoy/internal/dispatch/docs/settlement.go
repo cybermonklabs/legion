@@ -272,7 +272,13 @@ func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
 	defer func() { settle.tx, settle.ledger = nil, nil }()
 	settle.cursor = s.cursorOf(settle.doc)
 	ctx := withRoomCursor(store.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
-	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, s.settlementHold(ctx, room)...)
+	// Where the test hooks are on, the hold's waits for the owner and the room carry the
+	// settlement's name too, each for as long as it waits (store.WithHoldApplicationName).
+	holdCtx := ctx
+	if s.hooks != nil {
+		holdCtx = store.WithHoldApplicationName(ctx, SettlementApplicationName)
+	}
+	tx, err := s.store.Pool.BeginHolding(holdCtx, pgx.TxOptions{}, s.settlementHold(ctx, room)...)
 	if err != nil {
 		return settle.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
