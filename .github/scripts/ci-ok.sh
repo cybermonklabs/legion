@@ -15,8 +15,9 @@
 # of them to fix — and a verdict that accepted it would pass with nothing tested. A cancellation
 # is the job cut off instead: its own `timeout-minutes` (a job its limit cut off reports
 # `cancelled`, measured on probe run 41869007039), a cancelled run, a force-cancel, or a runner
-# shutdown, none of them the filter's doing, so that error sends the author to the job's log and
-# its limit rather than to its `if:`.
+# shutdown. None of them is selection's doing: `changes` selects a job through its output, from
+# Bazel's reach and the lane:<output> labels, and the job's `if:` tests that output. So that error
+# sends the author to the job's log and its limit rather than to its `if:`.
 #
 # A runner shutdown is the one of those that GitHub reports as a `failure`: the platform takes
 # the machine away under a running job and the job's check run carries the runner's "has
@@ -176,8 +177,8 @@ fi
 # held back. Every job is printed in NEEDS order, after each ALWAYS_RUN job NEEDS lacks and before
 # each SELECTED_BY job it lacks. A job $shutdown names ended `failure` only because its runner was
 # shut down, so `result` reads it as cancelled. `cut_off` is why a selected job that did not
-# succeed failed: the causes those results carry are not one fault, and only the skip is the
-# filter's.
+# succeed failed: the causes those results carry are not one fault, and only the skip comes from
+# selection, the job's `if:` refusing a run its `changes` output chose.
 read -r -d '' program <<'JQ' || true
 include "ci-ok";
 (.changes.outputs // {}) as $out
