@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -22,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -113,24 +111,16 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 	if spec.ReviewHead != head || !slices.Equal(headsRead, []string{"S1-2"}) {
 		t.Errorf("the reviewer's spec names head %q after reading the heads of %q, want %s read once for S1-2", spec.ReviewHead, headsRead, head)
 	}
-	bin := filepath.Join(workspace.ReviewGitDir(state), "bin")
-	if first := strings.Split(spec.Env["PATH"], ":")[0]; first != bin {
-		t.Errorf("the reviewer's PATH starts %q, want the shim's directory %s", first, bin)
+	for name := range spec.Env {
+		if name == "PATH" || strings.HasPrefix(name, "GIT_CONFIG_") {
+			t.Errorf("the reviewer is told %s instead of using the runtime's normal Git environment", name)
+		}
 	}
-	if info, err := os.Stat(filepath.Join(bin, "git")); err != nil || info.Mode().Perm()&0o100 == 0 {
-		t.Errorf("the reviewer's git shim at %s is no executable file: %v", filepath.Join(bin, "git"), err)
-	}
-	pairs := slices.Concat(sandbox.GitConfigPairs(), workspace.ReviewGitConfig())
 	if got := spec.Env[workspace.ReviewGitExecEnv]; got != "/usr/bin/git" {
 		t.Errorf("the reviewer's %s = %q, want the git that prepared its objects", workspace.ReviewGitExecEnv, got)
 	}
-	want := map[string]string{"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": strconv.Itoa(len(pairs))}
-	for i, pair := range pairs {
-		want["GIT_CONFIG_KEY_"+strconv.Itoa(i)], want["GIT_CONFIG_VALUE_"+strconv.Itoa(i)] = pair[0], pair[1]
-	}
-	for name, value := range bot.Env() {
-		want[name] = value
-	}
+	want := bot.Env()
+	want[workspace.ReviewHeadEnv], want[workspace.ReviewBaseEnv] = head, base
 	for name, value := range want {
 		if spec.Env[name] != value {
 			t.Errorf("the reviewer's %s = %q, want %q", name, spec.Env[name], value)
@@ -150,7 +140,7 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 	}
 	for name := range spec.Env {
 		if name == "PATH" || strings.HasPrefix(name, "GIT_CONFIG_") {
-			t.Errorf("the implementer is told %s, which is the reviewer's alone", name)
+			t.Errorf("the implementer is told %s instead of using the runtime's normal Git environment", name)
 		}
 	}
 

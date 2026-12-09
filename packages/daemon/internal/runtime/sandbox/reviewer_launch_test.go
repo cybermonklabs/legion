@@ -3,7 +3,6 @@ package sandbox
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -85,14 +84,39 @@ func TestAPodRejectsOverridesOfItsReviewEvidenceInputs(t *testing.T) {
 	}
 }
 
+// The published Git environment names remain unavailable to operator configuration, provider
+// keys and launch specs even though ordinary reviewer launches no longer emit them.
+func TestAPodKeepsPublishedGitEnvironmentNamesReserved(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
+		"GIT_CONFIG_KEY_9", "GIT_CONFIG_VALUE_9", "GIT_CONFIG_KEY_10", "GIT_CONFIG_VALUE_10",
+		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
+	} {
+		spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+		spec.Env[name] = "x"
+		if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "Env sets "+name) {
+			t.Errorf("prepare with %s = %v, want the reserved-name refusal", name, err)
+		}
+		if err := CheckPod(Pod{Env: map[string]string{name: "x"}}, claim.Roles, nil, testOptions().Tools, nil, nil, postgresStore, NoExchange); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("CheckPod with %s = %v, want the reserved-name refusal", name, err)
+		}
+		if err := CheckPod(Pod{}, claim.Roles, map[string]string{name: "git-setting"}, testOptions().Tools, nil, nil, postgresStore, NoExchange); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("CheckPod with provider key %s = %v, want the reserved-name refusal", name, err)
+		}
+	}
+}
+
 // A pod's reviewer is told the issue's workspace as every role is, the pull request's head and
 // base the daemon recorded (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, from the spec's
-// ReviewHead and ReviewBase), and its own git configuration: none global or system, and, after
-// the pairs every role's git reads, the fsmonitor off, the hooks at /dev/null and no automatic
-// maintenance (workspace.ReviewGitConfig), which git takes since it reads them last. Its role-init,
-// not the runtime, tells it workspace.ReviewGitExecEnv, and nothing tells it LEGION_DEFAULT_BRANCH.
-// A reviewer given no head is told neither commit. A tester given a head and a base is told none
-// of the reviewer's variables.
+// ReviewHead and ReviewBase), and the same shared Git configuration as every other role.
+// Its role-init, not the runtime, tells it workspace.ReviewGitExecEnv, and nothing tells it
+// LEGION_DEFAULT_BRANCH. A reviewer given no head is told neither commit. A tester given a head
+// and a base is told none of the reviewer's variables.
 func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -114,12 +138,11 @@ func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	pairs := slices.Concat(gitConfigPairs, workspace.ReviewGitConfig())
 	want := map[string]string{
 		"LEGION_WORKSPACE": located.Dir, workspace.ReviewHeadEnv: head, workspace.ReviewBaseEnv: base,
-		"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": strconv.Itoa(len(pairs)),
+		"GIT_CONFIG_COUNT": strconv.Itoa(len(gitConfigPairs)),
 	}
-	for i, pair := range pairs {
+	for i, pair := range gitConfigPairs {
 		want["GIT_CONFIG_KEY_"+strconv.Itoa(i)], want["GIT_CONFIG_VALUE_"+strconv.Itoa(i)] = pair[0], pair[1]
 	}
 	env := environment(reviewer)
@@ -128,9 +151,16 @@ func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testi
 			t.Errorf("the reviewer's %s = %q, want %q", name, env[name], value)
 		}
 	}
-	for _, name := range []string{workspace.ReviewGitExecEnv, "LEGION_DEFAULT_BRANCH"} {
+	for _, name := range []string{workspace.ReviewGitExecEnv, "LEGION_DEFAULT_BRANCH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"} {
 		if value, told := env[name]; told {
 			t.Errorf("the reviewer's launch tells it %s=%q, which no runtime sets", name, value)
+		}
+	}
+	for name := range env {
+		if strings.HasPrefix(name, "GIT_CONFIG_") {
+			if _, shared := want[name]; !shared {
+				t.Errorf("the reviewer is told extra Git configuration %s=%q", name, env[name])
+			}
 		}
 	}
 	reviewer.ReviewHead, reviewer.ReviewBase = "", ""
@@ -151,7 +181,7 @@ func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testi
 	}
 	for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewGitExecEnv, "LEGION_DEFAULT_BRANCH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"} {
 		if value, told := env[name]; told {
-			t.Errorf("the tester is told %s=%q, which is the reviewer's alone", name, value)
+			t.Errorf("the tester is told unexpected %s=%q", name, value)
 		}
 	}
 }

@@ -1464,16 +1464,20 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 	}
 }
 
-// expectStaticEnvironmentReservations confirms that every variable an initial worker
-// environment carries is protected from a launch spec. LEGION_REVIEW_GIT is the one
-// intentional reservation it does not carry: reviewer role-init chooses the compiled git after
-// it prepares the launch's recorded review objects in the role namespace. A launch spec must
-// still not be allowed to provide that value.
+// expectStaticEnvironmentReservations confirms that every initial worker variable is protected
+// from a launch spec. Role-init supplies LEGION_REVIEW_GIT later. The published Git environment
+// reservations stay reserved even though ordinary launches no longer set those names.
 func expectStaticEnvironmentReservations(t testing.TB, what string, carried, reserved map[string]bool) {
 	t.Helper()
-	const roleInitGit = "LEGION_REVIEW_GIT"
-	if !reserved[roleInitGit] || carried[roleInitGit] {
-		t.Errorf("%s must reserve %s without setting it before reviewer role-init", what, roleInitGit)
+	reservedOnly := []string{
+		"LEGION_REVIEW_GIT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
+		"GIT_CONFIG_KEY_9", "GIT_CONFIG_VALUE_9", "GIT_CONFIG_KEY_10", "GIT_CONFIG_VALUE_10",
+		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
+	}
+	for _, name := range reservedOnly {
+		if !reserved[name] || carried[name] {
+			t.Errorf("%s must reserve %s without setting it in the initial environment", what, name)
+		}
 	}
 	for name := range carried {
 		if !reserved[name] {
@@ -1481,7 +1485,7 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 		}
 	}
 	for name := range reserved {
-		if name != roleInitGit && !carried[name] {
+		if !slices.Contains(reservedOnly, name) && !carried[name] {
 			t.Errorf("%s reserves %s but does not set it in any initial worker environment", what, name)
 		}
 	}
@@ -1489,13 +1493,13 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 
 // runtime-owned and composed names together, with the exchange identity's two where the
 // deployment names an exchange audience (Runtime.specOwned), protect the names the runtime places
-// in a worker environment itself. The reviewer is the one exception: role-init supplies
-// LEGION_REVIEW_GIT after it has received the launch's recorded head and base, while specOwned
-// reserves that claim-supplied value from the launch spec. This covers a tree agent, a resumed tree
-// agent, a Claude Code worker and the controller, under an enrollment that names an exchange
-// audience and under one that names none, which tells no role either exchange variable. A name
-// added to the environment and in no reservation is one a spec could override; a name left
-// reserved but absent is refused for nothing. The sets are kept apart by what an operator may do
+// in a worker environment itself. Role-init supplies LEGION_REVIEW_GIT after it receives the
+// recorded head and base. Published Git environment names also stay reserved without being set
+// (expectStaticEnvironmentReservations). This covers a tree agent, a resumed tree agent, a
+// Claude Code worker and the controller, under an enrollment that names an exchange audience
+// and one that names none, which tells no role either exchange variable. A name added to the
+// environment and in no reservation is one a spec could override; any other absent reservation
+// is a mismatch. The sets are kept apart by what an operator may do
 // with a name, not by who writes the value the container carries: a composed name reaches the
 // container with the operator's own value inside it (roleOperatorEnv), and every launch has a
 // role, so the spend attributes are in every one of these environments. The settings overlays
@@ -2174,9 +2178,10 @@ func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
 // legionVolumeNames, legionMountPaths, and the runtime's reserved names with the composed names
 // and the image probe's own (probeOwned) — what CheckPod knows of as Legion's in the operator's
 // pod, the exchange identity's names among them where the deployment names an exchange audience —
-// are exactly what Legion's own pods carry, except LEGION_REVIEW_GIT. Reviewer role-init supplies
-// that value in the reviewer's namespace after the pod exists, but it remains reserved from a
-// launch spec. This covers every volume of every pod a launch or the image probe runs, and every
+// are exactly what Legion's own pods carry, apart from the explicit static reservations
+// (expectStaticEnvironmentReservations). Role-init supplies LEGION_REVIEW_GIT later, and the
+// published Git environment names stay reserved. This covers every volume of every pod a launch
+// or the image probe runs, and every
 // mount and initial environment variable of the containers the operator's pieces join (the
 // agent's and the probe's), with every optional piece the runtime adds configured and nothing of a
 // spec's or the operator's but the operator's own settings overlays, a composed name a role is
@@ -2188,8 +2193,8 @@ func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
 // alone carries. The image probe's own names join the names a spec may not set (specOwned) in the
 // variables' list, but specOwned holds none of them: the probe's container carries each and
 // CheckPod refuses each, and no worker carries one, so no spec is refused for it. A piece added to
-// a pod and not to its list is one an operator could collide with unrefused; one left in a list
-// that no pod carries is refused for nothing.
+// a pod and not to its list is one an operator could collide with unrefused; an absent reservation
+// must be one of the explicit static reservations.
 func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()

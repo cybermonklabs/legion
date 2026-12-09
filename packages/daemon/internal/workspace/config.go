@@ -265,10 +265,9 @@ var pinnedGitConfig = slices.Concat([][2]string{{"core.hooksPath", "/dev/null"}}
 
 // noAutoMaintenance is the git configuration under which a git starts none of git's automatic
 // maintenance, no `git maintenance run --auto` and no `git gc --auto`, whatever the repository's own
-// gc.auto, gc.autoPackLimit or maintenance.auto say, when git reads it after every file. Every
-// process provisioning starts reads it among the pins (pinnedGitConfig), a reviewer's git reads it
-// in the shared clone (ReviewGitConfig), and an issue pod's clone holds it in its own
-// configuration (configureIssueCloneMaintenance).
+// gc.auto, gc.autoPackLimit or maintenance.auto say, when git reads it after every file.
+// Provisioning processes read it among the pins (pinnedGitConfig), and ordinary role commands
+// read it from the shared clone's persisted configuration (configureCloneMaintenance).
 var noAutoMaintenance = [][2]string{{"gc.auto", "0"}, {"maintenance.auto", "false"}}
 
 // transportEnvironment is set on every process provisioning starts before the command's own
@@ -1125,10 +1124,9 @@ func configureCloneReads(ctx context.Context, run Runner, cloneDir string) error
 	return err
 }
 
-// configureIssueCloneMaintenance persists the two settings that prevent a role's ordinary git or
-// Jujutsu command from starting automatic maintenance in its issue pod. The tmux shared clone is
-// intentionally unchanged.
-func configureIssueCloneMaintenance(ctx context.Context, run Runner, cloneDir string) error {
+// configureCloneMaintenance persists the settings that keep ordinary Git and Jujutsu commands
+// from starting automatic maintenance in the shared clone, on tmux and in issue pods alike.
+func configureCloneMaintenance(ctx context.Context, run Runner, cloneDir string) error {
 	return replaceCloneConfig(ctx, run, cloneDir, noAutoMaintenance)
 }
 

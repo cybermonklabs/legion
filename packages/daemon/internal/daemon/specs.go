@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -398,8 +397,8 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	return spec, nil
 }
 
-// reviewerEnvironment keeps the reviewer's read-only Git shim and adds the
-// verified reader's launch inputs. It does not create a checkout.
+// reviewerEnvironment prepares the recorded objects and supplies the optional verified reader's
+// launch inputs. Ordinary Git keeps the runtime's normal PATH and configuration.
 func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec runtime.SpawnSpec) (map[string]string, error) {
 	var executable string
 	if s.prepareReview != nil && spec.ReviewHead != "" {
@@ -411,15 +410,11 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 			return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
 		}
 	}
-	git, err := workspace.InstallReviewGit(workspace.ReviewGitDir(s.stateDir))
-	if err != nil {
-		return nil, fmt.Errorf("the reviewer's git of %s: %w", c.Token, err)
-	}
-	env := git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs())
-	env[workspace.ReviewHeadEnv] = spec.ReviewHead
-	env[workspace.ReviewBaseEnv] = spec.ReviewBase
-	env[workspace.ReviewGitExecEnv] = executable
-	return env, nil
+	return map[string]string{
+		workspace.ReviewHeadEnv:    spec.ReviewHead,
+		workspace.ReviewBaseEnv:    spec.ReviewBase,
+		workspace.ReviewGitExecEnv: executable,
+	}, nil
 }
 
 func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string) (*record.PullRequest, error) {

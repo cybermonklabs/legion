@@ -149,6 +149,38 @@ func TestProvisionMarksOriginAndTurnsOffTheAmbiguousRefWarning(t *testing.T) {
 	}
 }
 
+// Provisioning persists the maintenance settings for ordinary Git and Jujutsu commands on tmux,
+// including clones made before these settings existed. Reads through the clone and its worktree
+// need no role-specific environment, and each provision replaces stale or repeated values.
+func TestProvisionPersistsSharedCloneMaintenance(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	request := provisionRequest(t)
+	working, err := Provision(t.Context(), run, request)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	read := func() {
+		t.Helper()
+		for _, dir := range []string{working.Clone, working.Dir} {
+			for _, setting := range [][2]string{{"gc.auto", "0"}, {"maintenance.auto", "false"}} {
+				if output, code := gitConfigRead(t, dir, "config", "--show-scope", "--get-all", setting[0]); output != "local\t"+setting[1]+"\n" || code != 0 {
+					t.Errorf("git in %s reads %s as %q (exit %d), want one persisted %s", dir, setting[0], output, code, setting[1])
+				}
+			}
+		}
+	}
+	read()
+	for _, setting := range [][2]string{{"gc.auto", "1"}, {"maintenance.auto", "true"}} {
+		runSetup(t, working.Clone, "git", "config", "--replace-all", setting[0], setting[1])
+		runSetup(t, working.Clone, "git", "config", "--add", setting[0], setting[1])
+	}
+	if _, err := Provision(t.Context(), run, request); err != nil {
+		t.Fatalf("provision the existing clone again: %v", err)
+	}
+	read()
+}
+
 // packWindows are the four pack settings every git of an issue pod is to read, written out here
 // rather than read from packWindowConfig, so that a key taken out of that list, or a value changed
 // in it, fails each test that holds a git to them.

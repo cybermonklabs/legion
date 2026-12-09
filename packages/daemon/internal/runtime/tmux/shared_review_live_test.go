@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -269,19 +268,13 @@ func sharedReviewMovedHead(t *testing.T, f fixturegit.Runner, git, clone, head s
 
 // sharedReviewSpec is the reviewer's launch of issue on repo at head over base, built as the daemon
 // builds a tmux reviewer's (specs.workerSpawnSpec and specs.reviewerEnvironment in internal/daemon):
-// the recorded commits on the spec; the reviewer's git shim, installed afresh at each launch, first
-// on its PATH, under the sandbox's git configuration pairs; and the three variables the verified
-// reader reads, its Git the compiled git that made the fixture.
+// the recorded commits on the spec and the three variables the optional verified reader reads,
+// its Git the compiled git that made the fixture. Ordinary Git uses the pane's normal environment.
 func (r *rig) sharedReviewSpec(t *testing.T, issue string, repo ghrepo.Repository, git, head, base string) runtime.SpawnSpec {
 	t.Helper()
 	spec := r.spec(issue, issue, claim.RoleReviewer)
 	spec.Repository, spec.DefaultBranch = repo, "main"
 	spec.ReviewHead, spec.ReviewBase = head, base
-	shim, err := workspace.InstallReviewGit(workspace.ReviewGitDir(r.stateDir))
-	if err != nil {
-		t.Fatalf("the reviewer's git: %v", err)
-	}
-	maps.Copy(spec.Env, shim.Env(spec.Env["PATH"], sandbox.GitConfigPairs()))
 	spec.Env[workspace.ReviewHeadEnv] = head
 	spec.Env[workspace.ReviewBaseEnv] = base
 	spec.Env[workspace.ReviewGitExecEnv] = git

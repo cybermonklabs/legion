@@ -84,7 +84,7 @@ const (
 
 const podUser = 1000
 
-// runtimeOwned are the variables the runtime sets itself, which a launch spec and the operator's
+// runtimeOwned are the variables reserved for the runtime, which a launch spec and the operator's
 // pod may not set. DISPATCH_TOKEN_FILE stays owned under dispatch_token_broker, since a launch into
 // a kept pod without an exchange identity carries the transition token behind it. Claude Code's
 // configuration-directory and cron variables and claudelaunch.SessionVariable are owned in every
@@ -113,9 +113,16 @@ var runtimeOwned = func() map[string]bool {
 		launcher.TestPGVariable:          true,
 		runtime.SessionExclusiveVariable: true,
 	}
-	// Reserve Git configuration and the pinned review inputs supplied by
-	// the runtime and role initialization.
-	for _, entry := range slices.Concat(GitConfigEnv(), gitConfigEnvFor(claim.RoleReviewer)) {
+	// Keep the published Git environment names reserved even when a launch no longer emits them.
+	// The shared configuration and the optional recorded-object reader own their inputs.
+	for _, name := range []string{
+		"GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
+		"GIT_CONFIG_KEY_9", "GIT_CONFIG_VALUE_9", "GIT_CONFIG_KEY_10", "GIT_CONFIG_VALUE_10",
+		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
+	} {
+		owned[name] = true
+	}
+	for _, entry := range GitConfigEnv() {
 		owned[entry.Name] = true
 	}
 	owned[workspace.ReviewHeadEnv] = true
@@ -1400,7 +1407,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	add("PATH", podPath(legionDir))
 	add("PI_SHELL_PREFIX", shellprefix.For(legionDir))
 	add("GIT_TERMINAL_PROMPT", "0")
-	env = append(env, gitConfigEnvFor(spec.Role)...)
+	env = append(env, GitConfigEnv()...)
 	// The check is not in the image: the daemon pushes it to the pod's launcher, which installs it
 	// once for the pod before any role starts, so what is named here is the installed copy. The
 	// path is the installer's own constant, so the path a role is told and the path the install
@@ -1502,8 +1509,7 @@ var gitConfigPairs = slices.Concat(workspace.GitHubCredentialPairs(), [][2]strin
 }, workspace.PackWindowConfig())
 
 // GitConfigPairs is the git settings every role process of a pod gets, for `legion gh`, which hands
-// the git gh runs a caller's GIT_CONFIG pair only where it is one of these or of
-// workspace.ReviewGitConfig, key and value alike.
+// the git gh runs a caller's GIT_CONFIG pair only where it is one of these, key and value alike.
 func GitConfigPairs() [][2]string { return slices.Clone(gitConfigPairs) }
 
 // GitConfigEnv is gitConfigPairs as git's GIT_CONFIG_* environment, which git reads after every
@@ -1517,22 +1523,6 @@ func GitConfigEnv() []corev1.EnvVar {
 		env = append(env,
 			corev1.EnvVar{Name: "GIT_CONFIG_KEY_" + strconv.Itoa(i), Value: pair[0]},
 			corev1.EnvVar{Name: "GIT_CONFIG_VALUE_" + strconv.Itoa(i), Value: pair[1]})
-	}
-	return env
-}
-
-// The reviewer keeps gitConfigPairs and reads workspace.ReviewGitConfig after them, which git
-// takes since it reads them last: the fsmonitor off, the hooks at /dev/null and no automatic
-// maintenance in the issue's shared clone, whatever its own configuration says. `legion gh` hands
-// the git gh runs only a caller's pairs that are one of either list, so that git reads both too.
-func gitConfigEnvFor(role claim.Role) []corev1.EnvVar {
-	if role != claim.RoleReviewer {
-		return GitConfigEnv()
-	}
-	var env []corev1.EnvVar
-	for _, entry := range workspace.ReviewGitEnv(slices.Concat(gitConfigPairs, workspace.ReviewGitConfig())) {
-		name, value, _ := strings.Cut(entry, "=")
-		env = append(env, corev1.EnvVar{Name: name, Value: value})
 	}
 	return env
 }
