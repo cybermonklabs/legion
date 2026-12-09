@@ -1,0 +1,60 @@
+diff --git a/cjs/react-dom-client.development.js b/cjs/react-dom-client.development.js
+index b9bb0b5bd00886f4ba53a0f3608d04dcc7567320..f41cfc1c4b6425f3c9377d15c2764d1145c475fb 100644
+--- a/cjs/react-dom-client.development.js
++++ b/cjs/react-dom-client.development.js
+@@ -1846,7 +1846,9 @@
+         value !== element.value && (element.value = value),
+         null == defaultValue)
+       ) {
+-        element.defaultValue !== value && (element.defaultValue = value);
++        // Patched: a controlled textarea's defaultValue stays what it was mounted with. Writing
++        // it on each change replaces the textarea's text node, which ends Chromium's run of typing,
++        // so one undo took back one character (facebook/react#8514).
+         return;
+       }
+       element.defaultValue =
+diff --git a/cjs/react-dom-client.production.js b/cjs/react-dom-client.production.js
+index 819490488703bbf88d7d8a565993989bff55f570..88d6c1ff433fab26f35e64ba5cc87c5db22207c4 100644
+--- a/cjs/react-dom-client.production.js
++++ b/cjs/react-dom-client.production.js
+@@ -1223,7 +1223,9 @@ function updateTextarea(element, value, defaultValue) {
+     value !== element.value && (element.value = value),
+     null == defaultValue)
+   ) {
+-    element.defaultValue !== value && (element.defaultValue = value);
++    // Patched: a controlled textarea's defaultValue stays what it was mounted with. Writing it on
++    // each change replaces the textarea's text node, which ends Chromium's run of typing, so one
++    // undo took back one character (facebook/react#8514).
+     return;
+   }
+   element.defaultValue =
+diff --git a/cjs/react-dom-profiling.development.js b/cjs/react-dom-profiling.development.js
+index dfabf7b22ffe706608e5a34331a020ce0ffc3e5a..4a933a02280572f04e53862757e13b85c51854e5 100644
+--- a/cjs/react-dom-profiling.development.js
++++ b/cjs/react-dom-profiling.development.js
+@@ -1854,7 +1854,9 @@
+         value !== element.value && (element.value = value),
+         null == defaultValue)
+       ) {
+-        element.defaultValue !== value && (element.defaultValue = value);
++        // Patched: a controlled textarea's defaultValue stays what it was mounted with. Writing
++        // it on each change replaces the textarea's text node, which ends Chromium's run of typing,
++        // so one undo took back one character (facebook/react#8514).
+         return;
+       }
+       element.defaultValue =
+diff --git a/cjs/react-dom-profiling.profiling.js b/cjs/react-dom-profiling.profiling.js
+index 447dfdfec43a9416e38d65075503922d0cdd94a8..20ca19780fc0d739843d9bad420b10f56b0cde53 100644
+--- a/cjs/react-dom-profiling.profiling.js
++++ b/cjs/react-dom-profiling.profiling.js
+@@ -1316,7 +1316,9 @@ function updateTextarea(element, value, defaultValue) {
+     value !== element.value && (element.value = value),
+     null == defaultValue)
+   ) {
+-    element.defaultValue !== value && (element.defaultValue = value);
++    // Patched: a controlled textarea's defaultValue stays what it was mounted with. Writing it on
++    // each change replaces the textarea's text node, which ends Chromium's run of typing, so one
++    // undo took back one character (facebook/react#8514).
+     return;
+   }
+   element.defaultValue =
