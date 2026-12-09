@@ -206,9 +206,9 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # Each go test's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it. The lines run one after another, each under its own 10-minute
-    # -timeout: twelve of the rows whose bound is on time and five of the race-impossible rows,
-    # 170 minutes at most after about 2 of setup, then the CPU record's 3 and the round-trip
-    # probe's 7 (5+2), so 185.
+    # -timeout: eleven of the rows whose bound is on time and five of the race-impossible rows,
+    # 160 minutes at most after about 2 of setup, then the CPU record's 3 and the round-trip
+    # probe's 7 (5+2), 172 in all, within the 185 below.
     timeout-minutes: 185
     services:
       postgres:
@@ -307,7 +307,7 @@ jobs:
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start --alone "postgres=${{ job.services.postgres.id }}:5432"
-      # Runs the 17 timing-sensitive and xid-window alone targets sequentially (each tagged
+      # Runs the 16 timing-sensitive and xid-window alone targets sequentially (each tagged
       # exclusive or run on this dedicated runner).
       - name: Test the timing-sensitive and xid-window rows, alone
         uses: ./.github/actions/bazel-test
