@@ -544,6 +544,7 @@ head, with Bazel on PATH (its header says what each shape maps to).
 Every job's log is read too: some tests are in no artifact, only in a step's log (a `go test`
 without `-json`, a harness a step runs by its path, a Bun file with no test case, a Lake library).
 The reader takes a log a line at a time, so no log is held whole in memory.
+`--from-graph` also requires the Go toolchain and an installed Bun workspace with Playwright for native fallback inventories.
 
 ```bash
 # The scheduled run to read, by its id:
@@ -924,12 +925,12 @@ absent one fails the verdict, since nothing else says the job ran. `changes` is 
 it selects the modelled jobs, `lint` because every change is linted, and `priority-conflicts`
 because any change can conflict with a priority pull request
 (.github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails).
-The native `browser-image` and `pgvector-textsearch-image` jobs are not modelled by Bazel, so
-both run whole on every change too, including every merge group.
-They use lint's non-draft, non-cancelled, first-merge-group-attempt condition, with no output gate.
-ci-ok.sh reads this class rather than knowing those names, and every job of ci.yaml but those
-CI_OK_EXEMPT names is in exactly one of the four classes.
-Both image callers remain in ci-ok's `needs:`, so neither a skip nor a missing result can pass.
+The native `browser-image` and `pgvector-textsearch-image` jobs have no Bazel execution unit.
+Their policy-only outputs, `browser_image` and `pgvector_textsearch_image`, admit both jobs on non-draft runs except `two-builds-previous` and `formal-models-deep` dispatches.
+ci-ok maps the callers to those outputs in `selected_by`, not `always_run`, and accepts those dispatch skips.
+Both callers remain in ci-ok's `needs:`, and an admitted caller must succeed.
+A cancelled run or a merge-group re-run attempt does not start either caller; a failed `changes` job does not suppress them.
+ci-ok.sh reads each job's class rather than knowing its name, and every job of ci.yaml but those CI_OK_EXEMPT names is in exactly one of the four classes.
 
 ## The jobs outside ci-ok's accounting
 
