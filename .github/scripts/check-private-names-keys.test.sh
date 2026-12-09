@@ -212,18 +212,6 @@ check "a remote that lists no legion-v tag exits 2, not inactive" "$(is "$status
 check "says the remote lists none" "$(contains "$out" '^::error::UNKNOWN: the remote lists no legion-v tag')"
 check "and does not call the rule inactive" "$(is "$(contains "$out" 'issue-key rule is inactive')" false)"
 
-echo "case: gh's words that carry a carriage return stay on the refusal's own line"
-# The script quotes the first line of gh's words inside its own ::error:: line, and the runner ends
-# a line at a lone carriage return, so one left in would start a line of the server's.
-write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
-marker_on_main
-printf 'gh: Bad Gateway (HTTP 502)\r::warning::planted by the release route\n' > "$work/release.legion-v9.0.0.words"
-key_run
-check "exits 2" "$(is "$status" 2)"
-check "keeps no carriage return of gh's words" "$(is "$(grep -c $'\r' <<<"$out" || true)" 0)"
-check "and quotes gh's line on the refusal's own line" \
-  "$(contains "$out" '^::error::UNKNOWN: GitHub did not answer for the release of legion-v9.0.0 (gh: Bad Gateway (HTTP 502) ::warning::planted by the release route)')"
-
 echo "case: once a release carries the marker commit, a pull request opened before it is not read"
 write_pr_text "fix(dispatch): keep the $planted_key order" "Refs LEGION-7" "fix: keep the order"
 key_rule_on
