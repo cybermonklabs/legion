@@ -272,16 +272,19 @@ func TestTheIdleViewKeepsAnOlderStepsOwnRowBesideANewerSibling(t *testing.T) {
 						return err
 					}
 				}
+				// The issue is recorded first: a phases row is of a recorded issue (phases_issue_fkey).
+				if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: "root",
+					Generation: 1, Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
+					Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, phase.Implementing); err != nil {
+					return err
+				}
 				for _, run := range []record.Run{older, newer} {
 					if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: run.Role, Claim: run.Claim,
 						StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position()}); err != nil {
 						return err
 					}
 				}
-				_, err = recordtest.SeedAt(ctx, tx, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: "root",
-					Generation: 1, Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
-					Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, phase.Implementing)
-				return err
+				return nil
 			}); err != nil {
 				t.Fatal(err)
 			}

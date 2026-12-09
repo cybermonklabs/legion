@@ -79,7 +79,7 @@ func TestADeclaredWaitBelongsToItsStoredRunAndSurvivesASameSessionRestart(t *tes
 func TestWaitValidationAndForeignSessionsLeaveNoDeclarationOrTimer(t *testing.T) {
 	for _, tc := range []struct {
 		name, text, wake, session, code, message string
-		status                                 int
+		status                                   int
 	}{
 		{name: "empty text", text: "  ", code: "WAIT_TEXT_REQUIRED", status: http.StatusBadRequest},
 		{name: "invalid time", text: "the check", wake: "tomorrow", code: "WAIT_TIME_INVALID", status: http.StatusBadRequest},
@@ -205,6 +205,12 @@ func TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText(t *tes
 	if err := h.store.Pool().QueryRow(t.Context(), `select coalesce(payload->>'branch', ''), payload->>'task'
 		from outbox where kind = 'supervise' and payload->>'waitId' = $1`, wait.ID).Scan(&branch, &text); err != nil {
 		t.Fatal(err)
+	}
+	// A start names a branch only where it is a task's own (record.SuperviseRequest.Branch, which
+	// validateOutboxPayload refuses for the issue's own branch): a start that names none works on
+	// the issue's own branch, so that is the branch it queues.
+	if branch == "" {
+		branch = claim.IssueBranch(worker.issue)
 	}
 	if branch != run.Branch || text == "" || !strings.Contains(text, wait.WaitingOn) {
 		t.Fatalf("time wake lost its branch or wait text: branch %q, task %q, run %+v", branch, text, run)

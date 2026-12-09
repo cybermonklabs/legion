@@ -32,8 +32,9 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // the task copies' later 20261202072600), the three added above 20261129041016 (close_read and
 // close_wait_publish of 20261201223437, and merge_read of 20261201223438) and those a migration
 // above 20261203030347 inserts into outbox_kinds (kindsAboveOutboxKinds: cap_prompt of
-// 20261204085751, and task_pull_requests_close and task_copy_remove of 20261204104442): no other
-// kind this release queues is refused, and no kind it cannot run is admitted. Migrating through
+// 20261204085751, task_pull_requests_close and task_copy_remove of 20261204104442, and wait_due of
+// 20261208231848): no other kind this release queues is refused, and no kind it cannot run is
+// admitted. Migrating through
 // 20261201022639 then admits project_controller_publish too, and through 20261202072600 (the last
 // migration that writes outbox_kind_check) the check admits exactly the kinds of
 // record.OutboxLanes but those of kindsAboveOutboxKinds (laneKindsThroughOutboxKinds) and still
@@ -152,8 +153,9 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 		t.Fatalf("migrate through every migration above 20261129041016: %v", err)
 	}
 	// After every migration outbox_kinds holds each lane kind, those a migration above
-	// migrations.OutboxKinds inserts into it (kindsAboveOutboxKinds: 20261204085751's cap_prompt)
-	// among them.
+	// migrations.OutboxKinds inserts into it (kindsAboveOutboxKinds: 20261204085751's cap_prompt,
+	// 20261204104442's task_pull_requests_close and task_copy_remove, and 20261208231848's
+	// wait_due) among them.
 	held := rowsAsText(t, store, `select kind from outbox_kinds`)
 	slices.Sort(held)
 	whole := slices.Clone(every)

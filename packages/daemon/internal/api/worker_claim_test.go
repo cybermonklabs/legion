@@ -19,10 +19,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// runsStep gives issue, at generation 1, a plan of one task whose steps are line, the task running
-// at the step place, and starts the run of that step under token as the daemon's start writes it
-// (workflow's startStep), raising entry (0 for none): so the record names token the claim of the
-// open run of the role the plan names at place (record.Run.Role, which OpenRunOfRole reads).
+// runsStep gives issue, at generation 1, a plan of one task whose steps are line, each named for
+// its agent as a plan's write names it (record.NameAgents), the task running at the step place,
+// and starts the run of that step under token as the daemon's start writes it (workflow's
+// startStep), raising entry (0 for none): so the record names token the claim of the open run of
+// the role the plan names at place (record.Run.Role, which OpenRunOfRole reads).
 func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, place int, token claim.Token, entry int64) {
 	t.Helper()
 	roles := plan.BuiltinRoles()
@@ -37,7 +38,7 @@ func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, p
 		for i, role := range line {
 			steps[i] = record.PlanStep{Issue: issue, Generation: 1, Task: task, Position: i + 1, Role: string(role), Type: roles[string(role)].Type}
 		}
-		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{planned}, steps); err != nil {
+		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{planned}, record.NameAgents(nil, nil, nil, steps)); err != nil {
 			return err
 		}
 		_, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, issue, 1, task), planned.Place, record.RunStart{Claim: token, StartedAt: at,

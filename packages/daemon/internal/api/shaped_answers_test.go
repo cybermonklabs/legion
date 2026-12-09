@@ -1323,10 +1323,10 @@ func TestTheServedContractsOfACallerBelowTheFloor(t *testing.T) {
 // its own is an answer this names and that does not, which is a programming error rather than a
 // body served unshaped.
 //
-// Each row is handed a body its own route could write, because the six rows whose shape has
-// moved shape a State, an Issue, the release records, a refusal and the two registrations and
-// panic on anything else: a row handed the wrong type would fail here as an answer with no row
-// does, and never serve that body unshaped.
+// Each row is handed a body its own route could write, because the eight rows that shape a body
+// of their own shape a State, an Issue, the release records, a refusal, the two registrations,
+// the agent actions' answer and the owed answer, and panic on anything else: a row handed the
+// wrong type would fail here as an answer with no row does, and never serve that body unshaped.
 func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	state := populatedState(t)
 	for _, answer := range Answers() {
@@ -1430,6 +1430,17 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				if shaped, _ := shapeAnswer(AnswerAgentAction, action, entryNumber(claimStartContract), entryNumber(claimStartContract)); shaped != any(action) {
 					t.Errorf("an agent action's answer was shaped to %+v at the claim start entry's number, want the body it was given", shaped)
 				}
+			case AnswerOwed:
+				// The step-run waits entry added `wait` to the owed answer: a caller below the entry
+				// is served the answer without it, and a caller at the entry the body the route built.
+				owed := OwedResponse{Owes: true, Work: "the testing phase of LEGION-208", Wait: waitContractView()}
+				below := entryNumber(stepRunWaitsContract) - 1
+				if shaped, _ := shapeAnswer(AnswerOwed, owed, below, below); !reflect.DeepEqual(shaped, any(OwedResponse{Owes: owed.Owes, Work: owed.Work})) {
+					t.Errorf("the owed answer was shaped to %+v below the step-run waits entry, want it without `wait`, which stepRunWaitsContract added", shaped)
+				}
+				if shaped, _ := shapeAnswer(AnswerOwed, owed, entryNumber(stepRunWaitsContract), entryNumber(stepRunWaitsContract)); !reflect.DeepEqual(shaped, any(owed)) {
+					t.Errorf("the owed answer was shaped to %+v at the step-run waits entry's number, want the body it was given", shaped)
+				}
 			default:
 				body := map[string]string{"shape": "unmoved"}
 				if shaped, _ := shapeAnswer(answer.ID, body, ServingFloor, ServingFloor); !reflectEqualBody(shaped, body) {
@@ -1440,11 +1451,11 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	}
 }
 
-// The seven rows that shape a body of their own panic on a body of another type, as a row that
+// The eight rows that shape a body of their own panic on a body of another type, as a row that
 // does not exist panics: a route that wrote a State under AnswerIssueRecord would otherwise
 // have it served unshaped and in silence.
 func TestShapeAnswerPanicsOnABodyItsRowCannotShape(t *testing.T) {
-	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction} {
+	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction, AnswerOwed} {
 		t.Run(string(id), func(t *testing.T) {
 			defer func() {
 				if recover() == nil {

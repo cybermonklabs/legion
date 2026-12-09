@@ -282,8 +282,11 @@ type pauseHold struct {
 // or ends a production check's look. Those are a supervise row whose op is `start`, an architect's
 // notice (which resumes a released architect, the daemon's wakeForDelivery), the six messages to
 // one role (phase_ended, hook_prompt, cap_prompt, role_message, update_ask, merge_forward), the
-// merger's merge-queue message, and the three rows of a production check (check_wake, check_look,
-// check_bound). Every other row runs while the project is paused: the stops (a supervise row of
+// merger's merge-queue message, the three rows of a production check (check_wake, check_look,
+// check_bound), and the time of a worker's declared wait (wait_due), whose fact hands the worker
+// the task of its wait's time or wakes its released pod for it: a wake of a role the pause stopped
+// waits for the resume, as each task and notice of such a role does, and the wait stands until
+// then. Every other row runs while the project is paused: the stops (a supervise row of
 // any other op, issue_suspend, issue_release, and the bound of a retro after a close, retro_bound,
 // which ends a retro nobody reported and starts no turn), a supervise row that takes back a
 // stopped phase's task (`retire_task`) or an ended look's task (`retire_look`), the reads and
@@ -3949,6 +3952,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case TaskBranch:
 		if value.Task == "" {
 			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
+		}
+	case WaitDue:
+		// The id is the one key of the timer: the run is read by it (Store.RunOfWait), so a row
+		// with none would end no wait and wake nobody at every attempt.
+		if value.ID == "" {
+			return fmt.Errorf("a wait's time names no declaration: a wait_due row requires the id of the wait it ends")
 		}
 	case TaskPullRequestsClose:
 		if len(value.Numbers) == 0 || value.Comment == "" {

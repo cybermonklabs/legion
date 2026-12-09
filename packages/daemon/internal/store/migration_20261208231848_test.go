@@ -6,9 +6,13 @@ import (
 	"testing"
 )
 
+// stepRunWaitsVersion is the version of the migration this file tests, which adds a stored run's
+// declared wait, its timer's outbox kind and pending_task_deliveries.wait_id.
+const stepRunWaitsVersion = 20261208231848
+
 func TestStoredRunWaitMigrationRollsBackTimersAndPreservesQueuedWakeWork(t *testing.T) {
 	t.Parallel()
-	const version = 20261208231848
+	const version = stepRunWaitsVersion
 	st := emptyStore(t)
 	ctx := context.Background()
 	migrateThrough(t, st, version-1)

@@ -38,8 +38,9 @@ import (
 // the check with a foreign key to that table. The initial list preserves the kinds from
 // 20261201223438 and 20261201022639 (project_controller_publish, close_read, close_wait_publish
 // and merge_read) beside task_branch, without merge_holds_changed. Above it, the cap prompt's
-// 20261204085751 adds cap_prompt to the table and 20261204104442 adds task_pull_requests_close and
-// task_copy_remove (kindsAboveOutboxKinds); the lane scan below includes all three. 20261201223437,
+// 20261204085751 adds cap_prompt to the table, 20261204104442 adds task_pull_requests_close and
+// task_copy_remove, and 20261208231848 adds wait_due (kindsAboveOutboxKinds); the lane scan below
+// includes all four. 20261201223437,
 // 20261201223438, 20261202072600 and 20261203030347 are this release's (inThisRelease), so that
 // the case of a database of every migration outside this release applies each of them after
 // every other list: the first three because the lists outside it leave out the four kinds, and
