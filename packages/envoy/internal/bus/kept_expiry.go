@@ -15,8 +15,72 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// KeptRoleWindow bounds forwarding a kept role copy and retries of a refused role-marked send.
+// KeptRoleWindow bounds forwarding a kept role copy by default and retries of a refused
+// role-marked send. Dispatch can ask the listener to use a different keep window for a copy.
 const KeptRoleWindow = time.Hour
+
+// KeptRoleWindowMax is the longest keep window Dispatch can ask the listener to use. The
+// listener checks the request against this bound and reads back only headers within it.
+const KeptRoleWindowMax = 3 * time.Hour
+
+// KeptKeepForHeader carries the duration Dispatch asked the listener to keep a role message
+// for, on both a kept copy and a frame stored for a holder without changing the envelope.
+const KeptKeepForHeader = "Envoy-Keep-For"
+
+// KeptKeepKeyHeader carries the send's own dedupe key so its expiry notice can name it even
+// when a takeover gives the stored copy a different key.
+const KeptKeepKeyHeader = "Envoy-Keep-Key"
+
+// Keep is the requested keep time and the send's original dedupe key. Its zero value
+// selects the default keep window and writes neither keep header.
+type Keep struct {
+	For time.Duration
+	Key string
+}
+
+// KeepFor pairs a positive keep time with the send's original dedupe key. It returns the default
+// keep without a key when the duration is zero or negative.
+func KeepFor(keepFor time.Duration, key string) Keep {
+	if keepFor <= 0 {
+		return Keep{}
+	}
+	return Keep{For: keepFor, Key: key}
+}
+
+// KeepOf reads the keep time and original dedupe key from a stored message's headers.
+// With no usable keep time, it returns the default keep and ignores the key.
+func KeepOf(header nats.Header) Keep {
+	keepFor, ok := ParseKeepFor(header.Get(KeptKeepForHeader))
+	if !ok {
+		return Keep{}
+	}
+	return Keep{For: keepFor, Key: header.Get(KeptKeepKeyHeader)}
+}
+
+// header encodes the keep time and the send's original key, or no headers for a default keep.
+func (k Keep) header() nats.Header {
+	if k.For <= 0 {
+		return nil
+	}
+	return nats.Header{
+		KeptKeepForHeader: {k.For.String()},
+		KeptKeepKeyHeader: {k.Key},
+	}
+}
+
+// ParseKeepFor reads a Go duration in whole minutes from one minute through KeptRoleWindowMax,
+// from either a request or a stored message's header. It returns zero and false when the duration
+// cannot be used.
+func ParseKeepFor(raw string) (time.Duration, bool) {
+	if raw == "" {
+		return 0, false
+	}
+	duration, err := time.ParseDuration(raw)
+	if err != nil || duration < time.Minute || duration > KeptRoleWindowMax || duration%time.Minute != 0 {
+		return 0, false
+	}
+	return duration, true
+}
 
 // KeptExpiredSubjectPrefix begins the expiry notice of every role (KeptExpiredSubject): what
 // Dispatch's outbox reads all of them by, from the stream sequence it last read
@@ -68,22 +132,28 @@ const (
 	// and Dispatch settles the delivery's attempts the copy carried. It is the listener's own copy
 	// otherwise: the route raised the role's wake as it kept it.
 	KeptCopyDispatchDelivery
+	// KeptCopyDispatchKept is a copy the listener kept for a time Dispatch's principal chose.
+	// The walk ends it with an expiry notice naming the send's dedupe key. The notice carries
+	// KeepFor so its reader can identify this kind of copy without matching an outbox event
+	// or a Dispatch post.
+	KeptCopyDispatchKept
 )
 
 // IsDispatch reports whether k is one of the copies Dispatch answers for (KeptCopyOutbox,
-// KeptCopyDispatchDelivery), whose end a walk tells Dispatch with an expiry notice.
+// KeptCopyDispatchDelivery or KeptCopyDispatchKept), whose end a walk tells Dispatch with
+// an expiry notice.
 func (k KeptCopyKind) IsDispatch() bool {
-	return k == KeptCopyOutbox || k == KeptCopyDispatchDelivery
+	return k == KeptCopyOutbox || k == KeptCopyDispatchDelivery || k == KeptCopyDispatchKept
 }
 
-// ClassifyKeptCopy is the kind of item, a copy on a role's kept lane, and the one rule every
-// reader of a kept copy decides it by: the listener's walk, its keep and its wake scan, and
-// Dispatch's outbox, which reads a notice's copy back (KeptCopyExpiry.CopyKind). A copy whose
-// source is dispatch and that carries no role mark (contracts.Envelope.Role) is Dispatch's when
-// its dedupe key and source event id agree on which of Dispatch's copies it is
-// (dispatchCopyKind). Every other copy is the listener's: a send Dispatch's API marked with its
-// role (the send route kept it, or a takeover copied it from its holder's subject), and every
-// copy from any other source. It is KeptCopySession when it names a source session and
+// ClassifyKeptCopy is the kind of item, a copy on a role's kept lane, by its envelope alone.
+// It is the one rule ClassifyKeptCopyFor uses unless a keep duration makes the copy Dispatch's.
+// A copy whose source is dispatch and that carries no role mark
+// (contracts.Envelope.Role) is Dispatch's when its dedupe key and source event id agree on
+// which of Dispatch's copies it is (dispatchCopyKind). Every other copy is the listener's:
+// a send Dispatch's API marked with its role (the send route kept it, or a takeover copied it
+// from its holder's subject), and every copy from any other source. It is KeptCopySession when
+// it names a source session and
 // KeptCopyUnanswered when it names none.
 func ClassifyKeptCopy(item contracts.Envelope) KeptCopyKind {
 	if item.Source == "dispatch" && item.Role == "" {
@@ -95,6 +165,19 @@ func ClassifyKeptCopy(item contracts.Envelope) KeptCopyKind {
 		return KeptCopySession
 	}
 	return KeptCopyUnanswered
+}
+
+// ClassifyKeptCopyFor is the one rule every listener reader of a kept copy decides its kind
+// by: the walk, the keep's expiry reports and the wake scan. The send routes use it before a
+// copy is stored. A positive keep duration only changes the kind when ClassifyKeptCopy did not
+// already identify a copy Dispatch answers for. A reader of the expiry notice makes the
+// corresponding decision (KeptCopyExpiry.CopyKind).
+func ClassifyKeptCopyFor(item contracts.Envelope, keepFor time.Duration) KeptCopyKind {
+	kind := ClassifyKeptCopy(item)
+	if !kind.IsDispatch() && keepFor > 0 {
+		return KeptCopyDispatchKept
+	}
+	return kind
 }
 
 // dispatchCopyKind is which of Dispatch's copies a dispatch copy's dedupe key and source event id
@@ -224,10 +307,10 @@ func KeptCopyAttempt(msgID, dedupeKey, role string) int {
 
 // KeptCopyExpiry is the body of an expiry notice (KeptExpiredSubject): a copy on Role's kept lane
 // that Dispatch answers for ended with no session taking it, and a listener's walk dropped it -
-// because its hour ended, because it met a terminal key conflict, or because the holder could
-// not take its delivery mode. It names the copy's envelope by EventID and SourceEventID. For an
-// outbox copy the outbox's own event id, which Dispatch reopens the event's delivery to the role
-// by, and for a delivery's copy the post it delivers (DispatchPostEventID), whose attempts that
+// because its keep window ended, because it met a terminal key conflict, or because the
+// holder could not take its delivery mode. It names the copy's envelope by EventID and
+// SourceEventID: for an outbox copy, the outbox's own event id, which Dispatch reopens the
+// event's delivery to the role by; for a delivery's copy, the post it delivers (DispatchPostEventID), whose attempts that
 // copy carried Dispatch settles undelivered - the Attempt it was kept for (KeptCopyAttempt), its
 // DedupeKey, the stream Sequence it was stored at on the kept lane, which is where Dispatch reads
 // the copy back, the Unix-millisecond times the stream stored it (KeptAt) and the walk dropped it
@@ -246,15 +329,25 @@ type KeptCopyExpiry struct {
 	KeptAt             int64  `json:"kept_at"`
 	DroppedAt          int64  `json:"dropped_at"`
 	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
+	// KeepFor is the duration Dispatch asked the listener to keep this copy for, if it asked
+	// for one. The notice reader uses it to distinguish a copy kept on Dispatch's request from
+	// an outbox copy that owns no post delivery (CopyKind). Earlier Dispatch builds ignore it.
+	KeepFor string `json:"keep_for,omitempty"`
 }
 
-// CopyKind is the kind of copy n names, by the one rule ClassifyKeptCopy applies to a dispatch
-// copy (dispatchCopyKind): KeptCopyOutbox or KeptCopyDispatchDelivery when n's dedupe key and
-// source event id agree on which of Dispatch's copies it names, and KeptCopyUnanswered when they
-// do not. Every reader of a notice judges it here, so the listener and Dispatch's outbox can never
-// read one copy as two kinds.
+// CopyKind is the kind of copy n names. The dedupe key and source event id name a Dispatch
+// post delivery under the same rule ClassifyKeptCopy applies (dispatchCopyKind). Otherwise a
+// notice that carries KeepFor names the copy the listener kept at Dispatch's request
+// (KeptCopyDispatchKept). Without that field the same key and source event id rule gives
+// KeptCopyOutbox when they name an outbox copy and KeptCopyUnanswered when they do not agree.
+// Readers of a notice can judge its kind here, so the listener and Dispatch's outbox do not
+// mistake a request's copy for a post delivery or an outbox copy.
 func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
-	return dispatchCopyKind(n.DedupeKey, n.SourceEventID)
+	kind := dispatchCopyKind(n.DedupeKey, n.SourceEventID)
+	if n.KeepFor != "" && kind != KeptCopyDispatchDelivery {
+		return KeptCopyDispatchKept
+	}
+	return kind
 }
 
 // PublishKeptCopyExpiry stores notice on its role's expiry subject (KeptExpiredSubject) under the
