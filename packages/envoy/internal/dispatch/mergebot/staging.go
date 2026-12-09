@@ -253,7 +253,7 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 		// Listing a re-run changes its latest attempt, not the identity of attempt 1.
 		// RunJobs, FailedTargets and AttemptStarted always read that original attempt.
 		for _, run := range runs {
-			if run.Branch == push.Ref && run.ID > 0 {
+			if n, ok := stagingRefOf(s.ID, run.Branch); ok && n == push.N && run.ID > 0 {
 				return b.Store.RecordStagingRun(ctx, s.Repo, s.ID, push.N, run.ID)
 			}
 		}

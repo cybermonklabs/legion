@@ -32,6 +32,8 @@ func redStagingJobs() []mergebot.RunJob {
 	jobs := greenStagingJobs()
 	jobs[0].Conclusion = "failure"
 	jobs[2].Conclusion = "failure"
+	jobs[0].Steps, jobs[0].FailedSteps = 1, 1
+	jobs[2].Steps, jobs[2].FailedSteps, jobs[2].FailedInGroupsStep = 1, 1, true
 	return jobs
 }
 
