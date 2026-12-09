@@ -1,7 +1,5 @@
 package aws_test
 
-//ci:reads packages/envoy/docker/rds-global-bundle.pem TestTheComponentsBundleIsTheImagesBundle compares the bundle the components embed with the one the Envoy image ships
-
 import (
 	"bytes"
 	"os"
