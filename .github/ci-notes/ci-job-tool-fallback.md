@@ -216,7 +216,7 @@ The test requires `CI_TOOLS_PROOF_REGISTRY_BINARY` and `CI_TOOLS_PROOF_REGISTRY_
 It downloads no Distribution release and refuses an invalid prerequisite.
 Its evidence file `distribution.json` holds the release URL, the archive SHA-256 and the executable SHA-256 as separate fields (`release_url`, `archive_sha256`, `executable_sha256`).
 Distribution owns storage and registry protocol behavior; the loopback front supplies only a dummy token and deliberate faults, not production authentication.
-The matrix and its canary scans are distinct from the credentialed CI writer and token-free observer described in [ci.md](ci.md#a-dispatch-only-registry-probe-separates-the-writer-and-observer).
+The matrix and its canary scans are distinct from the credentialed CI writer and token-free observer of the `.github/workflows/ci.yaml#registry-probe` dispatch.
 No configuration of `.github/ci/configurations.json` runs it on either architecture; `x86-64-build` only builds `//tools/citoolsproof:citoolsproof_registry_test`.
 
 ## Copier harness on Distribution

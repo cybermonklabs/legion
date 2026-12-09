@@ -42,7 +42,6 @@ on:
           scheduled run does: every action runs again and no result is read from a cache.
         type: boolean
         default: false
-      # why: .github/ci-notes/ci.md#a-dispatch-only-registry-probe-separates-the-writer-and-observer
       registry-probe:
         description: Write one owned probe tag in changes and observe its public bytes in x86-64-1.
         type: boolean
@@ -146,7 +145,6 @@ jobs:
       - name: Copy every image the package does not hold
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         run: .github/scripts/mirror-ci-images.sh
-      # why: .github/ci-notes/ci.md#a-dispatch-only-registry-probe-separates-the-writer-and-observer
       - name: Prepare the controlled registry probe manifest
         if: github.event_name == 'workflow_dispatch' && inputs.registry-probe
         env:
@@ -349,7 +347,7 @@ jobs:
           JOB: ${{ github.job }}
           ENTRY: ${{ matrix.entry.entry }}
         run: .github/scripts/ci-entry-history.sh
-      # why: .github/ci-notes/ci.md#a-dispatch-only-registry-probe-separates-the-writer-and-observer
+      # The observer must read the probe tag as an anonymous reader, so this step holds no write credential.
       - name: Observe the owned registry probe without a writer credential
         if: github.event_name == 'workflow_dispatch' && inputs.registry-probe && matrix.entry.entry == 'x86-64-1'
         timeout-minutes: 15
@@ -387,7 +385,6 @@ jobs:
           (( budget > 0 )) || { echo "::error::the setup took ${SECONDS}s of the step's 15 minutes, leaving TestRegistryRoundtrip no time" >&2; exit 1; }
           "$binary" -test.run '^TestRegistryRoundtrip$' -test.v -test.timeout "${budget}s" -base-helper "$base_helper"
       # Keep plain-step receipts outside the results root, whose directories are Bazel invocations.
-      # why: .github/ci-notes/ci.md#a-dispatch-only-registry-probe-separates-the-writer-and-observer
       - name: Keep the requested registry probe receipts
         if: always() && github.event_name == 'workflow_dispatch' && inputs.registry-probe && matrix.entry.entry == 'x86-64-1'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

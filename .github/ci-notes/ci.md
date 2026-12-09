@@ -103,9 +103,9 @@ Each configuration group of a job is one Bazel command, and its `Elapsed time` i
 - A label with no time in either run has no row.
 
 That gave 819 rows: 377 shares of a group's Elapsed time by test seconds, 17 equal shares of the three `x86-64-build` groups, 392 #6877 times of labels the run did not time, and 33 passing #6877 times of rows that failed in the run.
-Seven of those labels are gone since: `//.github/scripts:check_workflow_secrets`, `//bazel:bazel_select_test` (11.7 s, with the path-filter selector), the four airlock targets that the formal models' targets replaced (`proxyrules_airlock_test`, `proxyrules_fuzz_test`, `airlock_model` and `airlock-lean_steps`, 99.8 s in all), and `//.github/scripts:ci_tools_proof_test` (0.1 s), so their rows are gone.
+Seven of those labels are gone since: `//.github/scripts:check_workflow_secrets`, `//bazel:bazel_select_test` (11.7 s, with the path-filter selector), the four airlock targets that the formal models' targets replaced (`proxyrules_airlock_test`, `proxyrules_fuzz_test`, `airlock_model` and `airlock-lean_steps`, 99.8 s in all), and `//.github/scripts:ci_tools_proof_test`, so their rows are gone.
 The five formal-models targets take the times of the steps they replace in main's run 47727114855 (#7284's formal-models jobs): `airlock_ci_test` 157.0 s, the one target of `arm64-formal-models-airlock`, and of `arm64-formal-models` `fixture_ci_test` 17.0, `fixture_sim_test` 3.0 and `validate_test` 1.0, the step times' resolution; `formal-models_steps`, of `arm64-formal-models` too, takes 0.4, the median of the other 48 steps targets' rows.
-With those five rows, and before `ci_tools_proof_test`'s row went, the file held 818 rows, and the arm64 labels cost 66.9 s more than in the prediction below, which was read before the formal models became targets and the selector test left: about 13 s more on each of five arm64 entries.
+At that point, before `ci_tools_proof_test`'s row went, the file held 818 rows, and the arm64 labels cost 66.9 s more than in the prediction below, which was read before the formal models became targets and the selector test left: about 13 s more on each of five arm64 entries.
 The 16 labels with no time in either run cost their configuration's median: eight of the `arm64` group that failed analysis in `shard (arm64-1)`, which #6877's head did not define (`//.github/actions/setup-bazel:remote_cache_test`, `//.github/ci/jobs:proof_sdk_offline_test`, `//.github/ci/jobs:tool_fallback_arm_test`, `//.github/scripts:check_workflow_secrets_test`, gone since with the checker, `//.github/scripts:dispatch_browser_report_test`, `//.github/scripts:dispatch_browser_target_test`, `//bazel/bun:tool_row_test`, `//bazel/dispatch:source_digest_mismatch_test`), `//packages/envoy/infra:provider_schema_test` of arm64-race-1800, also new since #6877, and seven of arm64-envoy that no #6877 summary read lists (`proxyrulestest_test`, `backends_listing_test` and `secretstoretest_test` under `packages/envoy/internal/cipher`; `seed-issue-shape_test`, `githubapptest_test`, `independent_test` and `specgraphtest_test` under `packages/envoy/internal/dispatch`).
 Thirteen groups, 1,735.5 s of Elapsed time, gave it to no label: the browser groups of `alone`, `multiprocess` and `visual`, `x86-64-browser-full`, `x86-64-two-builds-browser`, `x86-64-heldport-image`, `x86-64-smoke` and `x86-64-smoke-image`, and arm64-4's `arm64-envoy-stacks` and arm64-1's `arm64-base`, each of whose rows failed and passed in #6877; and the three that failed analysis, arm64-1's `arm64` and `arm64-timeout-900` and arm64-4's `arm64-forced-order`.
 A label added later costs its configuration's median until a cold run's logs give it a row, by the same method.
@@ -278,46 +278,6 @@ The step that found main's commit under a merge group left with it: CI_BASE_SHA 
 `//bazel:test_inventory` and `//.github/scripts:ci_bazel_jobs_test` ask Bazel about the tree, and the Bazel that runs them holds its server until they end: each asks through `bazel/sh/nested-bazel.sh`, a second server with an output base of its own, which reads the runner's `~/.bazelrc` and setup-bazel's caches, since the targets inherit HOME, BAZELISK_HOME, BAZELISK_VERIFY_SHA256 and BUN_INSTALL_CACHE_DIR.
 ShellCheck is the `shellcheck` rows' `ci_tool`, and the Go of the Go checks the Go SDK Bazel fetched, so no step installs either (#where-a-jobs-tools-come-from-and-the-steps-that-became-targets).
 `//.github/scripts:check_azure_cli_lock_test` is no manual target: it is the check's harness, whose first case runs the check over the files it reads, and the arm64 configuration's `test/test` subtracts it from `//.github/scripts:all`, as it subtracts `:ci_citations_test`, so the lint job alone runs it.
-
-### How the tool manifest gate runs
-
-`//.github/scripts:check_ci_tools` runs `.github/scripts/check-ci-tools.sh` in one native action, `bazel/quality/defs.bzl#ci_tools_check`, whose exit status is the verdict; the test prints the gate's log.
-The action's inputs are the files of the whole tree (`//:tree`): the `.github` the gate scans and every pin file it reads, and in a sandbox no other file of the checkout.
-Its jv and Conftest are the executables of the `jv` and `conftest` `ci_tool` repositories, from the canonical `.github/ci-tools.yaml` rows, which the action passes as `--jv <path> --conftest <path>`.
-The execution platform's declared Bash (`//bazel/tools:posix_runtime_type`) runs the gate with no inherited environment, a private HOME and TMPDIR, and that runtime's `bin/` as the only directory of PATH: jq, base64, `find`, `cp`, `env` and `mktemp` are its declared files, links to the host's programs in `/usr/bin` or `/bin`.
-The gate needs GNU `find` and GNU `base64`, so the target refuses on a host whose `find` and `base64` are not GNU's, as macOS's BSD ones are not.
-The target installs no checker through mise and reads no registry state.
-
-jv validates the native manifest against `.github/ci-tools.schema.json`.
-Conftest combines that manifest with the worker Dockerfile and evaluates `rules/conftest/ci-tools` and `rules/conftest/quint-pairing`.
-The shared `ci_tools.pairing` policy also checks the independent model installer.
-Schema checks cover static fields and formats.
-Rego checks cross-field relationships, external pins, line-reader agreement, scan reaches and explicit single-source declarations.
-
-`.github/scripts/ci-tools-inputs.sh` collects original file bytes, filesystem identity and the scan inventory.
-It uses GNU `find`, checked GNU `base64` calls and jq.
-Required read, encoding, write and subprocess failures stop before policy evaluation.
-An arbitrary scanned file with invalid UTF-8 is a named skip, not an empty successful read.
-The gate rejects a malformed report, a missing namespace, a zero-rule evaluation or a process/result mismatch.
-The [development prerequisites](../../README.md#development) also apply to direct script use, where `bash .github/scripts/check-ci-tools.sh` runs the jv and conftest PATH names; `--jv` or `--conftest` names another executable, and one that is empty or names no executable file refuses.
-
-Run the native target with `bazel test --config=ci //.github/scripts:check_ci_tools`.
-The independent model-tool Conftest preparation and the copier's lazy ORAS bootstrap are separate installation paths.
-
-### The native pin check
-
-`tool_pins_check` (`bazel/quality/defs.bzl`) runs one `conftest test --combine --namespace native_tool_pins` over the policy `rules/conftest/tool-pins/native_tool_pins.rego`, and judges together the resolution record (`@<repository>//:resolution.v1.json`) of each checker release, the configured bindings `//bazel/quality:consumer_bindings` reports for the eight payloads it names, its own binding, and the Bun and Go locks.
-A checker release is a `ci_tool` with `native_checker`: actionlint, Conftest, golangci-lint, jv and ShellCheck, each with its four Linux and Darwin rows.
-Its record names the archive digest, the source that served it, the executable's SHA-256 and what identifies the release: the version command's output, or for jv, which prints no release version, a schema execution that allows one instance and refuses another.
-A payload whose target returns no `QualityCheckInfo` is an incomplete graph, and the check fails; it never passes a subset.
-The configured aspect records each native payload's registered Bazel actions and test runfiles.
-Exactly one action must run the binding's command with the same fixed environment and input closure, and at least one output must be in the test's runfiles.
-Each role's executable and runtime files must be that action's inputs; the action's argv or a generated script or spec it consumes must name the executable.
-The pin rule's own binding comes from its rule context, not the aspect, because its final action reads that binding.
-The policy names its target `//:check_tool_pins`, and the root package does not declare that target yet, so no configuration names it.
-Once the root package declares it, a configuration places it together with the native lint payloads it judges.
-With the target declared, `bazel build --output_groups=pin_inputs //:check_tool_pins` writes the documents the policy reads without judging them, and `bazel test --config=ci //:check_tool_pins` judges them.
-
 
 ## Why the Azure CLI lock check reads two files
 
@@ -619,66 +579,6 @@ Without an override, a plan with `dispatch_admission` records the commit and dig
 Each job writes the effective pin into its checkout's `packages/envoy/scripts/dispatch-previous-build-commit.txt` before Bazel runs.
 The previous build's key follows that pin, and every other target keeps the tag's own key.
 A dispatch on any ref may name it; its concurrency group adds the input (#what-a-newer-push-cancels-and-what-is-never-cancelled).
-
-## A dispatch-only registry probe separates the writer and observer
-
-Dispatch ci.yaml on the pull request's branch with `registry-probe=true` to test one owned tag in the existing public tool package.
-The boolean defaults to false.
-Pull requests, merge groups, schedules and dispatches without that input keep the normal tool-copy manifest and write no probe.
-Do not combine the probe with `formal-models-deep`: that mode omits the shard jobs, and the probe preparation step refuses it before any probe write.
-
-Before the changes job's tool-copy step, the probe step prepares the pinned Conftest parser through `.github/actions/install-model-tools/prepare-conftest.sh`, then runs `.github/scripts/registry-probe-manifest.sh` with the numeric run ID and attempt.
-Neither preparation receives a registry write token, and neither runs Go or Bazel.
-The generator parses the canonical manifest with Conftest and jq and refuses an existing output path or nonnumeric identifiers.
-Its fixture preserves the canonical registry and copies the `changie` row's primary, version and digest into `probe-<run id>-<attempt>`.
-Changie's whole public release tarball is pinned already; using the whole archive avoids a second member-extraction contract, and no probe executable is run.
-The other row is the runner architecture's ORAS bootstrap row, with its primary and pins unchanged.
-Only that fixture row's second source becomes a supported `github-release` source at the same pinned asset, so it needs no copy and cannot write a bootstrap tag.
-The ARM writer and x86-64 observer generate the same probe row; each selects its own architecture's bootstrap row.
-
-The tool-copy step receives `CI_TOOLS_MANIFEST` pointing to this fixture only for the controlled dispatch.
-Otherwise the expression is empty and the copier uses its canonical default.
-The probe changes neither the job's copy order nor its Docker login.
-The copier's public reads and lazy ORAS preparation receive no write token; only verified ORAS uploads use the job's Docker login.
-Only the unique probe tag can be written.
-The copier reports `filled` in an empty fixture registry; where the pinned blob already exists under another tag, it repairs the new probe tag and reports `held`.
-No production tag is overwritten and no deletion grant is requested.
-
-The later shard entry `x86-64-1` builds `//tools/citoolsproof:citoolsproof_registry_test` after Bazel setup, before the fallback proof's separate token-file step.
-The build uses `--config=ci`, the run's audit flag and `--remote_download_outputs=toplevel` to materialize the executable and its runfiles.
-The step reads `execution_root` and `output_base` in one `bazel info` call, resolves the built binary under the first and the declared external Conftest executable under the second, then puts Conftest's directory on PATH.
-It takes the supported base consumer from the plan's base commit and enters the built binary's runfiles.
-It requires `-test.list '^TestRegistryRoundtrip$'` to print exactly that name, then runs `-test.run '^TestRegistryRoundtrip$' -test.v` with a `-test.timeout` of the step's 15 minutes less the seconds its setup took and one minute to exit in.
-The test's context ends one second before that timeout, so a run that hangs ends at the test's own deadline, with its diagnostics and receipts, before the step's limit kills it; a setup that leaves no time refuses before the run.
-This is a plain step, not a cached Bazel network-test verdict.
-The shard has no `packages: write`, no registry login and no `GITHUB_TOKEN` in the observer step's environment.
-
-The observer regenerates the probe manifest from the run ID and attempt; no manifest artifact passes between jobs.
-It requests an anonymous pull token without credentials, reads the probe tag's manifest and its actual layer blob, and compares the layer digest and bytes with the pinned digest and an independent primary fetch.
-Token requests refuse redirects before contacting their targets.
-Registry requests send the bearer only to the initial URL; each store hop is a new credential-free HTTPS request.
-Primary release reads carry no registry credential.
-It then reads the ghcr second source through delivered `ci_tools_fetch` and the supported base consumer and compares both outputs.
-A local primary outage forces the delivered consumer onto the second source without changing its fixture manifest.
-An absent tag, an absent blob or changed stored bytes fails the observer.
-Controlled fixture observations use a disposable Distribution store and keep clean and faulty results as scratch evidence.
-Those observations cover changed bytes, missing tag/blob, token redirects with no target request, prohibited HTTP store redirects with no store request, and allowed HTTPS stores with no Authorization, including a later-hop refusal.
-`CI_TOOLS_GHCR_BASE` and `CI_TOOLS_GITHUB_BASE` point local reads at the fixture front; HTTP requires explicit `CI_TOOLS_REDIRECT_HTTP=1` and a loopback IP address.
-No production registry is mutated by these fixture reads.
-The separate `TestRegistryMatrix` runs the Distribution state matrix and its canary scans through the approved external builds route, not an ordinary `ci.yaml` test.
-Its [native provider contract](ci-job-tool-fallback.md#distribution-matrix) keeps the release URL, verified archive and executable identities separate.
-Before the observer binary runs, the step sets `CI_TOOLS_TEST_EVIDENCE_DIR` to `$RUNNER_TEMP/registry-proof`, outside the invocation-only `$RUNNER_TEMP/bazel-results` root.
-The registry helpers keep canary-checked, sanitized receipts there under the test or subtest name: the public OCI manifest, independently read layer digest and size, the primary comparison, and each delivered/base consumer's separate stdout, stderr, exit status and public input identity.
-Consumer filenames include a fixture-wide invocation number, so repeated calls in one subtest keep separate receipts.
-The matrix uses the same save path when its external runner sets `CI_TOOLS_TEST_EVIDENCE_DIR`, including each phase's copier log, terminal status and request records.
-Temporary copies remain in the fixture's scanned tree; the dummy Docker login config, pull tokens, authorization headers and token response bodies are not copied to evidence.
-The dedicated `registry-proof-<entry>-<attempt>` upload step is configured to upload `$RUNNER_TEMP/registry-proof`, with `TestRegistryRoundtrip/…` at the artifact root, including hidden files and retaining files for 90 days.
-It runs even after failure, only for a `workflow_dispatch` with `registry-probe=true` on `x86-64-1`, and fails if no files exist.
-Carrier receipts go to `test.outputs/ci-tools-proof/` in `bazel-results-shard-<entry>-<attempt>`; observer receipts do not.
-Only files actually uploaded are evidence; configuring retention does not prove an upload occurred or add files to an earlier run.
-The controlled CI run's evidence must identify its tested head, writer command and result, fixture source digests, later observer invocation and sanitized results.
-A local fixture pass is not evidence that the real GHCR dispatch ran.
-
 
 ## A dispatch can run the formal models at deep depth
 
@@ -1397,33 +1297,28 @@ The checker accepts only this matrix-flag form and checks its literal against th
 
 ## Why the changes job holds packages write
 
-`packages: write` permits `crane copy` for image rows and the verified ORAS upload in `.github/scripts/mirror-ci-tools.sh` for tool rows.
-`contents: read` permits checkout.
+`packages: write` is the ghcr.io push, which is `crane copy` for an image row and the registry API call .github/scripts/mirror-ci-tools.sh makes for a tool row, and `contents: read` the checkout.
 
 ## The tool fallback proof: what it drives, what it only reasons about, and how to read it when it is red
 
-The live fallback targets fault primary hosts, install through declared alternate sources, and check corruption refusals and model-tool consumers.
-The two targets are `//.github/ci/jobs:tool_fallback_test` in an x86-64 shard and `:tool_fallback_arm_test` in an arm64 shard.
-Each runs complete install actions through `.github/ci/jobs/steps.sh` and `tools/cmd/ci-composite`.
-The [carrier guide](ci-job-tool-fallback.md) describes their inputs, cases and evidence boundaries.
-The tests fault primary hosts and require usable, pinned installations from the declared second sources.
+It is two targets, `//.github/ci/jobs:tool_fallback_test` in an x86-64 shard and `:tool_fallback_arm_test` in an arm64 one, each a harness that runs its steps as a runner runs a job's steps, each install action whole (`.github/ci/jobs/steps.sh` and the Go command in `tools/cmd/ci-composite`).
+
+It is permanent rather than a scaffold.
+A second source nothing exercises rots — a copy nothing fills, a seam a refactor dropped, a digest nobody reads — and the hour of 504s this work answers is the hour nobody wants to learn that in (dispatch://INFRA-1873).
+This repository's own principle is that testing means booting and running it, so what says the fallback works on the day the assets are down is a proof that takes them down and installs anyway.
 
 Once the fault is up, no step of the proof needs a GitHub release host to answer.
 Every install that must succeed reads a source the fault does not hold — the ghcr copy, npm, PyPI or get.pulumi.com — or, for the Pulumi CLI, whose primary is get.pulumi.com and whose second source is the release asset, the origin serving that release's own staged bytes; the bytes the corrupted cases serve were staged before the fault; and the one case about a binary a third party installed seeds mise's install directory from that staged payload rather than downloading one inside the fault.
-Each target's declared source files, test data and tool bindings determine its cache inputs.
 Both fetch from the network on purpose: they are members of R13's exception class (bazel/fetch/targets.json), and the cache serves their results whole.
-The carriers run named Go readings from `//tools/citoolsproof:citoolsproof_workflow_test` and the declared Go origin.
 The copies this proof reads are filled by the changes job (#what-the-changes-job-copies-and-why-the-order-is-the-point), which every shard needs, so the copy of a new row lands before either target reads it.
 
 THE JOB TOKEN MISE READS GITHUB'S API WITH.
-`install-jj` gives mise the job token only in the action step that reads `github.token`.
-Before the fault, its GitHub requests can reach the release service; the proxy refuses those requests after the fault starts.
 ci-composite reads `github.token` from the file that CI_COMPOSITE_GITHUB_TOKEN_FILE names each time it evaluates the expression, and both targets take one env, `.github/ci/jobs/BUILD.bazel#_TOOL_FALLBACK_ENV`, which names one constant path, /var/tmp/legion-ci/github-token.
 So a test's key holds the path and never the token, which is in no argument, environment value, data file or runfile of the test.
 The shard job writes the token there in a step of its own, before Bazel runs the entry's tests (setup-bazel has already built its helpers with Bazel by then), and no Bazel command's environment holds it.
 GitHub discards the job's runner, and the file with it, at the job's end.
-The path is under /var/tmp because a linux-sandbox gives each test an empty /tmp of its own and keeps the rest of the host's files readable, so the path holds in a sandbox and out of one; both targets run `exclusive` and `no-sandbox` (`.github/ci/jobs/BUILD.bazel`), because they change host tools with sudo.
-Off CI the file is absent, and mise reads GitHub's API with no token.
+The path is under /var/tmp because a linux-sandbox gives each test an empty /tmp of its own and keeps the rest of the host's files readable.
+Off CI the file is absent, and mise reads GitHub's API with no token, as it did before.
 Under `GITHUB_ACTIONS=true` a token that is not there (no file named, or the file absent, empty or only whitespace) fails the install, so no CI run reads the API without the token in silence.
 A file that cannot be read fails the install everywhere, and each failure names the path and never the content.
 `tools/cmd/ci-composite/main_test.go#TestCompositeGitHubTokenFileBoundary` holds each case against a local API that reports what the step authenticated with.
@@ -1436,13 +1331,12 @@ So what this proof does not drive is that action's own download code; what it dr
 
 READING THIS PROOF WHEN IT IS RED.
 The target's test.log is the job's log as the jobs' were: each step opens a `::group::` naming its command, each step of an install action prints `composite-action: <action>: <step>`, and a step that fails ends the run with `::error::step: <command> exited <status>, so the job fails here`.
-Go's standard named test output identifies a failed reading; the shared fetch helper names the row and source in its diagnostics.
 
 BEFORE YOU PUT A BOUND ON A STEP OF THIS PROOF: A BOUND BELONGS ONLY WHERE FIRING IT IS LOUD.
 Each install carries the jobs' `timeout-minutes: 11` as its step's `--timeout 660` (steps.sh hands it to timeout(1)), and a step its bound ends leaves the same outcome behind as a step that failed on its own.
 So on a step with no `--continue-on-error` a bound is loud: it fails the run.
-A refusal case must finish within its independent 600-second limit, not merely return a failure after the 660-second step timeout.
-`TestNowhereInstalls` and `TestCorruptInstall` read each case's start mark, actual outcome, source window and final state.
+On one of the installs whose control passes a step whose outcome is `failure`, a bound is silent: a hang would satisfy that control and leave the run green, where the target's own timeout would have failed it.
+That is why each of those installs is timed as well as read, and why a new bound on a step some later assertion accepts the failure of needs the same treatment or none at all (dispatch://INFRA-2605).
 
 ## The arm64 half of the tool fallback proof
 
@@ -1455,8 +1349,7 @@ The npm half says which source served it as well, because neither the version no
 What says it is the fault proxy's own 504 for github.com after the probe, the refusal that sent the install to its second source.
 The stand-in of oven-sh/setup-bun reads no Actions cache (#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red), and the npm half takes ~/.bun/bin away before its install all the same, so no Bun the healthy half left behind satisfies it.
 After the Bun halves it proves the other arm64 rows the same way: crane-aarch64, changie-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once from its release asset and once under the fault, where each must read its ghcr copy and each install's own 504 is read after a probe of its own.
-`setup-bazel`'s arm64 rows (bazelisk-aarch64, bazel-aarch64 and bazel-diff-aarch64) are proved the same way in the same job: `healthy-bazel` before the fault and `fallback-bazel` under it.
-Under the same fault it refuses the `conftest-aarch64` row's corrupted primary body, its corrupted copy and its two unavailable sources through `install-model-tools` and `prepare-conftest.sh`, before any model install ([carrier guide](ci-job-tool-fallback.md#real-product-cases)).
+`setup-bazel`'s arm64 rows (bazelisk-aarch64, bazel-aarch64 and bazel-diff-aarch64) are proved the same way.
 
 ## The browser suite's targets in this router
 
@@ -1930,11 +1823,7 @@ was measured on, and the configurations' `--test_timeout=1500` is the leg's 25 m
 The tools come from Bazel, so the run downloads none: Quint, its evaluator, the Temurin Java runtime
 and Apalache from ci_tool repositories, which models.sh lays out as install-model-tools installs
 them, markers and all, so the installer finds each installed; Lean's lake from the lean_toolchain
-repository; util-linux's flock, which the installer requires before it reuses a row, from the
-util_linux deb_package (bazel/deb); Go from the Go SDK.
-For native Quint targets, Conftest comes from `@conftest_archive`, staged into the installer's
-private prerequisite cache as [`tests/models/README.md`](../../tests/models/README.md#tools) says,
-so the run downloads no Conftest either.
+repository; Go from the Go SDK.
 The airlock's leg fuzzes from the corpus the shard job restores on its entry
 (.github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families): @airlock_fuzz_corpus
 (bazel/go/fuzz_corpus.bzl) copies it in, so a cached result is keyed on the corpus it ran with.
