@@ -302,7 +302,7 @@ var pendingWriterContracts = []callerRow{
 	},
 	{
 		files: []string{"packages/envoy/internal/cipher/store/storetest/pending.go::ClonePendingRecords::insert requests"},
-		why:   "test fixture only: inserts fresh synthetic request IDs for the real signed-corpus API, approval-page and query tests, copying visibility facts; updates, adopts, reuses and ends no existing held request",
+		why:   "test fixture only: inserts fresh synthetic request IDs for signed-corpus API, approval-page, query and actual-process held-read tests, copying visibility facts; the real process sweeper, not this fixture, ends the 1000 subscribed rows",
 	},
 	{
 		files: []string{"packages/envoy/internal/cipher/store/migrations/0012_one_session_kind.up.sql::SQL::update enrollment owner", "packages/envoy/internal/cipher/store/migrations/0026_drop_vm_enrollment_kind.up.sql::SQL::update enrollment owner", "packages/envoy/internal/cipher/store/migrations/0026_drop_vm_enrollment_kind.up.sql::SQL::update requests"},
@@ -311,11 +311,16 @@ var pendingWriterContracts = []callerRow{
 }
 
 func pendingWriterTests(cases ...string) []namedTest {
-	tests := make([]namedTest, 0, len(cases))
+	tests := make([]namedTest, 0, len(cases)+1)
 	for _, name := range cases {
 		tests = append(tests, goTest("packages/envoy/internal/cipher/api", "TestEveryHeldReadEndingWriterNotifies/"+name))
 	}
-	return tests
+	// Require the opt-in executable proof as well as every existing in-process case.
+	// Its API/boot writers share real PostgreSQL with a separately pinned receiver;
+	// fixture SQL prepares deadlines/identities and observes, but ends no request.
+	// Each process owns its observer; boot sweeps are causally staged before the
+	// original held reads, retaining the deadline, notification and budget contract.
+	return append(tests, goTest("packages/envoy/cmd/cipherd", "TestCipherdHeldReadProcess"))
 }
 
 type pendingSourceScan struct {

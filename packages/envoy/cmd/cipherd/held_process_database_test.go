@@ -1,0 +1,649 @@
+//go:build heldreadsprocess
+
+package main
+
+// The test-owned proxy forwards the real PostgreSQL protocol unchanged, apart from a
+// deliberately dropped notification or a released causal gate. It counts Execute, not
+// Parse: pgx's prepared-statement cache must not hide repeated reads. No SQL or parameter
+// bytes, passwords, BackendKeyData secrets or arbitrary server messages enter evidence.
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
+
+	"github.com/sjawhar/envoy/internal/cipher/requestwake"
+)
+
+var heldReadRelation = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:"?[a-z_][a-z_0-9]*"?\s*\.\s*)?"?requests"?\b`)
+var heldSecretReadRelation = regexp.MustCompile(`(?i)\bfrom\s+"?request_secrets"?\b`)
+
+const heldBarrierChannel = "broker_held_process_barrier"
+
+type heldPGRead struct {
+	ID     string    `json:"request_id"`
+	PID    uint32    `json:"backend_pid"`
+	At     time.Time `json:"sent_at"`
+	Done   time.Time `json:"completed_at"`
+	Secret bool      `json:"secret_read"`
+	Failed bool      `json:"failed"`
+}
+
+type heldPGCommit struct {
+	PID       uint32    `json:"backend_pid"`
+	Entered   time.Time `json:"before_commit"`
+	Released  time.Time `json:"commit_forwarded"`
+	Completed time.Time `json:"commit_completed"`
+	Committed bool      `json:"committed"`
+}
+
+type heldPGWrite struct {
+	PID  uint32    `json:"backend_pid"`
+	At   time.Time `json:"completed_at"`
+	Rows int       `json:"rows_affected"`
+}
+
+type heldPGGate struct {
+	entered    chan struct{}
+	release    chan struct{}
+	done       chan struct{}
+	once       sync.Once
+	mu         sync.Mutex
+	commit     heldPGCommit
+	readID     string
+	afterRead  bool
+	claimed    bool
+	disconnect bool
+}
+
+func newHeldPGGate() *heldPGGate {
+	return &heldPGGate{entered: make(chan struct{}), release: make(chan struct{}), done: make(chan struct{})}
+}
+
+func (g *heldPGGate) open() { g.once.Do(func() { close(g.release) }) }
+
+func (g *heldPGGate) snapshot() heldPGCommit {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.commit
+}
+
+func (g *heldPGGate) block(ctx context.Context, pid uint32) {
+	g.mu.Lock()
+	g.commit = heldPGCommit{PID: pid, Entered: time.Now()}
+	g.mu.Unlock()
+	close(g.entered)
+	select {
+	case <-g.release:
+	case <-ctx.Done():
+	}
+	g.mu.Lock()
+	g.commit.Released = time.Now()
+	g.mu.Unlock()
+}
+
+type heldPGProxy struct {
+	listener    net.Listener
+	upstream    string
+	url         string
+	ctx         context.Context
+	cancel      context.CancelFunc
+	mu          sync.Mutex
+	connections map[*heldPGConn]bool
+	reads       map[string][]*heldPGRead
+	gate        *heldPGGate
+	sweepGate   *heldPGGate
+	drop        bool
+	dropped     int
+	bad         bool
+	zeroWrites  []heldPGWrite
+	wg          sync.WaitGroup
+}
+
+// heldPGClass is what the observer reads from one statement's text. Parse classifies
+// a prepared statement once; each Bind copies that immutable class beside its own
+// request ID, and a simple Query classifies its own text.
+type heldPGClass struct {
+	read, secret, mutation, commit bool
+	sweep, listen, pendingExpiry   bool
+}
+
+type heldPGStatement struct {
+	heldPGClass
+	id        string
+	readEvent *heldPGRead
+	gate      *heldPGGate
+	rows      int
+}
+
+type heldPGConn struct {
+	proxy          *heldPGProxy
+	client, server net.Conn
+	mu             sync.Mutex
+	pid            uint32
+	listening      bool
+	changed        bool
+	prepared       map[string]heldPGClass
+	portals        map[string]heldPGStatement
+	pending        []*heldPGStatement
+}
+
+func heldDatabaseProxy(t *testing.T, ctx context.Context, databaseURL string) *heldPGProxy {
+	t.Helper()
+	parsed, err := url.Parse(databaseURL)
+	if err != nil || parsed.Scheme != "postgres" && parsed.Scheme != "postgresql" || parsed.Hostname() == "" {
+		t.Fatal("owned PostgreSQL URL is not a TCP PostgreSQL URL")
+	}
+	ip := net.ParseIP(parsed.Hostname())
+	if ip == nil || !ip.IsLoopback() || parsed.Query().Get("sslmode") != "disable" {
+		t.Fatal("held database tracing requires owned loopback PostgreSQL with sslmode=disable; it never downgrades a remote TLS connection")
+	}
+	port := parsed.Port()
+	if port == "" {
+		port = "5432"
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal("cannot bind test database observer")
+	}
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	p := &heldPGProxy{listener: listener, upstream: net.JoinHostPort(parsed.Hostname(), port), ctx: ctx, cancel: cancel,
+		connections: map[*heldPGConn]bool{}, reads: map[string][]*heldPGRead{}}
+	parsed.Host = listener.Addr().String()
+	p.url = parsed.String()
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			server, err := (&net.Dialer{}).DialContext(ctx, "tcp", p.upstream)
+			if err != nil {
+				_ = client.Close()
+				p.mu.Lock()
+				p.bad = true
+				p.mu.Unlock()
+				continue
+			}
+			c := &heldPGConn{proxy: p, client: client, server: server, prepared: map[string]heldPGClass{}, portals: map[string]heldPGStatement{}}
+			p.mu.Lock()
+			p.connections[c] = true
+			p.mu.Unlock()
+			p.wg.Add(1)
+			go func() { defer p.wg.Done(); c.run() }()
+		}
+	}()
+	t.Cleanup(p.close)
+	return p
+}
+
+func (p *heldPGProxy) close() {
+	p.cancel()
+	_ = p.listener.Close()
+	p.mu.Lock()
+	if p.gate != nil {
+		p.gate.open()
+	}
+	if p.sweepGate != nil {
+		p.sweepGate.open()
+	}
+	for c := range p.connections {
+		_ = c.client.Close()
+		_ = c.server.Close()
+	}
+	p.mu.Unlock()
+	p.wg.Wait()
+}
+
+func (p *heldPGProxy) armCommit() *heldPGGate {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	g := newHeldPGGate()
+	p.gate = g
+	return g
+}
+
+// Pause before PostgreSQL binds the real sweep's first selector: Bind starts
+// its SELECT portal and fixes the snapshot, before Execute arrives. A boot
+// writer can finish startup before any measured hold; other processes resume
+// their unchanged sweep after the held observation.
+func (p *heldPGProxy) armSweep() *heldPGGate {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	g := newHeldPGGate()
+	p.sweepGate = g
+	return g
+}
+
+func (p *heldPGProxy) claimSweep() *heldPGGate {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.sweepGate == nil || p.sweepGate.claimed {
+		return nil
+	}
+	p.sweepGate.claimed = true
+	return p.sweepGate
+}
+
+func (p *heldPGProxy) zeroRows() []heldPGWrite {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]heldPGWrite(nil), p.zeroWrites...)
+}
+
+func (p *heldPGProxy) zeroRowCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.zeroWrites)
+}
+
+func (p *heldPGProxy) awaitSweep(t *testing.T, ctx context.Context) {
+	t.Helper()
+	heldAwait(t, ctx, "this process's initial request sweep completion", func() bool {
+		return p.zeroRowCount() != 0
+	})
+}
+
+func (p *heldPGProxy) armRead(id string, after bool) *heldPGGate {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	g := newHeldPGGate()
+	g.readID, g.afterRead = id, after
+	p.gate = g
+	return g
+}
+
+func (p *heldPGProxy) claim(id string, commit, after bool) *heldPGGate {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	g := p.gate
+	if g == nil || g.claimed || (commit && g.readID != "") || (!commit && (g.readID == "" || g.readID != id || g.afterRead != after)) {
+		return nil
+	}
+	g.claimed = true
+	return g
+}
+
+func (p *heldPGProxy) count(id string) []heldPGRead {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	reads := make([]heldPGRead, 0, len(p.reads[id]))
+	for _, read := range p.reads[id] {
+		reads = append(reads, *read)
+	}
+	return reads
+}
+
+func (p *heldPGProxy) listeners() []uint32 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var pids []uint32
+	for c := range p.connections {
+		c.mu.Lock()
+		if c.listening {
+			pids = append(pids, c.pid)
+		}
+		c.mu.Unlock()
+	}
+	return pids
+}
+
+func (p *heldPGProxy) reconnect() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	found := 0
+	for c := range p.connections {
+		c.mu.Lock()
+		if c.listening {
+			found++
+			_ = c.server.Close()
+		}
+		c.mu.Unlock()
+	}
+	return found == 1
+}
+
+func (c *heldPGConn) run() {
+	defer func() {
+		_ = c.client.Close()
+		_ = c.server.Close()
+		c.proxy.mu.Lock()
+		delete(c.proxy.connections, c)
+		c.proxy.mu.Unlock()
+	}()
+	// A length-prefixed startup packet has no type byte. Refuse SSL/GSS requests
+	// rather than accidentally interpreting encrypted bytes as observable statements.
+	var length [4]byte
+	if _, err := io.ReadFull(c.client, length[:]); err != nil {
+		return
+	}
+	n := int(binary.BigEndian.Uint32(length[:]))
+	if n < 8 || n > 1<<20 {
+		return
+	}
+	startup := make([]byte, n)
+	copy(startup, length[:])
+	if _, err := io.ReadFull(c.client, startup[4:]); err != nil || binary.BigEndian.Uint32(startup[4:8]) != 196608 {
+		return
+	}
+	if _, err := c.server.Write(startup); err != nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.serverFrames()
+		_ = c.client.Close()
+		_ = c.server.Close()
+	}()
+	c.clientFrames()
+	_ = c.client.Close()
+	_ = c.server.Close()
+	<-done
+}
+
+func heldPGFrame(reader io.Reader) (byte, []byte, []byte, error) {
+	var header [5]byte
+	if _, err := io.ReadFull(reader, header[:]); err != nil {
+		return 0, nil, nil, err
+	}
+	n := int(binary.BigEndian.Uint32(header[1:]))
+	if n < 4 || n > 64<<20 {
+		return 0, nil, nil, errors.New("unobservable PostgreSQL frame")
+	}
+	raw := make([]byte, n+1)
+	copy(raw, header[:])
+	_, err := io.ReadFull(reader, raw[5:])
+	return header[0], raw[5:], raw, err
+}
+
+func (c *heldPGConn) clientFrames() {
+	// After run reads the startup packet, only this loop reads the client. Buffering
+	// those reads changes no order: each frame is still forwarded on its own write,
+	// after any gate it waits at.
+	reader := bufio.NewReader(c.client)
+	for {
+		kind, payload, raw, err := heldPGFrame(reader)
+		if err != nil {
+			return
+		}
+		var statement *heldPGStatement
+		sweep := false
+		c.mu.Lock()
+		switch kind {
+		case 'P':
+			var message pgproto3.Parse
+			if message.Decode(payload) == nil {
+				c.prepared[message.Name] = heldClassify(message.Query)
+			}
+		case 'B':
+			var message pgproto3.Bind
+			if message.Decode(payload) == nil {
+				id := ""
+				if len(message.Parameters) != 0 {
+					value := message.Parameters[0]
+					if len(value) == 16 {
+						if parsed, err := uuid.FromBytes(value); err == nil {
+							id = parsed.String()
+						}
+					} else if parsed, err := uuid.Parse(string(value)); err == nil {
+						id = parsed.String()
+					}
+				}
+				value := heldPGStatement{heldPGClass: c.prepared[message.PreparedStatement], id: id}
+				c.portals[message.DestinationPortal] = value
+				sweep = value.sweep
+			}
+		case 'E':
+			var message pgproto3.Execute
+			if message.Decode(payload) == nil {
+				value := c.portals[message.Portal]
+				statement = &value
+			}
+		case 'Q':
+			var message pgproto3.Query
+			if message.Decode(payload) == nil {
+				value := heldPGStatement{heldPGClass: heldClassify(message.String)}
+				statement = &value
+				sweep = value.sweep
+			}
+		}
+		if statement != nil {
+			if statement.listen {
+				c.listening = true
+			}
+			c.pending = append(c.pending, statement)
+		}
+		changed, pid := c.changed, c.pid
+		c.mu.Unlock()
+		if sweep {
+			if gate := c.proxy.claimSweep(); gate != nil {
+				gate.block(c.proxy.ctx, pid)
+			}
+		}
+		if statement != nil {
+			if statement.read || statement.secret {
+				read := &heldPGRead{ID: statement.id, PID: pid, At: time.Now(), Secret: statement.secret}
+				c.mu.Lock()
+				statement.readEvent = read
+				c.mu.Unlock()
+				c.proxy.mu.Lock()
+				c.proxy.reads[statement.id] = append(c.proxy.reads[statement.id], read)
+				c.proxy.mu.Unlock()
+				if gate := c.proxy.claim(statement.id, false, false); gate != nil {
+					gate.block(c.proxy.ctx, pid)
+				}
+			}
+			if statement.commit && changed {
+				if gate := c.proxy.claim("", true, false); gate != nil {
+					c.mu.Lock()
+					statement.gate = gate
+					c.mu.Unlock()
+					if gate.disconnect {
+						// Keep the real upstream transaction and its locks until release,
+						// but let the judge observe a lost COMMIT answer immediately.
+						_ = c.client.Close()
+					}
+					gate.block(c.proxy.ctx, pid)
+					if gate.disconnect {
+						return // Closing upstream rolls back; COMMIT was never forwarded.
+					}
+				}
+			}
+		}
+		if _, err := c.server.Write(raw); err != nil {
+			return
+		}
+	}
+}
+
+func heldClassify(sql string) heldPGClass {
+	text := strings.ToLower(sql)
+	lower := strings.TrimSpace(text)
+	read := heldReadRelation.MatchString(sql)
+	return heldPGClass{read: read, secret: !read && heldSecretReadRelation.MatchString(sql),
+		sweep:         strings.Contains(lower, "lease_expires_at <= now() and not enrollment_lease_live(lease_expires_at)"),
+		mutation:      strings.Contains(lower, "update requests") || strings.Contains(lower, "insert into audit") || strings.Contains(lower, "update enrollments"),
+		commit:        lower == "commit",
+		listen:        strings.Contains(text, "listen "),
+		pendingExpiry: strings.Contains(text, "where state='pending' and pending_expires_at < $1")}
+}
+
+func (c *heldPGConn) serverFrames() {
+	// Only this loop reads the server; as in clientFrames, each frame keeps its own write.
+	reader := bufio.NewReader(c.server)
+	for {
+		kind, payload, raw, err := heldPGFrame(reader)
+		if err != nil {
+			return
+		}
+		if kind == 'A' {
+			var note pgproto3.NotificationResponse
+			if note.Decode(payload) == nil && note.Channel == requestwake.Channel {
+				c.proxy.mu.Lock()
+				drop := c.proxy.drop
+				if drop {
+					c.proxy.dropped++
+				}
+				c.proxy.mu.Unlock()
+				if drop {
+					continue
+				}
+			}
+		}
+		c.mu.Lock()
+		if kind == 'K' && len(payload) == 8 {
+			c.pid = binary.BigEndian.Uint32(payload[:4])
+		}
+		var statement *heldPGStatement
+		if (kind == 'C' || kind == 'E') && len(c.pending) != 0 {
+			statement = c.pending[0]
+			c.pending = c.pending[1:]
+			if statement.mutation && kind == 'C' {
+				text := strings.TrimRight(string(payload), "\x00")
+				fields := strings.Fields(text)
+				if len(fields) != 0 {
+					rows, _ := strconv.Atoi(fields[len(fields)-1])
+					statement.rows = rows
+					c.changed = c.changed || rows > 0
+				}
+			}
+		}
+		if kind == 'Z' && len(payload) == 1 && payload[0] == 'I' {
+			c.changed = false
+			// ErrorResponse aborts a pipeline: ReadyForQuery drains skipped executes.
+			c.pending = nil
+		}
+		pid := c.pid
+		c.mu.Unlock()
+		if statement != nil {
+			if statement.mutation && statement.rows == 0 && kind == 'C' && statement.pendingExpiry {
+				c.proxy.mu.Lock()
+				c.proxy.zeroWrites = append(c.proxy.zeroWrites, heldPGWrite{PID: pid, At: time.Now(), Rows: statement.rows})
+				c.proxy.mu.Unlock()
+			}
+			if read := statement.readEvent; read != nil {
+				c.proxy.mu.Lock()
+				read.Done, read.Failed = time.Now(), kind == 'E'
+				c.proxy.mu.Unlock()
+				if gate := c.proxy.claim(statement.id, false, true); gate != nil {
+					gate.block(c.proxy.ctx, pid)
+				}
+			}
+			if gate := statement.gate; gate != nil {
+				gate.mu.Lock()
+				gate.commit.Completed = time.Now()
+				gate.commit.Committed = kind == 'C' && string(payload) == "COMMIT\x00"
+				gate.mu.Unlock()
+				close(gate.done)
+			}
+		}
+		if _, err := c.client.Write(raw); err != nil {
+			return
+		}
+	}
+}
+
+type heldNotification struct {
+	ID  string    `json:"request_id"`
+	PID uint32    `json:"backend_pid"`
+	At  time.Time `json:"observed_at"`
+}
+
+type heldNotificationCapture struct {
+	conn   *pgx.Conn
+	notes  chan heldNotification
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func heldCaptureNotifications(t *testing.T, ctx context.Context, databaseURL string) *heldNotificationCapture {
+	t.Helper()
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		t.Fatal("cannot open real notification observer")
+	}
+	if _, err := conn.Exec(ctx, "listen "+requestwake.Channel+"; listen "+heldBarrierChannel); err != nil {
+		t.Fatal("cannot LISTEN for request commit evidence")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	capture := &heldNotificationCapture{conn: conn, notes: make(chan heldNotification, 4096), cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(capture.done)
+		for {
+			note, err := conn.WaitForNotification(ctx)
+			if err != nil {
+				return
+			}
+			select {
+			case capture.notes <- heldNotification{ID: note.Payload, PID: note.PID, At: time.Now()}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { cancel(); <-capture.done; _ = conn.Close(context.Background()) })
+	return capture
+}
+
+func (c *heldNotificationCapture) drain(t *testing.T, ctx context.Context, db *pgx.Conn) []heldNotification {
+	t.Helper()
+	marker := uuid.NewString()
+	if _, err := db.Exec(ctx, `select pg_notify($1,$2)`, heldBarrierChannel, marker); err != nil {
+		t.Fatal("notification barrier could not commit")
+	}
+	var notes []heldNotification
+	for {
+		select {
+		case note := <-c.notes:
+			if note.ID == marker {
+				return notes
+			}
+			notes = append(notes, note)
+		case <-c.done:
+			t.Fatal("notification observer ended before its barrier")
+		case <-ctx.Done():
+			t.Fatal("notification barrier did not arrive")
+		}
+	}
+}
+
+func heldAwait(t *testing.T, ctx context.Context, what string, ready func() bool) {
+	t.Helper()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for !ready() {
+		select {
+		case <-ctx.Done():
+			t.Fatal("UNKNOWN: " + what + " did not finish")
+		case <-tick.C:
+		}
+	}
+}
+
+func heldReceive[T any](t *testing.T, ctx context.Context, what string, channel <-chan T) T {
+	t.Helper()
+	select {
+	case value := <-channel:
+		return value
+	case <-ctx.Done():
+		t.Fatal("UNKNOWN: " + what + " did not finish")
+		var zero T
+		return zero
+	}
+}
