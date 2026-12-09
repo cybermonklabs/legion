@@ -2,49 +2,40 @@
 # packages/envoy/infra/scripts/quoted-path-control.sh
 #
 # The proof that the fixtures of gcp/data_disk_test.go and gcp/tailnet_service_test.go write each
-# path under a test's temporary directory into shell text as one shell word. It runs the named
-# tests of `pattern` below with go test, from the module, once under a TMPDIR whose name holds a
-# space, once under one that holds a single quote and once under one that holds a question mark,
-# each with GOTMPDIR unset: one sample of this tree (the head) under each forcing. Every sample
-# compiles this tree's code and no other.
+# path under a test's temporary directory into shell text as one shell word. It compiles ./gcp
+# once under -race, then runs the named tests of `pattern` below in three parallel samples through
+# go tool test2json from gcp/: once under a TMPDIR whose name holds a space, once under one that
+# holds a single quote and once under one that holds a question mark, each with GOTMPDIR unset.
 #
-# quoted-path-control.tsv, beside this script, is the frozen table, a source record of the
-# fixtures before they quoted their paths: what each named test does under each forcing at the base
-# commit it names, a pass, or a failure with the caller and operand that fail and a pattern a line of
-# the test's own output matches when that failure is the one reached. The script checks the table
-# and runs no base sample: it neither fetches that commit nor compiles a file of it. Every named
-# test passes at the head under every forcing. Before anything reads the table, the script copies
-# it and the reader into the record; it checks the table and judges every sample with those
-# frozen copies only. It hashes both originals, both copies and the two fixtures, and checks the
-# hashes after the last sample. It never learns an expectation from a run.
+# Before any sample starts, the script copies the reader into the record and uses that frozen
+# copy to judge every sample. It hashes the script, the original and copied reader, and the two
+# fixtures, then checks the hashes after the last sample.
 # A sample matches only when the package built, every named test gave one result, none skipped,
-# each passed, no other test ran, nothing panicked and go test's status agrees. Anything else, a
+# each passed, no other test ran, nothing panicked and test2json's status agrees. Anything else, a
 # compile or setup failure, a named test that failed, skipped, gave no result or two, or a
 # failure outside the named tests, makes the run fail, naming the sample, the test and why.
 #
 # Usage: scripts/quoted-path-control.sh, from any directory, with no argument. It needs jq,
-# sha256sum and go. ENVOY_TEST_SHELL reaches the tests as it reaches the unit step's.
+# sha256sum and go. The samples read ENVOY_TEST_SHELL from the caller's environment.
 #
-# named_go_test runs with -timeout=90s, set from envoy-infra-build run 47579106172, where the 12
+# Each sample runs with -test.timeout=90s, set from envoy-infra-build run 47579106172, where the 12
 # named tests took 8.62 s combined and the longest, 2.29 s. The three samples run at once.
 #
-# Exits 0 when every sample matched, 1 when one did not or a frozen file changed during the run,
-# and 2 when it could not run: an argument, a missing tool, a table that fails its check or a
-# sample that could not be started.
+# Exits 0 when every sample matched, 1 when one did not, the build failed or a frozen file changed
+# during the run, and 2 when it could not run: an argument, a missing tool or a sample that could not be started.
 #
 # The record is $RUNNER_TEMP/go-test-events/quoted-path-control/ in CI, which the job's step
-# "Upload the go test events" uploads with the job's other events (its *.jsonl files sit below
-# the top level, so a reader of the job's own go test runs does not count them); elsewhere it is
-# a new directory under TMPDIR, named at the end. It holds expected.tsv (the expanded outcomes),
-# expected-source.tsv and reader.jq (the frozen inputs), frozen.sha256, statuses.tsv (each
-# sample's go test status and verdict), seconds (the measured total wall time), verdict, and per
-# sample under samples/: its raw events (<sample>.jsonl), stderr, exit, command and reading.
+# "Upload the go test events" uploads with the job's other events; elsewhere it is a new
+# directory under TMPDIR, named at the end. It holds expected.tsv (every named test must pass),
+# reader.jq (the frozen reader), frozen.sha256, build.stdout and build.stderr (the one compile),
+# statuses.tsv (each sample's test2json status and verdict), seconds (the measured total wall time),
+# verdict, and per sample under samples/: its raw events (<sample>.jsonl), stderr, exit, command
+# and reading.
 set -euo pipefail
 SECONDS=0
 
 pattern='^(TestTheDataDiskIsFormattedOnlyWhenItReadsAsZerosToItsEnd|TestARefusedDataDiskIsNeverFormattedOnALaterBoot|TestTailnetServiceAdvertiserExitsOnSIGTERM|TestTailnetServiceIsReadyOnlyOnceApproved|TestTailnetServiceRecoversAStuckAdvertisement|TestTailnetServiceStaysQuietWhileDraining|TestTailnetServiceFollowsANewNode|TestTailnetServiceWithACertificateAdvertisesOnlyTheFlaggedNode|TestTailnetServiceWithACertificateIsReadyOnlyApprovedAndHoldingIt|TestTailnetServiceWithACertificateBoundsItsOrders|TestTailnetServicePreStopDrainsThenLogsOut|TestTailnetServiceProbes)$'
 package=github.com/sjawhar/envoy/infra/gcp
-# The two fixtures under proof, which every sample compiles as this tree holds them.
 fixtures=(gcp/data_disk_test.go gcp/tailnet_service_test.go)
 forcings=(space quote question)
 
@@ -71,13 +62,11 @@ done
 
 here=$(cd -P "$(dirname "$0")" && pwd)
 module=$(dirname "$here")
-table="$here/quoted-path-control.tsv"
 reader="$here/quoted-path-control.jq"
 names=${pattern#'^('}
 names=${names%')$'}
 IFS='|' read -ra tests <<<"$names"
 tests_json=$(jq -cn '$ARGS.positional' --args "${tests[@]}")
-forcings_json=$(jq -cn '$ARGS.positional' --args "${forcings[@]}")
 
 if [ -n "${RUNNER_TEMP:-}" ]; then
 	record="$RUNNER_TEMP/go-test-events/quoted-path-control"
@@ -101,44 +90,46 @@ case "$scratch" in
 esac
 mkdir -p "$record/samples"
 
-# Freeze the expectations and the reader before anything reads them: the check below and every
-# sample's reading use these copies. Never learn a verdict from a sample.
-hashed=("$here/quoted-path-control.sh" "$table" "$reader")
-cp "$table" "$record/expected-source.tsv"
+test_bin="$scratch/gcp.test"
+build_args=(-c -race -o "$test_bin" ./gcp)
+test_args=(-test.timeout=90s -test.count=1 -test.v -test.run="$pattern")
+
+# Freeze the reader before any sample starts; every sample's reading uses this copy.
+hashed=("$here/quoted-path-control.sh" "$reader")
 cp "$reader" "$record/reader.jq"
-table="$record/expected-source.tsv"
 reader="$record/reader.jq"
 
-problems=$(jq -rn --rawfile table "$table" --argjson tests "$tests_json" --argjson forcings "$forcings_json" \
-	--arg mode check --arg forcing '' --arg tree '' --arg exit '' --arg package "$package" -f "$reader") ||
-	cannot "jq could not read $table"
-[ -z "$problems" ] || cannot "$table fails its check:"$'\n'"$problems"
-
-# The two fixtures and the frozen copies join the hashes, which the run checks after the last
-# sample.
+# The two fixtures and the frozen reader join the hashes checked after the last sample.
 for path in "${fixtures[@]}"; do
 	hashed+=("$module/$path")
 done
-hashed+=("$table" "$reader")
+hashed+=("$reader")
 {
 	printf 'go\t%s\n' "$(cd "$module" && go version)"
 	printf 'shell\t%s\n' "${ENVOY_TEST_SHELL:-/bin/sh ($(readlink -f /bin/sh))}"
-	printf 'command\tgo test -timeout=90s -json -p=1 -race -count=1 -v -run %s ./gcp\n' "$pattern"
-	printf '# forcing\ttree\ttest\texpected\tcaller and operand\tpattern\n'
+	printf 'build\tgo test'
+	printf ' %q' "${build_args[@]}"
+	printf '\n'
+	printf 'command\tgo tool test2json -p %q -t %q' "$package" "$test_bin"
+	printf ' %q' "${test_args[@]}"
+	printf '\n'
+	printf '# forcing\ttest\texpected\n'
 	for forcing in "${forcings[@]}"; do
 		for test in "${tests[@]}"; do
-			printf '%s\thead\t%s\tpass\t-\t-\n' "$forcing" "$test"
+			printf '%s\t%s\tpass\n' "$forcing" "$test"
 		done
 	done
 } >"$record/expected.tsv"
 sha256sum "${hashed[@]}" >"$record/frozen.sha256"
 say "froze $record/expected.tsv"
 
-# The one go test line every sample runs, alone on its line: the gate of envoy-infra-build
-# (.github/ci-gates/envoy-infra-build.py) pins it.
-named_go_test() {
-	go test -timeout=90s -json -p=1 -race -count=1 -v -run "$pattern" ./gcp
-}
+if ! (cd "$module" && go test "${build_args[@]}") >"$record/build.stdout" 2>"$record/build.stderr"; then
+	say "could not build ./gcp test binary; build.stderr's last 40 lines:" >&2
+	tail -n 40 "$record/build.stderr" >&2
+	printf 'FAIL: could not build ./gcp test binary\n' | tee "$record/verdict"
+	say "the record is in $record"
+	exit 1
+fi
 
 # run_sample <forcing>: the forcing's one sample, its events, stderr, status and command kept.
 run_sample() {
@@ -146,13 +137,17 @@ run_sample() {
 	local tmp
 	tmp="$scratch/$id/$(component "$forcing")"
 	mkdir -p "$tmp"
-	printf 'cd %q && env -u GOTMPDIR TMPDIR=%q go test -timeout=90s -json -p=1 -race -count=1 -v -run %q ./gcp\n' \
-		"$module" "$tmp" "$pattern" >"$record/samples/$id.command"
+	{
+		printf 'cd %q && unset GOTMPDIR && export TMPDIR=%q && go tool test2json -p %q -t %q' \
+			"$module/gcp" "$tmp" "$package" "$test_bin"
+		printf ' %q' "${test_args[@]}"
+		printf '\n'
+	} >"$record/samples/$id.command"
 	local status=0
-	(cd "$module" && unset GOTMPDIR && export TMPDIR="$tmp" && named_go_test) \
+	(cd "$module/gcp" && unset GOTMPDIR && export TMPDIR="$tmp" && go tool test2json -p "$package" -t "$test_bin" "${test_args[@]}") \
 		>"$record/samples/$id.jsonl" 2>"$record/samples/$id.stderr" || status=$?
 	printf '%s\n' "$status" >"$record/samples/$id.exit"
-	say "$id: go test exited $status"
+	say "$id: go tool test2json exited $status"
 }
 
 # The three samples, one per forcing, run at once.
@@ -165,14 +160,13 @@ for pid in "${pids[@]}"; do
 	wait "$pid" || cannot "a sample could not be started; its files under $record/samples say how far it got"
 done
 
-# The readings, with the frozen reader, which holds every named test at the head to a pass.
+# Read every sample with the frozen reader, requiring every named test to pass.
 mismatched=0
-printf '# sample\tforcing\ttree\tgo test status\tverdict\n' >"$record/statuses.tsv"
+printf '# sample\tforcing\tgo test status\tverdict\n' >"$record/statuses.tsv"
 for forcing in "${forcings[@]}"; do
 	id="$forcing-head"
 	status=$(cat "$record/samples/$id.exit")
-	jq -rRn --rawfile table "$table" --argjson tests "$tests_json" --argjson forcings "$forcings_json" \
-		--arg mode sample --arg forcing "$forcing" --arg tree head --arg exit "$status" \
+	jq -rRn --argjson tests "$tests_json" --arg exit "$status" \
 		--arg package "$package" -f "$reader" "$record/samples/$id.jsonl" >"$record/samples/$id.reading" ||
 		printf 'run\tmismatch\tjq could not read the events\nsample\tmismatch\n' >>"$record/samples/$id.reading"
 	verdict=$(awk -F'\t' '$1 == "sample" { print $2 }' "$record/samples/$id.reading")
@@ -180,7 +174,7 @@ for forcing in "${forcings[@]}"; do
 		verdict=mismatch
 		mismatched=$((mismatched + 1))
 	}
-	printf '%s\t%s\thead\t%s\t%s\n' "$id" "$forcing" "$status" "$verdict" >>"$record/statuses.tsv"
+	printf '%s\t%s\t%s\t%s\n' "$id" "$forcing" "$status" "$verdict" >>"$record/statuses.tsv"
 	say "$id (head under the $forcing forcing, go test exited $status): $verdict"
 	sed 's/^/  /' "$record/samples/$id.reading"
 	if [ "$verdict" != match ] && [ -s "$record/samples/$id.stderr" ]; then

@@ -28,7 +28,6 @@ exports_files(
     [
         "quoted-path-control.jq",
         "quoted-path-control.sh",
-        "quoted-path-control.tsv",
     ],
     visibility = ["//.github/ci/jobs:__pkg__"],
 )

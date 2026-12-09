@@ -5912,14 +5912,14 @@ under `/bin/sh` (`ENVOY_TEST_SHELL=bash` runs them under bash) and need `curl`, 
 `blkid`, `mkfs.ext4` and GNU `cmp` on the machine; without one they fail, they do not skip.
 
 `scripts/quoted-path-control.sh` checks shell-word quoting in `gcp/data_disk_test.go` and `gcp/tailnet_service_test.go`.
-It uses three temporary paths: one with a space, one with a single quote, and one with a question mark.
+It uses three TMPDIR paths: one with a space, one with a single quote, and one with a question mark.
+The script compiles `./gcp` once under `-race` (`go test -c -race`), then runs the three forcing samples in parallel through `go tool test2json` from `gcp/`.
 Each path has one head sample, and the three samples run in parallel.
-Each sample compiles only this tree's code and runs the same 12 named tests.
+Each sample runs the same 12 named tests with GOTMPDIR unset.
 Every named test must pass exactly once; skips, missing or duplicate results, unrelated tests and package failures fail the script.
-The frozen `scripts/quoted-path-control.tsv` and `scripts/quoted-path-control.jq` remain source records.
-The script checks the table and uses the frozen reader's `sample` mode with `tree=head`; it never fetches or compiles base fixtures.
+The script copies `scripts/quoted-path-control.jq` into its record before the samples start and uses that frozen reader to require every named test to pass.
 The script needs `go`, `jq` and `sha256sum`.
-Its record includes native events, commands, statuses, the frozen inputs, source and frozen hashes, and measured wall seconds.
+Its record includes native events, commands, statuses, expected passes, the frozen reader, source and frozen hashes, and measured wall seconds.
 Each sample runs with `-timeout=90s`, set from CI run `47579106172`, where the 12 named tests took 8.62 s combined and 2.29 s at most.
 `testwait` gives up 30 s before `-timeout`, about 60 s after the test binary starts.
 

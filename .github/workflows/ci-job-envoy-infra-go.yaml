@@ -206,9 +206,8 @@ jobs:
           startup-flags: --host_jvm_args=-Xmx1g
           flags: --config=race --test_timeout=1800
       # Run the quoted GCP fixtures' named tests once under each forcing of TMPDIR (a space, a
-      # single quote, a question mark), compiling this tree's code alone, and keep each sample's
-      # native events. Its record goes under go-test-events/quoted-path-control/, which the next
-      # step uploads.
+      # single quote, a question mark), and keep each sample's native events. Its record goes
+      # under go-test-events/quoted-path-control/, which the next step uploads.
       - name: Prove quoted GCP test callers
         run: scripts/quoted-path-control.sh
         working-directory: packages/envoy/infra
@@ -217,6 +216,8 @@ jobs:
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
