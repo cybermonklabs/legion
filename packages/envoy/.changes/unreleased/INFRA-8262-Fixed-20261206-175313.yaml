@@ -4,7 +4,8 @@ body: |-
     72-hour age while the pass ran. After its last lane-head read, the pass compares held copies
     with the stream's first sequence. A copy below that sequence holds no walk and raises no
     warning. A copy the stream still holds past its lane's cursor continues to hold the walk.
-    The warning keeps its two-hour threshold and WARN level.
+    The warning stays at WARN. Its threshold is two hours for a copy kept an hour or less,
+    and an hour past the end of a longer keep.
     `envoy_role_kept_sweep_passes_total` counts completed passes separately from copies walked.
     A failed walk or a cancelled pass does not raise it.
 

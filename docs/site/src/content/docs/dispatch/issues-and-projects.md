@@ -358,11 +358,13 @@ sign-out fails you stay signed in with every change, told **The sign-out did not
 If that tab closes before it can say how the sign-out ended, the others ask Dispatch who is
 signed in: signed out, your changes go there too, as the sign-out said they would; still signed
 in, they go out again within seconds.
-One interrupted more
-than five minutes ago is not sent on its own: the corner lists it as **Not saved: …** with
-**Retry** and **Discard**. A Retry of a stopped or interrupted change asks again under its first
-name, so it is saved at most once if you retry within 24 hours of the first try; after that
-Dispatch no longer knows the name, and the change may be made twice. The corner says so.
+One interrupted more than five minutes ago is not sent on its own. If its request went out, the
+corner lists it as it lists a change you stopped, **Not confirmed: … — it may have been saved.**
+(or posted, delivered or made, by what the change does); if nothing of it went out, as **Not saved:
+… — this page was closed before it went out.** Either comes with **Retry** and **Discard**. A
+Retry of a stopped or interrupted change asks again under its first name, so it is saved at most
+once if you retry within 24 hours of the first try; after that Dispatch no longer knows the name,
+and the change may be made twice. The corner says so.
 
 A closed issue takes no upload: the Artifacts tab's **Upload** says **This issue is closed. Reopen
 it to upload.** and picks no file, no key opens a file picker there, and a file dropped on it is
@@ -467,6 +469,25 @@ The words go into the box that answers them as a quote, with the cursor on the l
 For a message, the box at the foot of the tab then replies to that message.
 
 Press `Ctrl+Enter` (`⌘Enter` on a Mac) to send. `Enter` alone starts a new line.
+
+To change a comment you wrote, choose **Edit** on it.
+The editor reads the comment as it opens, and **Save** shows **Reading the comment…** until that read is in.
+If the read fails, the editor says so with **Retry**, and your text stays in the field.
+**Save** then reads the comment again rather than saving.
+Dispatch saves your edit only over the version of the comment that the editor read.
+If the comment changed after that read, Dispatch refuses the save and writes nothing.
+The editor then says **This comment changed since you wrote your edit.**
+It shows the current comment in the field, read only, with your exact edit beside it.
+**Use my edit** puts your edit back in the field, and **Save** then sends it as a new save over the version now shown.
+**Discard my edit** closes the editor without saving your edit.
+If the editor cannot read the current comment, it says so with **Retry**, and offers **Use my edit** only once that read is in.
+
+An edit that an earlier version of this page kept is never sent again.
+The page reads the comment instead.
+If the comment already holds the edit, nothing is sent.
+If it does not, the editor shows the current comment with the edit beside it.
+Choose **Use my edit** and then **Save** to save it, or **Discard my edit**.
+If that read fails, or you stop it, the editor offers **Check again**, which only reads the comment again.
 
 ## Pins
 

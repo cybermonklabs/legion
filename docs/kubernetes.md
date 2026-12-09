@@ -1015,13 +1015,19 @@ Where the digest is published:
   `release.yaml`'s run on `main` or a dispatched `Worker Image` run (Actions → the run → Summary);
   the `worker-image` job of a merge group's `ci.yaml` run builds and probes the image, pushes nothing and records no digest;
 
-- the body of the `legion-v<version>` GitHub release, under "Worker image", when `release.yaml` released `legion` in the same run (`gh release view legion-v<version> --json body -q .body`);
+- the body of the `legion-v<version>` GitHub release, under "Worker image", when `release.yaml` released `legion` in the same run, written only after that digest's attestation verifies (`gh release view legion-v<version> --json body -q .body`);
 
 - `docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` for a `sha-` or `<legion version>` worker-image tag.
 
-Worker-image tags: `sha-<12 hex of the built commit>` on every run that pushes (`release.yaml`'s runs and a dispatched `Worker Image` run; a merge group's build pushes no tag);
-`<legion version>` only on `main` when the `publish` job released that version in the same run, added after it by `release.yaml`'s `worker_image_release` job on the digest that run's `worker_image` pushed.
-A run from any other ref that pushes publishes the `sha-` worker-image tag only and never touches a release.
+Every run that pushes the worker image publishes its `sha-<12 hex of the built commit>` tag.
+This includes `release.yaml` runs and dispatched `Worker Image` runs.
+A merge group's build publishes no tag.
+
+Only a `main` run adds a `<legion version>` tag, through `release.yaml`'s `worker_image_release` job.
+It tags the exact digest that the run's `worker_image` job pushed.
+The `publish` job must release that version in the same run.
+The digest's attestation must verify against the command's policy below before the version tag is added.
+A run from another ref publishes only the `sha-` worker-image tag and changes no release.
 The package also currently holds `sha256-<image digest hex>` OCI referrer indexes from earlier proof runs;
 each holds an attestation, not a worker image, so inspecting one does not print a worker-image digest.
 
@@ -11460,13 +11466,31 @@ The grant issues no refresh token, so each renewal is a fresh trade that Dispatc
 A restricted member's token reaches Envoy and Dispatch and no secret: with `BROKER_PROJECT_ACCESS_URL` set, an enrollment under a machine login or a pod login whose person Dispatch calls a restricted member is refused `403 RESTRICTED_MEMBER_ENROLLS_NOTHING`, and a session such a person already had is denied every secret `restricted-member` (`packages/envoy/internal/cipher/enroll`, `packages/envoy/internal/cipher/requests`).
 While Dispatch cannot say what kind of member a person is, every enrollment under that person's login and every secret request and release of their sessions is refused `503 MEMBER_KIND_UNCHECKABLE`, and nothing is released.
 
-A session name belongs to one principal — the service account, the workflow, the result entry's workflow whatever its ref, the Google account, or the person
-— and the broker refuses `invalid_grant` to another principal that names it (`claimSession`, `packages/envoy/internal/cipher/oauth/exchange.go`), but for a service account `BROKER_SESSION_ACCOUNT_PAIRS` pairs with a holding service account:
-that account's claim takes the name, which the broker logs at WARN as `broker: the token exchange took a session name from the account paired with its own` (the item on moving the daemon's pods in [Operator configuration](#operator-configuration)).
-A claim, a pair's take among them, holds the name for `oauthstore.SessionRetention`, 90 days, past the expiry of the token the claim was made for (`BindSession`, `packages/envoy/internal/cipher/oauthstore/exchange.go`).
-A name an entry fixes is held for that entry with no expiry:
-the broker reserves it for the entry unless another principal holds it (`ReserveSessions`, the same file), and the entry's own exchange takes it from any other holder.
-No pair takes a name an entry fixes, whoever holds it.
+A session name belongs to one principal: a service account, workflow, result entry's workflow, Google account or person.
+A result entry's workflow keeps its principal across refs.
+Another principal naming that session gets `invalid_grant`, except for the transfers below (`claimSession`, `packages/envoy/internal/cipher/oauth/exchange.go`).
+
+An account that `BROKER_SESSION_ACCOUNT_PAIRS` pairs with the holding service account can take the name.
+The broker logs that paired-account take at WARN as `broker: the token exchange took a session name from the account paired with its own`.
+See the item on moving the daemon's pods in [Operator configuration](#operator-configuration).
+
+`BROKER_SESSION_HANDOVERS` also permits a registered pod's account to take a retained name.
+The session and the account's principal must match the declaration's `session` and `to`.
+The exchange must first prove the declared `registrar` registered that pod under that name.
+The registration must be live, and its key checks must pass.
+The holder read under the name's row lock must equal the declaration's `from`.
+
+A handover changes only the name's claim.
+It moves no grant, request, login or withheld secret, and an enrollment never takes a name by it.
+A committed handover logs at INFO as `broker: the token exchange handed a session name over as BROKER_SESSION_HANDOVERS declares`.
+The line names the session, the replaced principal and the new principal.
+
+A claim holds the name for `oauthstore.SessionRetention`, 90 days past the issued token's expiry.
+This also applies to a pair's take and a handover (`BindSession`, `BindExchangeSession`, `packages/envoy/internal/cipher/oauthstore/session_bindings.go`).
+A name an entry fixes is held for that entry with no expiry.
+The broker reserves it for the entry unless another principal holds it (`ReserveSessions`, the same file).
+The entry's own exchange takes it from any other holder.
+Neither a pair nor a handover takes a fixed or reserved name.
 
 A resource server reads such a token back with `POST /v1/oauth/introspect` (`packages/envoy/internal/cipher/api/handlers_introspect.go`).
 It authenticates with its own Kubernetes service-account token, or, on a machine that holds no Kubernetes token, with that machine's own Google identity token, of an account the broker lists in `BROKER_API_ACCOUNTS` (`<caller>=system:serviceaccount:<namespace>:<name>`, or `<caller>=google:<service account email>`).

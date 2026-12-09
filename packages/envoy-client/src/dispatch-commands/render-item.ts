@@ -162,7 +162,7 @@ function partReferenceLines(at: Map<string, GraphEdge[]>, id: string | undefined
   return ["  Referenced by:", ...edges.map((edge) => `  ${edgeLine(edge, "in")}`)];
 }
 
-function openAskAge(ageSeconds: number): string {
+export function openAskAge(ageSeconds: number): string {
   const seconds = Math.max(0, Math.floor(ageSeconds));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
