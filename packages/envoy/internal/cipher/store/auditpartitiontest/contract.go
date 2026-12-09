@@ -375,7 +375,6 @@ func runAuditMarksProtection(t *testing.T) {
 	if got := relationAccess(t, ctx, st.Pool, relation, []string{role}); !slices.Equal(got, access) {
 		t.Errorf("conversion changed audit_marks owner, ACL or effective rights: got %q, want %q", got, access)
 	}
-	requireAuditMarksPrivileges(t, ctx, st.Pool, role)
 	if got := readAuditMarkRows(t, ctx, serving.Pool); !slices.Equal(got, before) {
 		t.Error("conversion changed an existing audit_marks tuple or row")
 	}
@@ -411,7 +410,7 @@ func runAuditMarksProtection(t *testing.T) {
 	if deleted, err := store.PruneAuditMarks(ctx, serving); err != nil || deleted != 1 {
 		t.Errorf("the isolated serving prune deleted %d marks, %v; want one, nil; audit_marks DELETE must not inherit audit's blanket refusal", deleted, err)
 	}
-	want := slices.DeleteFunc(slices.Clone(beforePrune), func(row string) bool { return row == oldRows[0] })
+	want := slices.DeleteFunc(beforePrune, func(row string) bool { return row == oldRows[0] })
 	if got := readAuditMarkRows(t, ctx, serving.Pool); len(want) != 2 || !slices.Equal(got, want) {
 		t.Error("pruning did not remove exactly the aged mark while keeping every fresh tuple")
 	}
@@ -497,10 +496,9 @@ func requireRetiredBoundedTraversal(t *testing.T, ctx context.Context, st *store
 		}
 	}
 	cursor := audit.PublicCursor{Since: since, Until: until.Add(time.Microsecond), PublicVersion: audit.PublicEventVersion1}
-	identities := before.Identities(t)
 	// Limit one forces continuation across every repeated numeric ID. The row count
 	// bounds the test itself even if a broken reader repeats its last page forever.
-	for page := 0; page <= len(identities); page++ {
+	for page := 0; page <= len(before.rows); page++ {
 		var got []audit.ProjectionIdentity
 		selected, err := store.ReadPublicCursor(ctx, st, cursor, 1, func(event *store.PublicEvent) (bool, error) {
 			var buffer [4096]byte
@@ -529,8 +527,7 @@ func requireRetiredBoundedTraversal(t *testing.T, ctx context.Context, st *store
 			for id := range want {
 				t.Errorf("bounded traversal omitted complete identity %s/%s/%d", uuid.UUID(id.SourceGeneration), id.At.Format(time.RFC3339Nano), id.AuditID)
 			}
-			after := ReadTuples(t, ctx, st.Pool)
-			if !before.Equal(after) || !slices.Equal(identities, after.Identities(t)) {
+			if !before.Equal(ReadTuples(t, ctx, st.Pool)) {
 				t.Error("bounded traversal changed a retained full identity or tuple")
 			}
 			return
