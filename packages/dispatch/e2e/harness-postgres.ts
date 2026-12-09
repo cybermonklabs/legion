@@ -119,17 +119,22 @@ function positiveWholeNumber(text: string): number | undefined {
   return Number.isSafeInteger(value) ? value : undefined;
 }
 /** A stack's server. Its data dies with the run and its database is 46 MB with a working set of
- *  one scenario's rows, so each setting here gives up something only a database that outlives
- *  its run can use. What each costs if the database were real is on its own line. Measured in an
- *  issue pod over two stacks and 58 rows of `inbox` and `search`, none of them moves the reset's
- *  own median (51.5 ms before, 52.0 ms after): they take work off a stack's server that this
- *  pod's two cores were not short of, and the runner's four are.
+ *  one scenario's rows, so each setting here but the first gives up something only a database that
+ *  outlives its run can use. What each costs if the database were real is on its own line.
+ *  Measured in an issue pod over two stacks and 58 rows of `inbox` and `search`, none of them moves
+ *  the reset's own median (51.5 ms before, 52.0 ms after): they take work off a stack's server that
+ *  this pod's two cores were not short of, and the runner's four are.
  *
  *  The browser, worker and pinned pgvector-textsearch images preload pg_textsearch via their
  *  postgresql.conf.sample. A shared_preload_libraries override must include it.
  *  If an installation's postgresql.conf.sample lacks this preload, its server may start, but
  *  Dispatch's migrations fail. */
 const settings = [
+  // pg_textsearch's segment compression, off as production's Cloud SQL flag sets it and as the
+  // images' sample sets it, so a stack started from an installation whose sample lacks it runs the
+  // same: 1.5.1 cannot read a compressed posting block near a segment's end, and an index holding
+  // one refuses every search that reads it until REINDEX (timescale/pg_textsearch#584).
+  "pg_textsearch.compress_segments=off",
   // Crash safety. Nothing here survives the run, so a cluster that dies loses nothing anyone
   // reads: a real database would lose committed transactions (`synchronous_commit`) or the
   // whole cluster (`fsync`, `full_page_writes`) to a power cut. With these off no commit waits

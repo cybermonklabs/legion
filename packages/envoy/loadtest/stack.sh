@@ -526,18 +526,24 @@ ports_of() {
 
 start_postgres() {
   if running postgres; then
-    local preloads
+    local preloads compression
     preloads=$(sql postgres 'show shared_preload_libraries') || return 1
     [[ $preloads =~ (^|,)[[:space:]]*(pg_textsearch|\"pg_textsearch\")[[:space:]]*(,|$) ]] ||
       die "the running Postgres does not preload pg_textsearch. Run stack.sh stop, then stack.sh start."
+    compression=$(sql postgres 'show pg_textsearch.compress_segments') || return 1
+    [[ $compression == off ]] ||
+      die "the running Postgres runs with pg_textsearch.compress_segments '$compression', not off. Run stack.sh stop, then stack.sh start."
     return 0
   fi
   check_port postgres postgres
   local log=$LOGS/postgres.out
   # The postmaster takes its port on the command line, so a changed LOADTEST_PG_PORT needs no initdb.
-  # Set the preload here for every owned start, regardless of the installation's sample config.
+  # Set the preload here for every owned start, regardless of the installation's sample config, and
+  # pg_textsearch's segment compression off, as production's Cloud SQL flag sets it: 1.5.1 cannot
+  # read a compressed posting block near a segment's end (timescale/pg_textsearch#584, fixed in
+  # 1.6.0), and an index holding one refuses every read until REINDEX.
   spawn postgres "$log" base_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" \
-    -c shared_preload_libraries=pg_textsearch
+    -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off
   wait_for "Postgres to accept connections" 60 postgres "$log" sql postgres 'select 1'
   set_pid postgres "$(pid_of postgres)"
   note "postgres pid $(pid_of postgres) on 127.0.0.1:$(port postgres)"

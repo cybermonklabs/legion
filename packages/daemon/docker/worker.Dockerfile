@@ -1775,12 +1775,16 @@ RUN --mount=type=bind,from=tar,source=/out/openat2-enosys,target=/tmp/tar/openat
 FROM runtime-base AS runtime
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 # initdb copies this sample into each cluster, including the browser harness's own cluster
-# (DISPATCH_E2E_PG_BIN). Copy only the installed extension files from the build stage.
+# (DISPATCH_E2E_PG_BIN). Copy only the installed extension files from the build stage. The sample
+# turns pg_textsearch's segment compression off for the reason
+# .github/pgvector-textsearch/pgvector-textsearch.Dockerfile gives: 1.5.1 cannot read a compressed
+# posting block near a segment's end.
 COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/lib/postgresql/18/lib/pg_textsearch.so /usr/lib/postgresql/18/lib/
 COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/share/postgresql/18/extension/pg_textsearch.control /install/usr/share/postgresql/18/extension/pg_textsearch--*.sql /usr/share/postgresql/18/extension/
 RUN set -eu; \
     sharedir=$(/usr/lib/postgresql/18/bin/pg_config --sharedir); \
-    printf "\nshared_preload_libraries = 'pg_textsearch'\n" >> "$sharedir/postgresql.conf.sample"
+    printf "\nshared_preload_libraries = 'pg_textsearch'\npg_textsearch.compress_segments = off\n" \
+      >> "$sharedir/postgresql.conf.sample"
 
 # The rest of this stage copies the toolchain first. A layer is reused only while every layer before it is,
 # so this stage copies in the order its inputs change, least often first (main commits in the 30
@@ -2135,6 +2139,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     psql --version; redis-cli --version; sqlite3 --version; nc -h; dig -v; unzip -v; \
     xz --version; pigz --version; zstd --version; bzip2 --version 2> "$scratch/bzip2-version" || { cat "$scratch/bzip2-version" >&2; exit 1; }; sed -n 1p "$scratch/bzip2-version"; \
     grep -Fx "shared_preload_libraries = 'pg_textsearch'" "$(/usr/lib/postgresql/18/bin/pg_config --sharedir)/postgresql.conf.sample"; \
+    grep -Fx "pg_textsearch.compress_segments = off" "$(/usr/lib/postgresql/18/bin/pg_config --sharedir)/postgresql.conf.sample"; \
     legion-testpg check; \
     probe_dsn='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'; \
     LEGION_TESTPG_DIR="$scratch/testpg" LEGION_TEST_PG_DSN="$probe_dsn" legion-testpg ensure; \
@@ -2143,6 +2148,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     probe_db_dsn='postgres://legion_test@127.0.0.1:5433/probe?sslmode=disable'; \
     psql -X -tAq "$probe_db_dsn" -c "select extname from pg_extension where extname = 'vector'" | grep -qx vector; \
     test "$(psql -X -tAq "$probe_db_dsn" -c 'show shared_preload_libraries')" = pg_textsearch; \
+    test "$(psql -X -tAq "$probe_db_dsn" -c 'show pg_textsearch.compress_segments')" = off; \
     test "$(psql -X -tAq "$probe_db_dsn" -c "select extversion from pg_extension where extname = 'pg_textsearch'")" = 1.5.1; \
     psql -X -q -v ON_ERROR_STOP=1 "$probe_db_dsn" -c 'create extension if not exists pg_textsearch'; \
     psql -X -q "$probe_dsn" -c 'drop database probe with (force)'; \

@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -178,6 +181,89 @@ func TestASearchOfThePresentWaitsForTheSearchItemsFill(t *testing.T) {
 	body := searchResponse(t, handler, query)
 	if len(body.Results) != 1 || body.Results[0].ID != issue.Key || body.Total != 1 {
 		t.Fatalf("after the fill finished, q=orrery answered %+v (total %d); want the issue %s alone, total 1", body.Results, body.Total, issue.Key)
+	}
+}
+
+// pg_textsearch 1.5.1 cannot read a compressed posting block that starts within 898 bytes of the
+// end of its segment (timescale/pg_textsearch#584, fixed in 1.6.0): the reader reads a fixed 898
+// bytes from the block's start, past the segment's last page, and every search that reads the
+// block fails with XX000 "Invalid logical page" until REINDEX. So every server Dispatch runs on
+// sets pg_textsearch.compress_segments off, as production's Cloud SQL flag does, and an
+// uncompressed segment holds no such block. One comment of seven 1,030-letter words and zymurgy,
+// spilled from the comment index's memtable, makes a one-page segment whose last posting block,
+// zymurgy's, starts that near the page's end (lengths of 980 to 1,080 letters do). Under the
+// server's own setting the search for zymurgy answers the comment after the spill as before it.
+// The control spills in a transaction that turns the compression on: the same search answers
+// 500 and the bm25 read itself fails with XX000, so the fixture reaches the bug, and a test
+// server that compresses fails the first case.
+func TestASearchReadsTheSegmentAPostingBlockNearItsEndIsSpilledTo(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, spill string
+		want        int
+	}{
+		{"the server's setting", "select bm25_spill_index('search_items_bm25_comment')", http.StatusOK},
+		{"compression on in the spilling transaction",
+			"set local pg_textsearch.compress_segments = on; select bm25_spill_index('search_items_bm25_comment')",
+			http.StatusInternalServerError},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database := newTestHandlerWithStore(t)
+			issue := createInteractionIssue(t, handler, "RSPILL", "Spill survey", "")
+			words := make([]string, 0, 8)
+			for _, letter := range "abcdfgh" {
+				words = append(words, strings.Repeat(string(letter), 1030))
+			}
+			comment := searchComment(t, handler, issue.Key, "alice", strings.Join(append(words, "zymurgy"), " "))
+			query := url.Values{"q": {"zymurgy"}, "kind": {"comment"}, "keywords_only": {"true"}}.Encode()
+			answered := func(when string) *httptest.ResponseRecorder {
+				response := searchRequestOn(t, handler, "/api/v1/search/results", query)
+				if response.Code == http.StatusOK {
+					var body model.SearchResponse
+					if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+						t.Fatal(err)
+					}
+					if len(body.Results) != 1 || body.Results[0].ID != comment {
+						t.Fatalf("%s: q=zymurgy answered %+v; want the comment %s alone", when, body.Results, comment)
+					}
+				}
+				return response
+			}
+			if response := answered("before the spill"); response.Code != http.StatusOK {
+				t.Fatalf("before the spill: q=zymurgy answered %d %s; want 200", response.Code, response.Body)
+			}
+			ctx := context.Background()
+			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, c.spill)
+				return err
+			}); err != nil {
+				t.Fatalf("spill the comment index: %v", err)
+			}
+			if response := answered("after the spill"); response.Code != c.want {
+				t.Fatalf("after the spill: q=zymurgy answered %d %s; want %d (a test server must run with pg_textsearch.compress_segments off)",
+					response.Code, response.Body, c.want)
+			}
+			if c.want == http.StatusOK {
+				return
+			}
+			err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+					return err
+				}
+				rows, err := tx.Query(ctx, "select id from search_items where kind = 'comment' "+
+					"order by text <@> to_bm25query('zymurgy', 'search_items_bm25_comment') limit 1")
+				if err != nil {
+					return err
+				}
+				rows.Close()
+				return rows.Err()
+			})
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "XX000" || !strings.Contains(pgErr.Message, "Invalid logical page") {
+				t.Fatalf("the bm25 read after a compressed spill failed with %v; want XX000 Invalid logical page", err)
+			}
+		})
 	}
 }
 

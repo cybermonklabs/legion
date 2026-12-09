@@ -3,7 +3,8 @@
 #
 # The local dev Postgres, `dispatch-pg` on 127.0.0.1:55432: created from the pinned image when
 # absent, started when stopped, and reused where it preloads both pg_stat_statements and
-# pg_textsearch. Prints the DATABASE_URL it serves.
+# pg_textsearch and runs with pg_textsearch.compress_segments off. Prints the DATABASE_URL it
+# serves.
 #
 # The pinned image is pgvector on PostgreSQL 18 with pg_textsearch 1.5.1 preloaded
 # (.github/ci-images.yaml's pgvector-textsearch row). Dispatch's migrations create `vector` from
@@ -13,8 +14,9 @@
 # postgres:16, then from pgvector on PostgreSQL 16) is refused, naming both images and the commands
 # that dump every database in it, check the dump finished, and restore them into a new container
 # on the pinned image, which works from any image or major and needs no volume. A `dispatch-pg` on
-# the pinned image whose server does not preload both extensions is refused with the same
-# commands, once it is started (when stopped) and its server read. This script never starts,
+# the pinned image whose server does not preload both extensions, or runs with pg_textsearch's
+# segment compression on, is refused with the same commands, once it is started (when stopped) and
+# its server read. This script never starts,
 # stops, renames, removes or recreates a stale container itself, beyond that start: the container
 # can hold other work's databases, and moving it is its owner's call.
 set -euo pipefail
@@ -27,7 +29,10 @@ run_flags=(-d --name "$container" --cpus 2 --memory 2g -e POSTGRES_PASSWORD=disp
 # The priorities read's bound test reads statement times from pg_stat_statements
 # (prioritiesReadQueryIDs in api/priority_read_harness_test.go). Setting shared_preload_libraries
 # replaces the image's list, so name pg_textsearch too. Refuse reuse if either library is missing.
-server_args=(-c shared_preload_libraries=pg_stat_statements,pg_textsearch)
+# pg_textsearch.compress_segments is off, as production's Cloud SQL flag sets it: pg_textsearch
+# 1.5.1 cannot read a compressed posting block near a segment's end (timescale/pg_textsearch#584,
+# fixed in 1.6.0), and an index holding one refuses every read until REINDEX.
+server_args=(-c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off)
 database_url="postgres://postgres:dispatch@127.0.0.1:55432/dispatch?sslmode=disable"
 
 refuse() {
@@ -79,10 +84,15 @@ if [ "$container_image_id" = "$pinned_image_id" ]; then
   preload="$(docker exec "$container" psql -h 127.0.0.1 -U postgres -Atc 'show shared_preload_libraries')"
   if [[ "$preload" =~ (^|,)[[:space:]]*pg_stat_statements[[:space:]]*(,|$) \
      && "$preload" =~ (^|,)[[:space:]]*pg_textsearch[[:space:]]*(,|$) ]]; then
-    printf '%s\n' "DATABASE_URL=$database_url"
-    exit 0
+    compression="$(docker exec "$container" psql -h 127.0.0.1 -U postgres -Atc 'show pg_textsearch.compress_segments')"
+    if [ "$compression" = off ]; then
+      printf '%s\n' "DATABASE_URL=$database_url"
+      exit 0
+    fi
+    reason="$container runs the pinned $image, but its server runs with pg_textsearch.compress_segments '$compression', not off, and pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end. The server takes the setting from the arguments passed at container creation, so $container must be created again."
+  else
+    reason="$container runs the pinned $image, but its server does not preload both pg_stat_statements and pg_textsearch (shared_preload_libraries is '$preload'). The priorities read's bound test needs pg_stat_statements, and Dispatch needs pg_textsearch. The server loads these libraries at startup from the arguments passed at container creation, so $container must be created again."
   fi
-  reason="$container runs the pinned $image, but its server does not preload both pg_stat_statements and pg_textsearch (shared_preload_libraries is '$preload'). The priorities read's bound test needs pg_stat_statements, and Dispatch needs pg_textsearch. The server loads these libraries at startup from the arguments passed at container creation, so $container must be created again."
 else
   container_image="$(docker container inspect -f '{{.Config.Image}}' "$container")"
   reason="$container runs $container_image (image $container_image_id), not the pinned $image, which is pgvector on PostgreSQL 18 with pg_textsearch 1.5.1 preloaded."

@@ -11,8 +11,9 @@
 # the old container stays, stopped and renamed, its removal left to the person as the refusal's
 # last line of text; the script itself never stops, renames, removes, starts or creates anything
 # for it. A `dispatch-pg` on the pinned image is reused only where its server, read once it accepts
-# connections, preloads both pg_stat_statements and pg_textsearch. A server missing either is
-# refused with the same commands. The printed listing, dump, dump check, run and restore lines are replayed through bash
+# connections, preloads both pg_stat_statements and pg_textsearch and runs with
+# pg_textsearch.compress_segments off. A server missing either library, or with the compression on,
+# is refused with the same commands. The printed listing, dump, dump check, run and restore lines are replayed through bash
 # to prove they paste as they read.
 # Its `quote`, which prints those commands, is held to fixtures/shell-quote.json, the table
 # packages/dispatch's shellQuote test reads too, so the two copies of the rule cannot drift apart.
@@ -35,7 +36,8 @@ readonly url="DATABASE_URL=postgres://postgres:dispatch@127.0.0.1:55432/dispatch
 
 # The fake docker. FAKE_CONTAINER=absent makes `container inspect` fail; otherwise the container
 # runs image FAKE_IMAGE_ID (created as FAKE_CONFIG_IMAGE) and is running when FAKE_RUNNING=true,
-# and its server accepts connections and preloads FAKE_PRELOAD (its shared_preload_libraries).
+# and its server accepts connections, preloads FAKE_PRELOAD (its shared_preload_libraries) and runs
+# with pg_textsearch.compress_segments FAKE_COMPRESSION.
 # The pinned image is present when FAKE_PINNED_PRESENT=true.
 cat >"${temporary_dir}/bin/docker" <<'EOF'
 #!/usr/bin/env bash
@@ -59,6 +61,7 @@ case "$1 $2" in
     case "$*" in
       *" pg_isready -h 127.0.0.1 -U postgres") printf '127.0.0.1:5432 - accepting connections\n' ;;
       *" psql -h 127.0.0.1 -U postgres -Atc show shared_preload_libraries") printf '%s\n' "$FAKE_PRELOAD" ;;
+      *" psql -h 127.0.0.1 -U postgres -Atc show pg_textsearch.compress_segments") printf '%s\n' "$FAKE_COMPRESSION" ;;
       *) echo "fake docker: unexpected exec: $*" >&2; exit 2 ;;
     esac
     ;;
@@ -88,7 +91,7 @@ run_case() {
   : >"$calls"
   status=0
   env PATH="${temporary_dir}/bin:${PATH}" FAKE_CALLS="$calls" FAKE_PINNED_ID="$pinned_id" \
-    FAKE_CONTAINER=present FAKE_PINNED_PRESENT=true FAKE_RUNNING=true FAKE_PRELOAD=pg_stat_statements,pg_textsearch \
+    FAKE_CONTAINER=present FAKE_PINNED_PRESENT=true FAKE_RUNNING=true FAKE_PRELOAD=pg_stat_statements,pg_textsearch FAKE_COMPRESSION=off \
     FAKE_IMAGE_ID="$pinned_id" FAKE_CONFIG_IMAGE="$pinned" \
     "$@" bash "$script" >"$out" 2>"$err" || status=$?
 }
@@ -98,10 +101,10 @@ read_only() {
 }
 
 run_case FAKE_CONTAINER=absent
-if [ "$status" -ne 0 ] || [ "$(cat "$out")" != "$url" ] || ! grep -qxF "run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 $pinned -c shared_preload_libraries=pg_stat_statements,pg_textsearch" "$calls"; then
-  fail "no dispatch-pg: created from the pinned image, preloading pg_stat_statements and pg_textsearch"
+if [ "$status" -ne 0 ] || [ "$(cat "$out")" != "$url" ] || ! grep -qxF "run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 $pinned -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off" "$calls"; then
+  fail "no dispatch-pg: created from the pinned image, preloading pg_stat_statements and pg_textsearch, compression off"
 else
-  printf 'PASS: no dispatch-pg: created from the pinned image, preloading pg_stat_statements and pg_textsearch, URL printed\n'
+  printf 'PASS: no dispatch-pg: created from the pinned image, preloading pg_stat_statements and pg_textsearch, compression off, URL printed\n'
 fi
 
 run_case
@@ -153,7 +156,7 @@ readonly sequence=(
   "$trailer_command"
   "docker stop dispatch-pg"
   "docker rename dispatch-pg $backup"
-  "docker run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 $pinned -c shared_preload_libraries=pg_stat_statements,pg_textsearch"
+  "docker run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 $pinned -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off"
   "$wait_ready"
   "docker exec -i dispatch-pg psql -h 127.0.0.1 -U postgres -q -f - < '$dump'"
   "$list_databases"
@@ -249,7 +252,7 @@ replayed_run="$(replay "$printed_run" </dev/null)"
 replayed_restore="$(replay "$printed_restore" </dev/null)"
 want_list="$(printf '%s\n' exec dispatch-pg psql -U postgres -Atc 'select datname from pg_database where not datistemplate and datallowconn and datconnlimit <> -2 order by 1')"
 want_dump="$(printf '%s\n' exec dispatch-pg pg_dumpall -U postgres --clean --if-exists)"
-want_run="$(printf '%s\n' run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 "$pinned" -c shared_preload_libraries=pg_stat_statements,pg_textsearch)"
+want_run="$(printf '%s\n' run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 "$pinned" -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off)"
 want_restore="$(printf '%s\n' exec -i dispatch-pg psql -h 127.0.0.1 -U postgres -q -f - "$want_dump")"
 if [ -z "$printed_list" ] || [ -z "$printed_dump" ] || [ -z "$printed_trailer" ] || [ -z "$printed_run" ] \
   || [ -z "$printed_restore" ] || [ "$replayed_list" != "$want_list" ] || [ -n "$replayed_dump" ] \
@@ -319,6 +322,18 @@ for preload in '' pg_stat_statements pg_textsearch; do
     printf "PASS: a running dispatch-pg on the pinned image preloading '%s': refused with the dump-and-restore sequence in order, nothing changed\n" "${preload:-nothing}"
   fi
 done
+
+# Refuse reuse on the pinned image whose server runs with pg_textsearch's segment compression on,
+# which a container created before the script passed the setting does, with the same sequence.
+readonly compression_read="exec dispatch-pg psql -h 127.0.0.1 -U postgres -Atc show pg_textsearch.compress_segments"
+run_case TMPDIR="$spaced_tmp" FAKE_COMPRESSION=on
+if [ "$status" -ne 1 ] || [ -s "$out" ] || ! read_only || ! grep -qxF "$compression_read" "$calls" \
+  || ! grep -qF "dev-postgres: dispatch-pg runs the pinned $pinned, but its server runs with pg_textsearch.compress_segments 'on', not off" "$err" \
+  || ! in_order "${pinned_sequence[@]}"; then
+  fail "a running dispatch-pg on the pinned image with compression on: refused with the dump-and-restore sequence, nothing changed"
+else
+  printf 'PASS: a running dispatch-pg on the pinned image with compression on: refused with the dump-and-restore sequence in order, nothing changed\n'
+fi
 
 # The same, stopped, with another module preloaded: the script starts it, as it starts any
 # dispatch-pg on the pinned image, to read its server, so the printed sequence starts nothing.

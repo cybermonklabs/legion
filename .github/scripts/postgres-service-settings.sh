@@ -86,6 +86,13 @@
 #     TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead prepares a transaction, and it
 #     skips on a server that allows none, which is Postgres's default. One test prepares one
 #     transaction at a time, so 10 is room enough.
+#   pg_textsearch.compress_segments = off, as production's Cloud SQL database flag sets it.
+#     pg_textsearch 1.5.1's compressed posting reader reads a fixed 898 bytes from where a posting
+#     block starts, past the segment's end for a block near it, and an index holding such a block
+#     refuses every read and vacuum of it with XX000 "Invalid logical page" until REINDEX
+#     (timescale/pg_textsearch#584, fixed in 1.6.0). The image's postgresql.conf.sample sets it
+#     too (.github/pgvector-textsearch/pgvector-textsearch.Dockerfile); the command line holds a
+#     service to it whichever image digest a job pins.
 #
 # The read-back also holds the container's /dev/shm to 1 GiB, the service's `--shm-size=1g`.
 # Docker gives a container 64 MiB, and Postgres keeps its dynamic shared memory there (parallel
@@ -134,7 +141,7 @@ shopt -s inherit_errexit
 
 # The server's command line, setting by setting, as `show` reports each one. A step that names
 # another workflow revision has the server held to that revision's list in its place.
-settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1030 max_prepared_transactions=10)
+settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1030 max_prepared_transactions=10 pg_textsearch.compress_segments=off)
 # The service's --shm-size=1g, as docker inspect reports HostConfig.ShmSize.
 shm_size=1073741824
 

@@ -20,15 +20,22 @@ func TestTheTestPostgresLoadsPgTextsearch(t *testing.T) {
 		testdb.SkipOutsideCI(t, "no usable Docker runtime: %v", err)
 	}
 
+	t.Run("the image's own settings", func(t *testing.T) {
+		// Image with no command, as URL starts it: its postgresql.conf.sample must preload
+		// pg_textsearch and turn its segment compression off.
+		checkTextsearch(t, false)
+	})
 	t.Run("CI service settings", func(t *testing.T) {
 		// The command from .github/scripts/postgres-service-settings.sh --command must
 		// leave the image's own preload in effect.
 		checkTextsearch(t, false, "postgres", "-c", "fsync=off", "-c", "full_page_writes=off",
-			"-c", "synchronous_commit=off", "-c", "max_connections=1000", "-c", "max_prepared_transactions=10")
+			"-c", "synchronous_commit=off", "-c", "max_connections=1000", "-c", "max_prepared_transactions=10",
+			"-c", "pg_textsearch.compress_segments=off")
 	})
 	t.Run("explicit preload", func(t *testing.T) {
 		// The priorities tests' CI server and dev-postgres.sh replace the image's list.
-		checkTextsearch(t, true, "postgres", "-c", "shared_preload_libraries=pg_stat_statements,pg_textsearch")
+		checkTextsearch(t, true, "postgres", "-c", "shared_preload_libraries=pg_stat_statements,pg_textsearch",
+			"-c", "pg_textsearch.compress_segments=off")
 	})
 }
 
@@ -78,6 +85,16 @@ func checkTextsearch(t *testing.T, explicit bool, command ...string) {
 	}
 	if explicit && !statements {
 		t.Fatalf("shared_preload_libraries = %q, missing pg_stat_statements", preload)
+	}
+	// pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end
+	// (timescale/pg_textsearch#584), so every test server runs with the compression off, as
+	// production's Cloud SQL flag sets it.
+	var compression string
+	if err := db.QueryRow(ctx, "show pg_textsearch.compress_segments").Scan(&compression); err != nil {
+		t.Fatalf("read pg_textsearch.compress_segments: %v", err)
+	}
+	if compression != "off" {
+		t.Fatalf("pg_textsearch.compress_segments = %q, want off", compression)
 	}
 	var version string
 	if err := db.QueryRow(ctx, "select default_version from pg_available_extensions where name = 'pg_textsearch'").Scan(&version); err != nil {

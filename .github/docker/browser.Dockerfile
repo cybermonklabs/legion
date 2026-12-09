@@ -20,8 +20,10 @@
 # 990,220,611 bytes compressed in 7 layers for linux/amd64.
 #
 # PostgreSQL 18 carries pgvector and pg_textsearch 1.5.1, and the server's postgresql.conf.sample
-# preloads pg_textsearch, so every cluster the Dispatch browser harness's own initdb makes
-# preloads it (packages/dispatch/e2e/harness-postgres.ts).
+# preloads pg_textsearch and turns its segment compression off, so every cluster the Dispatch
+# browser harness's own initdb makes does both (packages/dispatch/e2e/harness-postgres.ts). The
+# compression is off for the reason .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+# gives: 1.5.1 cannot read a compressed posting block near a segment's end.
 #
 # The file store the Dispatch browser suite uploads through, which CI ran as a `docker run` of
 # chrislusf/seaweedfs:3.97 published on 127.0.0.1:18333. A job inside a container cannot reach a
@@ -204,7 +206,8 @@ COPY --from=textsearch-build /src/pg_textsearch/LICENSE /usr/share/doc/pg_textse
 # initdb copies this sample into each new cluster, including the harness's template.
 RUN set -eu; \
     sharedir=$(/usr/lib/postgresql/18/bin/pg_config --sharedir); \
-    printf "\nshared_preload_libraries = 'pg_textsearch'\n" >> "$sharedir/postgresql.conf.sample"
+    printf "\nshared_preload_libraries = 'pg_textsearch'\npg_textsearch.compress_segments = off\n" \
+      >> "$sharedir/postgresql.conf.sample"
 
 # initdb and pg_ctl live only in the version directory (the DISPATCH_E2E_PG_BIN the suite
 # names); psql, pg_config and the rest are also reachable through postgresql-common's wrappers
@@ -271,6 +274,7 @@ RUN set -eu; \
       || { echo 'pg_textsearch.control: expected default_version 1.5.1' >&2; exit 1; }; \
     test -f "$("$pgbin/pg_config" --pkglibdir)/pg_textsearch.so"; \
     grep -Fx "shared_preload_libraries = 'pg_textsearch'" "$sharedir/postgresql.conf.sample"; \
+    grep -Fx "pg_textsearch.compress_segments = off" "$sharedir/postgresql.conf.sample"; \
     test "$(id -u pwuser)" = "$RUNNER_UID"; \
     scratch=$(mktemp -d /tmp/pg-textsearch.XXXXXXXX); \
     trap 'runuser -u pwuser -- "$pgbin/pg_ctl" -D "$scratch/data" -m immediate -w stop >/dev/null 2>&1 || true; rm -rf "$scratch"' EXIT; \
@@ -283,6 +287,10 @@ RUN set -eu; \
       -c 'show shared_preload_libraries'); \
     test "$loaded" = pg_textsearch \
       || { echo "shared_preload_libraries: expected pg_textsearch, got '$loaded'" >&2; exit 1; }; \
+    compression=$(runuser -u pwuser -- "$pgbin/psql" -XAt -v ON_ERROR_STOP=1 -h "$scratch" -d postgres \
+      -c 'show pg_textsearch.compress_segments'); \
+    test "$compression" = off \
+      || { echo "pg_textsearch.compress_segments: expected off, got '$compression'" >&2; exit 1; }; \
     runuser -u pwuser -- "$pgbin/psql" -X -v ON_ERROR_STOP=1 -h "$scratch" -d postgres \
       -c 'create extension pg_textsearch'; \
     runuser -u pwuser -- "$pgbin/pg_ctl" -D "$scratch/data" -m fast -w stop; \
