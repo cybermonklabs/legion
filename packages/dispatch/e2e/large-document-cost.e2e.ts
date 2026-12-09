@@ -1453,20 +1453,16 @@ test("a large marked document measures its presses and prints the fourth smalles
     throw new Error("LARGE_DOCUMENT_RUNS must be an integer from 1 to 5");
   }
   const runsPerSetting = Number(runCount);
-  // Seed/reset: 70 s. A pair of runs: 476 s at 2x plus an estimated 825 s at 4x, plus 15 s for
-  // the floors added after that sizing: in one pod run (gVisor, slower than CI's runner) the
-  // static page took 3.3 s at 2x, the bare element at 2x and 390x844 5.9 s, the static page at
-  // 4x 5.0 s. Each run's start-to-edit page is allowed its two 180 s timeouts, to its figure and
-  // from its Backspace to the server, 720 s a pair of runs: an upper bound. The head Job on a
-  // builds node measured the figure at 3.3 to 7.7 s, and each run prints the page's whole time
-  // (`large document start-to-edit page`). A markdown file's run may take its whole 600 s on top,
-  // at each run of each setting. Add 15 per cent, leaving harness setup and teardown to the CI
-  // step's larger budget.
+  // CI run 48206458551 measured maxima of 121.78 s at 2x and 378.83 s at 4x, including
+  // the floors and each run's whole start-to-edit page. Allow 70 s for the 54.83 s seed
+  // and reset/indexing. A markdown file's run may take its whole 600 s on top, at each run
+  // of each setting. Add 15 per cent, leaving harness setup and teardown to the CI step's
+  // larger budget (.github/ci-notes/dispatch-browser.md#the-large-document-cost-job-and-its-budget).
   const fileSeconds =
     MARKDOWN_FILE === undefined
       ? 0
       : (FILE_RUN_TIMEOUT_MS / 1000) * SETTINGS.length * runsPerSetting;
-  test.setTimeout((70 + (1301 + 15 + 720) * runsPerSetting + fileSeconds) * 1150);
+  test.setTimeout(Math.ceil((70 + (121.78 + 378.83) * runsPerSetting + fileSeconds) * 1150));
   expect(test.info().config.workers, "the timing row needs the machine to itself").toBe(1);
   await resetDatabase();
   const { seed, markdown } = await documentToSeed();

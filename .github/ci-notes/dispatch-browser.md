@@ -1328,51 +1328,52 @@ It restores no Go cache: in run 47541096589 the restore of go-browser-binaries r
 received 433 MB, and the build step after it still printed 110 `go: downloading` lines, so in this
 container job the restore put nothing where Go reads.
 
-The sizing run was `infra-7750-cost-row-wmx5m` in `builds` on a 4-CPU Intel Xeon node, at
-the capped size (11,535 blocks, 65,533 elements with marks).
-The five 2× runs took 363, 400, 263, 476 and 410 seconds.
-The first 4× run started after the last 2× run at 18:12:19 UTC.
-Its bare-element phase ended at 18:12:44, the two readers opened by 18:14:59 and 18:15:16,
-typing ended at 18:17:46, and the remote burst ended at 18:21:14.
-It closed the tabs at 18:25:43 after missing the last scroll click, 804 seconds after it began.
-Allow 21 more seconds for the last click, press and phase readout (the run's slowest press was
-17.9 seconds), for an estimated 825 seconds per complete 4× run.
-No complete 4× run was measured.
+The browser step has a 50-minute timeout, and the job has a 63-minute timeout.
+They use [CI run 48206458551, job 147971480311](https://github.com/cybermonklabs/legion/actions/runs/48206458551/job/147971480311) at `eefbc0c8d49952f09c69de94d9b9a4d6a878565f`, with `LARGE_DOCUMENT_RUNS: 5` and `1 passed (41.2m)`.
+The job ran on `ubuntu-24.04` from `2026-12-09T01:41:45Z` to `02:28:07Z`: 2,782 s (46m 22s).
+Its measurement step ran from `01:46:45Z` to `02:28:00Z`: 2,475 s (41m 15s).
+Setup and builds took 300 s before that step, and post steps took 7 s.
 
-Sizing for five runs at each setting uses the 2× maximum and the 4× estimate:
-`5 × (476 + 825) + 95 = 6,600 s`.
-The 95 seconds cover the 59-second seed, database reset, harness boot and teardown:
-the dashboard build ended at 17:39:03, the first timed sample began at 17:40:28, and the harness
-stopped within two seconds of the last tabs closing.
-The row's two floors with no editor (the static page at both settings, and the bare element also
-at 2× and 390×844) add 14.2 seconds a pair of runs, measured in an issue pod, so 15 seconds each.
-Each run also opens a start-to-edit page of its own.
-In builds Job `infra-7750-ste-seed4-btlg8`, on a node that draws the document's open more
-slowly than CI's runner, that page took 3.3 to 7.7 seconds until its figure, before the wait for
-the server to hold the text from before the key.
-No CI run has measured the page's whole time yet, so the sizing allows each page its two
-180-second waits, as the row's own `test.setTimeout` does: `10 × 360 = 3,600 s`.
+The five 2× desktop (`1440x900`) runs took 110.85, 113.78, 117.36, 114.08 and 121.78 s.
+The five 4× phone (`390x844`) runs took 351.75, 369.71, 363.89, 364.47 and 378.83 s.
+Each run includes its floors and whole start-to-edit page, so these times need no separate page allowance.
+The ten start-to-edit pages took:
+
+- At 2×: 3,692.1, 4,568.8, 4,846.6, 4,550.5 and 4,540.2 ms.
+
+- At 4×: 7,826.3, 7,769.2, 7,631.6, 7,410.4 and 7,593.5 ms.
+
+Their sum is 60,429.2 ms = 60.4292 s (60.43 s), including Backspace to restored server text and close.
+The seed took 54.83 s, and post-close indexing took 1.52 s.
+
+The row uses the per-setting maxima, `121.78 + 378.83 = 500.61 s` per pair of runs, plus 70 s for seed and reset/indexing.
+For five census runs, `(70 + 5 × 500.61) × 1.15 = 2,959.0075 s`, rounded up to 2,959,008 ms (2,959.01 s).
+Markdown-file mode adds `fileSeconds` before the 15 per cent margin, allowing 600 s for each run of each setting.
 The step stays above the row's own timeout, so the row, and not the step, stops a slow run.
-The rule in this file's head gives `(6,600 + 5 × 15 + 3,600) × 1.15 = 11,816.25 s`, rounded up
-to 197 minutes for the browser step.
-The row prints each start-to-edit page's whole time, so the first CI run with those pages
-measures what they add, and the allowance comes down to that measure.
+The step's 95 s allowance includes seed, database reset, harness boot and teardown.
+`(95 + 5 × 500.61) × 1.15 = 2,987.7575 s` (2,987.76 s), rounded up to 50 minutes (3,000 s).
 For the job, add 363 seconds for setup and builds (the first 290 seconds of the builds log
 plus 73 seconds for contracts and dashboard), 355 seconds for the alone job's maximum image
 pull, and 19 seconds for runner setup and cleanup from the shard census.
-`197 min + 737 s` rounds up to 210 minutes.
+`50 min + 737 s = 3,737 s` rounds up to 63 minutes (3,780 s).
+The limits are `2,959.01 s < 3,000 s < 3,780 s`: row, step, then job.
+
+The old 124/125-minute sizing estimate came from the earlier incomplete `builds`-cluster run `infra-7750-cost-row-wmx5m`, on a 4-CPU Intel Xeon node at the capped size (11,535 blocks, 65,533 elements with marks).
+It used a 476 s maximum per 2× run and an estimated 825 s per 4× run; no complete 4× run was measured.
+That run preceded the editor cuts and used a slower machine than GitHub's `ubuntu-24.04` runner.
+The 124/125-minute figures were estimates, not observed CI time.
 
 A timeout bounds a run and bills nothing it does not use.
-Before the start-to-edit pages, the sizing estimate was 7,412 seconds from job start to end
-before the timeout margin, or 124 billed minutes after rounding up.
+The observed CI job took 46m 22s, or 47 billed minutes after rounding up.
 At [GitHub's standard Linux x64 rate](https://docs.github.com/en/billing/reference/actions-runner-pricing)
-of $0.006 per minute and one scheduled run per day, that is $0.744 per day (about $0.74), and
-ten pages at the measured 3.3 to 7.7 seconds add at most 77 seconds, 125 billed minutes in all,
-before their wait for the server; GitHub charges nothing for standard runners on this public repository.
+of $0.006 per minute and one scheduled run per day, that is `47 × $0.006 = $0.282` per day.
+GitHub charges $0 for standard runners on this public repository.
 Manual checks add one run per dispatch.
 No 45-minute bar holds this job: the developing-ci skill's bar applies to a change's pull request
 and merge group and to a push to the default branch or of a tag, and "a scheduled run is held to
 no bar"; a dispatch is none of those.
+
+This passing run does not prove trace retention on a timed-out run.
 
 ## Why the large-document cost job uploads its trace on failure alone
 
