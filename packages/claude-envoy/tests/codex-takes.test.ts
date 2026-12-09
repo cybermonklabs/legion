@@ -8,7 +8,12 @@ import { createCodexDelivery } from "../src/codex/codex-delivery"
 import { codexInboxDirectory, putInbox, takeInbox } from "../src/codex/codex-inbox"
 import { codexTakes } from "../src/codex/codex-takes"
 import { followTranscript, transcriptEvents } from "../src/codex/codex-transcript"
-import { readTakenMessages, takenMessagesDirectory } from "../src/taken-messages"
+import {
+  queuedTakesDirectory,
+  readTakenMessages,
+  takenMarkerName,
+  takenMessagesDirectory,
+} from "../src/taken-messages"
 import { waitFor } from "./channel-session-harness"
 
 const scratch = temporaryDirectories("codex-takes")
@@ -46,7 +51,7 @@ test("queue receipts stay absent; each transcript user event restores exactly on
   )
   expect(await readTakenMessages(directory, "recipient")).toEqual(new Set(["first"]))
   // Model a crash after the journal take but before its marker survived.
-  await rm(join(takenMessagesDirectory(directory, "recipient"), "first.taken"))
+  await rm(join(takenMessagesDirectory(directory, "recipient"), takenMarkerName("first")))
   const after = codexTakes(directory, (text) => warnings.push(text))
   await after.restore("thread")
   // Loading pending attribution itself is no take. Replaying the first event must not take second.
@@ -220,7 +225,7 @@ for (const path of ["idle", "turn-end-sweep"] as const) {
       `#!${process.execPath}
 import { readdirSync, writeFileSync } from 'node:fs';
 const argument = process.argv.find((word) => word.startsWith('--message=')).slice('--message='.length);
-const pending = readdirSync(${JSON.stringify(join(directory, "turns", "thread.queued"))});
+const pending = readdirSync(${JSON.stringify(queuedTakesDirectory(directory, "thread"))});
 writeFileSync(${JSON.stringify(queued)}, JSON.stringify({argument, pending}));
 `,
       { mode: 0o700 },

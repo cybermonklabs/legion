@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, test } from "bun:test"
+import { afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
@@ -40,9 +40,19 @@ import {
 // skip would hide the only run of the check (GITHUB_ACTIONS, not CI: agent harnesses on the devbox
 // export CI=true).
 const claude = process.env["LEGION_TEST_CLAUDE"]
-// LEGION_TEST_LEGION: verification supplies head's bridge; CI omits its Go build to fit its job bound.
-const bridgePath = process.env["LEGION_TEST_LEGION"]
-const bridgeBinary = bridgePath === undefined ? undefined : (Bun.which(bridgePath) ?? undefined)
+/** The `legion` LEGION_TEST_LEGION names, which the Legion bridge row runs: point it at one built
+ *  from this checkout, since the one installed in the machine's image is not this checkout's. CI
+ *  builds none. Unset, only that row skips; a value that resolves to no executable fails the file. */
+function legionBridge(): string | undefined {
+  const path = process.env["LEGION_TEST_LEGION"]
+  if (path === undefined) return undefined
+  const executable = Bun.which(path)
+  if (executable === null) {
+    throw new Error(`LEGION_TEST_LEGION names ${path}, which resolves to no executable`)
+  }
+  return executable
+}
+const bridgeBinary = legionBridge()
 const onActions = process.env["GITHUB_ACTIONS"] === "true"
 const skipped = claude === undefined && !onActions
 const binary = (): string => {
@@ -54,9 +64,6 @@ const packageRoot = resolve(import.meta.dir, "..")
 const releasedPlugin = process.env["LEGION_TEST_CLAUDE_PLUGIN_DIR"]
 const plugin = temporaryDirectory("claude-reference-plugin")
 const makeRoot = temporaryDirectories("claude-reference")
-// The NATS server the real-host reference rows relay their frames over: LEGION_TEST_NATS_URL,
-// else a container of this file's own, which needs Docker (`referenceNats`).
-const natsUrl = referenceNats(skipped)
 beforeAll(() => {
   if (skipped || releasedPlugin !== undefined) return
   const build = Bun.spawnSync([process.execPath, "scripts/build.ts", "--out", plugin], {
@@ -399,11 +406,17 @@ function streamSession(
   readonly resultCount: () => number
   readonly completedAfter: (before: number) => Promise<void>
 } {
-  if (bridge && bridgeBinary === undefined)
-    throw new Error("a bridge run requires an executable LEGION_TEST_LEGION built from the head")
+  const bridgeArgv: string[] = []
+  if (bridge) {
+    if (bridgeBinary === undefined)
+      throw new Error(
+        "a bridge run requires LEGION_TEST_LEGION to name a legion built from this checkout",
+      )
+    bridgeArgv.push(bridgeBinary, "claude-bridge", "--")
+  }
   const run = Bun.spawn(
     [
-      ...(bridge ? [bridgeBinary as string, "claude-bridge", "--"] : []),
+      ...bridgeArgv,
       binary(),
       ...CLAUDE_FLAGS,
       "-p",
@@ -632,596 +645,604 @@ interface RealClaudeSetup extends ClaudeSetup {
   readonly routes: ReferenceRoutes
 }
 
-async function realSetUp(): Promise<RealClaudeSetup> {
-  const setup = await setUp()
-  const routes = referenceRoutes(() => setup.session, setup.work, cleanup)
-  setup.standin.reference = routes
-  setup.env["ENVOY_URL"] = setup.standin.base
-  setup.env["ENVOY_NATS_URL"] = natsUrl()
-  return { ...setup, routes }
-}
+// Only the reference rows relay over NATS, so only they start its server: the one at
+// LEGION_TEST_NATS_URL, else a container of this file's own, which needs Docker (`referenceNats`).
+// A run with neither fails these rows alone.
+describe("over NATS", () => {
+  const natsUrl = referenceNats(skipped)
 
-async function transcriptOf(setup: ClaudeSetup): Promise<string> {
-  return until("Claude's real transcript", async () => {
-    for await (const file of new Bun.Glob("projects/**/*.jsonl").scan(
-      setup.env["CLAUDE_CONFIG_DIR"],
-    )) {
-      if (file.endsWith(`/${setup.session}.jsonl`))
-        return join(setup.env["CLAUDE_CONFIG_DIR"] as string, file)
-    }
-    return undefined
-  })
-}
-
-async function claudeUserTake(transcript: string, marker: string) {
-  return until(
-    `an actual Claude user row for ${marker}, not a reference-list mention`,
-    async () => {
-      const complete = (await readFile(transcript, "utf8")).split("\n").slice(0, -1)
-      return complete
-        .map((line) => JSON.parse(line) as Record<string, unknown>)
-        .find((row) => {
-          const content = JSON.stringify(row["message"] ?? null)
-          return (
-            row["type"] === "user" &&
-            content.includes(marker) &&
-            !content.includes("[Dispatch: what people wrote")
-          )
-        })
-    },
-  )
-}
-
-async function terminalRowTake(setup: ClaudeSetup, messageId: string) {
-  const file = join(setup.pluginData, "turns", `${setup.session}.json`)
-  return until(`the real terminal's rows[] entry for ${messageId}`, async () => {
-    let raw: string
-    try {
-      raw = await readFile(file, "utf8")
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
-      throw error
-    }
-    const state = JSON.parse(raw) as {
-      readonly rows?: readonly { readonly row: string; readonly message_id: string }[]
-    }
-    return state.rows?.find((row) => row.message_id === messageId)
-  })
-}
-
-/** The mod of the process started after the Dispatch request `from` (a route read's index): a
- *  registration an earlier process of the same session made says nothing of this one's mod. */
-async function modConnected(setup: RealClaudeSetup, from = 0) {
-  await until("the actual mod's delivery-capability registration", () =>
-    setup.routes.requests.find(
-      (request) =>
-        request.index > from &&
-        request.path === "/v1/interests/subscribe" &&
-        Array.isArray(request.body["capabilities"]) &&
-        request.body["capabilities"].includes("btw"),
-    ),
-  )
-}
-
-function agentCall(label: string): Block[] {
-  return [
-    {
-      type: "tool_use",
-      name: "Agent",
-      input: {
-        description: label,
-        prompt: `${ASSIGNMENT} ${label}`,
-        subagent_type: "general-purpose",
-      },
-    },
-  ]
-}
-
-async function startSubagent(
-  setup: RealClaudeSetup,
-  host: { turn(text: string): Promise<void> },
-  label: string,
-) {
-  const from = setup.standin.messages.length
-  let called = false
-  setup.standin.respond = (request) => {
-    if (!called && carries(request, `${SUBAGENT_PROMPT} ${label}`)) {
-      called = true
-      return agentCall(label)
-    }
-    return [{ type: "text", text: "Done." }]
+  async function realSetUp(): Promise<RealClaudeSetup> {
+    const setup = await setUp()
+    const routes = referenceRoutes(() => setup.session, setup.work, cleanup)
+    setup.standin.reference = routes
+    setup.env["ENVOY_URL"] = setup.standin.base
+    setup.env["ENVOY_NATS_URL"] = natsUrl()
+    return { ...setup, routes }
   }
-  await host.turn(`${SUBAGENT_PROMPT} ${label}`)
-  // Claude Code may launch Agent asynchronously. The parent's result does not prove that
-  // SubagentStart has run: wait for the real subagent's own provider request.
-  return until(`the real Agent tool's SubagentStart provider payload for ${label}`, () =>
-    setup.standin.messages
-      .slice(from)
-      .find(
-        (seen) =>
-          carries(seen, `${ASSIGNMENT} ${label}`) && !carries(seen, `${SUBAGENT_PROMPT} ${label}`),
-      ),
-  )
-}
 
-test.skipIf(skipped)(
-  "real references: same-id resume holds NATS Send and issue card until the first list, then terminal rows reach a later SubagentStart list",
-  async () => {
-    const began = performance.now()
-    const setup = await realSetUp()
-    const keep = preservedItems(setup.session)
-    setup.routes.items = keep
-    await print(setup, ["--session-id", setup.session, "Establish the session."])
-    const recorded = recordedReferenceScenario(setup.session)
-    const send = recorded?.send ?? personMessage("RESUME-SEND")
-    const card = recorded?.card ?? personMessage("RESUME-ISSUE-CARD")
-    const items = recorded?.items ?? [
-      messageItem(setup.session, send, { targeted: true }),
-      messageItem(setup.session, card, { targeted: true, issue: true }),
-      ...keep,
-    ]
-    setup.routes.items = items
-    setup.routes.total = recorded?.total
-    setup.routes.since = recorded?.since
-    const beforeExcluded = recorded?.pending ?? new Set([send.id, card.id])
-    const afterExcluded = new Set(beforeExcluded)
-    afterExcluded.delete(send.id)
-    afterExcluded.delete(card.id)
-    setup.routes.register(send)
-    const relay = await heldRelay(setup.session, cleanup, natsUrl())
-    const sendFrame = relay.hold(send)
-    const cardFrame = relay.hold(card, "steer", recorded?.cardIssue ?? true)
-    const held = Promise.withResolvers<readonly Block[]>()
-    cleanup.push(async () => {
-      held.resolve([{ type: "text", text: "Case ended." }])
+  async function transcriptOf(setup: ClaudeSetup): Promise<string> {
+    return until("Claude's real transcript", async () => {
+      for await (const file of new Bun.Glob("projects/**/*.jsonl").scan(
+        setup.env["CLAUDE_CONFIG_DIR"],
+      )) {
+        if (file.endsWith(`/${setup.session}.jsonl`))
+          return join(setup.env["CLAUDE_CONFIG_DIR"] as string, file)
+      }
+      return undefined
     })
-    setup.standin.respond = (request) =>
-      carries(request, "Resume reference barrier.")
-        ? held.promise
-        : [{ type: "text", text: "Noted." }]
-    const registered = setup.routes.requests.length
-    const host = streamSession(setup, ["--resume", setup.session])
-    const turn = host.turn("Resume reference barrier.")
-    const reference = await until("the first resumed provider payload", () =>
-      setup.standin.messages.find((request) => carries(request, "Resume reference barrier.")),
-    )
-    expect(relay.released).toEqual([])
-    await modConnected(setup, registered)
-    await sendFrame.release()
-    await cardFrame.release()
-    // The mod stores each as a row of the running turn, and its take record is the terminal row;
-    // Claude Code writes such a row to the transcript only once the turn goes on past the held
-    // reply, so the reply is released at the take record and the transcript is read after it.
-    const written = await terminalRowTake(setup, send.id)
-    held.resolve([{ type: "text", text: "The parent can read its rows." }])
-    const transcript = await transcriptOf(setup)
-    const sendRow = await claudeUserTake(transcript, send.body)
-    expect(sendRow["uuid"]).toBe(written.row)
-    await claudeUserTake(transcript, card.body)
-    await turn
-    setup.standin.respond = undefined
-    const after = await startSubagent(setup, host, "AFTER-TERMINAL-ROWS")
-    expect(providerTexts(after.body).join("\n")).toContain(card.body)
-    expectReference(
-      after.body,
-      items,
-      afterExcluded,
-      `SubagentStart provider request ${after.index}`,
-      { total: setup.routes.total ?? items.length },
-    )
-    await host.end()
-    console.log(
-      `Claude same-id ${setup.session}: SessionStart request ${reference.index}; actual terminal rows ${send.id}, ${card.id}; later SubagentStart ${after.index}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
-    )
-    // Deliberately last: a baseline leak must not prevent exercising the real positive takes.
-    expectReference(
-      reference.body,
-      items,
-      beforeExcluded,
-      `SessionStart resume provider request ${reference.index}, before either relay frame`,
-      { total: setup.routes.total ?? items.length },
-    )
-  },
-)
+  }
 
-test.skipIf(skipped)(
-  "real references: a NATS Send held in the accept queue stays out of the first SubagentStart list until the parent actually takes it",
-  async () => {
-    const began = performance.now()
-    const setup = await realSetUp()
-    const keep = preservedItems(setup.session)
-    setup.routes.items = keep
-    const host = streamSession(setup, ["--session-id", setup.session])
-    await host.turn("Establish the parent.")
-    await modConnected(setup)
-    const send = personMessage("QUEUED-PARENT-SEND")
-    const items = [messageItem(setup.session, send, { targeted: true }), ...keep]
-    setup.routes.items = items
-    setup.routes.register(send)
-    const releaseAccept = setup.routes.holdAccept(send.id)
-    const relay = await heldRelay(setup.session, cleanup, natsUrl())
-    await relay.hold(send).release()
-    await until("the actual Dispatch accept waiting before host handoff", () =>
-      setup.routes.requests.find((request) =>
-        request.path.includes(`/messages/${send.id}/deliveries/1/accept`),
-      ),
+  async function claudeUserTake(transcript: string, marker: string) {
+    return until(
+      `an actual Claude user row for ${marker}, not a reference-list mention`,
+      async () => {
+        const complete = (await readFile(transcript, "utf8")).split("\n").slice(0, -1)
+        return complete
+          .map((line) => JSON.parse(line) as Record<string, unknown>)
+          .find((row) => {
+            const content = JSON.stringify(row["message"] ?? null)
+            return (
+              row["type"] === "user" &&
+              content.includes(marker) &&
+              !content.includes("[Dispatch: what people wrote")
+            )
+          })
+      },
     )
-    const before = await startSubagent(setup, host, "BEFORE-PARENT-TAKE")
-    const transcript = await transcriptOf(setup)
-    const untaken = await readFile(transcript, "utf8")
-    // Only the reference list can contain this text so far: no actual user row has it.
-    const userRows = untaken.split("\n").filter((line) => line.includes('"type":"user"'))
-    expect(userRows.filter((line) => line.includes(send.body))).toEqual([])
-    const resultsBeforeTake = host.resultCount()
-    releaseAccept()
-    await until("the parent provider payload after the held Send was taken", () =>
-      setup.standin.messages.find(
-        (request) =>
-          request.index > before.index &&
-          providerTexts(request.body).some(
-            (text) => text.includes(send.body) && !text.includes("[Dispatch: what people wrote"),
-          ),
-      ),
-    )
-    await host.completedAfter(resultsBeforeTake)
-    await claudeUserTake(transcript, send.body)
-    const after = await startSubagent(setup, host, "AFTER-PARENT-TAKE")
-    expectReference(
-      after.body,
-      items,
-      new Set(),
-      `second SubagentStart provider request ${after.index}`,
-    )
-    await host.end()
-    console.log(
-      `Claude queued Send ${send.id}: received over NATS; held accept -> first SubagentStart ${before.index}; actual parent take -> second SubagentStart ${after.index}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
-    )
-    expectReference(
-      before.body,
-      items,
-      new Set([send.id]),
-      `first SubagentStart provider request ${before.index}, while Send waits in accept/handoff queue`,
-    )
-  },
-)
+  }
 
-test.skipIf(skipped || bridgeBinary === undefined)(
-  `real references: Legion bridge inbox, Aside, slash command and BTW each become eligible in a later real hook list${bridgeBinary === undefined ? " [requires executable LEGION_TEST_LEGION]" : ""}`,
-  async () => {
-    const began = performance.now()
-    const setup = await realSetUp()
-    const keep = preservedItems(setup.session)
-    setup.routes.items = keep
-    const host = streamSession(setup, ["--session-id", setup.session], true)
-    await host.turn("Establish the bridge parent.")
-    await modConnected(setup)
-    const send = personMessage("BRIDGE-INBOX-SEND")
-    const aside = personMessage("ASIDE-IS-A-USER-TURN")
-    const card = personMessage("BRIDGE-ISSUE-CARD")
-    const command = personMessage("COMMAND", "/effort low")
-    const btw = personMessage("BTW-SIDE-QUESTION")
-    const pending = [send, aside, card, command, btw]
-    const items = [
-      ...pending.map((message) =>
-        messageItem(setup.session, message, { targeted: true, issue: message === card }),
-      ),
-      ...keep,
-    ]
-    setup.routes.items = items
-    setup.routes.register(send)
-    setup.routes.register(aside, "aside")
-    setup.routes.register(command)
-    const relay = await heldRelay(setup.session, cleanup, natsUrl())
-    await relay.hold(send).release()
-    const transcript = await transcriptOf(setup)
-    await claudeUserTake(transcript, send.body)
-    await relay.hold(aside, "aside").release()
-    await claudeUserTake(transcript, aside.body)
-    await relay.hold(card, "steer", true).release()
-    await claudeUserTake(transcript, card.body)
-    await relay.hold(command).release()
-    await until("the slash command's final Dispatch reply", () =>
+  async function terminalRowTake(setup: ClaudeSetup, messageId: string) {
+    const file = join(setup.pluginData, "turns", `${setup.session}.json`)
+    return until(`the real terminal's rows[] entry for ${messageId}`, async () => {
+      let raw: string
+      try {
+        raw = await readFile(file, "utf8")
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
+        throw error
+      }
+      const state = JSON.parse(raw) as {
+        readonly rows?: readonly { readonly row: string; readonly message_id: string }[]
+      }
+      return state.rows?.find((row) => row.message_id === messageId)
+    })
+  }
+
+  /** The mod of the process started after the Dispatch request `from` (a route read's index): a
+   *  registration an earlier process of the same session made says nothing of this one's mod. */
+  async function modConnected(setup: RealClaudeSetup, from = 0) {
+    await until("the actual mod's delivery-capability registration", () =>
       setup.routes.requests.find(
         (request) =>
-          request.path.endsWith(`/messages/${command.id}/reply`) &&
-          request.body["command_outcome"] === "ran",
+          request.index > from &&
+          request.path === "/v1/interests/subscribe" &&
+          Array.isArray(request.body["capabilities"]) &&
+          request.body["capabilities"].includes("btw"),
       ),
     )
-    // The final command reply can precede the parent turn's final native transcript write.
-    // A BTW must run against an idle parent for this whole-file non-mutation assertion.
-    await host.idle()
-    const beforeBtw = await readFile(transcript, "utf8")
-    await relay.hold(btw, "btw").release()
-    await until("the BTW side answer posted to Dispatch", () =>
-      setup.routes.requests.find(
-        (request) =>
-          request.path.endsWith(`/messages/${btw.id}/reply`) &&
-          typeof request.body["body"] === "string",
-      ),
-    )
-    expect(await readFile(transcript, "utf8")).toBe(beforeBtw)
-    const after = await startSubagent(setup, host, "AFTER-BRIDGE-TAKES")
-    expectReference(
-      after.body,
-      items,
-      new Set(),
-      `SubagentStart after real bridge/Aside/command/BTW takes, request ${after.index}`,
-    )
-    await host.end()
-    console.log(
-      `Claude ${setup.session}: real bridge inbox ${send.id}; Aside user take ${aside.id}; issue card ${card.id}; command final reply ${command.id}; BTW side reply ${btw.id}; later SubagentStart ${after.index}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
-    )
-  },
-)
+  }
 
-test.skipIf(skipped)(
-  "real references: rollout keeps legacy rows not handled attempts, final command marks, old-server items and capped asOf lists",
-  async () => {
-    const setup = await realSetUp()
-    const handled = personMessage("HANDLED-ONLY-NO-TAKE")
-    const row = personMessage("LEGACY-ROW-TAKEN")
-    const unknown = personMessage("UNKNOWN-COMMAND", "/unknown-reference-command")
-    const keep = preservedItems(setup.session)
-    const items = [
-      messageItem(setup.session, handled, { targeted: true }),
-      messageItem(setup.session, row, { targeted: true }),
-      messageItem(setup.session, unknown, { targeted: true, command: "not_known" }),
-      ...(["refused", "not_sent"] as const).map((command) =>
-        messageItem(setup.session, personMessage(command, `/${command}`), {
-          targeted: true,
-          command,
-        }),
-      ),
-      ...keep,
-    ]
-    await mkdir(join(setup.pluginData, "turns"), { recursive: true })
-    // Explicit rollout fixtures only; all other real-host cases require the actual writer.
-    await writeFile(
-      join(setup.pluginData, "turns", `${setup.session}.json`),
-      JSON.stringify({
-        handled: [`${handled.id}#1`],
-        rows: [{ row: "old-host-row", message_id: row.id }],
-      }),
-    )
-    setup.routes.items = items
-    await print(setup, ["--session-id", setup.session, "Rollout reference."])
-    const rollout = turnOf(setup.standin.messages, "Rollout reference.")
-    setup.routes.items = items.map(({ targeted: _targeted, ...item }) => item)
-    await print(setup, ["--resume", setup.session, "Old server reference."])
-    expectReference(
-      turnOf(setup.standin.messages, "Old server reference.").body,
-      setup.routes.items,
-      new Set(),
-      "old response without targeted",
-    )
-    const cut = new Date().toISOString()
-    const cutItems = [
+  function agentCall(label: string): Block[] {
+    return [
       {
-        ...answer("cut-question", "CUT-ANSWER-WORDS", 1),
-        ask: { id: "cut-question", question: "Which cut?" },
+        type: "tool_use",
+        name: "Agent",
+        input: {
+          description: label,
+          prompt: `${ASSIGNMENT} ${label}`,
+          subagent_type: "general-purpose",
+        },
       },
-      ...items,
-      ...Array.from({ length: 30 }, (_, index) => ({
-        ...(keep[0] as SessionAnswer),
-        id: `cap-${index}`,
-        text: `CAP-${index} ${"unchanged words ".repeat(40)}`,
-      })),
     ]
-    setup.routes.asOf = cut
-    setup.routes.items = cutItems
-    setup.routes.total = cutItems.length + 3
-    await print(setup, ["--resume", setup.session, "Cut reference."])
-    const cutRequest = turnOf(setup.standin.messages, "Cut reference.")
-    // Baseline red controls are delayed until every independent list surface was exercised.
-    expectReference(
-      cutRequest.body,
-      cutItems,
-      new Set([handled.id, unknown.id]),
-      `asOf/cap provider request ${cutRequest.index}`,
-      { now: Date.parse(cut), asOf: cut, total: setup.routes.total },
-    )
-    expectReference(
-      rollout.body,
-      items,
-      new Set([handled.id, unknown.id]),
-      `rollout SessionStart provider request ${rollout.index}`,
-    )
-  },
-)
+  }
 
-test.skipIf(skipped)(
-  "real references: a still-running slash command remains excluded until its final reply, even when the fixed-cut item still reads not_known",
-  async () => {
-    const began = performance.now()
-    const setup = await realSetUp()
-    const keep = preservedItems(setup.session)
-    setup.routes.items = keep
-    const host = streamSession(setup, ["--session-id", setup.session])
-    await host.turn("Establish the command parent.")
-    await modConnected(setup)
-    const command = personMessage("COMPACT-COMMAND", "/compact")
-    const items = [
-      messageItem(setup.session, command, { targeted: true, command: "not_known" }),
-      ...keep,
-    ]
-    const cut = new Date().toISOString()
-    setup.routes.items = items
-    setup.routes.asOf = cut
-    setup.routes.register(command)
-    const compact = Promise.withResolvers<readonly Block[]>()
-    cleanup.push(async () => {
-      compact.resolve([{ type: "text", text: "<summary>Command completed.</summary>" }])
-    })
-    setup.standin.respond = (request) =>
-      isCompaction(request) ? compact.promise : [{ type: "text", text: "Noted." }]
-    const relay = await heldRelay(setup.session, cleanup, natsUrl())
-    await relay.hold(command).release()
-    const summary = await until("the real slash command's compaction provider request", () =>
-      setup.standin.messages.find(isCompaction),
+  async function startSubagent(
+    setup: RealClaudeSetup,
+    host: { turn(text: string): Promise<void> },
+    label: string,
+  ) {
+    const from = setup.standin.messages.length
+    let called = false
+    setup.standin.respond = (request) => {
+      if (!called && carries(request, `${SUBAGENT_PROMPT} ${label}`)) {
+        called = true
+        return agentCall(label)
+      }
+      return [{ type: "text", text: "Done." }]
+    }
+    await host.turn(`${SUBAGENT_PROMPT} ${label}`)
+    // Claude Code may launch Agent asynchronously. The parent's result does not prove that
+    // SubagentStart has run: wait for the real subagent's own provider request.
+    return until(`the real Agent tool's SubagentStart provider payload for ${label}`, () =>
+      setup.standin.messages
+        .slice(from)
+        .find(
+          (seen) =>
+            carries(seen, `${ASSIGNMENT} ${label}`) &&
+            !carries(seen, `${SUBAGENT_PROMPT} ${label}`),
+        ),
     )
-    const waiting = await until("the command's actual still-running notice", () =>
-      setup.routes.requests.find(
-        (request) =>
-          request.path.endsWith(`/messages/${command.id}/reply`) &&
-          JSON.stringify(request.body).includes("still running"),
-      ),
-    )
-    expect(waiting.body["command_outcome"]).toBeUndefined()
-    // A separate native reader of this same id runs SessionStart while the first process owns
-    // the still-running command. It cannot write a take on the first process's behalf.
-    await print(setup, ["--resume", setup.session, "Read the still-running command reference."])
-    const before = turnOf(setup.standin.messages, "Read the still-running command reference.")
-    compact.resolve([
-      { type: "text", text: "<analysis>Short.</analysis><summary>Command completed.</summary>" },
-    ])
-    await until("the real command's final follow-up reply", () =>
-      setup.routes.requests.find(
-        (request) =>
-          request.path.endsWith(`/messages/${command.id}/reply`) &&
-          request.query.includes("follow_up=true") &&
-          request.body["command_outcome"] === "ran",
-      ),
-    )
-    const after = await startSubagent(setup, host, "AFTER-FINAL-COMMAND-REPLY")
-    expectReference(
-      after.body,
-      items,
-      new Set(),
-      `SubagentStart after final reply, request ${after.index}`,
-      { now: Date.parse(cut), asOf: cut },
-    )
-    await host.end()
-    console.log(
-      `Claude ${setup.session}: /compact provider ${summary.index}; still-running reply ${waiting.index}; pending SessionStart ${before.index}; final reply -> SubagentStart ${after.index}; fixed-cut not_known retained; ${((performance.now() - began) / 1000).toFixed(2)}s`,
-    )
-    expectReference(
-      before.body,
-      items,
-      new Set([command.id]),
-      `SessionStart ${before.index} after still-running notice but before final reply`,
-      { now: Date.parse(cut), asOf: cut },
-    )
-  },
-)
+  }
 
-test.skipIf(skipped)(
-  "real references: Claude real terminal take survives 74h in fresh and cached old-cut hook lists, then production cleanup after 32 untouched days removes only its reference",
-  async () => {
-    const setup = await realSetUp()
-    const keep = preservedItems(setup.session)
-    setup.routes.items = keep
-    const held = Promise.withResolvers<readonly Block[]>()
-    cleanup.push(async () => {
-      held.resolve([{ type: "text", text: "Case ended." }])
-    })
-    setup.standin.respond = (request) =>
-      carries(request, "Hold the real retention terminal turn.")
-        ? held.promise
-        : [{ type: "text", text: "Noted." }]
-    const host = streamSession(setup, ["--session-id", setup.session])
-    const turn = host.turn("Hold the real retention terminal turn.")
-    await until("the actual retention parent request", () =>
-      setup.standin.messages.find((request) =>
-        carries(request, "Hold the real retention terminal turn."),
-      ),
-    )
-    await modConnected(setup)
-    const send = personMessage("CLAUDE-RETENTION-REAL-TAKE")
-    const items = [messageItem(setup.session, send, { targeted: true }), ...keep]
-    setup.routes.items = items
-    setup.routes.register(send)
-    const relay = await heldRelay(setup.session, cleanup, natsUrl())
-    await relay.hold(send).release()
-    const written = await terminalRowTake(setup, send.id)
-    held.resolve([{ type: "text", text: "The real take can be persisted." }])
-    await turn
-    const transcript = await transcriptOf(setup)
-    const row = await claudeUserTake(transcript, send.body)
-    expect(row["uuid"]).toBe(written.row)
-    await host.end()
-    setup.standin.respond = undefined
-    await exerciseRealTakeRetention({
-      host: "claude",
-      session: setup.session,
-      pluginData: setup.pluginData,
-      env: setup.env,
-      routes: setup.routes,
-      items,
-      takenId: send.id,
-      async read(label) {
-        await print(setup, ["--resume", setup.session, label])
-        return turnOf(setup.standin.messages, label).body
-      },
-      async sweep(label, gone) {
-        const gate = Promise.withResolvers<readonly Block[]>()
-        cleanup.push(async () => {
-          gate.resolve([{ type: "text", text: "Case ended." }])
-        })
-        setup.standin.respond = () => gate.promise
-        const from = setup.standin.messages.length
-        const done = print(setup, ["--session-id", randomUUID(), label])
-        await until("the separate Claude cleanup session's provider request", () =>
-          setup.standin.messages.slice(from).find((request) => carries(request, label)),
-        )
-        await until(`production cleanup to remove ${gone}`, async () =>
-          (await pathPresent(gone)) ? undefined : true,
-        )
-        gate.resolve([{ type: "text", text: "The actual cleanup finished." }])
-        await done
-        setup.standin.respond = undefined
-      },
-    })
-  },
-)
+  test.skipIf(skipped)(
+    "real references: same-id resume holds NATS Send and issue card until the first list, then terminal rows reach a later SubagentStart list",
+    async () => {
+      const began = performance.now()
+      const setup = await realSetUp()
+      const keep = preservedItems(setup.session)
+      setup.routes.items = keep
+      await print(setup, ["--session-id", setup.session, "Establish the session."])
+      const recorded = recordedReferenceScenario(setup.session)
+      const send = recorded?.send ?? personMessage("RESUME-SEND")
+      const card = recorded?.card ?? personMessage("RESUME-ISSUE-CARD")
+      const items = recorded?.items ?? [
+        messageItem(setup.session, send, { targeted: true }),
+        messageItem(setup.session, card, { targeted: true, issue: true }),
+        ...keep,
+      ]
+      setup.routes.items = items
+      setup.routes.total = recorded?.total
+      setup.routes.since = recorded?.since
+      const beforeExcluded = recorded?.pending ?? new Set([send.id, card.id])
+      const afterExcluded = new Set(beforeExcluded)
+      afterExcluded.delete(send.id)
+      afterExcluded.delete(card.id)
+      setup.routes.register(send)
+      const relay = await heldRelay(setup.session, cleanup, natsUrl())
+      const sendFrame = relay.hold(send)
+      const cardFrame = relay.hold(card, "steer", recorded?.cardIssue ?? true)
+      const held = Promise.withResolvers<readonly Block[]>()
+      cleanup.push(async () => {
+        held.resolve([{ type: "text", text: "Case ended." }])
+      })
+      setup.standin.respond = (request) =>
+        carries(request, "Resume reference barrier.")
+          ? held.promise
+          : [{ type: "text", text: "Noted." }]
+      const registered = setup.routes.requests.length
+      const host = streamSession(setup, ["--resume", setup.session])
+      const turn = host.turn("Resume reference barrier.")
+      const reference = await until("the first resumed provider payload", () =>
+        setup.standin.messages.find((request) => carries(request, "Resume reference barrier.")),
+      )
+      expect(relay.released).toEqual([])
+      await modConnected(setup, registered)
+      await sendFrame.release()
+      await cardFrame.release()
+      // The mod stores each as a row of the running turn, and its take record is the terminal row;
+      // Claude Code writes such a row to the transcript only once the turn goes on past the held
+      // reply, so the reply is released at the take record and the transcript is read after it.
+      const written = await terminalRowTake(setup, send.id)
+      held.resolve([{ type: "text", text: "The parent can read its rows." }])
+      const transcript = await transcriptOf(setup)
+      const sendRow = await claudeUserTake(transcript, send.body)
+      expect(sendRow["uuid"]).toBe(written.row)
+      await claudeUserTake(transcript, card.body)
+      await turn
+      setup.standin.respond = undefined
+      const after = await startSubagent(setup, host, "AFTER-TERMINAL-ROWS")
+      expect(providerTexts(after.body).join("\n")).toContain(card.body)
+      expectReference(
+        after.body,
+        items,
+        afterExcluded,
+        `SubagentStart provider request ${after.index}`,
+        { total: setup.routes.total ?? items.length },
+      )
+      await host.end()
+      console.log(
+        `Claude same-id ${setup.session}: SessionStart request ${reference.index}; actual terminal rows ${send.id}, ${card.id}; later SubagentStart ${after.index}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
+      )
+      // Deliberately last: a baseline leak must not prevent exercising the real positive takes.
+      expectReference(
+        reference.body,
+        items,
+        beforeExcluded,
+        `SessionStart resume provider request ${reference.index}, before either relay frame`,
+        { total: setup.routes.total ?? items.length },
+      )
+    },
+  )
 
-test.skipIf(skipped || releasedPlugin === undefined)(
-  "real references: a released Claude reader ignores targeted metadata and preserves the same field-absent response",
-  async () => {
-    const setup = await realSetUp()
-    const recorded = recordedReferenceScenario(setup.session)
-    const send = personMessage("RELEASED-READER-SEND")
-    const card = personMessage("RELEASED-READER-ISSUE")
-    const items = recorded?.items ?? [
-      messageItem(setup.session, send, { targeted: true }),
-      messageItem(setup.session, card, { targeted: true, issue: true }),
-      ...preservedItems(setup.session),
-    ]
-    setup.routes.items = items
-    setup.routes.total = recorded?.total
-    setup.routes.since = recorded?.since
-    await print(setup, [
-      "--session-id",
-      setup.session,
-      "Read the new metadata with the released reader.",
-    ])
-    const flagged = turnOf(
-      setup.standin.messages,
-      "Read the new metadata with the released reader.",
-    )
-    expectReference(
-      flagged.body,
-      items,
-      new Set(),
-      `released Claude metadata-present request ${flagged.index}`,
-      { total: setup.routes.total ?? items.length },
-    )
-    setup.routes.items =
-      recorded?.mainItems ?? items.map(({ targeted: _targeted, ...item }) => item)
-    await print(setup, [
-      "--resume",
-      setup.session,
-      "Read the field-absent response with the released reader.",
-    ])
-    const absent = turnOf(
-      setup.standin.messages,
-      "Read the field-absent response with the released reader.",
-    )
-    expectReference(
-      absent.body,
-      setup.routes.items,
-      new Set(),
-      `released Claude metadata-absent request ${absent.index}`,
-      { total: setup.routes.total ?? items.length },
-    )
-  },
-)
+  test.skipIf(skipped)(
+    "real references: a NATS Send held in the accept queue stays out of the first SubagentStart list until the parent actually takes it",
+    async () => {
+      const began = performance.now()
+      const setup = await realSetUp()
+      const keep = preservedItems(setup.session)
+      setup.routes.items = keep
+      const host = streamSession(setup, ["--session-id", setup.session])
+      await host.turn("Establish the parent.")
+      await modConnected(setup)
+      const send = personMessage("QUEUED-PARENT-SEND")
+      const items = [messageItem(setup.session, send, { targeted: true }), ...keep]
+      setup.routes.items = items
+      setup.routes.register(send)
+      const releaseAccept = setup.routes.holdAccept(send.id)
+      const relay = await heldRelay(setup.session, cleanup, natsUrl())
+      await relay.hold(send).release()
+      await until("the actual Dispatch accept waiting before host handoff", () =>
+        setup.routes.requests.find((request) =>
+          request.path.includes(`/messages/${send.id}/deliveries/1/accept`),
+        ),
+      )
+      const before = await startSubagent(setup, host, "BEFORE-PARENT-TAKE")
+      const transcript = await transcriptOf(setup)
+      const untaken = await readFile(transcript, "utf8")
+      // Only the reference list can contain this text so far: no actual user row has it.
+      const userRows = untaken.split("\n").filter((line) => line.includes('"type":"user"'))
+      expect(userRows.filter((line) => line.includes(send.body))).toEqual([])
+      const resultsBeforeTake = host.resultCount()
+      releaseAccept()
+      await until("the parent provider payload after the held Send was taken", () =>
+        setup.standin.messages.find(
+          (request) =>
+            request.index > before.index &&
+            providerTexts(request.body).some(
+              (text) => text.includes(send.body) && !text.includes("[Dispatch: what people wrote"),
+            ),
+        ),
+      )
+      await host.completedAfter(resultsBeforeTake)
+      await claudeUserTake(transcript, send.body)
+      const after = await startSubagent(setup, host, "AFTER-PARENT-TAKE")
+      expectReference(
+        after.body,
+        items,
+        new Set(),
+        `second SubagentStart provider request ${after.index}`,
+      )
+      await host.end()
+      console.log(
+        `Claude queued Send ${send.id}: received over NATS; held accept -> first SubagentStart ${before.index}; actual parent take -> second SubagentStart ${after.index}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
+      )
+      expectReference(
+        before.body,
+        items,
+        new Set([send.id]),
+        `first SubagentStart provider request ${before.index}, while Send waits in accept/handoff queue`,
+      )
+    },
+  )
+
+  test.skipIf(skipped || bridgeBinary === undefined)(
+    `real references: Legion bridge inbox, Aside, slash command and BTW each become eligible in a later real hook list${bridgeBinary === undefined ? " [requires LEGION_TEST_LEGION]" : ""}`,
+    async () => {
+      const began = performance.now()
+      const setup = await realSetUp()
+      const keep = preservedItems(setup.session)
+      setup.routes.items = keep
+      const host = streamSession(setup, ["--session-id", setup.session], true)
+      await host.turn("Establish the bridge parent.")
+      await modConnected(setup)
+      const send = personMessage("BRIDGE-INBOX-SEND")
+      const aside = personMessage("ASIDE-IS-A-USER-TURN")
+      const card = personMessage("BRIDGE-ISSUE-CARD")
+      const command = personMessage("COMMAND", "/effort low")
+      const btw = personMessage("BTW-SIDE-QUESTION")
+      const pending = [send, aside, card, command, btw]
+      const items = [
+        ...pending.map((message) =>
+          messageItem(setup.session, message, { targeted: true, issue: message === card }),
+        ),
+        ...keep,
+      ]
+      setup.routes.items = items
+      setup.routes.register(send)
+      setup.routes.register(aside, "aside")
+      setup.routes.register(command)
+      const relay = await heldRelay(setup.session, cleanup, natsUrl())
+      await relay.hold(send).release()
+      const transcript = await transcriptOf(setup)
+      await claudeUserTake(transcript, send.body)
+      await relay.hold(aside, "aside").release()
+      await claudeUserTake(transcript, aside.body)
+      await relay.hold(card, "steer", true).release()
+      await claudeUserTake(transcript, card.body)
+      await relay.hold(command).release()
+      await until("the slash command's final Dispatch reply", () =>
+        setup.routes.requests.find(
+          (request) =>
+            request.path.endsWith(`/messages/${command.id}/reply`) &&
+            request.body["command_outcome"] === "ran",
+        ),
+      )
+      // The final command reply can precede the parent turn's final native transcript write.
+      // A BTW must run against an idle parent for this whole-file non-mutation assertion.
+      await host.idle()
+      const beforeBtw = await readFile(transcript, "utf8")
+      await relay.hold(btw, "btw").release()
+      await until("the BTW side answer posted to Dispatch", () =>
+        setup.routes.requests.find(
+          (request) =>
+            request.path.endsWith(`/messages/${btw.id}/reply`) &&
+            typeof request.body["body"] === "string",
+        ),
+      )
+      expect(await readFile(transcript, "utf8")).toBe(beforeBtw)
+      const after = await startSubagent(setup, host, "AFTER-BRIDGE-TAKES")
+      expectReference(
+        after.body,
+        items,
+        new Set(),
+        `SubagentStart after real bridge/Aside/command/BTW takes, request ${after.index}`,
+      )
+      await host.end()
+      console.log(
+        `Claude ${setup.session}: real bridge inbox ${send.id}; Aside user take ${aside.id}; issue card ${card.id}; command final reply ${command.id}; BTW side reply ${btw.id}; later SubagentStart ${after.index}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
+      )
+    },
+  )
+
+  test.skipIf(skipped)(
+    "real references: rollout keeps legacy rows not handled attempts, final command marks, old-server items and capped asOf lists",
+    async () => {
+      const setup = await realSetUp()
+      const handled = personMessage("HANDLED-ONLY-NO-TAKE")
+      const row = personMessage("LEGACY-ROW-TAKEN")
+      const unknown = personMessage("UNKNOWN-COMMAND", "/unknown-reference-command")
+      const keep = preservedItems(setup.session)
+      const items = [
+        messageItem(setup.session, handled, { targeted: true }),
+        messageItem(setup.session, row, { targeted: true }),
+        messageItem(setup.session, unknown, { targeted: true, command: "not_known" }),
+        ...(["refused", "not_sent"] as const).map((command) =>
+          messageItem(setup.session, personMessage(command, `/${command}`), {
+            targeted: true,
+            command,
+          }),
+        ),
+        ...keep,
+      ]
+      await mkdir(join(setup.pluginData, "turns"), { recursive: true })
+      // Explicit rollout fixtures only; all other real-host cases require the actual writer.
+      await writeFile(
+        join(setup.pluginData, "turns", `${setup.session}.json`),
+        JSON.stringify({
+          handled: [`${handled.id}#1`],
+          rows: [{ row: "old-host-row", message_id: row.id }],
+        }),
+      )
+      setup.routes.items = items
+      await print(setup, ["--session-id", setup.session, "Rollout reference."])
+      const rollout = turnOf(setup.standin.messages, "Rollout reference.")
+      setup.routes.items = items.map(({ targeted: _targeted, ...item }) => item)
+      await print(setup, ["--resume", setup.session, "Old server reference."])
+      expectReference(
+        turnOf(setup.standin.messages, "Old server reference.").body,
+        setup.routes.items,
+        new Set(),
+        "old response without targeted",
+      )
+      const cut = new Date().toISOString()
+      const cutItems = [
+        {
+          ...answer("cut-question", "CUT-ANSWER-WORDS", 1),
+          ask: { id: "cut-question", question: "Which cut?" },
+        },
+        ...items,
+        ...Array.from({ length: 30 }, (_, index) => ({
+          ...(keep[0] as SessionAnswer),
+          id: `cap-${index}`,
+          text: `CAP-${index} ${"unchanged words ".repeat(40)}`,
+        })),
+      ]
+      setup.routes.asOf = cut
+      setup.routes.items = cutItems
+      setup.routes.total = cutItems.length + 3
+      await print(setup, ["--resume", setup.session, "Cut reference."])
+      const cutRequest = turnOf(setup.standin.messages, "Cut reference.")
+      // Baseline red controls are delayed until every independent list surface was exercised.
+      expectReference(
+        cutRequest.body,
+        cutItems,
+        new Set([handled.id, unknown.id]),
+        `asOf/cap provider request ${cutRequest.index}`,
+        { now: Date.parse(cut), asOf: cut, total: setup.routes.total },
+      )
+      expectReference(
+        rollout.body,
+        items,
+        new Set([handled.id, unknown.id]),
+        `rollout SessionStart provider request ${rollout.index}`,
+      )
+    },
+  )
+
+  test.skipIf(skipped)(
+    "real references: a still-running slash command remains excluded until its final reply, even when the fixed-cut item still reads not_known",
+    async () => {
+      const began = performance.now()
+      const setup = await realSetUp()
+      const keep = preservedItems(setup.session)
+      setup.routes.items = keep
+      const host = streamSession(setup, ["--session-id", setup.session])
+      await host.turn("Establish the command parent.")
+      await modConnected(setup)
+      const command = personMessage("COMPACT-COMMAND", "/compact")
+      const items = [
+        messageItem(setup.session, command, { targeted: true, command: "not_known" }),
+        ...keep,
+      ]
+      const cut = new Date().toISOString()
+      setup.routes.items = items
+      setup.routes.asOf = cut
+      setup.routes.register(command)
+      const compact = Promise.withResolvers<readonly Block[]>()
+      cleanup.push(async () => {
+        compact.resolve([{ type: "text", text: "<summary>Command completed.</summary>" }])
+      })
+      setup.standin.respond = (request) =>
+        isCompaction(request) ? compact.promise : [{ type: "text", text: "Noted." }]
+      const relay = await heldRelay(setup.session, cleanup, natsUrl())
+      await relay.hold(command).release()
+      const summary = await until("the real slash command's compaction provider request", () =>
+        setup.standin.messages.find(isCompaction),
+      )
+      const waiting = await until("the command's actual still-running notice", () =>
+        setup.routes.requests.find(
+          (request) =>
+            request.path.endsWith(`/messages/${command.id}/reply`) &&
+            JSON.stringify(request.body).includes("still running"),
+        ),
+      )
+      expect(waiting.body["command_outcome"]).toBeUndefined()
+      // A separate native reader of this same id runs SessionStart while the first process owns
+      // the still-running command. It cannot write a take on the first process's behalf.
+      await print(setup, ["--resume", setup.session, "Read the still-running command reference."])
+      const before = turnOf(setup.standin.messages, "Read the still-running command reference.")
+      compact.resolve([
+        { type: "text", text: "<analysis>Short.</analysis><summary>Command completed.</summary>" },
+      ])
+      await until("the real command's final follow-up reply", () =>
+        setup.routes.requests.find(
+          (request) =>
+            request.path.endsWith(`/messages/${command.id}/reply`) &&
+            request.query.includes("follow_up=true") &&
+            request.body["command_outcome"] === "ran",
+        ),
+      )
+      const after = await startSubagent(setup, host, "AFTER-FINAL-COMMAND-REPLY")
+      expectReference(
+        after.body,
+        items,
+        new Set(),
+        `SubagentStart after final reply, request ${after.index}`,
+        { now: Date.parse(cut), asOf: cut },
+      )
+      await host.end()
+      console.log(
+        `Claude ${setup.session}: /compact provider ${summary.index}; still-running reply ${waiting.index}; pending SessionStart ${before.index}; final reply -> SubagentStart ${after.index}; fixed-cut not_known retained; ${((performance.now() - began) / 1000).toFixed(2)}s`,
+      )
+      expectReference(
+        before.body,
+        items,
+        new Set([command.id]),
+        `SessionStart ${before.index} after still-running notice but before final reply`,
+        { now: Date.parse(cut), asOf: cut },
+      )
+    },
+  )
+
+  test.skipIf(skipped)(
+    "real references: Claude real terminal take survives 74h in fresh and cached old-cut hook lists, then production cleanup after 32 untouched days removes only its reference",
+    async () => {
+      const setup = await realSetUp()
+      const keep = preservedItems(setup.session)
+      setup.routes.items = keep
+      const held = Promise.withResolvers<readonly Block[]>()
+      cleanup.push(async () => {
+        held.resolve([{ type: "text", text: "Case ended." }])
+      })
+      setup.standin.respond = (request) =>
+        carries(request, "Hold the real retention terminal turn.")
+          ? held.promise
+          : [{ type: "text", text: "Noted." }]
+      const host = streamSession(setup, ["--session-id", setup.session])
+      const turn = host.turn("Hold the real retention terminal turn.")
+      await until("the actual retention parent request", () =>
+        setup.standin.messages.find((request) =>
+          carries(request, "Hold the real retention terminal turn."),
+        ),
+      )
+      await modConnected(setup)
+      const send = personMessage("CLAUDE-RETENTION-REAL-TAKE")
+      const items = [messageItem(setup.session, send, { targeted: true }), ...keep]
+      setup.routes.items = items
+      setup.routes.register(send)
+      const relay = await heldRelay(setup.session, cleanup, natsUrl())
+      await relay.hold(send).release()
+      const written = await terminalRowTake(setup, send.id)
+      held.resolve([{ type: "text", text: "The real take can be persisted." }])
+      await turn
+      const transcript = await transcriptOf(setup)
+      const row = await claudeUserTake(transcript, send.body)
+      expect(row["uuid"]).toBe(written.row)
+      await host.end()
+      setup.standin.respond = undefined
+      await exerciseRealTakeRetention({
+        host: "claude",
+        session: setup.session,
+        pluginData: setup.pluginData,
+        env: setup.env,
+        routes: setup.routes,
+        items,
+        takenId: send.id,
+        async read(label) {
+          await print(setup, ["--resume", setup.session, label])
+          return turnOf(setup.standin.messages, label).body
+        },
+        async sweep(label, gone) {
+          const gate = Promise.withResolvers<readonly Block[]>()
+          cleanup.push(async () => {
+            gate.resolve([{ type: "text", text: "Case ended." }])
+          })
+          setup.standin.respond = () => gate.promise
+          const from = setup.standin.messages.length
+          const done = print(setup, ["--session-id", randomUUID(), label])
+          await until("the separate Claude cleanup session's provider request", () =>
+            setup.standin.messages.slice(from).find((request) => carries(request, label)),
+          )
+          await until(`production cleanup to remove ${gone}`, async () =>
+            (await pathPresent(gone)) ? undefined : true,
+          )
+          gate.resolve([{ type: "text", text: "The actual cleanup finished." }])
+          await done
+          setup.standin.respond = undefined
+        },
+      })
+    },
+  )
+
+  test.skipIf(skipped || releasedPlugin === undefined)(
+    "real references: a released Claude reader ignores targeted metadata and preserves the same field-absent response",
+    async () => {
+      const setup = await realSetUp()
+      const recorded = recordedReferenceScenario(setup.session)
+      const send = personMessage("RELEASED-READER-SEND")
+      const card = personMessage("RELEASED-READER-ISSUE")
+      const items = recorded?.items ?? [
+        messageItem(setup.session, send, { targeted: true }),
+        messageItem(setup.session, card, { targeted: true, issue: true }),
+        ...preservedItems(setup.session),
+      ]
+      setup.routes.items = items
+      setup.routes.total = recorded?.total
+      setup.routes.since = recorded?.since
+      await print(setup, [
+        "--session-id",
+        setup.session,
+        "Read the new metadata with the released reader.",
+      ])
+      const flagged = turnOf(
+        setup.standin.messages,
+        "Read the new metadata with the released reader.",
+      )
+      expectReference(
+        flagged.body,
+        items,
+        new Set(),
+        `released Claude metadata-present request ${flagged.index}`,
+        { total: setup.routes.total ?? items.length },
+      )
+      setup.routes.items =
+        recorded?.mainItems ?? items.map(({ targeted: _targeted, ...item }) => item)
+      await print(setup, [
+        "--resume",
+        setup.session,
+        "Read the field-absent response with the released reader.",
+      ])
+      const absent = turnOf(
+        setup.standin.messages,
+        "Read the field-absent response with the released reader.",
+      )
+      expectReference(
+        absent.body,
+        setup.routes.items,
+        new Set(),
+        `released Claude metadata-absent request ${absent.index}`,
+        { total: setup.routes.total ?? items.length },
+      )
+    },
+  )
+})

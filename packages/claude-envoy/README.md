@@ -514,6 +514,8 @@ and does not register.
 
 `tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a
 stand-in model; it skips without one, and nothing in CI installs Codex.
+Its reference rows (`real references: …`) also need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
+The SessionStart/inbox, side-question and Stop rows need neither.
 
 `scripts/check-codex-shared.sh <case>` runs the shared app-server checks with pinned Codex binaries.
 Set `LEGION_TEST_PG_DSN` to a test Postgres server.
@@ -1139,6 +1141,12 @@ The real-binary tests skip unless `LEGION_TEST_CLAUDE` names a Claude Code binar
 repository root pins, against a stand-in Messages endpoint and Dispatch: the list reaches the model
 at startup, on `--resume`, after `/compact` and in a subagent. It skips without `LEGION_TEST_CLAUDE`,
 except on GitHub Actions, where `.github/actions/install-claude-code` installs the pin.
+
+The reference cases (`real references: …`) need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
+The startup, resume, compaction and subagent cases need neither.
+The Legion bridge case also needs `LEGION_TEST_LEGION` to name a `legion` built from this checkout: the one installed in the machine's image is not this checkout's.
+Without the variable only that case skips; a value that resolves to no executable fails the file.
+
 `tests/envoy-channel-stall.test.ts` runs a real NATS server and Envoy listener, so it runs only
 with `LEGION_E2E_ENVOY_STACK=1`, and then builds both with `go` on `PATH`, or starts them from the
 directory `LEGION_ENVOY_STACK_BIN` names (envoy-client's README says how). Run it with

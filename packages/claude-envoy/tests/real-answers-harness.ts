@@ -5,6 +5,7 @@ import { lstat, mkdir, readdir, readFile, utimes, writeFile } from "node:fs/prom
 import { join } from "node:path"
 import type { SessionAnswer } from "@legion/contracts"
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
+import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { renderSessionAnswers, SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import {
@@ -24,7 +25,11 @@ import { connect, headers, StringCodec } from "nats"
 import { replayStateFile } from "../src/replay-state"
 import { roleStateFile } from "../src/session-identity"
 import { sessionTitleFile } from "../src/session-state"
-import { takenMessagesDirectory } from "../src/taken-messages"
+import {
+  queuedTakesDirectory,
+  takenMarkerName,
+  takenMessagesDirectory,
+} from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
 
 export type Cleanup = (() => Promise<void>)[]
@@ -535,7 +540,7 @@ export async function fileContaining(file: string, text: string): Promise<string
       const content = await readFile(file, "utf8")
       return content.includes(text) ? content : undefined
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
+      if (hasErrnoCode(error, "ENOENT")) return undefined
       throw error
     }
   })
@@ -562,7 +567,7 @@ export async function sessionStatePaths(
   const pending = [
     userTurnStateFile(stateDirectory, sessionId),
     takenMessagesDirectory(stateDirectory, sessionId),
-    join(stateDirectory, "turns", `${encodeURIComponent(sessionId)}.queued`),
+    queuedTakesDirectory(stateDirectory, sessionId),
     replayStateFile(stateDirectory, sessionId),
     roleStateFile(stateDirectory, sessionId),
     sessionTitleFile(stateDirectory, sessionId),
@@ -574,7 +579,7 @@ export async function sessionStatePaths(
     try {
       info = await lstat(path)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue
+      if (hasErrnoCode(error, "ENOENT")) continue
       throw error
     }
     found.push(path)
@@ -639,7 +644,7 @@ export async function pathPresent(path: string): Promise<boolean> {
     await lstat(path)
     return true
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false
+    if (hasErrnoCode(error, "ENOENT")) return false
     throw error
   }
 }
@@ -663,7 +668,7 @@ export async function exerciseRealTakeRetention(options: {
   const { host, session, pluginData, env, routes, items, takenId, read, sweep } = options
   const turns = userTurnStateFile(pluginData, session)
   const markers = takenMessagesDirectory(pluginData, session)
-  const marker = join(markers, `${encodeURIComponent(takenId)}.taken`)
+  const marker = join(markers, takenMarkerName(takenId))
   expect(await pathPresent(marker), "the actual writer left the take marker").toBe(true)
   expect(await readFile(marker, "utf8"), "take markers are empty").toBe("")
   const cut = Date.now()
@@ -712,9 +717,7 @@ export async function exerciseRealTakeRetention(options: {
   await sweep("real cleanup after 32 untouched days", turns)
   expect(await pathPresent(turns), "production cleanup removes the turns snapshot").toBe(false)
   expect(await pathPresent(markers), "production cleanup removes the take directory").toBe(false)
-  expect(
-    await pathPresent(join(pluginData, "turns", `${encodeURIComponent(session)}.queued`)),
-  ).toBe(false)
+  expect(await pathPresent(queuedTakesDirectory(pluginData, session))).toBe(false)
   // Dispatch caches are intentionally not cleanup's: a new response at the old cut must be
   // filtered by the now-absent take, not inferred from a cached rendering or a native row.
   const after = await read("Fresh old-cut list after untouched-session cleanup.")

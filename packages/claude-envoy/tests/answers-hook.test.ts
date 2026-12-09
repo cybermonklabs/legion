@@ -16,7 +16,7 @@ import {
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import type { Subprocess } from "bun"
 import { buildBundles } from "../scripts/build"
-import { recordTakenMessage, takenMessagesDirectory } from "../src/taken-messages"
+import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -1661,8 +1661,8 @@ for (const host of ["claude", "codex"] as const) {
     await answersRead(state, dispatch.base, items)
     await recordTakenMessage(pluginData, { sessionId: SESSION, messageId: printed.id })
     const markers = takenMessagesDirectory(pluginData, SESSION)
-    await writeFile(join(markers, `${capped.id}.taken`), "corrupt")
-    await writeFile(join(markers, `${expired.id}.taken`), "corrupt")
+    await writeFile(join(markers, takenMarkerName(capped.id)), "corrupt")
+    await writeFile(join(markers, takenMarkerName(expired.id)), "corrupt")
     const run = await runHook(env, sessionStart("resume", home), { host })
     // Nothing is left out: the printed target is taken, and the two corrupt markers belong to
     // targets the list does not print, so they are never read. The list is main's, word for
