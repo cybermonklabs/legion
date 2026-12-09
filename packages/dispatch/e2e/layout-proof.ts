@@ -8,6 +8,9 @@ import { type LayoutSeed, openCappedGroups, WHOLE_TEXT_LAST_WORD } from "./layou
 import { expandedState, settledState, settledValue } from "./settled";
 
 const WAIT = { timeout: expectTimeout };
+/** ProseMirror's double-click window, plus one millisecond: `prosemirror-view` reads a press
+ *  within 500 ms of the last one, at the same point, as a double click (`input.ts`, `mousedown`). */
+const EDITOR_CLICK_WINDOW_MS = 501;
 
 interface ProofWindow extends Window {
   __layoutProofInput?: { generation: number; body?: number };
@@ -672,6 +675,11 @@ export async function preserveDocumentComments(page: Page, seed: LayoutSeed): Pr
     await expect(drawer).toBeHidden();
   };
   const reopenPhone = async () => {
+    // The row fixes the page's clock (`checkLayout`), and the editor reads a second press within
+    // 500 ms of `Date.now()` at the same point as a double click, which opens no thread. A reader's
+    // next press on the same mark comes later than that, so the fixed clock moves past it first.
+    const now = await page.evaluate(() => Date.now());
+    await page.clock.setFixedTime(now + EDITOR_CLICK_WINDOW_MS);
     await page.locator(markSelector).first().click(WAIT);
     await expect(drawer).toHaveAttribute("role", "dialog");
     await expect(drawer).toHaveAttribute("aria-modal", "true");
