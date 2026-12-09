@@ -154,7 +154,10 @@ func TestAddedForeignKeysReadsTheKeysAMigrationAdds(t *testing.T) {
 		"do $$ begin if not exists (select from pg_constraint where conname = 'k') then " +
 			"alter table things add constraint k foreign key (parent_id) references parent; end if; end $$;": {{from: "things", to: "parent", onDelete: "a"}},
 	} {
-		if got := addedForeignKeys(readMigration(sql).code); !slices.Equal(got, want) {
+		if got := addedForeignKeys(readMigration(sql).code); !slices.EqualFunc(got, want, func(a, b foreignKey) bool {
+			return a.from == b.from && a.to == b.to && a.onDelete == b.onDelete && a.onUpdate == b.onUpdate &&
+				slices.Equal(a.fromColumns, b.fromColumns) && slices.Equal(a.toColumns, b.toColumns)
+		}) {
 			t.Errorf("addedForeignKeys(%q) = %v, want %v", sql, got, want)
 		}
 	}

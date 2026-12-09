@@ -444,9 +444,10 @@ func (c *checker) retryProof(ctx context.Context, t *target, result migrationRes
 
 // retryBlocker chooses a physical blocker without changing the table identities used by the
 // safety rules. An owned sequence alone does not take a lock on its table, so hold the sequence
-// itself when no statement requests its table. Otherwise prefer a table or view, then a
-// materialized view, then an unowned sequence. The version table is runner preparation, never
-// the proof's blocker.
+// itself when no statement requests its table. Otherwise prefer relations named by top-level SQL
+// over inventory-only dependencies, with a table or view before a materialized view or unowned
+// sequence. Called-code-only migrations retain the conservative inventory fallback. The version
+// table is runner preparation, never the proof's blocker.
 func retryBlocker(t *target, touched []relationInfo) relationInfo {
 	for _, statement := range t.Statements {
 		for _, request := range statement.Requests {
@@ -465,6 +466,23 @@ func retryBlocker(t *target, touched []relationInfo) relationInfo {
 			})
 			if !tableRequested {
 				return sequence
+			}
+		}
+	}
+	direct := map[string]bool{}
+	for _, statement := range t.Statements {
+		for _, request := range statement.Requests {
+			if request.Direct && !request.Created {
+				if relation, ok := t.Catalog.ownerByName(request.Relation); ok {
+					direct[relation.Name] = true
+				}
+			}
+		}
+	}
+	for _, kinds := range []string{"rpfv", "m", "S"} {
+		for _, relation := range touched {
+			if relation.Name != versionTable && direct[relation.Name] && strings.Contains(kinds, relation.Kind) {
+				return relation
 			}
 		}
 	}

@@ -8,7 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // reportFieldInventory is every verdict field of a report, the rule its lines name, and a
@@ -236,4 +239,95 @@ func ruleOf(r *report, rule string) *verdict {
 		}
 	}
 	return nil
+}
+
+// Empty tables cannot supply observations of row-trigger or cascade effects. The typed
+// evidence must still reject these transactions, without restoring inventory-only FK paths.
+func TestEmptyTablesRetainStaticRowEffects(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	conn, err := pgx.Connect(ctx, testdb.DatabaseOn(t, serverURL(t), "", "empty_row_effects"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close(ctx) })
+	if _, err := conn.Exec(ctx, `
+		create table empty_source(id int primary key, note text);
+		create table empty_child(id int references empty_source on update cascade);
+		create table empty_audit(id int);
+		create table empty_sink(id int);
+		create function empty_child_effect() returns trigger language plpgsql as $$
+			begin insert into empty_audit values(new.id); return new; end $$;
+		create trigger empty_child_effect after update on empty_child for each row execute function empty_child_effect();
+		create function empty_source_effect() returns trigger language plpgsql as $$
+			begin insert into empty_sink values(new.id); return new; end $$;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, setup, sql string
+		rows, unobserved []string
+	}{
+		{"direct_updates", "", `update empty_source set note='filled'; update empty_sink set id=id`,
+			[]string{"empty_sink", "empty_source"}, []string{"empty_audit", "empty_child"}},
+		{"cascade_and_trigger", "", `update empty_source set id=id+1`,
+			[]string{"empty_audit", "empty_child", "empty_source"}, []string{"empty_audit", "empty_child"}},
+		{"source_trigger", `create trigger empty_source_effect after update on empty_source for each row execute function empty_source_effect()`,
+			`update empty_source set note='filled'`,
+			[]string{"empty_audit", "empty_child", "empty_sink", "empty_source"}, []string{"empty_audit", "empty_child", "empty_sink"}},
+		{"row_locks", "", `select s.id from empty_source s join empty_sink k on k.id=s.id for share of s,k`,
+			[]string{"empty_sink", "empty_source"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			if tc.setup != "" {
+				if _, err := tx.Exec(ctx, tc.setup); err != nil {
+					t.Fatal(err)
+				}
+			}
+			statements, err := pgmigrate.StatementLocks(ctx, tx, tc.sql, pgmigrate.LockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			j := judgement{Statements: statements, Kept: map[string]bool{
+				"empty_source": true, "empty_child": true, "empty_audit": true, "empty_sink": true,
+			}}
+			if got := j.staticRowTables(); !slices.Equal(got, tc.rows) {
+				t.Errorf("static row tables = %v, want %v", got, tc.rows)
+			}
+			if v := j.oneTable(); v.passed() || len(v.Failures) == 0 {
+				t.Errorf("empty-table static row effects passed the one-table rule: %+v", v)
+			}
+			if _, err := tx.Exec(ctx, tc.sql); err != nil {
+				t.Fatal(err)
+			}
+			locks, err := tx.Query(ctx, `select c.relname::text, l.mode from pg_locks l
+				join pg_class c on c.oid=l.relation where l.pid=pg_backend_pid() and l.granted
+				and c.relname=any($1::text[])`, []string{"empty_source", "empty_child", "empty_audit", "empty_sink"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			observed, err := pgx.CollectRows(locks, func(row pgx.CollectableRow) (observedLock, error) {
+				lock := observedLock{Granted: true}
+				err := row.Scan(&lock.Relation, &lock.Mode)
+				return lock, err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range tc.unobserved {
+				if slices.ContainsFunc(observed, func(lock observedLock) bool { return lock.Relation == name && locksRows(lock.Mode) }) {
+					t.Errorf("empty-table setup unexpectedly observed row effects on %s: %+v", name, observed)
+				}
+			}
+			j.Transactions = []observedTransaction{{Locks: observed}}
+			if v := j.oneTable(); v.passed() {
+				t.Errorf("observations without row-trigger/cascade locks erased the static failure: %+v", v)
+			}
+		})
+	}
 }

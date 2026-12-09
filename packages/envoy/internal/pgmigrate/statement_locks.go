@@ -30,6 +30,9 @@ type RelationLockRequest struct {
 	Timeout  EffectiveLockTimeout
 	Created  bool
 	Through  string
+	// Direct marks a relation named by top-level SQL, not an inferred dependency or called
+	// body. It identifies a candidate SQL blocker, not proof that the request ran.
+	Direct bool
 }
 
 // ConcurrentIndexDrop identifies the one index of an admitted DROP INDEX CONCURRENTLY IF EXISTS.
@@ -40,15 +43,26 @@ type ConcurrentIndexDrop struct {
 	Absent bool
 }
 
+// StatementRowEffects separates writes from row locks so consumers can judge either effect.
+// It excludes only automatic FK paths proved inactive by a plain top-level UPDATE's columns;
+// conditional and unknown effects remain evidence, whether or not the database holds rows.
+type StatementRowEffects struct {
+	Writes, RowLocks []string
+}
+
 // StatementLock keeps each statement's source and effects together. Requests retain their own
 // bounds because code called by one statement can request locks under a different setting.
 type StatementLock struct {
-	Text             string
-	Kind             string
-	Requests         []RelationLockRequest
-	Reads            []string
-	Writes           []string
-	RowLocks         []string
+	Text     string
+	Kind     string
+	Requests []RelationLockRequest
+	Reads    []string
+	Writes   []string
+	RowLocks []string
+	// RowEffects keeps writes and row locks except automatic foreign-key paths that a
+	// plain top-level UPDATE cannot activate. Requests/Reads/Writes/RowLocks retain the
+	// full potential inventory. Unknown paths stay in RowEffects, even on empty tables.
+	RowEffects       StatementRowEffects
 	Functions        []string
 	CreatedRelations []string
 	Timeout          EffectiveLockTimeout
@@ -109,7 +123,7 @@ func (r *RelationResolver) StatementLocks(ctx context.Context, sql string, runne
 }
 
 func normalizeStatementLock(s *StatementLock) {
-	for _, list := range []*[]string{&s.Reads, &s.Writes, &s.RowLocks, &s.Functions, &s.CreatedRelations, &s.Reasons} {
+	for _, list := range []*[]string{&s.Reads, &s.Writes, &s.RowLocks, &s.RowEffects.Writes, &s.RowEffects.RowLocks, &s.Functions, &s.CreatedRelations, &s.Reasons} {
 		slices.Sort(*list)
 		*list = slices.Compact(*list)
 	}
@@ -128,6 +142,7 @@ func normalizeStatementLock(s *StatementLock) {
 			continue
 		}
 		last := &out[len(out)-1]
+		last.Direct = last.Direct || request.Direct
 		if !request.Timeout.Known || (last.Timeout.Known && last.Timeout.Duration != 0 && (request.Timeout.Duration == 0 || request.Timeout.Duration > last.Timeout.Duration)) {
 			last.Timeout = request.Timeout
 		}
@@ -167,6 +182,8 @@ type rawRelationRequest struct {
 	read, rowLock, index bool
 	children             childReach
 	moves                bool
+	direct, inactive     bool
+	updatedColumns       []string
 }
 
 // functionCall keeps the name, arity and unevaluated arguments used to resolve a call's effects.
@@ -553,6 +570,26 @@ func rawStatementLocks(s statement) rawLockEffects {
 		}
 	})
 	return out
+}
+
+// plainUpdateColumns retains assignment identity only for the root UPDATE. Called bodies,
+// MERGE, UPSERT and CTE writes have independent operations and keep unknown column effects.
+// Catalog checks in foreignKeyUpdateColumns decide whether these names still describe the row.
+func plainUpdateColumns(s statement) []string {
+	update := s.tree.GetUpdateStmt()
+	if update == nil || !updateFields.admits(update.ProtoReflect()) ||
+		update.GetWithClause() != nil || len(update.GetFromClause()) != 0 {
+		return nil
+	}
+	var columns []string
+	for _, target := range update.GetTargetList() {
+		set := target.GetResTarget()
+		if !setColumnFields.admits(set.ProtoReflect()) || set.GetName() == "" {
+			return nil
+		}
+		columns = append(columns, set.GetName())
+	}
+	return columns
 }
 
 // cteRangeVars marks references to CTEs, not physical relations. Scope matters: the base

@@ -25,6 +25,13 @@
 //   - the write bound: no request that blocks writers runs under an unknown, zero or above-500 ms
 //     lock bound, and no writer probe waits past 500 ms.
 //
+// Relation selection keeps all potential foreign-key dependencies. Static row counting excludes
+// only automatic FK paths a plain top-level UPDATE's assigned columns cannot activate. Triggers,
+// rules, generated columns, schema changes and unknown operations retain conservative row
+// evidence, even where empty tables fire no row trigger. Observed ROW SHARE and ROW EXCLUSIVE
+// locks still count. The retry proof prefers a relation named by top-level SQL over an
+// inventory-only neighbor, retaining physical sequence blockers and the called-code fallback.
+//
 // Each existing relation the migration touches and the release's code reaches gets a holder run, a
 // READ COMMITTED reader holding ACCESS SHARE and writer holding ROW EXCLUSIVE before the migration
 // starts, and an unheld run, each in a fresh apply child. With a session holding a lock through

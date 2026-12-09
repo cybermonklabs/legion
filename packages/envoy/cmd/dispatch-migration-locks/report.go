@@ -282,8 +282,9 @@ func judge(j judgement) report {
 	return r
 }
 
-// staticRowTables is the kept relations whose rows the migration's statements write or lock, its
-// tables' triggers and foreign keys included, as the typed reader reads them.
+// staticRowTables is the kept relations whose rows the migration's statements can write or lock,
+// excluding automatic foreign-key paths ruled out by a plain UPDATE's columns. Inventory alone
+// is not row evidence; unknown paths and trigger effects still count, even on empty tables.
 func (j judgement) staticRowTables() []string {
 	created := map[string]bool{}
 	for _, s := range j.Statements {
@@ -293,7 +294,7 @@ func (j judgement) staticRowTables() []string {
 	}
 	rows := map[string]bool{}
 	for _, s := range j.Statements {
-		for _, name := range slices.Concat(s.Writes, s.RowLocks) {
+		for _, name := range slices.Concat(s.RowEffects.Writes, s.RowEffects.RowLocks) {
 			if j.Kept[name] && !created[name] {
 				rows[name] = true
 			}

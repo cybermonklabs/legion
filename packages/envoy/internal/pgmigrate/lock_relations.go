@@ -63,6 +63,11 @@ type localLockTrigger struct {
 	events rowWrite
 }
 
+type effectVisit struct {
+	name     string
+	inactive bool
+}
+
 // relationVisit is one relation the walk is reaching by one operation, which the walk does not
 // reach again by that operation while the first reach lasts.
 type relationVisit struct {
@@ -70,6 +75,9 @@ type relationVisit struct {
 	write      rowWrite
 	children   childReach
 	moves      bool
+	// Only a root UPDATE can carry column precision. A recursive write of that same
+	// relation has unknown columns, and an inactive FK path must not hide an active one.
+	precise, inactive bool
 }
 
 type relationWalk struct {
@@ -81,11 +89,15 @@ type relationWalk struct {
 	eventTriggers   []functionCall
 	indexes         map[string]string
 	views           map[string]*pg_query.Node
-	activeFunctions map[string]bool
+	activeFunctions map[effectVisit]bool
 	activeRelations map[relationVisit]bool
 	defaults        map[string][]functionCall
 	keys            []foreignKey
 	keysRead        bool
+	fallbacks       map[effectVisit]bool
+	// These affect only RowEffects, never the potential relation inventory.
+	rowEffectsInactive  bool
+	rowPrecisionUnknown bool
 	// Once settings can change name lookup, this catalog connection's unchanged path is
 	// not evidence for later statements. A known-safe setting cannot restore that evidence.
 	resolutionUnknown string
@@ -95,7 +107,7 @@ func newRelationWalk(r *RelationResolver, ctx context.Context) *relationWalk {
 	return &relationWalk{
 		r: r, ctx: ctx, created: map[string]bool{}, functions: map[string][]lockFunction{},
 		triggers: map[string][]localLockTrigger{}, indexes: map[string]string{},
-		views: map[string]*pg_query.Node{}, activeFunctions: map[string]bool{}, activeRelations: map[relationVisit]bool{},
+		views: map[string]*pg_query.Node{}, activeFunctions: map[effectVisit]bool{}, activeRelations: map[relationVisit]bool{},
 	}
 }
 
@@ -107,6 +119,9 @@ func relationSafeSetting(name string) bool {
 }
 
 func (w *relationWalk) statement(s statement, entry *StatementLock, bound *EffectiveLockTimeout, called bool) error {
+	if !called {
+		clear(w.fallbacks)
+	}
 	resolutionChange := s.tree.GetDiscardStmt() != nil
 	if v := s.tree.GetVariableSetStmt(); v != nil && (v.GetKind() == pg_query.VariableSetKind_VAR_RESET_ALL || !relationSafeSetting(v.GetName())) {
 		resolutionChange = true
@@ -127,7 +142,14 @@ func (w *relationWalk) statement(s statement, entry *StatementLock, bound *Effec
 	if w.resolutionUnknown != "" {
 		return w.fallback(entry, bound, w.resolutionUnknown)
 	}
-	if tag, ddl := statementDDLTag(s); ddl {
+	if s.tree.GetCreateEventTrigStmt() != nil {
+		// Defining an event trigger changes later DDL, but fires no event trigger itself.
+		w.rowPrecisionUnknown = true
+	}
+	if tag, ddl := statementDDLTag(s); ddl || s.tree.GetRuleStmt() != nil {
+		// The walk never executes DDL on its catalog connection. Later column/key/trigger
+		// facts can therefore be stale, including changes made by DDL event triggers.
+		w.rowPrecisionUnknown = true
 		if err := w.ddlEffects(tag, entry, bound); err != nil {
 			return err
 		}
@@ -175,7 +197,15 @@ func (w *relationWalk) statement(s statement, entry *StatementLock, bound *Effec
 	if !bound.Known && before != *bound {
 		entry.Timeout = *bound
 	}
+	var updatedColumns []string
+	if !called {
+		updatedColumns = plainUpdateColumns(s)
+	}
 	for _, request := range raw.requests {
+		request.direct = !called
+		if request.write == updatesRows {
+			request.updatedColumns = updatedColumns
+		}
 		if err := w.relation(request, entry, bound, ""); err != nil {
 			return err
 		}
@@ -340,6 +370,9 @@ func (w *relationWalk) ddlEffects(tag string, entry *StatementLock, bound *Effec
 }
 
 func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock, bound *EffectiveLockTimeout, through string) error {
+	inactive := w.rowEffectsInactive
+	w.rowEffectsInactive = inactive || request.inactive
+	defer func() { w.rowEffectsInactive = inactive }()
 	if request.name == "" {
 		return w.fallback(entry, bound, "empty relation name")
 	}
@@ -390,22 +423,29 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 		}
 		name, partitionOf = strings.TrimPrefix(name, "public."), strings.TrimPrefix(partitionOf, "public.")
 	}
-	entry.Requests = append(entry.Requests, RelationLockRequest{Relation: name, Mode: request.mode, Timeout: *bound, Created: w.created[name], Through: through})
+	entry.Requests = append(entry.Requests, RelationLockRequest{Relation: name, Mode: request.mode, Timeout: *bound, Created: w.created[name], Through: through, Direct: request.direct})
 	if request.read {
 		entry.Reads = append(entry.Reads, name)
 	}
 	if request.write&(insertsRows|updatesRows|deletesRows|truncatesRows) != 0 {
 		entry.Writes = append(entry.Writes, name)
+		if !w.rowEffectsInactive {
+			entry.RowEffects.Writes = append(entry.RowEffects.Writes, name)
+		}
 	}
 	if request.rowLock {
 		entry.RowLocks = append(entry.RowLocks, name)
+		if !w.rowEffectsInactive {
+			entry.RowEffects.RowLocks = append(entry.RowEffects.RowLocks, name)
+		}
 	}
 	// An UPDATE of a partitioned table with its partitions may move a row from one partition to
 	// another, deleting and inserting it there, so the triggers of the table and of each
 	// partition it reaches may fire for DELETE and INSERT too. A leaf updated directly, ONLY the
 	// table, and ON CONFLICT DO UPDATE move no row; a MERGE's own write already holds both.
 	moves := request.moves || kind == "p" && request.children != noChildren && request.write&updatesRows != 0 && request.write&insertsRows == 0
-	key := relationVisit{name: name, mode: request.mode, write: request.write, children: request.children, moves: moves}
+	key := relationVisit{name: name, mode: request.mode, write: request.write, children: request.children, moves: moves,
+		precise: len(request.updatedColumns) != 0, inactive: w.rowEffectsInactive}
 	if w.activeRelations[key] {
 		return nil
 	}
@@ -489,6 +529,7 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 			child = strings.TrimPrefix(child, "public.")
 			next := request
 			next.name, next.index, next.moves = child, false, moves
+			next.direct, next.updatedColumns = false, nil
 			if kind != "p" {
 				// An ordinary parent's children take none of the rows an INSERT, or MERGE's
 				// insert, gives the parent, and an INSERT alone does not reach them.
@@ -511,7 +552,11 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 	if request.write == 0 {
 		return nil
 	}
-	if err := w.foreignKeyEffects(name, request.write, entry, bound); err != nil {
+	columns, err := w.foreignKeyUpdateColumns(name, request.updatedColumns)
+	if err != nil {
+		return err
+	}
+	if err := w.foreignKeyEffects(name, request.write, columns, entry, bound); err != nil {
 		return err
 	}
 	// Foreign keys keep the operation's own actions; row movement changes only the triggers.
@@ -674,11 +719,12 @@ func (w *relationWalk) nextval(call functionCall, entry *StatementLock, bound *E
 
 func (w *relationWalk) function(f lockFunction, entry *StatementLock, bound *EffectiveLockTimeout) error {
 	entry.Functions = append(entry.Functions, f.name)
-	if w.activeFunctions[f.id] {
+	visit := effectVisit{name: f.id, inactive: w.rowEffectsInactive}
+	if w.activeFunctions[visit] {
 		return nil
 	}
-	w.activeFunctions[f.id] = true
-	defer delete(w.activeFunctions, f.id)
+	w.activeFunctions[visit] = true
+	defer delete(w.activeFunctions, visit)
 	// Aggregate/window effects depend on support code, not an ordinary function body.
 	// Keep builtin implementations precise and user support code conservative.
 	if f.kind == "a" || f.kind == "w" {
@@ -772,9 +818,15 @@ func (w *relationWalk) sqlBody(sql string, entry *StatementLock, bound *Effectiv
 
 func (w *relationWalk) fallback(entry *StatementLock, bound *EffectiveLockTimeout, reason string) error {
 	*bound = unknownLockTimeout(reason)
-	if slices.Contains(entry.Reasons, reason) {
+	w.rowPrecisionUnknown = true
+	visit := effectVisit{name: reason, inactive: w.rowEffectsInactive}
+	if w.fallbacks[visit] {
 		return nil
 	}
+	if w.fallbacks == nil {
+		w.fallbacks = make(map[effectVisit]bool)
+	}
+	w.fallbacks[visit] = true
 	entry.Reasons = append(entry.Reasons, reason)
 	slog.WarnContext(w.ctx, "relation reading selects every existing table", "reason", reason)
 	if w.r.q == nil {
@@ -794,6 +846,10 @@ func (w *relationWalk) fallback(entry *StatementLock, bound *EffectiveLockTimeou
 		entry.Reads = append(entry.Reads, name)
 		entry.Writes = append(entry.Writes, name)
 		entry.RowLocks = append(entry.RowLocks, name)
+		if !w.rowEffectsInactive {
+			entry.RowEffects.Writes = append(entry.RowEffects.Writes, name)
+			entry.RowEffects.RowLocks = append(entry.RowEffects.RowLocks, name)
+		}
 	}
 	return nil
 }
@@ -813,7 +869,55 @@ func (w *relationWalk) readForeignKeys() error {
 	return nil
 }
 
-func (w *relationWalk) foreignKeyEffects(name string, write rowWrite, entry *StatementLock, bound *EffectiveLockTimeout) error {
+// foreignKeyUpdateColumns admits column exclusion only while the catalog still describes a
+// plain table's UPDATE. Triggers/rules can rewrite keys, generated columns can depend on an
+// assigned column, and inheritance/partition movement can execute additional operations.
+// A new or renamed assignment column, or any earlier DDL, keeps all FK paths conservative.
+func (w *relationWalk) foreignKeyUpdateColumns(name string, columns []string) ([]string, error) {
+	if len(columns) == 0 || w.rowPrecisionUnknown || w.rowEffectsInactive || w.r.q == nil || w.created[name] {
+		return nil, nil
+	}
+	if err := w.readForeignKeys(); err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(w.keys, func(key foreignKey) bool { return key.from == name || key.to == name }) {
+		return nil, nil
+	}
+	var precise bool
+	err := w.r.q.QueryRow(w.ctx, `select c.relkind = 'r' and not c.relhassubclass and not c.relispartition
+		and not exists (select from pg_rewrite r where r.ev_class = c.oid)
+		and not exists (select from pg_trigger t where t.tgrelid = c.oid and not t.tgisinternal and (t.tgtype::int & 16) <> 0)
+		and not exists (select from pg_attribute a where a.attrelid = c.oid and not a.attisdropped and a.attgenerated <> '')
+		and not exists (select from unnest($2::text[]) u(name) where not exists (
+			select from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attname = u.name))
+		from pg_class c where c.oid = to_regclass($1)`, name, columns).Scan(&precise)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read UPDATE column precision of %s: %w", name, err)
+	}
+	if !precise {
+		return nil, nil
+	}
+	return columns, nil
+}
+
+// foreignKeyColumnsChanged keeps unknown assignment or key identities active. In particular,
+// locally added keys with omitted column lists cannot be excluded using the old catalog.
+func foreignKeyColumnsChanged(columns, key []string) bool {
+	if len(columns) == 0 || len(key) == 0 {
+		return true
+	}
+	for _, column := range key {
+		if column == "" || slices.Contains(columns, column) {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *relationWalk) foreignKeyEffects(name string, write rowWrite, columns []string, entry *StatementLock, bound *EffectiveLockTimeout) error {
 	if err := w.readForeignKeys(); err != nil {
 		return err
 	}
@@ -824,7 +928,8 @@ func (w *relationWalk) foreignKeyEffects(name string, write rowWrite, entry *Sta
 			if write&dropsTable != 0 {
 				mode = "AccessExclusiveLock"
 			}
-			if err := w.relation(rawRelationRequest{name: key.to, mode: mode, rowLock: write&dropsTable == 0, children: partitionChildren}, entry, bound, name); err != nil {
+			inactive := write == updatesRows && !foreignKeyColumnsChanged(columns, key.fromColumns)
+			if err := w.relation(rawRelationRequest{name: key.to, mode: mode, rowLock: write&dropsTable == 0, children: partitionChildren, inactive: inactive}, entry, bound, name); err != nil {
 				return err
 			}
 		}
@@ -841,6 +946,7 @@ func (w *relationWalk) foreignKeyEffects(name string, write rowWrite, entry *Sta
 				continue
 			}
 			next := rawRelationRequest{name: key.from, mode: "RowShareLock", rowLock: true, children: partitionChildren}
+			next.inactive = operation.write == updatesRows && !foreignKeyColumnsChanged(columns, key.toColumns)
 			switch {
 			case operation.write == truncatesRows:
 				next.mode, next.write, next.rowLock = "AccessExclusiveLock", truncatesRows, false

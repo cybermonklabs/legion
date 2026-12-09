@@ -291,3 +291,83 @@ func TestTheRunnerTriesThreeTimesUnderAHolderThenAFreshRunCompletes(t *testing.T
 		})
 	}
 }
+
+func TestRetryProofHoldsUpdatedTableNotForeignKeyNeighbors(t *testing.T) {
+	// Not parallel: the proof holds its blocker through all three attempts and their pauses.
+	setupSQL := `
+		alter table things add column person_email text references people (email);
+		create table alpha_child (thing_id bigint references things (id));
+		insert into people (email) values ('owner@example.invalid');
+		insert into things (kind, person_email) values ('empty', 'owner@example.invalid');
+		insert into alpha_child (thing_id) select id from things;
+	`
+	result, _, _, added := judgeAddedWithSetup(t, files(
+		migration("20261207170000_fill_things.up.sql"),
+		"set local lock_timeout = '500ms'; update things set kind = 'filled';\n",
+	), setupSQL)
+
+	people := slices.IndexFunc(result.Selection.Kept, func(k keptRelation) bool { return k.Info.Name == "people" })
+	things := slices.IndexFunc(result.Selection.Kept, func(k keptRelation) bool { return k.Info.Name == "things" })
+	if people < 0 || things <= people {
+		t.Fatalf("the kept relations are %+v; want people before things so the earlier foreign-key neighbor can expose a wrong blocker", result.Selection.Kept)
+	}
+	for _, name := range []string{"people", "things"} {
+		if !slices.ContainsFunc(result.Selection.Touched, func(r relationInfo) bool { return r.Name == name }) {
+			t.Errorf("the touched relations are %+v; want %s included", result.Selection.Touched, name)
+		}
+	}
+	if !result.Report.passed() || !result.Applied || len(result.Report.Failures) != 0 {
+		t.Fatalf("the non-key update passed=%t, applied=%t, failures=%v; want all five verdicts to pass, an applied migration and no failures",
+			result.Report.passed(), result.Applied, result.Report.Failures)
+	}
+
+	var proof *runResult
+	proofs := 0
+	for i := range result.Runs {
+		if result.Runs[i].Options.ExpectRetries {
+			proofs++
+			proof = &result.Runs[i]
+		}
+	}
+	if proofs != 1 {
+		t.Fatalf("the migration ran %d ExpectRetries proofs, want exactly one", proofs)
+	}
+	if proof.Options.Relation.Name != "things" || !slices.Equal(proof.Options.Holders, []string{holdAccessExclusive}) {
+		t.Fatalf("the retry proof held %v on %s; want ACCESS EXCLUSIVE on things, not people or alpha_child",
+			proof.Options.Holders, proof.Options.Relation.Name)
+	}
+	if len(proof.Failures) != 0 || !proof.Retried || proof.Database == "" {
+		t.Fatalf("the proof on database %q failed %v, retried %t; want failed attempts followed by a commit on that same database",
+			proof.Database, proof.Failures, proof.Retried)
+	}
+	retry := proof.Retry
+	if retry == nil || retry.Relation != "things" || retry.Attempts != 3 || retry.Exit == 0 ||
+		!slices.Equal(retry.Phases, []string{phaseSQL}) {
+		t.Fatalf("the first child's retry evidence is %+v; want three timed-out migration-SQL attempts blocked on things and a non-zero exit", retry)
+	}
+	if len(retry.Bounds) == 0 || slices.ContainsFunc(retry.Bounds, func(b phaseBound) bool {
+		return b.Phase != phaseSQL || !b.Known || b.Bound != 500*time.Millisecond
+	}) {
+		t.Errorf("the attempts' effective bounds are %v; want the migration's 500ms in its SQL phase", retry.Bounds)
+	}
+	if len(proof.Children) != 2 || proof.Children[0].Exit == 0 || proof.Children[1].Exit != 0 ||
+		proof.Children[0].Application == "" || proof.Children[1].Application == "" ||
+		proof.Children[0].Application == proof.Children[1].Application {
+		t.Fatalf("the proof's children are %+v; want a failed child followed by a fresh process that completed", proof.Children)
+	}
+
+	// The proof's audit is read on its failed-attempt database after the fresh child's restart.
+	commit := slices.IndexFunc(proof.Audit, func(a auditRow) bool {
+		return a.Version == int64(added.Version) && a.Relation == proof.Options.Relation.OID &&
+			a.Mode == "RowExclusiveLock" && a.Granted
+	})
+	if commit < 0 {
+		t.Fatalf("the proof's commit audit has no version %d recorded while holding the update's ROW EXCLUSIVE on things: %+v", added.Version, proof.Audit)
+	}
+	recorded := proof.Audit[commit]
+	if recorded.PID == 0 || recorded.Transaction == "" || slices.ContainsFunc(proof.Audit, func(a auditRow) bool {
+		return a.Version == int64(added.Version) && (a.PID != recorded.PID || a.Transaction != recorded.Transaction)
+	}) {
+		t.Errorf("the proof's version %d was not recorded by one fresh-child transaction: %+v", added.Version, proof.Audit)
+	}
+}

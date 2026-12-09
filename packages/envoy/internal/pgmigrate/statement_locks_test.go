@@ -1572,3 +1572,146 @@ func TestStatementLocksFollowsSubqueryRowLockAliases(t *testing.T) {
 		}
 	})
 }
+
+// These tables stay empty: automatic FK checks may fire on real data, while their column-
+// excluded paths cannot. The potential inventory must still include the cascade's trigger.
+func TestStatementLocksSeparatesForeignKeyRowEffects(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := lockReaderCatalog(t)
+	if _, err := conn.Exec(ctx, `
+		create table root(tenant int, id int, primary key(tenant,id));
+		create table branch(tenant int, id int, parent_tenant int, parent_id int, note text, payload int[],
+			primary key(tenant,id), foreign key(parent_tenant,parent_id) references root(tenant,id));
+		create table leaf(tenant int, id int, foreign key(tenant,id) references branch(tenant,id) on update cascade);
+		create table audit(id int);
+		create table extra_root(id int primary key);
+		create function leaf_effect() returns trigger language plpgsql as $$
+			begin insert into audit values(new.id); return new; end $$;
+		create trigger leaf_effect after update on leaf for each row execute function leaf_effect();
+		create function fill_branch() returns void language sql as $$ update branch set note='filled' $$;
+		create function write_branch() returns text language sql as $$ update branch set parent_id=2 returning note $$;
+		create table generated_branch(base int, id int generated always as (base+1) stored primary key);
+		create table generated_leaf(id int references generated_branch on update cascade);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	const recursiveTrigger = `create or replace function leaf_effect() returns trigger language plpgsql as $$
+		begin
+			insert into audit values(new.id);
+			update branch set parent_id=2 where tenant=new.tenant and id=new.id;
+			return new;
+		end $$`
+	all := []string{"audit", "branch", "leaf", "root"}
+	for _, tc := range []struct {
+		name, setup, sql string
+		rows             []string
+	}{
+		{"composite_nonkey", "", `update branch set note='filled'`, []string{"branch"}},
+		{"outbound_composite_member", "", `update public.branch as b set parent_id=2`, []string{"branch", "root"}},
+		{"referenced_composite_member", "", `update branch set id=id+1`, []string{"audit", "branch", "leaf"}},
+		{"partial_assignment", "", `update branch set payload[1]=2`, all},
+		{"synthetic_missing_column", "", `update branch set missing_column=null`, all},
+		{"with_update", "", `with chosen as (select 1) update branch set note='filled'`, all},
+		{"on_conflict_update", "", `insert into branch(tenant,id) values(1,1) on conflict(tenant,id) do update set note='filled'`, all},
+		{"merge_update", "", `merge into branch b using (values(1,1)) v(tenant,id) on b.tenant=v.tenant and b.id=v.id when matched then update set note='filled'`, all},
+		{"do_update", "", `do $$ begin update branch set note='filled'; end $$`, all},
+		{"function_update", "", `select fill_branch()`, all},
+		{"function_changes_key_before_root", "", `update branch set note=write_branch()`, all},
+		{"before_trigger_rewrites_key", `create function rewrite_branch() returns trigger language plpgsql as $$
+			begin new.parent_id := 2; return new; end $$;
+			create trigger rewrite_branch before update on branch for each row execute function rewrite_branch()`,
+			`update branch set note='filled'`, all},
+		{"update_rule", `create rule update_root as on update to branch do also
+			update root set id=new.parent_id where tenant=old.parent_tenant and id=old.parent_id`,
+			`update branch set note='filled'`, all},
+		{"generated_referenced_key", "", `update generated_branch set base=2`, []string{"generated_branch", "generated_leaf"}},
+		{"new_assigned_column", "", `alter table branch add column fresh text; update branch set fresh='filled'`, all},
+		{"renamed_key_column", "", `alter table branch rename column parent_id to renamed_parent; update branch set renamed_parent=2`, all},
+		{"added_foreign_key", "", `alter table branch add column extra_id int references extra_root(id); update branch set extra_id=2`,
+			[]string{"audit", "branch", "extra_root", "leaf", "root"}},
+		{"added_implicit_foreign_key", "", `alter table branch add column extra_id int references extra_root; update branch set extra_id=2`,
+			[]string{"audit", "branch", "extra_root", "leaf", "root"}},
+		{"recursive_key_change", recursiveTrigger, `update branch set id=id+1`, all},
+		{"excluded_recursive_key_change", recursiveTrigger, `update branch set note='filled'`, []string{"branch"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			if tc.setup != "" {
+				if _, err := tx.Exec(ctx, tc.setup); err != nil {
+					t.Fatal(err)
+				}
+			}
+			statements, err := StatementLocks(ctx, tx, tc.sql, LockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := statements[len(statements)-1]
+			rows := slices.Concat(last.RowEffects.Writes, last.RowEffects.RowLocks)
+			slices.Sort(rows)
+			if !slices.Equal(slices.Compact(rows), tc.rows) || len(last.Reasons) != 0 {
+				t.Errorf("row effects = %+v, reasons = %v; want %v without fallback", last.RowEffects, last.Reasons, tc.rows)
+			}
+			if tc.name == "outbound_composite_member" &&
+				(!slices.Equal(last.RowEffects.Writes, []string{"branch"}) || !slices.Equal(last.RowEffects.RowLocks, []string{"root"})) {
+				t.Errorf("outbound key change lost write/row-lock provenance: %+v", last.RowEffects)
+			}
+			if tc.name == "generated_referenced_key" {
+				return
+			}
+			for _, name := range []string{"audit", "branch", "leaf"} {
+				if !slices.Contains(last.Writes, name) {
+					t.Errorf("potential writes %v lost %s", last.Writes, name)
+				}
+			}
+			if !slices.Contains(last.RowLocks, "root") {
+				t.Errorf("potential row locks %v lost root", last.RowLocks)
+			}
+			if tc.name == "function_changes_key_before_root" {
+				_, request, found := MatchStatementLock(statements, "branch", "RowExclusiveLock")
+				if !found || !request.Direct {
+					t.Errorf("called write hid the later top-level SQL target: %+v, found %t", request, found)
+				}
+			}
+		})
+	}
+}
+
+// A fallback first reached through an inactive cascade must still supply row evidence when a
+// later direct call reaches it, and again in each following statement of the same transaction.
+func TestStatementLocksKeepsActiveFallbackAfterAnInactiveForeignKeyPath(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := lockReaderCatalog(t)
+	if _, err := conn.Exec(ctx, `
+		create table source(id int primary key, note text);
+		create table child(id int references source on update cascade);
+		create table audit(id int);
+		create function dynamic_effect() returns void language plpgsql as $$
+			begin execute 'insert into audit values(1)'; end $$;
+		create function child_effect() returns trigger language plpgsql as $$
+			begin perform dynamic_effect(); return new; end $$;
+		create trigger child_effect after update on child for each row execute function child_effect();
+	`); err != nil {
+		t.Fatal(err)
+	}
+	statements, err := StatementLocks(ctx, conn, `update source set note='filled'; select dynamic_effect(); select dynamic_effect()`, LockTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, s := range statements {
+		want := []string{"audit", "child", "source"}
+		if i == 0 {
+			want = []string{"source"}
+		}
+		rows := slices.Concat(s.RowEffects.Writes, s.RowEffects.RowLocks)
+		slices.Sort(rows)
+		if !slices.Equal(slices.Compact(rows), want) || len(s.Reasons) == 0 {
+			t.Errorf("statement %d: row effects = %+v, reasons = %v; want %v with the dynamic fallback recorded", i, s.RowEffects, s.Reasons, want)
+		}
+	}
+}

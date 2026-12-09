@@ -678,7 +678,8 @@ func (s selection) keptNames() map[string]bool {
 // selectRelations keeps each existing relation the migration touches that the release uses. The
 // touched set is the typed reader's (its requests, reads, writes and row locks, through views,
 // called functions, triggers and foreign keys), the census's CensusTables, and the relations the
-// discovery run locked (observed). A relation the migration creates has no old build's holder and
+// discovery run locked (observed). Keep this potential inventory, not just the narrower RowEffects
+// used by the one-table verdict. A relation the migration creates has no old build's holder and
 // is never kept; an index, toast table or owned sequence stands for its table.
 func selectRelations(statements []pgmigrate.StatementLock, census []pgmigrate.TouchedTable, observed map[string]bool, cat catalog, use releaseUse) selection {
 	touched := map[string][]string{}
