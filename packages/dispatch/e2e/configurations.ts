@@ -516,12 +516,12 @@ export function clockFileOnCommandLine(argv: readonly string[]): string | undefi
   const tokens = commandLineTokens(argv, command + 1);
   if (tokens.userInterface) return undefined;
   const namesAClockFile = (word: string) => clockSpecNames.some((name) => word.includes(name));
+  const named = tokens.beforeSeparator.find(namesAClockFile);
+  if (named !== undefined || tokens.afterSeparator.length === 0) return named;
   // Keep the refusal for every filter before the separator, even one the post-dash drop takes.
   // Filters after the separator matter too where a cluster such as `-x-` ends in `--` without
   // adding a `--` token for Playwright's drop to count from.
-  return (
-    tokens.beforeSeparator.find(namesAClockFile) ?? keptFilters(argv, tokens).find(namesAClockFile)
-  );
+  return keptFilters(argv, tokens).find(namesAClockFile);
 }
 
 /** What `commandLineTokens` reads of a `playwright test` command line. */
