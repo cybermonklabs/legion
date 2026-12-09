@@ -440,6 +440,86 @@ for (const { box, controls, instruction, recipients } of [
   });
 }
 
+// SLOW(>=2s): Opens the default comment form and checks the two instruction paragraphs it used to draw.
+test("comment: the form carries no attachment or send-key instruction", async ({ page }) => {
+  const world = await seedWritingBoxes();
+  const { field, scope } = await openBox(page, world, "comment");
+  await field.fill("Agreed");
+  for (const instruction of [
+    "Paste or drop a picture to show it inline, or any other file to attach it.",
+    "Ctrl/Cmd+Enter to send · Enter for a new line",
+  ]) {
+    await expect(scope.getByText(instruction, { exact: true })).toHaveCount(0);
+  }
+});
+
+// SLOW(>=2s): Opens the new issue page's field and reads its real description references, including off-screen text.
+test("issue page composer: the field's accessible description carries no keyboard instruction", async ({
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "issue page composer");
+  const instruction =
+    /\bEnter (?:sends|saves)\b|\bShift\+Enter\b|@ links|# an issue|\[\[ anything/u;
+  await expect(field).toHaveAccessibleName(/^Comment\b/u);
+  await expect(field).toBeEnabled();
+  await expect(field).not.toHaveAccessibleDescription(instruction);
+  expect(
+    await field.evaluate((element) =>
+      (element.getAttribute("aria-describedby") ?? "")
+        .split(/\s+/u)
+        .filter((id) => id !== "")
+        .map((id) => element.ownerDocument.getElementById(id)?.textContent ?? "")
+        .join(" ")
+    )
+  ).not.toMatch(instruction);
+});
+
+// SLOW(>=2s): Opens the new issue page's Send, refuses an empty press, then types and clears without sending.
+test("issue page composer: Send describes its refusal at rest, after a refused press and after clearing", async ({
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  const { field, scope } = await openBox(page, world, "issue page composer");
+  const send = scope.getByRole("button", { exact: true, name: "Send" });
+  const refusal = "Type a message first.";
+  const pressedReason = scope.getByRole("status").filter({ hasText: refusal });
+  // Null exposes a dangling reference; an empty target stays empty rather than passing as a reason.
+  const describedLines = () =>
+    send.evaluate((button) =>
+      (button.getAttribute("aria-describedby") ?? "")
+        .split(/\s+/u)
+        .filter((id) => id !== "")
+        .map((id) => button.ownerDocument.getElementById(id)?.textContent?.trim() ?? null)
+    );
+
+  await expect(field).toHaveValue("");
+  await expect(send).toBeDisabled();
+  await expect(send).toHaveAccessibleDescription(refusal);
+  await expect.poll(describedLines).toEqual([refusal]);
+  await expect(pressedReason).toHaveCount(0);
+
+  // Playwright treats aria-disabled as disabled; force makes the refused press a person can make.
+  await send.click({ force: true });
+  await expect(pressedReason).toHaveText(refusal);
+  await expect(send).toBeDisabled();
+  await expect(send).toHaveAccessibleDescription(refusal);
+  await expect.poll(describedLines).toEqual([refusal]);
+
+  await field.fill("Agreed");
+  await expect(send).toBeEnabled();
+  await expect(send).not.toHaveAttribute("aria-describedby");
+  await expect(send).toHaveAccessibleDescription("");
+  await expect.poll(describedLines).toEqual([]);
+  await expect(pressedReason).toHaveCount(0);
+
+  await field.fill("");
+  await expect(send).toBeDisabled();
+  await expect(send).toHaveAccessibleDescription(refusal);
+  await expect.poll(describedLines).toEqual([refusal]);
+  await expect(pressedReason).toHaveCount(0);
+});
+
 // SLOW(>=2s): Opens a real comment and checks native maxlength boundaries without truncating its text.
 test("list indentation respects maxLength without truncating text", async ({ page }) => {
   const world = await seedWritingBoxes();
