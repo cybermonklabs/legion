@@ -36,14 +36,16 @@ Its rows are of three kinds.
   The rows run on Linux with `bash`, `python3`, `env` and `sleep`, and a host without them fails each by name under `GITHUB_ACTIONS` and skips outside it.
 
 - The second reads every script of `scripts/e2e` and `scripts/e2e/lib`, and every file a source in one of them reaches, through the scan, for a start whose arguments carry a secret-named setting.
-  A start is a `start_held`, `start_kept` or `start_process`, a `held-port.py exec`, an `env` with whatever options, or a `docker run` or `docker create`.
+  A start is a `start_held`, `start_kept` or `start_process`, a `held-port.py exec`, an `env`, whatever options come before its settings (`-i`, `-u NAME`, `-C DIR`, `-`), or a `docker run` or `docker create`.
   A name is a secret's where it ends in `DATABASE_URL`, `DSN`, `TOKEN`, `PASSWORD`, `SECRET`, `PEM`, `PEM_B64`, `SEED` or `_KEY`; a name that ends in `_FILE` is a path.
   A `--setting NAME=value` among the options of `start_held` or `start_kept`, before their first standalone `--`, gives its value through the environment, and `--pass NAME` gives the name alone, so they pass, and so does a `docker run -e NAME` whose value docker reads from its own environment.
   A `--setting NAME=value` after that `--` is the service's own argument, and a `--pass NAME=value` gives `held-port.py` the value as its own argument, so each counts.
-  A value written whole in the script's text, with no `$` or backquote in it, is in the repository already, so it counts nowhere.
-  A settings array spliced into a start (`"${settings[@]}"`) counts as each setting it holds, written where the splice stands: a `--setting` it holds passes among the options of `start_held` or `start_kept` and counts after their `--`.
+  A value is read as the shell reads its word, quotes and backslashes included, and one written whole in the script's text, with no `$` or backquote in it, is in the repository already, so it counts nowhere.
+  A settings array spliced into a start (`"${settings[@]}"`) counts as each setting it holds, at every splice and written where the splice stands: a `--setting` it holds passes among the options of `start_held` or `start_kept` and counts after their `--`.
+  An array is read from what its own file assigns it, every assignment counting at every splice, through each array of that file it splices, and through each call of `lib/rig.sh`'s `setting_flags`, which fills `setting_flags` with a `--setting` for each word it is given.
   The row names each start by its file and line.
-  An `env` reads its settings from every word before its command, and one that takes them from an array its own file does not write out, or from an expansion outside quotes, has settings known only at run time, so it is refused by name, and a row holds the ones the tree has, as another holds the scan's refusals.
+  A splice of an array its own file does not write out, or of one whose words come at run time (a command substitution, `"$@"`, an expansion outside quotes, a splice of an array the file does not write out, or a fill by `mapfile`, `readarray`, `read -a` or the assignment of one element), cannot be read, and neither can an expansion outside quotes among an `env`'s settings, so each is refused by name, every one of a start and not only its first.
+  A second row holds the refusals the tree has, in the order of their text, as another holds the scan's refusals, and the scan reads the scripts in the order of their names, so no row depends on the order in which a file system lists them.
   Another row holds that the scan refuses nothing but the one `eval` of `plan-pointer-drive.sh`, which reads a stand-in's recorded arguments back by design, so a new library that the scan cannot read fails the suite.
 
 - The third plants trees of its own and holds the scan to the shapes it must find and the ones it must leave alone.
