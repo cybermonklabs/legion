@@ -526,13 +526,17 @@ test("decision blocks read as urgency-accented cards in the document and its ver
     await context.click();
     await expect(storage).not.toHaveAttribute("data-dispatch-ask-editing", "true");
     await expect(source).toBeHidden();
-    // The hosted card offers the options as the shared choice rows plus Other; nothing to
-    // submit until one is chosen.
+    // The hosted card offers the options as the shared choice rows plus Other. Nothing is sent
+    // until one is chosen: with none chosen its action asks a question back, which the empty box
+    // refuses, and a pick makes it Answer.
     const storageCard = hostedCard(storage);
     await expect(storageCard.getByRole("radio")).toHaveCount(3);
     await expect(storageCard.getByText("Reuse the existing cluster")).toBeVisible();
-    await expect(storageCard.getByRole("button", { exact: true, name: "Answer" })).toBeDisabled();
+    const storageAction = storageCard.locator("[data-ask-action]");
+    await expect(storageAction).toHaveText("Ask back");
+    await expect(storageAction).toBeDisabled();
     await pickOption(storageCard, "Postgres Reuse the existing cluster");
+    await expect(storageAction).toHaveText("Answer");
     await expect(storageCard.getByRole("button", { exact: true, name: "Answer" })).toBeEnabled();
 
     // The card sits in the prose with the same gap above and below it.

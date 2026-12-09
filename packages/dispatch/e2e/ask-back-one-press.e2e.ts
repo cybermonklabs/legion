@@ -2,8 +2,11 @@
  *  the ask, which stays open. */
 
 import { getAsk, requestApproval, withOpenedAsk } from "./api";
-import { asTester, seedProject, seedSurface, type Seeded, type Surface } from "./ask-card";
+import { asTester, type Seeded, type Surface, seedProject, seedSurface } from "./ask-card";
 import { drawer, peekTrigger } from "./inbox-drawer";
+import { inboxPane } from "./inbox-pane";
+import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
+import { settledState } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -13,21 +16,45 @@ import { asUser } from "./users";
  * what the answer box holds as a question back: a reply on the ask, which stays open and waits on
  * the agent. Picking an option makes it Answer, the menu holds no Ask back, and an empty box
  * refuses. On an ask with no options the main half reads Answer. The card is the same on every
- * surface that draws it, so each row runs on four of them - the Inbox's reading column, the
- * Inbox's drawer, the issue page's Conversation and a document's margin - at 1280 px and 390 px.
+ * surface that draws it, so the question's row runs on four of them - the Inbox's reading column,
+ * the Inbox's drawer, the issue page's Conversation and a document's margin - at 1280 px and
+ * 390 px, and the approval request's on the three of those that draw its card.
  *
- * At the commit before the change these rows fail: with no option picked the main half reads
- * Answer, and Ask back is an item of the menu.
+ * The Inbox's reading column draws no card for an approval request: it draws the request's own
+ * review (`ReadingPane`'s `ApprovalBody`), Approve and Request changes over the document, with
+ * the box a reply is written in under the request's question (`ApprovalExchange`). There one
+ * press of that box's Reply asks back, and a row reads it so.
+ *
+ * At the commit before the change the card's rows fail: with no option picked the main half reads
+ * Answer, and Ask back is an item of the menu. The reading column's Reply passes there too.
  */
 
 /** The surfaces of the check, as `ask-card.ts` names them. */
 const CHECKED: readonly Surface[] = ["reading pane", "inbox row", "conversation", "margin"];
 
+/** The surfaces of the check that draw an approval request's card. */
+const APPROVAL_CHECKED: readonly Surface[] = ["inbox row", "conversation", "margin"];
+
 /** The widths of the check. */
 const WIDTHS = [1280, 390] as const;
 
+/** Opens the margin's sheet, which stands at the foot of the screen under 1280 px and draws its
+ *  cards once its toggle opens it, unless the page opened it already. */
+async function openReviewPanel(page: Page): Promise<void> {
+  const sheet = page.getByTestId("margin-sheet");
+  const toggle = sheet.getByRole("button", { name: /^Open review panel/ });
+  const state = await settledState("the review panel", [
+    ["open", sheet.and(page.locator('[data-expanded="true"]'))],
+    ["shut", toggle],
+  ]);
+  if (state === "open") return;
+  await toggle.click();
+  await expect(sheet).toHaveAttribute("data-expanded", "true");
+}
+
 /** Opens `surface` at `width` and answers the card of `askId` it draws. Below 1280 px the Inbox
- *  page draws the card in its reading view, the one place it draws there. */
+ *  page draws the card in its reading view, the one place it draws there, and a document's margin
+ *  draws it in the sheet its toggle opens. */
 async function openCard(
   page: Page,
   surface: Surface,
@@ -51,12 +78,32 @@ async function openCard(
     case "conversation":
       await page.goto(`/issues/${seeded.issueKey}/conversation`);
       break;
-    default:
+    default: {
       await page.goto(`/issues/${seeded.issueKey}/spec`);
+      if (width < COMPACT_VIEWPORT_WIDTH) await openReviewPanel(page);
+      const card = page.locator(`[data-margin-item="${askId}"] ${selector}`);
+      await expect(card).toBeVisible();
+      return card;
+    }
   }
   const card = page.locator(`${selector} >> visible=true`).first();
   await expect(card).toBeVisible();
   return card;
+}
+
+/** Waits until the ask `askId` holds `question` as its one reply, and stays open and waiting on
+ *  the agent: what a question back leaves on it. */
+async function expectAskedBack(askId: string, question: string): Promise<void> {
+  await expect
+    .poll(async () => {
+      const read = await getAsk(askId);
+      return {
+        bodies: (read.replies ?? []).map((reply) => reply.body),
+        state: read.ask.state,
+        waiting: read.ask.waiting_on,
+      };
+    })
+    .toEqual({ bodies: [question], state: "open", waiting: "agent" });
 }
 
 /** One press of Ask back on `card`: its action reads Ask back with nothing picked, refuses an
@@ -81,16 +128,7 @@ async function askBackInOnePress(
   await card.locator("[data-ask-answer]").fill(question);
   await expect(action).toBeEnabled();
   await action.click();
-  await expect
-    .poll(async () => {
-      const read = await getAsk(askId);
-      return {
-        bodies: (read.replies ?? []).map((reply) => reply.body),
-        state: read.ask.state,
-        waiting: read.ask.waiting_on,
-      };
-    })
-    .toEqual({ bodies: [question], state: "open", waiting: "agent" });
+  await expectAskedBack(askId, question);
   await expect(card.locator("[data-ask-answer]")).toHaveValue("");
 
   await card.getByRole("radio", { name: option }).check();
@@ -108,14 +146,38 @@ for (const width of WIDTHS) {
       try {
         const page = await alice.newPage();
         const card = await openCard(page, surface, seeded, seeded.askId, width);
-        await askBackInOnePress(page, card, seeded.askId, "Which ledger moves first?", /^Run it first/);
+        await askBackInOnePress(
+          page,
+          card,
+          seeded.askId,
+          "Which ledger moves first?",
+          /^Run it first/
+        );
       } finally {
         await alice.close();
       }
     });
   }
 
-  test(`in the Inbox's reading column at ${width} px an approval request asks back in one press until Approve is picked`, async ({
+  for (const surface of APPROVAL_CHECKED) {
+    test(`on the ${surface} at ${width} px an approval request asks back in one press until Approve is picked`, async ({
+      browser,
+    }) => {
+      await seedProject();
+      const seeded = await seedSurface("conversation");
+      const request = withOpenedAsk(await requestApproval(seeded.artifactId, {}, asTester));
+      const alice = await asUser(browser, "alice");
+      try {
+        const page = await alice.newPage();
+        const card = await openCard(page, surface, seeded, request.ask.id, width);
+        await askBackInOnePress(page, card, request.ask.id, "Which section changed?", /^Approve/);
+      } finally {
+        await alice.close();
+      }
+    });
+  }
+
+  test(`in the Inbox's reading column at ${width} px an approval request's Reply asks back in one press`, async ({
     browser,
   }) => {
     await seedProject();
@@ -124,8 +186,15 @@ for (const width of WIDTHS) {
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
-      const card = await openCard(page, "reading pane", seeded, request.ask.id, width);
-      await askBackInOnePress(page, card, request.ask.id, "Which section changed?", /^Approve/);
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(`/?item=${request.ask.id}`);
+      const replies = inboxPane(page).getByRole("region", { name: "Replies" });
+      const send = replies.getByRole("button", { exact: true, name: "Reply" });
+      await expect(send).toBeDisabled();
+      await replies.getByRole("textbox", { name: "Reply" }).fill("Which section changed?");
+      await expect(send).toBeEnabled();
+      await send.click();
+      await expectAskedBack(request.ask.id, "Which section changed?");
     } finally {
       await alice.close();
     }
