@@ -48,7 +48,10 @@ go_test(
         "worker_context_test.go",
         "worker_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/contracts:fixtures/shown-values.json",  # keep
+        "//packages/envoy/going/eval:seed.json",  # keep
+    ],
     embed = [":agent"],
     deps = [
         "//packages/envoy/agentloop",

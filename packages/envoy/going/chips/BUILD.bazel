@@ -25,5 +25,8 @@ go_test(
         "keep_test.go",
         "render_test.go",
     ],
+    data = [
+        "//packages/contracts:fixtures/rendered-answers.json",  # keep
+    ],
     embed = [":chips"],
 )

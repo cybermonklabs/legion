@@ -268,6 +268,28 @@ exports_files(
 # keep
 exports_files(
     [
+        "fixtures/rendered-answers.json",
+    ],
+    visibility = [
+        "//packages/envoy/going/chips:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "fixtures/shown-values.json",
+    ],
+    visibility = [
+        "//packages/envoy/going/agent:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
         "fixtures/capability-redaction-plugin-report.json",
     ],
     visibility = [
