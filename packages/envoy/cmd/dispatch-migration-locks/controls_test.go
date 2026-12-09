@@ -62,21 +62,27 @@ func (h historical) read(t *testing.T) string {
 }
 
 // controlBaseBefore is the version of the question-map migration,
-// 20261203165018_question_map_revisions. The controls' base is every embedded migration below it:
-// the schema that migration first ran on, which storetest's OpenAtQuestionMapRevisionsFirstText
-// applies its first text to. Its ten tables, messages and check_results stand there as they stood
-// for the three original migrations, and none of their three versions is recorded there, so each
-// original keeps its own version.
+// 20261203165018_question_map_revisions. The controls' base is every embedded migration below it
+// except the files of the three originals' versions (controlBaseSet). That migration's ten tables,
+// messages and check_results stand there as they stood for the three original migrations.
 const controlBaseBefore = 20261203165018
 
-// controlBaseSet is every embedded migration file below controlBaseBefore, laid out as the runner
-// reads a set, and its forward migrations in the runner's order.
+// controlBaseSet is every embedded migration file below controlBaseBefore except the files of the
+// three originals' versions, laid out as the runner reads a set, and its forward migrations in the
+// runner's order. The embedded set holds the role-grammar migration, 20261202192055, below
+// controlBaseBefore: leaving the three versions out runs each original under its own version on a
+// base that records none of them.
 func controlBaseSet(t *testing.T) (fstest.MapFS, []pgmigrate.Migration) {
 	t.Helper()
 	embedded := store.Migrations()
 	entries, err := fs.ReadDir(embedded, "migrations")
 	if err != nil {
 		t.Fatal(err)
+	}
+	originals := map[string]bool{}
+	for _, h := range []historical{questionMapOriginal, sendKeyOriginal, roleGrammarOriginal} {
+		prefix, _, _ := strings.Cut(filepath.Base(h.path), "_")
+		originals[prefix] = true
 	}
 	set := fstest.MapFS{}
 	for _, entry := range entries {
@@ -85,7 +91,7 @@ func controlBaseSet(t *testing.T) (fstest.MapFS, []pgmigrate.Migration) {
 		if err != nil {
 			t.Fatalf("the embedded migration file %s names no version: %v", entry.Name(), err)
 		}
-		if version >= controlBaseBefore {
+		if version >= controlBaseBefore || originals[prefix] {
 			continue
 		}
 		data, err := fs.ReadFile(embedded, "migrations/"+entry.Name())
@@ -840,10 +846,11 @@ insert into control_source (id) select generate_series(1, 100);
 // the probes) on its own copy of the base with its catalog pre-state, and asserts each of the five
 // verdicts, P or F, as its row gives them, each failure naming the migration, the relation, the
 // lock mode, the rule and its remedy. The base is every embedded migration below the question-map
-// migration (controlBaseBefore), on which the three original migrations run as their authors
-// wrote them (testdata/controls/provenance.md). Each row's kept relations, the release's use, are
-// given, and each row makes the runs that bring out its rule, where the check makes a holder and
-// an unheld run of every kept relation (TestEachKeptTableGetsAHolderRunAndAnUnheldRun).
+// migration (controlBaseBefore) except the files of the three originals' versions, on which the
+// three original migrations run as their authors wrote them (testdata/controls/provenance.md).
+// Each row's kept relations, the release's use, are given, and each row makes the runs that bring
+// out its rule, where the check makes a holder and an unheld run of every kept relation
+// (TestEachKeptTableGetsAHolderRunAndAnUnheldRun).
 func TestTheControls(t *testing.T) {
 	// Not parallel: the rows hold locks and time waits in real time.
 	ctx := testwait.Context(t)

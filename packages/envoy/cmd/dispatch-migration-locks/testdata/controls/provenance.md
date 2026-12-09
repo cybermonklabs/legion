@@ -16,6 +16,6 @@ The test reads each file from the path below and refuses bytes whose SHA-256 is 
 
 How the rows run them:
 
-- The base of every row is each embedded migration below version `20261203165018` (`controlBaseBefore`): the schema #6986's migration first ran on, as `storetest.OpenAtQuestionMapRevisionsFirstText` applies it.
-- None of the three versions, `20261203165018`, `20261204090404` and `20261202192055`, is recorded on that base, so each original runs under its own version and file name, and no control is renumbered.
+- The base of every row is each embedded migration below version `20261203165018` (`controlBaseBefore`) except the files of the three originals' versions, `20261203165018`, `20261204090404` and `20261202192055` (`controlBaseSet`).
+- None of the three versions is recorded on that base, so each original runs under its own version and file name, and no control is renumbered.
 - `role_grammar_500` runs the role-grammar text with one line, `set local lock_timeout = '500ms';`, added before it; its statements are otherwise the file's own.
