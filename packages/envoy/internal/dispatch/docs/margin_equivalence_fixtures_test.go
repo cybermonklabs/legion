@@ -495,7 +495,7 @@ func newEquivalenceSide(t *testing.T, name string, margin bool, write marginWrit
 	t.Helper()
 	database := storetest.Open(t)
 	deps := testServiceDeps(database)
-	deps.Settle = time.Hour
+	deps.Settle = stagedAhead
 	deps.ShutdownDrainDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 	service := newSeamService(t, deps)
 	// The set-up and run subtests share the flow's slot (inParallel). Hold the warmed room across
