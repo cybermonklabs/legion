@@ -13,14 +13,16 @@ import (
 func TestMergeBotGroupSizesRender(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name          string
-		sizes         map[string]int
-		modes         map[string]string
-		want, refusal string
+		name                   string
+		sizes                  map[string]int
+		modes                  map[string]string
+		want, refusal, omitted string
 	}{
 		{name: "unset"},
 		{name: "separate sizes", sizes: map[string]int{"owner-b/repo-b": 1, "owner-a/repo-a": 4}, modes: map[string]string{"owner-a/repo-a": "print"}, want: "owner-a/repo-a=4,owner-b/repo-b=1"},
 		{name: "case independent", sizes: map[string]int{"Owner-A/Repo-A": 4}, modes: map[string]string{"owner-a/repo-a": "print"}, want: "Owner-A/Repo-A=4"},
+		{name: "PostgreSQL integer maximum", sizes: map[string]int{"owner-a/repo-a": 2147483647}, modes: map[string]string{"owner-a/repo-a": "print"}, want: "owner-a/repo-a=2147483647"},
+		{name: "above PostgreSQL integer maximum", sizes: map[string]int{"owner-a/repo-a": 2147483648}, modes: map[string]string{"owner-a/repo-a": "print"}, refusal: `mergeBotGroupSizes["owner-a/repo-a"] must be at most 2147483647`, omitted: "2147483648"},
 		{name: "print without N", modes: map[string]string{"owner-a/repo-a": "print"}, refusal: "owner-a/repo-a is in print mode but has no group size N"},
 		{name: "stage without N", modes: map[string]string{"owner-a/repo-a": "stage"}, refusal: "owner-a/repo-a is in stage mode but has no group size N"},
 		{name: "land without N", modes: map[string]string{"owner-a/repo-a": "land"}, refusal: "owner-a/repo-a is in land mode but has no group size N"},
@@ -49,6 +51,10 @@ func TestMergeBotGroupSizesRender(t *testing.T) {
 			m, _, err := constructDispatch(t, inputs, false)
 			if row.refusal != "" {
 				require.ErrorContains(t, err, row.refusal)
+				if row.omitted != "" {
+					require.NotContains(t, err.Error(), row.omitted)
+				}
+				require.Empty(t, m.Types(), "no resource registers with an invalid group size")
 				t.Log(err)
 				return
 			}
