@@ -709,16 +709,6 @@ STEP_TRANSITIVE_READS = [
         "cipher-refgen's storeExitCalls, which docs:build runs, walks every non-test Go file under the secretstore directory",
     ),
     (
-        "//.github/ci/jobs:pg_connection_ceiling",
-        "packages/envoy/internal/dispatch/store/cmd/connections/main.go",
-        "pg-connection-ceiling.sh runs `go run ./internal/dispatch/store/cmd/connections`",
-    ),
-    (
-        "//.github/ci/jobs:pg_connection_ceiling",
-        "go.work",
-        "pg-connection-ceiling.sh runs `go run` under the root Go workspace",
-    ),
-    (
         "//.github/ci/jobs:daemon-go_steps",
         "scripts/daemon-contract-order.sh",
         "bazel/go/contract-order-status.sh runs scripts/daemon-contract-order.sh for daemon-go's merge-order unit",

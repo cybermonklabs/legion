@@ -1422,24 +1422,26 @@ harness_test(
 )
 
 # "Check the Go daemon's formatting": the gofmt of the Go SDK the target holds, first on its PATH,
-# over packages/daemon, the tools module and the two Go files of no module (the skill-scenario
-# rig's daemon-pane.go and the citation check's scanner).
+# over packages/daemon, the tools module and the three Go files of no module (the skill-scenario
+# rig's daemon-pane.go and daemon-pane_test.go, and the citation check's scanner).
 step_test(
     name = "gofmt_check",
     command = [
         "bash",
         "-c",
         "unformatted=$$(gofmt -l packages/daemon packages/pi-legion/scripts/skill-scenarios/daemon-pane.go " +
+        "packages/pi-legion/scripts/skill-scenarios/testdata/daemon-pane_test.go " +
         ".github/scripts/ci_citations_code.go tools) && " +
         "if [ -n \"$$unformatted\" ]; then " +
         "echo '::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:' >&2; " +
         "printf '%s\\n' \"$$unformatted\" >&2; exit 1; fi && " +
-        "echo 'gofmt -l lists no file of packages/daemon, tools, daemon-pane.go or ci_citations_code.go'",
+        "echo 'gofmt -l lists no file of packages/daemon, tools, daemon-pane.go, daemon-pane_test.go or ci_citations_code.go'",
     ],
     data = [
         "ci_citations_code.go",
         "//packages/daemon:tree",
         "//packages/pi-legion:scripts/skill-scenarios/daemon-pane.go",
+        "//packages/pi-legion:scripts/skill-scenarios/testdata/daemon-pane_test.go",
         "//tools:tree",
     ],
     tags = [

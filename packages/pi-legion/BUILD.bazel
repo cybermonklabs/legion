@@ -315,12 +315,13 @@ exports_files(
 )
 
 # Files the tests of other packages read, each named in the data of that test: graphstore's scan
-# of every non-test Go file under packages/ reads this one too, and the lint configuration's gofmt
-# (//.github/scripts:gofmt_check) formats it, since it belongs to no module.
+# of every non-test Go file under packages/ reads daemon-pane.go too, and the lint configuration's
+# gofmt (//.github/scripts:gofmt_check) formats both, since they belong to no module.
 # keep
 exports_files(
     [
         "scripts/skill-scenarios/daemon-pane.go",
+        "scripts/skill-scenarios/testdata/daemon-pane_test.go",
     ],
     visibility = [
         "//.github/scripts:__pkg__",
