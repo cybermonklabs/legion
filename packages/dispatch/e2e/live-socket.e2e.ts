@@ -2,6 +2,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { join } from "node:path";
 import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
@@ -10,7 +11,6 @@ import {
 } from "@legion/contracts/dispatch-api-limits";
 
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
-import { LIVE_SOCKET_STUCK_MS } from "../web/src/api/live-socket";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   baseUrl,
@@ -20,13 +20,13 @@ import {
   disconnectLiveSockets,
   e2eAgentToken,
   editArtifact,
+  getDashboardBuilds,
   getIssue,
   getIssueEvents,
   patchIssue,
   publishAgentStreamFrame,
   rotateLiveSockets,
   setAgentStreamResponder,
-  userHeaders,
 } from "./api";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { listTrigger, pickFromList } from "./filters";
@@ -50,6 +50,7 @@ import { refuseLabelSave } from "./refused-label-write";
 import { restoreRetiredBuilds, retireTheServedBuild } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Page, type Request, test, type WebSocketRoute } from "./test";
+import { loadsDocument } from "./traffic";
 import { asUser } from "./users";
 
 const agent: FakeSession = {
@@ -173,7 +174,7 @@ async function untilIssueReadsSettle(
 function trackDocumentLoads(page: Page): string[] {
   const loaded: string[] = [];
   page.on("request", (request) => {
-    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+    if (loadsDocument(page, request)) {
       loaded.push(request.url());
     }
   });
@@ -719,33 +720,24 @@ test("an agent live view survives a rotation in place @pr", async ({ browser }) 
   }
 });
 
-async function fetchDashboardBuilds(): Promise<{
-  readonly live: readonly string[];
-  readonly serving: string;
-}> {
-  const response = await fetch(`${baseUrl}/api/v1/dashboard/builds`, {
-    headers: await userHeaders("alice"),
+function trackApiBuilds(page: Page): { readonly path: string; readonly webBuild: string | null }[] {
+  const builds: { readonly path: string; readonly webBuild: string | null }[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (!url.pathname.startsWith("/api/")) return;
+    builds.push({
+      path: `${request.method()} ${url.pathname}`,
+      webBuild: request.headers()[DISPATCH_WEB_BUILD_HEADER.toLowerCase()] ?? null,
+    });
   });
-  if (response.status !== 200) {
-    throw new Error(
-      `GET /api/v1/dashboard/builds answered ${response.status}: ${await response.text()}`
-    );
-  }
-  return (await response.json()) as {
-    readonly live: readonly string[];
-    readonly serving: string;
-  };
+  return builds;
 }
 
 async function loadedModuleScripts(page: Page): Promise<string[]> {
   return await page.evaluate(() =>
     Array.from(
       document.querySelectorAll<HTMLScriptElement>('script[type="module"][src]'),
-      (element) => {
-        const source = element.getAttribute("src") ?? element.src;
-        if (source.startsWith("/")) return source.split(/[?#]/, 1)[0] ?? "";
-        return new URL(source).pathname;
-      }
+      (element) => new URL(element.src, location.href).pathname
     )
   );
 }
@@ -753,7 +745,9 @@ async function loadedModuleScripts(page: Page): Promise<string[]> {
 async function bearerLiveSocketStatusWithoutBuild(): Promise<number> {
   const target = new URL("/ws/live", baseUrl);
   const { promise, resolve, reject } = Promise.withResolvers<number>();
-  const req = httpRequest(
+  const request = target.protocol === "https:" ? httpsRequest : httpRequest;
+  const req = request(
+    target,
     {
       headers: {
         Authorization: `Bearer ${e2eAgentToken}`,
@@ -762,10 +756,6 @@ async function bearerLiveSocketStatusWithoutBuild(): Promise<number> {
         "Sec-WebSocket-Version": "13",
         Upgrade: "websocket",
       },
-      hostname: target.hostname,
-      method: "GET",
-      path: target.pathname,
-      port: target.port,
     },
     (res) => {
       res.resume();
@@ -774,7 +764,7 @@ async function bearerLiveSocketStatusWithoutBuild(): Promise<number> {
   );
   req.on("upgrade", (res, socket) => {
     socket.destroy();
-    resolve(res.statusCode ?? 101);
+    resolve(res.statusCode ?? 0);
   });
   req.on("error", reject);
   req.end();
@@ -816,7 +806,7 @@ test.describe("page names its build", () => {
     expect(bearerResponse.status, "a bearer caller with no build is served").toBe(200);
 
     const currentEntry = entryChunkOf(webDistOf("a"));
-    const builds = await fetchDashboardBuilds();
+    const builds = await getDashboardBuilds();
     expect(builds.serving).toBe(currentEntry);
     expect(builds.live).toContain(currentEntry);
 
@@ -824,15 +814,7 @@ test.describe("page names its build", () => {
     try {
       const page = await alice.newPage();
       const pending = trackApiRequests(page);
-      const apiRequests: { readonly path: string; readonly webBuild: string | null }[] = [];
-      page.on("request", (request) => {
-        const url = new URL(request.url());
-        if (!url.pathname.startsWith("/api/")) return;
-        apiRequests.push({
-          path: `${request.method()} ${url.pathname}`,
-          webBuild: request.headers()[DISPATCH_WEB_BUILD_HEADER.toLowerCase()] ?? null,
-        });
-      });
+      const apiRequests = trackApiBuilds(page);
 
       await page.goto(`/issues/${issue.key}/conversation`);
       await expect(
@@ -875,7 +857,7 @@ test.describe("page names its build", () => {
     ).toBe(101);
 
     const currentEntry = entryChunkOf(webDistOf("a"));
-    const builds = await fetchDashboardBuilds();
+    const builds = await getDashboardBuilds();
     expect(builds.serving).toBe(currentEntry);
     expect(builds.live).toContain(currentEntry);
 
@@ -952,8 +934,7 @@ test.describe("page names its build", () => {
           return;
         }
         if (
-          request.isNavigationRequest() &&
-          request.frame() === page.mainFrame() &&
+          loadsDocument(page, request) &&
           !url.pathname.startsWith("/api/") &&
           !url.pathname.startsWith("/auth/") &&
           !url.pathname.startsWith("/ws/")
@@ -970,15 +951,7 @@ test.describe("page names its build", () => {
 
       const pending = trackApiRequests(page);
       const sockets = watchLiveSockets(page);
-      const apiBuilds: { readonly path: string; readonly webBuild: string | null }[] = [];
-      page.on("request", (request) => {
-        const url = new URL(request.url());
-        if (!url.pathname.startsWith("/api/")) return;
-        apiBuilds.push({
-          path: `${request.method()} ${url.pathname}`,
-          webBuild: request.headers()[DISPATCH_WEB_BUILD_HEADER.toLowerCase()] ?? null,
-        });
-      });
+      const apiBuilds = trackApiBuilds(page);
 
       await page.goto(`/issues/${issue.key}/activity`);
       await expect(page.getByText("No-entry fallback build", { exact: true })).toBeVisible();
@@ -987,13 +960,11 @@ test.describe("page names its build", () => {
 
       const scripts = await loadedModuleScripts(page);
       expect(scripts).toEqual([]);
-      expect(scripts.some((script) => DASHBOARD_ENTRY_CHUNK_PATTERN.test(script))).toBe(false);
 
       const socketBuild = new URL(sockets.opened[0]?.url() ?? "http://none").searchParams.get(
         LIVE_SOCKET_WEB_BUILD_PARAM
       );
       expect(socketBuild, "the live socket named a nonempty fallback build").toBeTruthy();
-      expect(socketBuild).not.toBe(currentEntry);
       expect(socketBuild).not.toMatch(DASHBOARD_ENTRY_CHUNK_PATTERN);
       expect(
         apiBuilds.length,
@@ -1026,7 +997,6 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
     alice.off("close", cancelProvisioning)
   );
   const currentEntry = entryChunkOf(webDistOf("a"));
-  expect(legacy.commit).toBe(LEGACY_PRE_6421_COMMIT);
   expect(legacy.dist.entry).not.toBe(currentEntry);
   const expectedEntrySha256 = legacy.dist.files.get(legacy.dist.entry);
   expect(expectedEntrySha256, "the legacy dist lists its entry chunk hash").toBeTruthy();
@@ -1091,7 +1061,7 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
 
       // Provenance: the browser ran the exact unmodified pre-#6421 HTML and entry chunk bytes.
       expect(await loadedModuleScripts(page)).toEqual([legacy.dist.entry]);
-      expect(routed.servedIndexSha256s).toEqual([legacy.dist.indexSha256]);
+      expect(routed.navigationCount).toBe(1);
       await expect.poll(() => loadedEntrySha256).toBe(expectedEntrySha256);
 
       // Real HTTP 400 refusal observed directly over Chromium CDP (no 101, no 4002, no fake socket).
@@ -1156,10 +1126,11 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
         bob
       );
 
-      // Advance past the 120 s stuck threshold (`LIVE_SOCKET_STUCK_MS`) in steps so reconnect attempts
-      // and the existing connection pill's stuck timer run normally.
+      // The pinned historical bundle's stuck threshold is 120 s, independent of this tree's timers.
+      // Advance in steps so its reconnect attempts and existing connection pill's timer run normally.
+      const legacyStuckMs = 120_000;
       const stepMs = 15_000;
-      for (let elapsed = 0; elapsed < LIVE_SOCKET_STUCK_MS + stepMs; elapsed += stepMs) {
+      for (let elapsed = 0; elapsed < legacyStuckMs + stepMs; elapsed += stepMs) {
         await page.clock.fastForward(stepMs);
         await page.clock.runFor(1);
       }
@@ -1204,7 +1175,7 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
         `${JSON.stringify(
           {
             attemptedUrls: handshakes.attempts.map((attempt) => attempt.url),
-            commit: legacy.commit,
+            commit: LEGACY_PRE_6421_COMMIT,
             entry: legacy.dist.entry,
             entrySha256: loadedEntrySha256,
             handshakes: handshakes.attempts,

@@ -7,7 +7,6 @@
  *  lacks the pinned commit, it fetches that one commit into a private bare scratch repository under
  *  `os.tmpdir()` rather than touching the checkout's own `.git`.
  */
-import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -18,12 +17,13 @@ import {
   statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
 import { type PipedRunning, Supervisor } from "./local-instance-support";
 import type { Page } from "./test";
+import { loadsDocument } from "./traffic";
 import { type Dist, distCommit, readDist } from "./two-builds-pair";
 
 /** First parent of #6421's merge commit (`b84ac4499bdb1ac3521f2fbbe8ca9d69c4b75086`): the real
@@ -37,7 +37,6 @@ export const LEGACY_WEB_DIST_ENV = "DISPATCH_E2E_LEGACY_WEB_DIST";
 const DEFAULT_PUBLIC_REMOTE = "https://github.com/cybermonklabs/legion.git";
 
 export interface LegacyWebDist {
-  readonly commit: string;
   readonly dist: Dist;
   readonly source: "env" | "cache" | "built";
 }
@@ -104,20 +103,7 @@ async function hasLocalCommit(
   }
 }
 
-async function remoteOriginUrl(repoRoot: string, signal: AbortSignal): Promise<string> {
-  try {
-    const url = (
-      await runCommand("git", ["-C", repoRoot, "remote", "get-url", "origin"], signal)
-    ).trim();
-    if (url !== "") return url;
-  } catch {
-    signal.throwIfAborted();
-    // Fall back to the public repository when the checkout carries no origin remote.
-  }
-  return DEFAULT_PUBLIC_REMOTE;
-}
-
-function verifyLegacyDir(webDir: string, label: string): Dist {
+function verifyLegacyCommit(webDir: string, label: string): void {
   const commit = distCommit(webDir);
   if (commit !== LEGACY_PRE_6421_COMMIT) {
     throw new Error(
@@ -126,7 +112,6 @@ function verifyLegacyDir(webDir: string, label: string): Dist {
         `--commit ${LEGACY_PRE_6421_COMMIT} --out <dir> and pass <dir>/web.`
     );
   }
-  return readDist(webDir);
 }
 
 /** Returns the real pre-#6421 web dist, reusing `DISPATCH_E2E_LEGACY_WEB_DIST` or a `$TMPDIR`
@@ -137,19 +122,19 @@ export async function ensureLegacyPre6421WebDist(signal: AbortSignal): Promise<L
   const given = process.env[LEGACY_WEB_DIST_ENV]?.trim();
   if (given) {
     const webDir = resolve(given);
+    verifyLegacyCommit(webDir, LEGACY_WEB_DIST_ENV);
     return {
-      commit: LEGACY_PRE_6421_COMMIT,
-      dist: verifyLegacyDir(webDir, LEGACY_WEB_DIST_ENV),
+      dist: readDist(webDir),
       source: "env",
     };
   }
 
   const cacheRoot = join(tmpdir(), "dispatch-e2e-legacy-web", LEGACY_PRE_6421_COMMIT);
   const cacheWeb = join(cacheRoot, "web");
-  if (existsSync(join(cacheRoot, "COMMIT")) && existsSync(join(cacheWeb, "index.html"))) {
+  if (existsSync(cacheRoot)) {
+    verifyLegacyCommit(cacheWeb, "cached legacy web dist");
     return {
-      commit: LEGACY_PRE_6421_COMMIT,
-      dist: verifyLegacyDir(cacheWeb, "cached legacy web dist"),
+      dist: readDist(cacheWeb),
       source: "cache",
     };
   }
@@ -171,7 +156,7 @@ export async function ensureLegacyPre6421WebDist(signal: AbortSignal): Promise<L
           "fetch",
           "--depth=1",
           "--no-tags",
-          await remoteOriginUrl(repoRoot, signal),
+          DEFAULT_PUBLIC_REMOTE,
           LEGACY_PRE_6421_COMMIT,
         ],
         signal
@@ -179,55 +164,27 @@ export async function ensureLegacyPre6421WebDist(signal: AbortSignal): Promise<L
       args.push("--repo", bareRepo);
     }
     await runCommand("bash", args, signal, repoRoot);
-    verifyLegacyDir(join(outDir, "web"), "freshly built legacy web dist");
+    verifyLegacyCommit(join(outDir, "web"), "freshly built legacy web dist");
+    let source: LegacyWebDist["source"] = "built";
     try {
       renameSync(outDir, cacheRoot);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if ((code === "EEXIST" || code === "ENOTEMPTY") && existsSync(join(cacheRoot, "COMMIT"))) {
-        return {
-          commit: LEGACY_PRE_6421_COMMIT,
-          dist: verifyLegacyDir(cacheWeb, "cached legacy web dist"),
-          source: "cache",
-        };
-      }
-      throw error;
+      if (code !== "EEXIST" && code !== "ENOTEMPTY") throw error;
+      source = "cache";
     }
+    verifyLegacyCommit(cacheWeb, "cached legacy web dist");
     return {
-      commit: LEGACY_PRE_6421_COMMIT,
-      dist: verifyLegacyDir(cacheWeb, "cached legacy web dist"),
-      source: "built",
+      dist: readDist(cacheWeb),
+      source,
     };
   } finally {
     rmSync(scratch, { force: true, recursive: true });
   }
 }
 
-const MIME_TYPES: Readonly<Record<string, string>> = {
-  ".css": "text/css; charset=utf-8",
-  ".html": "text/html; charset=utf-8",
-  ".js": "application/javascript; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".mjs": "application/javascript; charset=utf-8",
-  ".png": "image/png",
-  ".svg": "image/svg+xml",
-  ".txt": "text/plain; charset=utf-8",
-  ".wasm": "application/wasm",
-  ".woff": "font/woff",
-  ".woff2": "font/woff2",
-};
-
-function contentTypeFor(path: string): string {
-  return MIME_TYPES[extname(path).toLowerCase()] ?? "application/octet-stream";
-}
-
-function sha256Of(bytes: Buffer): string {
-  return createHash("sha256").update(bytes).digest("hex");
-}
-
 export interface RoutedLegacyDist {
-  readonly servedIndexSha256s: string[];
-  readonly servedAssets: Map<string, string>;
+  readonly navigationCount: number;
 }
 
 /** Serves only the SPA document HTML and static assets of `dist` for `page`, leaving `/api/*`,
@@ -238,9 +195,7 @@ export async function routeLegacyDist(
   origin: string
 ): Promise<RoutedLegacyDist> {
   const indexBytes = readFileSync(join(dist.dir, "index.html"));
-  const indexHash = sha256Of(indexBytes);
-  const servedIndexSha256s: string[] = [];
-  const servedAssets = new Map<string, string>();
+  const routed = { navigationCount: 0 };
   const resolvedDistDir = resolve(dist.dir);
 
   // A fulfilled navigation has no network address space. Scope LNA to this context and origin.
@@ -267,21 +222,15 @@ export async function routeLegacyDist(
     if (pathname.startsWith("/assets/") || pathname === "/favicon.svg") {
       const candidate = resolve(resolvedDistDir, pathname.slice(1));
       const rel = relative(resolvedDistDir, candidate);
-      if (rel.startsWith("..") || !existsSync(candidate) || !statSync(candidate).isFile()) {
+      if (rel.startsWith("..") || !statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
         await route.fulfill({ body: "not found", status: 404 });
         return;
       }
-      const bytes = readFileSync(candidate);
-      servedAssets.set(pathname, sha256Of(bytes));
-      await route.fulfill({
-        body: bytes,
-        contentType: contentTypeFor(candidate),
-        status: 200,
-      });
+      await route.fulfill({ path: candidate });
       return;
     }
-    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
-      servedIndexSha256s.push(indexHash);
+    if (loadsDocument(page, request)) {
+      routed.navigationCount += 1;
       await route.fulfill({
         body: indexBytes,
         contentType: "text/html; charset=utf-8",
@@ -292,5 +241,5 @@ export async function routeLegacyDist(
     await route.continue();
   });
 
-  return { servedAssets, servedIndexSha256s };
+  return routed;
 }
