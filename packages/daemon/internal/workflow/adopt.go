@@ -347,9 +347,13 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 	// out of the workflow without ending a task, its own state done (record.IssueDone), which the
 	// one function reads over the admitted of a generation with no task run (derivedStanding). The
 	// run it leaves keeps its task where it stood, with that run's step ended above, and the run it
-	// enters has started none. A todo runs it again at a run of its own (ReenterChild).
+	// enters has started none. A todo runs it again at a run of its own (ReenterChild). A wait on its
+	// open children goes with the generation it held a task's start in, owner and all
+	// (record.Issue.SetChildrenWait), as a todo member's fresh record holds none (enterChild): no
+	// task of the next run takes it.
 	member.Tree, member.Project, member.Generation, member.OwnState = root.Tree, root.Project, next, record.IssueDone
 	member.LingerUntil, member.Ancestry = nil, nil
+	member.SetChildrenWait(nil)
 	return e.WriteIssue(ctx, tx, member)
 }
 

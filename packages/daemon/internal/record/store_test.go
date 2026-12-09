@@ -2955,7 +2955,7 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 			"members_owed", "priority", "resolved_known", "resolved_priority", "priority_from",
 			"merge_number", "merge_head", "merge_sha", "merge_base", "merge_repo", "merged_at", "close_wait_since",
 			"close_wait", "closed_on_checks_at", "next_change", "next_change_follows", "branch_started_generation", "next_changes", "merger_completion_owed", "standing_told_at", "tree_generation",
-			"never_merged_confirmed", "claim_left", "observed_step_role", "readmitted_generation", "readmitted_seq", "children_wait_readmission",
+			"never_merged_confirmed", "claim_left", "observed_step_role", "readmitted_generation", "readmitted_seq", "children_wait_readmission", "children_wait_owner",
 			"slot_binding_tree", "slot_binding_generation", "slot_binding_task", "slot_binding_pr", "slot_binding_entry",
 			"slot_binding_head", "slot_binding_at", "slot_binding_owed", "issue_state"},
 		"phases":            {"issue", "role", "claim", "handoff_commit", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "verdict", "summary", "last_handoff", "decision", "completed_at", "merge_note", "entry", "entry_task", "entry_awaiting", "entry_raised_at", "entry_moved_back", "entry_from", "entry_given_task", "entry_given_entry", "entry_given_generation", "handoff_record", "handoff_version", "reviewed_head", "step_task", "step_place"},

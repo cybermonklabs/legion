@@ -338,8 +338,10 @@ type Issue struct {
 	// belongs to the issue whose documents were read, so a step a hand-over carries to a child
 	// carries none.
 	ViewOf string
-	// ChildrenWait is the phase start a parent held when it entered awaiting_children, nil in every
-	// other phase: the two change together, as Awaiting and awaiting_person do.
+	// ChildrenWait is the phase start the issue's one wait on its open Dispatch children holds, for
+	// the one task it names (ChildrenWait.Owner), nil for none. The issue stands in awaiting_children
+	// while that task waits and no other task of its plan runs; another task's work puts it where
+	// that work stands, beside the wait (workflow's derivedStanding).
 	ChildrenWait *ChildrenWait
 	// ChildrenWaitedAt is when the parent last moved into awaiting_children, nil for a parent that
 	// never did. It outlives the phase, which the late-completion guard needs: it refuses a
@@ -436,10 +438,12 @@ type Issue struct {
 	// close (the daily notice), nil for never.
 	StandingToldAt *time.Time
 	// Running is the issue's running steps (RunningStep), read with the issue from its run's plan
-	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order. It is read only:
-	// PutIssue writes nothing of it, and the workflow reads it again on the issue in hand where it
-	// moves the issue's task (moveTask), and where it sets or clears a hold for children whose
-	// steps are read at another phase than the hold is from (workflow's arrive, StartHeldRetro).
+	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order, less the step of the
+	// task its wait on its open children holds (besidesChildrenWait), which runs no step while it
+	// waits. It is read only: PutIssue writes nothing of it, and the workflow reads it again on the
+	// issue in hand where it moves the issue's task (moveTask), and where it sets or clears a hold
+	// for children whose steps are read at another phase than the hold is from (workflow's arrive,
+	// StartHeldRetro).
 	Running []RunningStep
 	// ObservedStepRole is the role of the step the issue stands at where it stands at step, held
 	// or not, as the one function of it computes it from the issue's step-run rows when the issue
@@ -892,9 +896,10 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnkn
 // wait on a person (Awaiting) and the state of its own it was moved into (OwnState). It never reads
 // the phase or the hold the record keeps as Dispatch's copy (Issue.Phase, Issue.Hold), so a copy
 // left stale moves no reader of a task.
-//   - A running task whose phase is the start the issue's wait on its open Dispatch children holds
-//     (ChildrenWait.Start) stands in awaiting_children, its task at the place of that start
-//     (workflow's awaitChildren).
+//   - The task whose start the issue's wait on its open Dispatch children holds (Issue.WaitHolds:
+//     the wait's owner, ChildrenWait.Owner, running at the phase of that start) stands in
+//     awaiting_children, its task at the place of that start (workflow's awaitChildren). Every other
+//     task stands where its own row puts it, a task at the same phase among them.
 //   - A task at no act (admitted) of a root that waits on a person before its first step stands in
 //     awaiting_person, and one of an issue parked at done (OwnState done) stands in done.
 //   - A done task whose line holds the merge stands in verifying, with no hold, while its issue's
@@ -913,7 +918,7 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnkn
 func StandingOfTask(issue Issue, task PlanTask, line []phase.Phase) (phase.Phase, *Hold) {
 	at, hold := TaskStanding(PhaseAt(line, task.Place, task.State), task.State, task.HoldReason, task.HoldOriginUnknown)
 	switch {
-	case task.State == TaskRunning && issue.WaitsOnChildren() && issue.ChildrenWait.Start == at:
+	case issue.WaitHolds(task, at):
 		return phase.AwaitingChildren, nil
 	case at == phase.Admitted && issue.Awaiting != nil:
 		return phase.AwaitingPerson, nil
@@ -961,22 +966,13 @@ func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
 }
 
 // StartHeldByChildren says whether the start of task of stored, the plan of issue's run, at at is
-// held by issue's wait on its open Dispatch children: issue holds a wait (WaitsOnChildren), and the
-// phase of the start that wait holds (ChildrenWait.Start) is at. Where stored is non-nil, only a
-// running task of stored holds a start, as StandingOfTask reads it; a task the plan does not hold,
-// a task that is not running and the empty phase are never held. Where stored is nil, a run with
-// no plan rows, ChildrenWait.Start is held.
+// held by issue's wait on its open Dispatch children: the plan holds task, and the wait holds its
+// start (Issue.WaitHolds), as StandingOfTask reads it. A task the plan does not hold, a task that
+// is not the wait's owner or is not running, the empty phase and a run with no plan rows, whose
+// wait can name no task, are never held.
 func StartHeldByChildren(issue Issue, stored *StoredPlan, task string, at phase.Phase) bool {
-	if !issue.WaitsOnChildren() || at == "" {
-		return false
-	}
-	if stored != nil {
-		row, ok := stored.TaskOf(task)
-		if !ok || row.State != TaskRunning {
-			return false
-		}
-	}
-	return issue.ChildrenWait.Start == at
+	row, ok := stored.TaskOf(task)
+	return ok && at != "" && issue.WaitHolds(row, at)
 }
 
 // Awaiting is what a root in awaiting_person waits on: an ask its architect opened on the root
@@ -1069,8 +1065,8 @@ const (
 )
 
 // ChildrenWait is the phase start a parent held when it entered awaiting_children because a
-// Dispatch child of it was still open (Issue.ChildrenWait), nil in every other phase: the two
-// change together, as Hold and held do. Start is the phase whose start was held — planning,
+// Dispatch child of it was still open (Issue.ChildrenWait), nil for none. Owner is the one task of
+// the issue's plan whose start it holds. Start is the phase whose start was held — planning,
 // implementing, testing, reviewing or accepting; Task the task its transition wrote and Reason
 // that transition's reason, which the return names (dispatch://INFRA-3320 R12); Since when the
 // wait on the children began; and Children the children that held the wait. The daemon resumes
@@ -1081,6 +1077,14 @@ const (
 // step or the pull request merged during the wait.
 // Each task the return starts names every child of Children that merged during the wait.
 type ChildrenWait struct {
+	// Owner is the task whose start the wait holds, its id at the issue's generation: the column
+	// issues.children_wait_owner keeps the task's name alone, and the store's read qualifies it with
+	// the key and the generation of the issue row it reads (scanIssue). It is the wait's subject and
+	// no copy of anything of the task: the start, the task text, the reason, the children and the
+	// re-admission stay the wait's own fields below. A task of another generation, or another task
+	// of the same name a later version of the plan writes after the wait is gone, is never it: each
+	// move that opens a generation clears the wait with its owner (SetChildrenWait).
+	Owner  TaskID
 	Start  phase.Phase
 	Task   string
 	Reason string
@@ -1099,18 +1103,19 @@ type ChildrenWait struct {
 	Readmission *Readmission
 }
 
-// SetChildrenWait writes wait as i's wait on its open Dispatch children (ChildrenWait), nil for
-// none. It is the one writer of the field, and no other code assigns it: the store's read of the
-// row writes the wait it reads here (scanIssue), the move into awaiting_children sets it (the
-// workflow's awaitChildren), a child a later admission pass finds open under the waiting parent, or
-// a later held start of another task of the parent, keeps it with the children added
-// (KeepWaitChildren, awaitChildren), and the return out of awaiting_children (goBack), a
-// re-admission (admit's readmit), a leave (endTaskWithLeave) and a next change's start and end
-// (StartNextChange, endChange) clear it. A wait written where i holds none is a move into it, so it
-// begins there: ChildrenWaitedAt takes the wait's moment (ChildrenWait.Since) and outlives the wait
-// (the workflow's leftItsPhase); beside this, only the store's read writes that mark, the one its
-// row holds, after the wait. A wait written where i holds one, and a clear, leave ChildrenWaitedAt
-// as it stands. It reads no phase of i.
+// SetChildrenWait writes wait as i's wait on its open Dispatch children (ChildrenWait), its owner
+// among it, nil for none. It is the one writer of the field, and no other code assigns it: the
+// store's read of the row writes the wait it reads here (scanIssue), the move into
+// awaiting_children sets it (the workflow's awaitChildren), a child a later admission pass finds
+// open under the waiting parent keeps it with the children added (KeepWaitChildren), and the
+// return out of awaiting_children (goBack), the owner's stop by its architect (the workflow's
+// taskStopped), a re-admission (admit's readmit), an adoption (the workflow's moveIntoTree), a
+// leave (endTaskWithLeave) and a next change's start and end (StartNextChange, endChange) clear
+// it, owner and all. A wait written where i holds none is a move into it, so it begins there:
+// ChildrenWaitedAt takes the wait's moment (ChildrenWait.Since) and outlives the wait (the
+// workflow's leftItsPhase); beside this, only the store's read writes that mark, the one its row
+// holds, after the wait. A wait written where i holds one, and a clear, leave ChildrenWaitedAt as
+// it stands. It reads no phase of i.
 func (i *Issue) SetChildrenWait(wait *ChildrenWait) {
 	if held := i.ChildrenWait; wait != nil && held == nil {
 		since := wait.Since
@@ -1119,11 +1124,34 @@ func (i *Issue) SetChildrenWait(wait *ChildrenWait) {
 	i.ChildrenWait = wait
 }
 
-// WaitsOnChildren says whether i holds a wait on its open Dispatch children (ChildrenWait), which
-// stands it in awaiting_children: the gate of every read of the start the wait holds. It reads the
-// wait, the issue's own record of it, and never the phase the record keeps as Dispatch's copy.
+// WaitsOnChildren says whether i holds a wait on its open Dispatch children (ChildrenWait): the
+// gate of every read of the start the wait holds. It reads the wait, the issue's own record of it,
+// and never the phase the record keeps as Dispatch's copy, which another task's work can put
+// elsewhere while the wait's owner waits.
 func (i Issue) WaitsOnChildren() bool {
 	return i.ChildrenWait != nil
+}
+
+// WaitHolds says whether i's wait on its open Dispatch children holds the start of task, a task of
+// i's plan at i's generation, at at, the phase task's place derives: task is the wait's owner, by
+// its stored identity (ChildrenWait.Owner, PlanTask.ID), it is running, and at is the phase of the
+// start the wait holds. It is the one rule of which task waits on the children: no other task, a
+// task of the same phase or of the same name at another generation among them, inherits the wait.
+func (i Issue) WaitHolds(task PlanTask, at phase.Phase) bool {
+	wait := i.ChildrenWait
+	return wait != nil && !wait.Owner.zero() && wait.Owner == task.ID && task.State == TaskRunning && wait.Start == at
+}
+
+// besidesChildrenWait is steps, the running steps of i's plan rows (RunningOf), without the step of
+// the task i's wait on its open Dispatch children holds (ChildrenWait.Owner): that task waits on
+// the children, and no step of it is under way while another task's work puts i at a step. It
+// changes steps in place and returns it.
+func (i Issue) besidesChildrenWait(steps []RunningStep) []RunningStep {
+	if i.ChildrenWait == nil {
+		return steps
+	}
+	owner := i.ChildrenWait.Owner.String()
+	return slices.DeleteFunc(steps, func(step RunningStep) bool { return step.Task == owner })
 }
 
 // ReturnsPastImplementing says whether a held start of held comes back, once no open child is

@@ -39,9 +39,11 @@ import (
 // record.StandsAt), and it writes no Dispatch status, since held has none (PhaseStatus). The
 // process of the step's role is stopped with its session kept (the op step_stop, whose source is
 // the daemon's, said as its reason), except for accepting, whose architect is the owner itself and
-// runs no process of Legion's for the step, and a phase no role works. The task's state is the
-// caller's to have read: a task done or left is no task to stop (StopTask refuses it).
-func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said string, end StepEnd) (*intake.Refusal, error) {
+// runs no process of Legion's for the step, a phase no role works, and a task whose start its
+// issue's wait on its open children held (held): no worker of its step runs, and its role's claim
+// may work another task's step. The task's state is the caller's to have read: a task done or left
+// is no task to stop (StopTask refuses it).
+func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said string, end StepEnd, held bool) (*intake.Refusal, error) {
 	if refusal := stopRefusal(s); refusal != nil {
 		return refusal, nil
 	}
@@ -114,7 +116,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	}
 	e.logOnCommit(ctx, "workflow: a task is stopped", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "reason", why,
 		"wait", waited)
-	if waited != record.StepWaitNone || passed {
+	if waited != record.StepWaitNone || passed || held {
 		return nil, nil
 	}
 	role, err := StoppedStepRole(ctx, e.store, tx, issue, w.Task)
@@ -176,14 +178,16 @@ func heldStepRole(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScop
 // its first step stands in awaiting_person, and the table refuses a wait's columns outside it
 // (issues_awaiting_shape), so its task cannot stop there, and the owner changes it with a later
 // version of its plan, or stops it once the person has answered (TaskAwaitsPerson). The task of a
-// parent that waits in awaiting_children cannot stop there either (WAITING_ON_CHILDREN). The
-// owner's stop_task there is refused before it comes this far, with the open children named
-// (waitingRefusal), so this refusal, which reads no children, answers a stop the daemon makes
-// itself: at its boot, a parent may wait there with no child of it open, until the next admission
-// pass takes it back (ReturnFromChildren). The stop's hold is from the phase the task stands at,
-// as stopTask writes it, and every other phase a task of the workflow stands at is one a hold can
-// be from, a held task's among them: the phase its hold is from, or its retro for a parent held for
-// its children.
+// parent that waits in awaiting_children cannot stop there either (WAITING_ON_CHILDREN): the task
+// whose start the parent's wait holds stands there, whatever its other tasks do. The owner's
+// stop_task of a parent in awaiting_children is refused before it comes this far, with the open
+// children named (waitingRefusal), and its stop of the wait's owner while another task of the
+// parent runs ends the wait first (taskStopped), so this refusal, which reads no children, answers
+// a stop the daemon makes itself, which ends no wait: at its boot, a parent may wait there with no
+// child of it open, until the next admission pass takes it back (ReturnFromChildren). The stop's
+// hold is from the phase the task stands at, as stopTask writes it, and every other phase a task
+// of the workflow stands at is one a hold can be from, a held task's among them: the phase its
+// hold is from, or its retro for a parent held for its children.
 func stopRefusal(s TaskScope) *intake.Refusal {
 	at, issue, task := s.standsAt(), s.issue, s.walk.Task
 	if at == phase.AwaitingPerson {
@@ -207,7 +211,7 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 	place, _ := w.placeIn(at)
 	why := fmt.Sprintf("step %d (%s) failed and no earlier step of the type implementation can take the work", place.Position, w.Steps[place.Position-1].Role)
 	said := fmt.Sprintf("task %s of %s was stopped: %s", w.Task, issue.Key, why)
-	refusal, err := e.stopTask(ctx, tx, s, why, said, end)
+	refusal, err := e.stopTask(ctx, tx, s, why, said, end, false)
 	if err != nil {
 		return err
 	}
@@ -248,6 +252,17 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 // hold is from either (issues_held_from_check): its stop is refused WAITING_ON_CHILDREN, naming
 // its open children and the architect's levers over them, as its sign-off and its move back are
 // (waitingRefusal, dispatch://INFRA-3320 R11).
+//
+// The stop of the task whose start the issue's wait on its open children holds (the wait's owner,
+// record.ChildrenWait.Owner), while another task of the issue runs and so the issue stands where
+// that work puts it, is the architect's one disposal of that wait: the wait ends with its owner,
+// in the transaction of the stop and through its one writer (record.Issue.SetChildrenWait), the
+// owner stops where it stands, at the place of the start the wait held, with the hold of a stop
+// from that start's phase, and nothing starts in its place: no worker of the held start runs, so
+// no process is stopped (stopTask's held), and no other task takes the start. A later version of
+// the plan may then remove the stopped owner, or give a task of its name again, as for any stopped
+// task: no wait stands for either. A stop the request's rules refuse (requestRefusal), and a stop
+// the daemon makes itself (stopRefusal), end no wait.
 //
 // An issue whose group runs the project's default steps (groupOf, takesNoPlan) takes no stop of
 // its tasks from its owner: the experiment decides how the issue is done. The stop is
@@ -320,9 +335,19 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if lingers {
 		return refusedLingering(*issue, fmt.Sprintf("the owner's stop of task %s", w.Task)), nil
 	}
+	// The owner of the issue's wait on its open children stands in that wait while another task
+	// runs: its stop ends the wait, owner and all, in this transaction, and the task stops at the
+	// place of the start the wait held, from that start's phase, with no worker to stop.
+	disposes := target.at() == phase.AwaitingChildren
+	if disposes {
+		target.issue.SetChildrenWait(nil)
+	}
 	from := target.standsAt()
 	why := fmt.Sprintf("task %s of %s was stopped by its owner", w.Task, issue.Key)
-	refusal, err := e.stopTask(ctx, tx, target, why, why, stepStopped)
+	if disposes {
+		why += fmt.Sprintf(", which ends the wait of its start of %s on the open Dispatch children of %s and starts no other task in its place", from, issue.Key)
+	}
+	refusal, err := e.stopTask(ctx, tx, target, why, why, stepStopped, disposes)
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}

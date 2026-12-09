@@ -36,6 +36,10 @@ type Walk struct {
 	// Task is the id of the task: a task of the plan, or defaultTask where the run has none,
 	// which is the task its steps are recorded under (StepID).
 	Task string
+	// ID is the task's stored identity (record.PlanTask.ID), which the issue's wait on its open
+	// children names its owner by (record.Issue.WaitHolds); the zero identity where the run has no
+	// plan rows, whose task no wait names.
+	ID record.TaskID
 	// Branch is the GitHub branch the task works on (record.PlanTask.BranchOf), whose working copy
 	// each start of the task names (taskWorkingCopy); "" where the run has no plan rows, which
 	// works on the issue's own branch.
@@ -152,7 +156,7 @@ func walksOf(key string, stored *record.StoredPlan) []Walk {
 // of its role (plan.RunsAs), so two steps of roles the deployment defines both run as step, at two
 // places of the line.
 func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging string) Walk {
-	w := Walk{Stored: true, Task: task.Task, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
+	w := Walk{Stored: true, Task: task.Task, ID: task.ID, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
 		Merges: task.Task == merging, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
 		HoldReason: task.HoldReason, HoldOriginUnknown: task.HoldOriginUnknown, Wait: task.StepWait, WaitSince: task.StepWaitSince,
 		JoinAttempt: task.JoinAttempt, Version: stored.Version, TaskAttestations: stored.TaskAttestations}
@@ -239,11 +243,11 @@ func (w Walk) runPlace(role claim.Role) (record.StepPlace, bool) {
 	return record.RunPlaceAt(role, w.storedTask(), w.Place, w.Steps, w.Merges, w.placePhase())
 }
 
-// planTask is w's task as its plan row holds it where it stands: its id, state, place, hold reason
-// and whether its hold's origin is unknown, as the caller's moves left them on w (moveTask,
-// holdTask, releaseTask), which is what record.StandingOfTask reads.
+// planTask is w's task as its plan row holds it where it stands: its stored identity, id, state,
+// place, hold reason and whether its hold's origin is unknown, as the caller's moves left them on w
+// (moveTask, holdTask, releaseTask), which is what record.StandingOfTask reads.
 func (w Walk) planTask() record.PlanTask {
-	return record.PlanTask{Task: w.Task, State: w.State, Place: w.Place, HoldReason: w.HoldReason, HoldOriginUnknown: w.HoldOriginUnknown}
+	return record.PlanTask{ID: w.ID, Task: w.Task, State: w.State, Place: w.Place, HoldReason: w.HoldReason, HoldOriginUnknown: w.HoldOriginUnknown}
 }
 
 // stepAt is the plan step whose agent does the work of place on w, as an issue's running steps read
@@ -348,11 +352,23 @@ func (w Walk) workPhase(issue record.Issue) phase.Phase {
 // task stands (taskStanding). issues.phase so names the phase of no step but one: a reader that
 // asks which steps run reads the issue's running steps (record.Issue.Running).
 func issuePhaseOfTasks(tasks []Walk) (phase.Phase, *record.Hold) {
+	at, hold, _ := tasksPhaseBesides(tasks, -1)
+	return at, hold
+}
+
+// tasksPhaseBesides is issuePhaseOfTasks over tasks with the task at index besides left out, -1
+// for none, and whether a task it reads runs: the rule derivedStanding reads where the issue's wait
+// on its open children holds the start of that task, its owner, so the other tasks' work puts the
+// issue where it stands while one of them runs.
+func tasksPhaseBesides(tasks []Walk, besides int) (phase.Phase, *record.Hold, bool) {
 	running, holding := -1, -1
 	waits := false
 	var runs phase.Phase
 	var hold *record.Hold
-	for _, w := range tasks {
+	for i, w := range tasks {
+		if i == besides {
+			continue
+		}
 		at, held := taskStanding(w)
 		switch w.State {
 		case record.TaskPassed, record.TaskDone, record.TaskLeft:
@@ -371,13 +387,13 @@ func issuePhaseOfTasks(tasks []Walk) (phase.Phase, *record.Hold) {
 	}
 	switch {
 	case running >= 0:
-		return runs, nil
+		return runs, nil, true
 	case holding >= 0:
-		return phase.Held, hold
+		return phase.Held, hold, false
 	case waits:
-		return phase.Admitted, nil
+		return phase.Admitted, nil, false
 	}
-	return phase.Done, nil
+	return phase.Done, nil, false
 }
 
 // orderRank is where p stands in today's order (phase.Order), from 1, for issuePhaseOfTasks's rule:

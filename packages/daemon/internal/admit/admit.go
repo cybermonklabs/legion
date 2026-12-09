@@ -2074,16 +2074,21 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	// A root that left another tree, a carried orphan with its run's mark (record.Issue.TakenBack)
 	// among them, stays its own tree (workflow's RanAsRoot) and records no chain to be held under.
 	stored.Ancestry = nil
+	// The wait on open children holds the start of a task of the generation this leaves, owner and
+	// all (record.Issue.ChildrenWait): it goes with that generation on every re-admission, a carried
+	// orphan's among them, whose plan the carry below copies to the new generation with each task
+	// where it stood, so no task of the new generation, of the same name or another, takes it. A
+	// carried member brought back mid-phase meets the open children's guard again at its promotion
+	// (workflow's StartPromotedWorker), on a wait of its own.
+	stored.SetChildrenWait(nil)
 	if !orphan {
-		// A new generation starts at admitted with nothing held: the start a parent held in
-		// awaiting_children goes with the generation that held it (record.Issue.ChildrenWait),
-		// as the hold and the wait on a person go. Its first phase waits on its open children
-		// under the children-first rule, as any re-admitted root's does. A task held with the issue
-		// at the generation it leaves runs again where it stands (workflow's ReleaseHeldTasks).
+		// A new generation starts at admitted with nothing held, as the hold and the wait on a
+		// person go. Its first phase waits on its open children under the children-first rule, as
+		// any re-admitted root's does. A task held with the issue at the generation it leaves runs
+		// again where it stands (workflow's ReleaseHeldTasks).
 		if err := a.engine.ReleaseHeldTasks(ctx, tx, stored); err != nil {
 			return fmt.Errorf("release the held tasks of re-admitted %s: %w", stored.Key, err)
 		}
-		stored.SetChildrenWait(nil)
 		stored.OwnState, stored.Awaiting = record.IssueAdmitted, nil
 		// Another tree's work arriving without its run: the run it had was that tree's.
 		if !claim.IsTreeRoot(stored.Key, oldTree) {
@@ -2602,14 +2607,16 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 // anything, which tells the pass to take its shared reads again. It makes three moves and one
 // write, each through the engine, and no other:
 //
-//   - a started parent an open child now holds moves into awaiting_children
-//     (workflow.Engine.StopForChildren): a parent in accepting, one whose start is written and
-//     not delivered, and one whose worker is in the middle of its phase, the three a transition
-//     never meets, since no transition starts them;
-//   - a parent in awaiting_children that an open child still holds keeps each child it finds
-//     open under it on the wait's children (workflow.Engine.KeepWaitChildren), so a child filed
-//     or released during the wait is one the return names if it merged;
-//   - a parent in awaiting_children that no open child holds any longer goes back
+//   - a started parent an open child now holds, and that holds no wait yet, moves into
+//     awaiting_children (workflow.Engine.StopForChildren): a parent in accepting, one whose start
+//     is written and not delivered, and one whose worker is in the middle of its phase, the three
+//     a transition never meets, since no transition starts them;
+//   - a parent that waits (record.Issue.WaitsOnChildren), whether it stands in awaiting_children
+//     or another task's work puts it where that work runs, and that an open child still holds,
+//     keeps each child it finds open under it on the wait's children
+//     (workflow.Engine.KeepWaitChildren), so a child filed or released during the wait is one the
+//     return names if it merged; its other tasks' work is stopped for nothing;
+//   - a parent that waits and that no open child holds any longer sends the wait's owner its start
 //     (workflow.Engine.ReturnFromChildren), on this pass and with nobody acting;
 //   - a parent held before its retro that nothing holds any longer — no issue beneath it in the
 //     workflow, no root that rests on its approval in the workflow, no open Dispatch child — has
@@ -2645,12 +2652,12 @@ func (a *Admission) childrenWaits(ctx context.Context, tx pgx.Tx, issues []recor
 	// The reads of the parents no longer held before their retro are dropped first, on every pass,
 	// whatever it reads after.
 	pass := a.forgetRetroHeldReads(facts.RetroHolds)
-	// Each move reaches a parent in awaiting_children, one an open child holds, or one held before
-	// its retro, and nothing else, and on most passes there is none: the rest is read for those
-	// alone, in byte order of their keys (SQL's `order by key` may collate otherwise).
+	// Each move reaches a parent that waits on its children, one an open child holds, or one held
+	// before its retro, and nothing else, and on most passes there is none: the rest is read for
+	// those alone, in byte order of their keys (SQL's `order by key` may collate otherwise).
 	var parents []record.Issue
 	for _, issue := range issues {
-		if _, open := facts.StartedParentWaits[issue.Key]; open || issue.Phase == phase.AwaitingChildren || record.HeldForChildren(issue) {
+		if _, open := facts.StartedParentWaits[issue.Key]; open || issue.WaitsOnChildren() || record.HeldForChildren(issue) {
 			parents = append(parents, issue)
 		}
 	}
@@ -2700,12 +2707,12 @@ func (a *Admission) childrenWaits(ctx context.Context, tx pgx.Tx, issues []recor
 				a.rememberHeldRetro(ctx, pass, parent.Key, read)
 			}
 			wrote = wrote || released
-		case parent.Phase == phase.AwaitingChildren && !open:
+		case parent.WaitsOnChildren() && !open:
 			if err := a.engine.ReturnFromChildren(ctx, tx, parent); err != nil {
 				return wrote, fmt.Errorf("take %s back from awaiting_children to the step its return takes: %w", parent.Key, err)
 			}
 			wrote = true
-		case open && parent.Phase == phase.AwaitingChildren:
+		case open && parent.WaitsOnChildren():
 			kept, err := a.engine.KeepWaitChildren(ctx, tx, parent, wait.Open)
 			if err != nil {
 				return wrote, fmt.Errorf("keep the open children of %s's wait: %w", parent.Key, err)

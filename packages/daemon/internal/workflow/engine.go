@@ -4112,7 +4112,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// of the parent has a phase (recordPass), and a request for changes still counts its round,
 	// whose cap message says the parent waits on its children rather than that its worker
 	// started (recordRound).
-	open, err := e.childrenHolding(ctx, tx, issue, at, row.To, pr)
+	open, err := e.childrenHolding(ctx, tx, issue, s.plan, at, row.To, pr)
 	if err != nil {
 		return err
 	}
@@ -4765,7 +4765,7 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // of the stop is an error, as stopUnreturned's is.
 func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, end StepEnd) error {
 	why, told := lostStop(s, lost)
-	refusal, err := e.stopTask(ctx, tx, s, why, told.Reason, end)
+	refusal, err := e.stopTask(ctx, tx, s, why, told.Reason, end, false)
 	if err != nil {
 		return err
 	}

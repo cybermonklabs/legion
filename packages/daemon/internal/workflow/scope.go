@@ -1008,14 +1008,23 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 // (record.IssueDone) stands in done over admitted, as a generation parked at done with no task run
 // does; an issue whose merged work's close waits (record.IssueVerifying) stands in verifying over
 // the done of its tasks, the task that merges done at its merge (enterVerifying), and over the
-// admitted of a run with no plan rows; and a parent that waits on its open Dispatch children
+// admitted of a run with no plan rows; and a parent whose wait on its open Dispatch children
 // (record.Issue.ChildrenWait, which the admission pass reads against Dispatch's open children)
-// stands in awaiting_children where a running task stands at the start its wait holds (runsAt;
-// awaitChildren), whatever phase its other tasks stand at. It never reads the copy the record keeps
-// for Dispatch (record.Issue.Phase, record.Issue.Hold), so a generation with no plan rows and no
-// state of its own stands at admitted, and a copy left stale is written over at the next write. The
-// one writer writes what it answers (putStanding).
+// holds the start of one of its tasks, its owner (record.Issue.WaitHolds, waitingOwner), stands
+// where its other tasks' work puts it while one of them runs, and in awaiting_children once none
+// runs. The owner counts as unfinished work: no move of another task, its last among them, puts the
+// issue in done, verifying or admitted while the owner waits, and a running task of the same phase
+// as the start the wait holds is no owner and stands where its own work stands. It never reads the
+// copy the record keeps for Dispatch (record.Issue.Phase, record.Issue.Hold), so a generation with
+// no plan rows and no state of its own stands at admitted, and a copy left stale is written over at
+// the next write. The one writer writes what it answers (putStanding).
 func derivedStanding(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hold) {
+	if owner := waitingOwner(issue, tasks); owner >= 0 {
+		if at, _, runs := tasksPhaseBesides(tasks, owner); runs {
+			return at, nil
+		}
+		return phase.AwaitingChildren, nil
+	}
 	at, hold := issuePhaseOfTasks(tasks)
 	switch {
 	case at == phase.Admitted && issue.Awaiting != nil:
@@ -1024,19 +1033,19 @@ func derivedStanding(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hol
 		return phase.Verifying, nil
 	case at == phase.Admitted && issue.OwnState == record.IssueDone:
 		return phase.Done, nil
-	case issue.ChildrenWait != nil && runsAt(tasks, issue.ChildrenWait.Start):
-		return phase.AwaitingChildren, nil
 	}
 	return at, hold
 }
 
-// runsAt says whether a task of tasks runs at the phase p: its state is running, and its place
-// stands in p (taskStanding). A running task leaves its issue no hold (issuePhaseOfTasks).
-func runsAt(tasks []Walk, p phase.Phase) bool {
-	return slices.ContainsFunc(tasks, func(w Walk) bool {
-		at, _ := taskStanding(w)
-		return w.State == record.TaskRunning && at == p
-	})
+// waitingOwner is the index in tasks of the task whose start issue's wait on its open Dispatch
+// children holds (record.Issue.WaitHolds: the wait's owner, running at the phase of that start),
+// and -1 where no task stands so: an issue with no wait, and a run with no plan rows, whose walk
+// names no stored task.
+func waitingOwner(issue record.Issue, tasks []Walk) int {
+	if !issue.WaitsOnChildren() {
+		return -1
+	}
+	return slices.IndexFunc(tasks, func(w Walk) bool { return issue.WaitHolds(w.planTask(), w.placePhase()) })
 }
 
 // holdTask holds s's task at its place for reason (record.Store.HoldTask), for a run with plan

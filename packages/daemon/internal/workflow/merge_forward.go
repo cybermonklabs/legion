@@ -860,13 +860,20 @@ func latestRunsOrRead(ctx context.Context, store record.Store, tx pgx.Tx, issue 
 // the clear, in task order, none where it held no merge forward, so a reader of the dropped asks
 // reads them by the one rule every reader of the record's ask reads (record.OpenMergeForward).
 func (e *Engine) clearMergeForward(ctx context.Context, tx pgx.Tx, issue string) ([]record.PullRequest, error) {
+	return e.clearMergeForwardWhere(ctx, tx, issue, func(record.PullRequest) bool { return true })
+}
+
+// clearMergeForwardWhere is clearMergeForward over the pull requests of issue's tasks that clears
+// says to clear, alone: a move into a wait on open children while another task of the issue runs
+// clears its owner's (awaitChildren), and that task keeps its own ask.
+func (e *Engine) clearMergeForwardWhere(ctx context.Context, tx pgx.Tx, issue string, clears func(record.PullRequest) bool) ([]record.PullRequest, error) {
 	prs, err := e.store.TaskPullRequests(ctx, tx, issue)
 	if err != nil {
 		return nil, err
 	}
 	var cleared []record.PullRequest
 	for _, pr := range prs {
-		if pr.MergeForward == nil {
+		if pr.MergeForward == nil || !clears(pr) {
 			continue
 		}
 		before := pr
