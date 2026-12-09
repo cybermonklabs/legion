@@ -256,11 +256,12 @@ type Want struct {
 // from GitHub's REST API, with GET alone, the canonical name of each repository those name, under
 // which it reads each repository once, each pull request of those issues, of the queue's other
 // entries and of the week with its timeline, each base branch's commits with the pull request
-// GitHub records as merged as each, the Actions runs of the window, each queue's settings, each
-// head's check runs and statuses, and, with an owner's admin read token, each repository's
-// rulesets, branch protection and grants and the owner's audit log; from GitHub's GraphQL
-// endpoint, with a POST of a query alone (a body holding a mutation or a subscription is refused
-// before it is sent, RefusedQuery), each pull request's draft, head, base and stack facts; and
+// GitHub records as merged as each, the Actions runs of the window, each queue's settings, the
+// check runs and statuses of each head a GraphQL answer does not hold whole, and, with an owner's
+// admin read token, each repository's rulesets, branch protection and grants and the owner's
+// audit log; from GitHub's GraphQL endpoint, with a POST of a query alone (a body holding a
+// mutation or a subscription is refused before it is sent, RefusedQuery), each pull request's
+// draft, head, base and stack facts and each head's check runs and statuses; and
 // from the clones cfg.GitDirs names, with no transport at all, git's verdict of each head against
 // the base commits it meets and of each pair of pull requests whose stretches and paths meet.
 //

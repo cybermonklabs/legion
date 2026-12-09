@@ -15,9 +15,11 @@ body: |-
   `AnswerFile` are the questions and answers files a recorded run and a build Job
   exchange: `WriteQuestionFile` and `WriteAnswerFile` write a new mode-0600 file,
   gzipped for a `.gz` path, and refuse an existing path. `ReadQuestionFile` and
-  `ReadAnswerFile` refuse a file of another repository, a commit that is not a full
-  lowercase SHA, an answer of another `MethodVersion`, a repeated question, or more
-  than 5,000,000 entries, without naming any commit. `merge-window-replay answer`
+  `ReadAnswerFile` refuse a file whose repository is no owner/name, a commit that
+  is not a full lowercase SHA, a repeated question, or more than 5,000,000
+  entries, without naming any commit. `ReadAnswerFile`, which takes the repository
+  the file must be of, also refuses a file of another repository and an answer of
+  another `MethodVersion`. `merge-window-replay answer`
   answers every question of a questions file with `NewLocalExecutor` over a full
   clone and writes the answers file, keeping each per-question error answer; a
   batch the worker refuses or a cancelled run writes no file, and its one JSON

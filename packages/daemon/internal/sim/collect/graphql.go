@@ -124,8 +124,8 @@ func queryOnly(document string) error {
 	return nil
 }
 
-// graphqlAnswer is GitHub's answer to a query of one repository's pull requests: the rate limit
-// the query spent and each aliased pull request, or the errors GitHub names.
+// graphqlAnswer is GitHub's answer to a query of one repository's pull requests or heads: the rate
+// limit the query spent and each aliased pull request or head, or the errors GitHub names.
 type graphqlAnswer struct {
 	Data *struct {
 		RateLimit  *graphqlRateLimit           `json:"rateLimit"`
@@ -230,9 +230,18 @@ func (r *githubReader) query(ctx context.Context, owner, document string, variab
 	return r.queryOnce(ctx, owner, document, variables)
 }
 
-// queryBound applies GitHub's connection-cost formula to the collector's generated queries.
-// Each alias has one first:100 timeline connection; further connections are counted separately.
+// queryBound applies GitHub's connection-cost formula to the collector's generated queries: each
+// connection costs one request for each node the connections around it may hold, and a query
+// costs its requests over 100, rounded up, at least 1. Each alias of a pull request's facts
+// (:pullRequest() has one first:100 timeline connection, and further connections are counted
+// separately. Each alias of a head's results (:object(, headSelection) has one checkSuites
+// connection and a checkRuns connection in each of its headSuites suites, 1 + headSuites
+// requests: GitHub charged 1 point for 1 such alias, 2 for 10 and 3 for 15, and the bound is 1, 3
+// and 4.
 func queryBound(document string) int {
+	if heads := strings.Count(document, ":object("); heads > 0 {
+		return max(1, (1+heads*(1+headSuites)+99)/100)
+	}
 	aliases := strings.Count(document, ":pullRequest(")
 	connections := strings.Count(document, "first:") + strings.Count(document, "last:")
 	extra := max(0, connections-aliases)

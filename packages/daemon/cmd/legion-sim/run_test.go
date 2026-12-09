@@ -509,7 +509,8 @@ func runLegionSimStdout(t *testing.T, binary string, args ...string) string {
 }
 
 // `--questions-out` writes a recorded repository's distinct Git questions to a new file, which
-// a path that exists, a rule that plans none or a repository the rule does not observe refuses.
+// a path that exists, a path whose directory is missing, a rule that plans none or a repository
+// the rule does not observe refuses before the run.
 // An answers file the canonical executor made of those questions stands in for the clone
 // (`--answers`), and the text output counts the questions.
 func TestLegionSimRunWritesQuestionsAndReadsAnswers(t *testing.T) {
@@ -585,6 +586,8 @@ func TestLegionSimRunWritesQuestionsAndReadsAnswers(t *testing.T) {
 		says string
 	}{
 		{[]string{"--merge", "recorded-window", "--questions-out", "acme/repo-1=" + questionsPath}, "exists already"},
+		{[]string{"--merge", "recorded-window", "--questions-out", "acme/repo-1=" + filepath.Join(dir, "missing", "questions.json")},
+			"record Git questions: the questions file " + filepath.Join(dir, "missing", "questions.json")},
 		{[]string{"--merge", "github-queue", "--questions-out", "acme/repo-1=" + filepath.Join(dir, "github.json")}, "--questions-out"},
 		{[]string{"--merge", "recorded-window+repos=acme/repo-1", "--questions-out", "acme/missing=" + filepath.Join(dir, "missing.json")},
 			"observes no repository acme/missing"},

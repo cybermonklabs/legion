@@ -455,28 +455,74 @@ func (c *collection) triedPull(r *repoReads, number int) {
 	}
 }
 
+// headBatch is the most heads one GraphQL query of check runs and statuses reads, each under an
+// alias of its own: GitHub charged three points for fifteen.
+const headBatch = 15
+
+// headSuites is the most check suites of a head one GraphQL query reads (headSelection), each
+// with at most pageSize of its check runs; queryBound counts the connections those are.
+const headSuites = 20
+
+// headSelection is the GraphQL selection of one head's check runs and statuses: its oid, its
+// combined status, which is null where the commit has no status at all, and each check run of its
+// first headSuites check suites, at most pageSize a suite and every attempt of each (checkType
+// ALL, as REST's filter=all), with the App of each suite and the paging that says whether the
+// suites or a suite's runs go on past their page.
+var headSelection = fmt.Sprintf(`...on Commit{oid status{state} checkSuites(first:%d){pageInfo{hasNextPage} `+
+	`nodes{app{databaseId slug} checkRuns(first:%d,filterBy:{checkType:ALL}){pageInfo{hasNextPage} `+
+	`nodes{databaseId name status conclusion startedAt completedAt}}}}}`, headSuites, pageSize)
+
+// headAsk is one head whose results the collection reads: its sha, the pull requests it is a head
+// of, and each kind of its results no file the collection before this one wrote whole holds.
+type headAsk struct {
+	sha   string
+	pulls []int
+	kinds []string
+}
+
 // readHeadResults reads the check runs and the commit statuses of each head of the repository's
-// pull requests (headsOf), every page, into checks/<owner>__<repo>/<sha>.jsonl and
-// statuses/<owner>__<repo>/<sha>.jsonl, one page a line: an empty list is a read. A head GitHub
-// refuses is named unread with its repository, the pull requests it is a head of and its sha, and
-// the other heads are read on; a file the collection before this one wrote whole is taken.
+// pull requests (headsOf) into checks/<owner>__<repo>/<sha>.jsonl and
+// statuses/<owner>__<repo>/<sha>.jsonl, one page a line: an empty list is a read. It asks GitHub's
+// GraphQL API for headBatch heads a query (readHeadBatch), and reads each result that answer does
+// not hold whole over REST, every page (readHeadResult). A head GitHub refuses is named unread
+// with its repository, the pull requests it is a head of and its sha, and the other heads are
+// read on; a file the collection before this one wrote whole is taken.
 func (c *collection) readHeadResults(ctx context.Context, r *repoReads) error {
 	heads := c.headsOf(r)
+	var asked []headAsk
 	for _, sha := range slices.Sorted(maps.Keys(heads)) {
+		ask := headAsk{sha: sha, pulls: heads[sha]}
 		for _, kind := range []string{window.FactChecks, window.FactStatuses} {
-			if err := c.readHeadResult(ctx, r, sha, heads[sha], kind); err != nil {
+			_, reused, err := c.reuse(headPath(r.name, sha, kind))
+			if err != nil {
 				return err
 			}
+			if !reused {
+				ask.kinds = append(ask.kinds, kind)
+				c.triedIn(window.UnreadableInput{Repo: r.name, Kind: kind, Subject: sha})
+			}
+		}
+		if len(ask.kinds) > 0 {
+			asked = append(asked, ask)
+		}
+	}
+	for batch := range slices.Chunk(asked, headBatch) {
+		if err := c.readHeadBatch(ctx, r, batch); err != nil {
+			return err
 		}
 	}
 	c.recordRepo(r, window.FactChecks, window.FactStatuses)
 	return nil
 }
 
-// headsOf is each head of the repository's pull requests, with the pull requests it is a head of:
-// each commit and force push of a pull request's timeline, the commit each force push of its
-// GraphQL facts leaves it on, the head it stands on now, and each head a read of its merge state
-// names.
+// headsOf is each head of the repository's pull requests that the window's inputs reach, with the
+// pull requests it is a head of: each commit and force push of a pull request's timeline, the
+// commit each force push of its GraphQL facts leaves it on, the head it stands on now, and each
+// head a read of its merge state names. A commit the timeline and the facts place only at or after
+// the inputs' end (c.end) is left out: the window places each head where they do, the head a pull
+// request stands on now among them (raw's pullRequest and buildForcePushes), so it holds no moment
+// before the end that such a commit stands on. A commit they place with no time counts as one
+// before the end, and a head a read names is always kept.
 func (c *collection) headsOf(r *repoReads) map[string][]int {
 	heads := map[string][]int{}
 	add := func(sha string, number int) {
@@ -489,18 +535,31 @@ func (c *collection) headsOf(r *repoReads) map[string][]int {
 		reads[r.reads[i].number] = append(reads[r.reads[i].number], &r.reads[i])
 	}
 	for _, number := range r.factPulls() {
-		for _, event := range r.timelines[number] {
-			if event.Kind == raw.EventCommitted || event.Kind == raw.EventForcePushed {
-				add(event.Commit, number)
+		head := r.pulls[number].HeadSHA
+		// headLate is whether the timeline or the facts place the head the pull request stands on
+		// now at or after the end; they may place it before the end too, which keeps it.
+		headLate := false
+		place := func(sha string, at time.Time) {
+			if at.IsZero() || at.Before(c.end) {
+				add(sha, number)
+			} else if sha == head {
+				headLate = true
 			}
 		}
-		add(r.pulls[number].HeadSHA, number)
+		for _, event := range r.timelines[number] {
+			if event.Kind == raw.EventCommitted || event.Kind == raw.EventForcePushed {
+				place(event.Commit, event.At)
+			}
+		}
 		if facts, held := r.facts[number]; held && facts.TimelineItems != nil {
 			for _, node := range facts.TimelineItems.Nodes {
 				if node.Type == "HeadRefForcePushedEvent" && node.AfterCommit != nil {
-					add(node.AfterCommit.OID, number)
+					place(node.AfterCommit.OID, node.CreatedAt)
 				}
 			}
+		}
+		if !headLate || slices.Contains(heads[head], number) {
+			add(head, number)
 		}
 		for _, read := range reads[number] {
 			add(read.headSHA, number)
@@ -510,25 +569,196 @@ func (c *collection) headsOf(r *repoReads) map[string][]int {
 	return heads
 }
 
-// readHeadResult reads one head's check runs or statuses, every page, and writes the file of them.
+// headPath is the file of one kind of a head's results: checks/ or statuses/ of the repository.
+func headPath(repo, sha, kind string) string {
+	dir := raw.RawChecksDir
+	if kind == window.FactStatuses {
+		dir = raw.RawStatusesDir
+	}
+	return rawPath(dir, raw.RepoDir(repo), sha+".jsonl")
+}
+
+// headsQuery is the GraphQL query of the results of each head of batch (headSelection), under the
+// alias c<i> of its place in batch.
+func headsQuery(batch []headAsk) string {
+	var aliases strings.Builder
+	for i, ask := range batch {
+		fmt.Fprintf(&aliases, ` c%d:object(oid:%q){%s}`, i, ask.sha, headSelection)
+	}
+	return `query($owner:String!,$name:String!){` + rateLimitSelection + ` repository(owner:$owner,name:$name){` +
+		aliases.String() + `}}`
+}
+
+// readHeadBatch asks GitHub's GraphQL API for the results of each head of batch in one query
+// (headsQuery) and writes each kind the answer holds whole (putHeadResult). It reads each other
+// kind over REST (readHeadResult): of a head with a status, with more check suites or check runs
+// than one page holds, or with a suite of runs that names no App; of a head whose alias the answer
+// gives no commit of or names an error of; and of every head of a query GitHub refuses, or answers
+// with no data or with an error it names of no alias of the query. A stop of the budget, a refused
+// grant and every other error that ends the collection end it here too.
+func (c *collection) readHeadBatch(ctx context.Context, r *repoReads, batch []headAsk) error {
+	owner, name, _ := strings.Cut(r.name, "/")
+	answer, err := c.github.query(ctx, r.owner, headsQuery(batch), map[string]any{"owner": owner, "name": name})
+	// A refused query answers nothing, so each of its heads is read over REST.
+	if _, _, refused := readFailure(err); err != nil && !refused {
+		return fmt.Errorf("collect: the check runs and statuses of %s: %w", r.name, err)
+	}
+	commits := headsAnswered(answer, batch)
+	for i, ask := range batch {
+		for _, kind := range ask.kinds {
+			written, err := c.putHeadResult(r, ask.sha, commits[i], kind)
+			if err == nil && !written {
+				err = c.readHeadResult(ctx, r, ask.sha, ask.pulls, kind)
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// headsAnswered is the commit GitHub's answer gives of each head of batch under its alias c<i>,
+// or nil where it gives none: where it gives no commit of the head's oid under the alias or names
+// an error of the alias, and for every head where it holds no data or an error it names of no
+// alias of the query, so that no part of a failed answer stands as a read.
+func headsAnswered(answer graphqlAnswer, batch []headAsk) []*headCommit {
+	commits := make([]*headCommit, len(batch))
+	if answer.Data == nil || answer.Data.Repository == nil || (answer.HasErrors && len(answer.Errors) == 0) {
+		return commits
+	}
+	failed := make([]bool, len(batch))
+	for _, failure := range answer.Errors {
+		alias, held := failure.alias()
+		place, err := strconv.Atoi(strings.TrimPrefix(alias, "c"))
+		if !held || err != nil || place < 0 || place >= len(batch) || alias != "c"+strconv.Itoa(place) {
+			return commits
+		}
+		failed[place] = true
+	}
+	for i, ask := range batch {
+		selection := answer.Data.Repository["c"+strconv.Itoa(i)]
+		if failed[i] || selection == nil {
+			continue
+		}
+		var commit headCommit
+		if json.Unmarshal(*selection, &commit) == nil && commit.OID == ask.sha {
+			commits[i] = &commit
+		}
+	}
+	return commits
+}
+
+// headCommit is GitHub's GraphQL answer of one head (headSelection). A member the answer lacks is
+// left nil, so a head whose answer lacks one is read over REST rather than taken as empty.
+type headCommit struct {
+	OID         string          `json:"oid"`
+	Status      json.RawMessage `json:"status"`
+	CheckSuites *struct {
+		PageInfo onePage `json:"pageInfo"`
+		Nodes    []struct {
+			App *struct {
+				DatabaseID int64  `json:"databaseId"`
+				Slug       string `json:"slug"`
+			} `json:"app"`
+			CheckRuns *struct {
+				PageInfo onePage `json:"pageInfo"`
+				Nodes    []struct {
+					DatabaseID  int64           `json:"databaseId"`
+					Name        string          `json:"name"`
+					Status      string          `json:"status"`
+					Conclusion  *string         `json:"conclusion"`
+					StartedAt   json.RawMessage `json:"startedAt"`
+					CompletedAt json.RawMessage `json:"completedAt"`
+				} `json:"nodes"`
+			} `json:"checkRuns"`
+		} `json:"nodes"`
+	} `json:"checkSuites"`
+}
+
+// onePage is a GraphQL connection's paging.
+type onePage struct {
+	HasNextPage *bool `json:"hasNextPage"`
+}
+
+// whole says whether the page holds every node of its connection: GitHub said it has no next page.
+func (p onePage) whole() bool { return p.HasNextPage != nil && !*p.HasNextPage }
+
+// checkRuns is every check run of the head as one page of REST's listing of them, in the order of
+// their ids, and whether the answer holds every one: no next page of the suites or of any suite's
+// runs, and the App of each suite that has runs, which GraphQL names of the suite rather than of
+// each run. GraphQL names a status and a conclusion in capitals, and REST in small letters.
+func (h *headCommit) checkRuns(sha string) (checkRunsPage, bool) {
+	if h.CheckSuites == nil || !h.CheckSuites.PageInfo.whole() {
+		return checkRunsPage{}, false
+	}
+	runs := []keptCheckRun{}
+	for _, suite := range h.CheckSuites.Nodes {
+		if suite.CheckRuns == nil || !suite.CheckRuns.PageInfo.whole() {
+			return checkRunsPage{}, false
+		}
+		if len(suite.CheckRuns.Nodes) == 0 {
+			continue
+		}
+		if suite.App == nil || suite.App.DatabaseID < 1 {
+			return checkRunsPage{}, false
+		}
+		app := &checkRunApp{ID: suite.App.DatabaseID, Slug: suite.App.Slug}
+		for _, run := range suite.CheckRuns.Nodes {
+			conclusion := json.RawMessage("null")
+			if run.Conclusion != nil {
+				conclusion, _ = json.Marshal(strings.ToLower(*run.Conclusion))
+			}
+			runs = append(runs, keptCheckRun{ID: run.DatabaseID, Name: run.Name, App: app, Head: sha,
+				Status: strings.ToLower(run.Status), Conclusion: conclusion, Started: run.StartedAt, Completed: run.CompletedAt})
+		}
+	}
+	slices.SortFunc(runs, func(a, b keptCheckRun) int { return cmp.Or(cmp.Compare(a.ID, b.ID), strings.Compare(a.Name, b.Name)) })
+	total := len(runs)
+	return checkRunsPage{Total: &total, Runs: runs}, true
+}
+
+// putHeadResult writes the file of kind of the head that commit, GitHub's GraphQL answer of it,
+// holds whole, and says whether it held it so: the check runs where it holds every one, as one
+// page, and the statuses where the head has none at all, as []. A head with a status is read over
+// REST, which gives each status with its creation, and so is a page of check runs the window's
+// parser refuses.
+func (c *collection) putHeadResult(r *repoReads, sha string, commit *headCommit, kind string) (bool, error) {
+	if commit == nil {
+		return false, nil
+	}
+	line := json.RawMessage("[]")
+	if kind == window.FactChecks {
+		page, whole := commit.checkRuns(sha)
+		if !whole {
+			return false, nil
+		}
+		kept, err := page.kept()
+		if err != nil {
+			return false, nil
+		}
+		line = kept
+	} else if string(commit.Status) != "null" {
+		return false, nil
+	}
+	return true, c.putLines(headPath(r.name, sha, kind), []json.RawMessage{line}, true)
+}
+
+// readHeadResult reads one head's check runs or statuses over REST, every page, and writes the
+// file of them.
 func (c *collection) readHeadResult(ctx context.Context, r *repoReads, sha string, pulls []int, kind string) error {
-	dir, route := raw.RawChecksDir, "check-runs"
+	route := "check-runs"
 	query := url.Values{"per_page": {strconv.Itoa(pageSize)}}
 	if kind == window.FactStatuses {
-		dir, route = raw.RawStatusesDir, "statuses"
+		route = "statuses"
 	} else {
 		// GitHub's listing gives the latest run of each name alone unless asked for all of them,
 		// and a run a later attempt replaced is history the window holds.
 		query.Set("filter", "all")
 	}
-	name := rawPath(dir, raw.RepoDir(r.name), sha+".jsonl")
-	if _, reused, err := c.reuseLines(name); err != nil || reused {
-		return err
-	}
 	first := c.repository(r.name).JoinPath("commits", sha, route)
 	first.RawQuery = query.Encode()
 	scope := window.UnreadableInput{Repo: r.name, Kind: kind, Subject: sha}
-	c.triedIn(scope)
 	pages, err := c.github.pages(ctx, r.owner, first)
 	if reason, detail, failed := readFailure(err); failed {
 		scope.Reason, scope.Detail = reason, "the head of "+pullsNamed(pulls)+": "+detail
@@ -548,13 +778,12 @@ func (c *collection) readHeadResult(ctx context.Context, r *repoReads, sha strin
 		}
 		lines = append(lines, line)
 	}
-	return c.putLines(name, lines, true)
+	return c.putLines(headPath(r.name, sha, kind), lines, true)
 }
 
 // keptHeadPage is one page of a head's check runs or statuses with the members the window reads
-// and no others, each null GitHub gave kept null: of a check run its id, name, App id and slug,
-// head, status, conclusion, start and completion, and of a status its context, state and
-// creation. It refuses a page its parser refuses.
+// and no others, each null GitHub gave kept null: of a check run those of a checkRunsPage, and of
+// a status its context, state and creation. It refuses a page its parser refuses.
 func keptHeadPage(kind string, page []byte) (json.RawMessage, error) {
 	if kind == window.FactStatuses {
 		var listed []struct {
@@ -574,26 +803,42 @@ func keptHeadPage(kind string, page []byte) (json.RawMessage, error) {
 		}
 		return kept, nil
 	}
-	var listed struct {
-		Total *int `json:"total_count"`
-		Runs  []struct {
-			ID   int64  `json:"id"`
-			Name string `json:"name"`
-			App  *struct {
-				ID   int64  `json:"id"`
-				Slug string `json:"slug"`
-			} `json:"app"`
-			Head       string          `json:"head_sha"`
-			Status     string          `json:"status"`
-			Conclusion json.RawMessage `json:"conclusion"`
-			Started    json.RawMessage `json:"started_at"`
-			Completed  json.RawMessage `json:"completed_at"`
-		} `json:"check_runs"`
-	}
+	var listed checkRunsPage
 	if err := json.Unmarshal(page, &listed); err != nil {
 		return nil, fmt.Errorf("a page of its check runs is no JSON object: %w", err)
 	}
-	kept, err := json.Marshal(listed)
+	return listed.kept()
+}
+
+// checkRunsPage is one page of a head's check runs as checks/ holds it: REST's listing with the
+// members the window reads and no others, each null GitHub gave kept null.
+type checkRunsPage struct {
+	Total *int           `json:"total_count"`
+	Runs  []keptCheckRun `json:"check_runs"`
+}
+
+// keptCheckRun is one check run of a checkRunsPage: its id, name, App id and slug, head, status,
+// conclusion, start and completion.
+type keptCheckRun struct {
+	ID         int64           `json:"id"`
+	Name       string          `json:"name"`
+	App        *checkRunApp    `json:"app"`
+	Head       string          `json:"head_sha"`
+	Status     string          `json:"status"`
+	Conclusion json.RawMessage `json:"conclusion"`
+	Started    json.RawMessage `json:"started_at"`
+	Completed  json.RawMessage `json:"completed_at"`
+}
+
+// checkRunApp is the App of a kept check run.
+type checkRunApp struct {
+	ID   int64  `json:"id"`
+	Slug string `json:"slug"`
+}
+
+// kept is the page as checks/ holds it; it refuses a page raw.ParseCheckRuns refuses.
+func (p checkRunsPage) kept() (json.RawMessage, error) {
+	kept, err := json.Marshal(p)
 	if err != nil {
 		return nil, err
 	}

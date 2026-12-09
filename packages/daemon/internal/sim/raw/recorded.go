@@ -206,7 +206,8 @@ func ParseStatuses(page []byte) ([]window.HeadStatus, error) {
 // repository_id:{repository_ids}} and rules:[{type,parameters}]. REST rules have
 // no id. Classic protection's required_status_checks holds contexts and/or
 // checks:[{context,app_id}]; null means no required checks. Only a 404 protection
-// answer writes none:true; a 403 writes refusal. Other full JSON members stay intact.
+// answer whose body states "Branch not protected" writes none:true; any other 404 or
+// non-2xx refusal writes refusal, which is unread. Other full JSON members stay intact.
 type RawRules struct {
 	ReadAt                      time.Time                `json:"readAt"`
 	RepositoryID                int64                    `json:"repositoryId"`

@@ -172,7 +172,7 @@ func unreadHead(repo *window.Repository, pull *window.PullRequest, head string, 
 		}
 		found = true
 		from, to := pushed.At, end
-		if i+1 < len(pull.Heads) {
+		if i+1 < len(pull.Heads) && pull.Heads[i+1].At.Before(to) {
 			to = pull.Heads[i+1].At
 		}
 		if !failure.From.IsZero() && failure.From.After(from) {

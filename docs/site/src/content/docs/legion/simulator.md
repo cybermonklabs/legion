@@ -152,17 +152,21 @@ A repository whose owner no flag names is one the collection reads nothing of: i
 Rules, reviewer grants and the owner audit log need a separate admin read token for each owner.
 The pod's `agent-secrets GITHUB_ADMIN_READ --target '<owner>'` supplies it in `GITHUB_ADMIN_READ`, just as `GITHUB_READ` supplies the ordinary read token above.
 Add a nested script level for each admin token and pass its environment variable with repeatable `--github-admin-token-env '<owner>=<VARIABLE>'` flags.
-For one owner, the innermost levels can be:
+For one owner, the innermost levels can be the two scripts below.
+The first replaces `scripts/tokens-inner.sh`: it runs inside the last `agent-secrets GITHUB_READ` run, keeps that read token under its own variable, and runs the command inside the admin token's run:
 
 ```sh
-# This level runs inside agent-secrets GITHUB_READ --target '<owner>'.
+#!/bin/sh
+# This level replaces tokens-inner.sh and runs inside agent-secrets GITHUB_READ --target '<owner>'.
+bin=$1; shift
 GH_READ=$GITHUB_READ; export GH_READ; unset GITHUB_READ
 exec agent-secrets GITHUB_ADMIN_READ --target '<owner>' --wait 120s \
   --reason 'read grants, rules and audit history for the recorded window' -- \
-  sh scripts/admin-inner.sh "$bin" "$@"
+  sh "$(dirname "$0")/admin-inner.sh" "$bin" "$@"
 ```
 
-`scripts/admin-inner.sh` preserves the admin token under its own variable and invokes the command:
+`scripts/admin-inner.sh` preserves the admin token under its own variable and invokes the command.
+It invokes the command in place of `tokens-inner.sh`, so it carries every owner's `--github-token-env` flag that `tokens-inner.sh` carried, not only this owner's:
 
 ```sh
 #!/bin/sh
@@ -392,8 +396,10 @@ The half-budget is fixed: there is no flag to raise it.
 With a limit of 100, the collection stops before its 51st unit in that reset window.
 Before the first GraphQL batch, a counted `query { rateLimit { limit cost remaining resetAt } }` probe learns the limit and reset.
 REST learns them from the first answer's headers; that first request is allowed when no limit is known.
-The GraphQL preflight bound is `ceil((1 + aliases + extra connections) / 100)`, at least 1 and never less than the largest cost already reported for that token.
-Each selected timeline query has at most 20 aliases with one `first:100` connection each, so its formula bound is 1 point.
+The GraphQL preflight bound is GitHub's connection formula, `ceil(requests / 100)`, at least 1 and never less than the largest cost already reported for that token.
+A pull-request facts query counts `1 + aliases + extra connections` requests: it has at most 20 aliases with one `first:100` connection each, so its formula bound is 1 point.
+A head-results query counts `1 + 21 × aliases` requests: each alias has one `checkSuites(first:20)` connection and a `checkRuns(first:100)` connection in each of its 20 suites.
+So its bound is 1 point for 1 alias, 3 for 10 and 4 for the 15 of a full batch, where GitHub charged 1, 2 and 3.
 After every answer the collector charges the reported cost in full.
 A cost above the preflight bound stops with `BudgetStop`, naming the bound, reported cost and query, even if the half-limit has not been reached.
 The operator must review that surprise before continuing.
@@ -423,17 +429,26 @@ An `errors` member or absent `data` is a named failure, not a partial success.
 Only an error naming a null pull-request alias can leave other aliases readable.
 A GraphQL answer whose errors name GitHub's rate limit is waited out and sent again, as a refused REST read is: to the reset its `rateLimit` names where its points are spent, else by `Retry-After` or the growing wait.
 
-Each known head gets every page of check runs and commit statuses.
-Check runs use `filter=all`, because the default `latest` retains only one run per name and drops earlier attempts.
+The collector reads the check runs and commit statuses of each head the window's inputs reach: each commit and force push of a pull request's timeline or GraphQL facts placed before `--to` plus `--after`, the head the pull request stands on now unless they place it only at or after that end, and each head a read of a merge state names.
+The window places each head where the timeline and the facts place it, so it holds no moment before the end on a head they place only at or after the end; a commit they place with no time counts as one before the end.
+It asks GraphQL for 15 heads a query, each under an alias of its own: the commit's `status`, which is null where the commit has no status at all, and its `checkSuites(first:20)`, each with its App and its `checkRuns(first:100, filterBy:{checkType:ALL})`.
+`checkType:ALL`, like REST's `filter=all`, keeps every attempt of each name, where the default keeps only the latest and drops earlier attempts.
+A head whose answer holds every check run, with no next page of its suites or of any suite's runs and an App named for each suite that has runs, gets one REST-shaped page of them, ordered by id.
+A head whose `status` is null gets `[]`, an empty read of its statuses.
+Each other result is read over REST, every page: the check runs of a head whose suites or runs go on past their page or whose suite of runs names no App, the statuses of a head that has a status, so that each status keeps its creation time, and both of a head the answer gives no commit of or names an error of.
+A query GitHub refuses, or answers with no data or with an error that names no alias of it, has every result of its heads read over REST.
+A budget stop, a refused grant and every other error that ends the collection end it there too.
+Check runs read over REST use `filter=all`.
 An empty list is a completed read.
 A failed head names the repository, pull requests and SHA; collection continues with other heads.
 The manifest records completed kinds and each unread subject, so a missing file cannot become a clean head.
 
 With the admin grant, the collector reads applicable repository and organization rulesets, classic protection for every known base, direct collaborators, teams and their parent chains and members, organization base permission and role-filtered members, and App installations.
 It reads every ruleset of the listing by its id, a tag ruleset too.
+A ruleset GitHub answers with a 200 that is no JSON object is a refusal of the snapshot, as one GitHub refuses is.
 Every failed component keeps its refusal in its snapshot, and `raw.json.unread` names it as well: a ruleset or the listing as `required-checks` of the repository, a branch's protection as `required-checks` of that branch, and a grant piece as `reviewer-permission` of the repository, each with the reason `refused`.
-A classic-protection 404 stating `Branch not protected` is known absence.
-A 403, a 404 of anything else, and a 200 answer that names no `required_status_checks` remain unread: the 404 is the one answer observed to say a branch requires no context.
+A classic-protection 404 whose body states `Branch not protected` writes `none:true`, known absence.
+Any other 404 or non-2xx refusal, and a 200 answer that names no `required_status_checks`, writes `refusal` and remains unread: that 404 is the one answer observed to say a branch requires no context.
 After the snapshots, the collector reads all six owner audit families, oldest first, following every `Link` page to the last and excluding the documented noise actions with negated qualifiers.
 It keeps the entries from the window's start through the latest snapshot's read time; an entry after it is left out, and the pages after it are read all the same.
 It retains only reconstruction fields, not actor, request or token metadata.
@@ -667,7 +682,7 @@ Every input below is listed by its relative path and SHA-256 in `raw.json.files`
 | Raw path | Contents and window destination |
 |---|---|
 | `prfacts/<owner>__<repo>/<number>.json` | One extracted GraphQL `pullRequest` selection, selected timeline nodes oldest first, final `pageInfo`, `complete`, and current reads of historical stack numbers; becomes `headRef`, `drafts`, `bases`, `stacks`, and force-push `heads[].before` |
-| `checks/<owner>__<repo>/<sha>.jsonl` | One REST `{total_count,check_runs:[...]}` page per line; becomes that head's `checkRuns`, with name, id, App id and slug, status, conclusion, start and completion |
+| `checks/<owner>__<repo>/<sha>.jsonl` | One REST-shaped `{total_count,check_runs:[...]}` page per line, either each page REST gave or one page of every run GraphQL gave whole; becomes that head's `checkRuns`, with name, id, App id and slug, status, conclusion, start and completion |
 | `statuses/<owner>__<repo>/<sha>.jsonl` | One REST status-array page per line; becomes that head's `statuses`, dated by `created_at`; `[]` is a successful empty read |
 | `rules/<owner>__<repo>.json` | `readAt`, repository id, default branch, full applicable repository and organization rulesets, and classic protection or its absence or refusal for each branch; supplies `requiredChecks` through reconstruction |
 | `grants/<owner>__<repo>.json` | `readAt`, direct collaborators, repository teams and parent chains with members, organization base permission and role-filtered members, and App installations with permissions and selection; supplies reviewer `permissions` through reconstruction |
@@ -730,7 +745,7 @@ Every page retains the raw reader's 32 MiB line bound, and malformed files name 
   It uses the default branch and repository id read at collection when evaluating historical conditions.
   Applying `~DEFAULT_BRANCH` through the week therefore assumes that default branch name did not change.
   Only branch-target rulesets with enforcement `active` or `enabled` require contexts; `evaluate`, `disabled` and tag-target rulesets do not.
-  A classic-protection 404 means known absence, while 403 means unread.
+  A classic-protection 404 whose body states `Branch not protected` writes `none:true`, known absence, while any other 404 or non-2xx refusal writes `refusal`, unread.
   A refused organization ruleset read is unread applicability, not proof of no organization rules.
   Ref matching supports literal full refs, `~ALL`, `~DEFAULT_BRANCH`, `*` within one path component and `**` across slashes, including zero directories for a whole `**/` component.
   Character classes, `?`, braces, escapes and unknown `~` tokens are unsupported and make applicability unread rather than a guessed mismatch.
@@ -1155,7 +1170,7 @@ Each such moment is judged once, so for each repository their number is bounded 
 
 The facts only the record holds come from the judged moment too.
 An issue's unfinished start prerequisites are the blocked_by links standing then whose blocker's latest Dispatch status is not `done`, followed from the snapshot's issues to each issue they block and on.
-An issue a prerequisite blocks that the snapshot does not hold takes its project, board rank and resolved priority from the record at that moment, and stays out where the record holds none of them.
+An issue a prerequisite blocks that the snapshot does not hold takes its project, board rank and resolved priority from the record at that moment, and stays out where the record lacks any of them.
 A blocker with a standing link and no status recorded by then, or one that is no issue of the window, leaves unread whether it is unfinished: a blocked_by raise whose walk reaches it is unjudged, and every other raise stays judged.
 The record holds no issue creation time, so a tie of two issues at one board place is unjudged.
 Where a draft, base or stack course is unread, whether a pull request is a layer remains unknown; where those facts are read, a standalone pull request can be identified.
@@ -1255,6 +1270,7 @@ A capped count reads `distinct, at least: counting stopped at the bound` there.
 Repeat `--questions-out <owner>/<repo>=<path>` to write a repository's distinct questions to a new file after the first seed's run.
 Only a `recorded-window` rule takes the flag, and the repository must be one the rule observes.
 A path that exists, whether it names a file, a directory or a link, is refused before the run starts.
+So is a path whose directory is missing or is no directory, rather than once the whole run has ended.
 The file is written beside its path with mode 0600 and linked into place, so it appears whole or not at all, and a path ending in `.gz` is gzipped.
 The rule keeps the questions of the named repositories alone, at most 3,000,000 distinct questions of each kind (conflict, carry and listing) and at most 5,000,000 of every kind together, the most one file holds.
 A run that plans more, or whose distinct count reaches its bound, fails at once with the bound and the repository, rather than once the run has ended, since a file that lost questions would leave them unanswered unseen.

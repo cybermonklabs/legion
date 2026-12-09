@@ -300,7 +300,9 @@ func (s *checksState) undo(e AuditEntry) {
 		if repo := e.text("repo"); repo != "" && repo != s.input.Repository {
 			return
 		}
-		if branch := strings.TrimPrefix(e.text("branch"), "refs/heads/"); branch != "" && branch != s.input.Branch {
+		// The branch without its refs/heads/ prefix: "refs/heads/" alone names no branch.
+		branch := strings.TrimPrefix(e.text("branch"), "refs/heads/")
+		if branch != "" && branch != s.input.Branch {
 			return
 		}
 		switch e.Action {
@@ -309,7 +311,7 @@ func (s *checksState) undo(e AuditEntry) {
 			s.why = "unknown audit action " + e.Action
 			return
 		}
-		if e.text("repo") == "" || e.text("branch") == "" {
+		if e.text("repo") == "" || branch == "" {
 			s.why = eventReason(e, "missing repo or branch")
 			return
 		}

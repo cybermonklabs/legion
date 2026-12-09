@@ -17,6 +17,7 @@ const otherLinkedEvent = `{"id":401,"seq":1,"issue_key":"OTHERB-1","project":"OT
 
 var fixtureForcedHead = strings.Repeat("2", 40)
 var fixtureAliases = regexp.MustCompile(`p([0-9]+):pullRequest`)
+var fixtureHeadAliases = regexp.MustCompile(`(c[0-9]+):object\(oid:"([0-9a-f]{40})"\)`)
 
 // recordedFixture adds the paged recorded-fact answers to the shared fixture. Its fields are
 // changed only between collections, while neither fake is handling a request.
@@ -35,6 +36,14 @@ type recordedFixture struct {
 	// organization's installations, each with a 403.
 	auditRefused         bool
 	installationsRefused bool
+	// headAnswer is how the fake's GraphQL answers head10's results: "" with all of them,
+	// "suites-next" and "runs-next" with a next page of its check suites or of a suite's runs,
+	// "no-app" with a suite of runs that names no App, "null" with no commit and "alias-error"
+	// with an error of its alias. Under "null" the REST fake answers each of head10's results with
+	// a 404, and under "alias-error" with a 422.
+	headAnswer string
+	// noStatuses gives head20 no commit status, over GraphQL and REST alike.
+	noStatuses bool
 }
 
 func (f *fixture) linkedEvent() string {
@@ -146,9 +155,19 @@ func (f *fixture) serveRecorded(t *testing.T, w http.ResponseWriter, r *http.Req
 		if r.URL.Query().Get("per_page") != "100" {
 			t.Error("head listing is not 100 a page")
 		}
+		if f.recorded != nil && parts[4] == f.head10 && (f.recorded.headAnswer == "null" || f.recorded.headAnswer == "alias-error") {
+			status := http.StatusNotFound
+			if f.recorded.headAnswer == "alias-error" {
+				status = http.StatusUnprocessableEntity
+			}
+			http.Error(w, `{"message":"No commit found for SHA: synthetic"}`, status)
+			return true
+		}
 		if parts[5] == "statuses" {
-			if f.recorded != nil && parts[4] == f.head20 {
-				fmt.Fprint(w, `[{"context":"ci/status","state":"success","created_at":"2001-03-05T11:01:00Z"}]`)
+			if f.recorded != nil && parts[4] == f.head20 && !f.recorded.noStatuses {
+				// GitHub lists a commit's statuses newest first, each one it was ever given.
+				fmt.Fprint(w, `[{"context":"ci/status","state":"success","created_at":"2001-03-05T11:01:00Z"},`+
+					`{"context":"ci/status","state":"pending","created_at":"2001-03-05T11:00:00Z"}]`)
 			} else {
 				fmt.Fprint(w, `[]`)
 			}
@@ -166,9 +185,10 @@ func (f *fixture) serveRecorded(t *testing.T, w http.ResponseWriter, r *http.Req
 		if f.recorded != nil && parts[4] == f.head10 {
 			if r.URL.Query().Get("page") == "" {
 				w.Header().Set("Link", `<`+requestURL(r)+`&page=2>; rel="next"`)
-				fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":1,"name":"ci/test","head_sha":%q,"app":{"id":7,"slug":"legion-reviewer"},"status":"completed","conclusion":"failure","started_at":"2001-03-05T10:00:00Z","completed_at":"2001-03-05T10:01:00Z"}]}`, f.head10)
+				fmt.Fprintf(w, `{"total_count":3,"check_runs":[{"id":1,"name":"ci/test","head_sha":%q,"app":{"id":7,"slug":"legion-reviewer"},"status":"completed","conclusion":"failure","started_at":"2001-03-05T10:00:00Z","completed_at":"2001-03-05T10:01:00Z"}]}`, f.head10)
 			} else {
-				fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":2,"name":"ci/test","head_sha":%q,"app":{"id":7,"slug":"legion-reviewer"},"status":"completed","conclusion":"skipped","started_at":"2001-03-05T10:03:00Z","completed_at":"2001-03-05T10:02:00Z"}]}`, f.head10)
+				fmt.Fprintf(w, `{"total_count":3,"check_runs":[{"id":2,"name":"ci/test","head_sha":%q,"app":{"id":7,"slug":"legion-reviewer"},"status":"completed","conclusion":"skipped","started_at":"2001-03-05T10:03:00Z","completed_at":"2001-03-05T10:02:00Z"},`+
+					`{"id":3,"name":"ci/lint","head_sha":%q,"app":{"id":15368,"slug":"github-actions"},"status":"in_progress","conclusion":null,"started_at":"2001-03-05T10:04:00Z","completed_at":null}]}`, f.head10, f.head10)
 			}
 		} else {
 			fmt.Fprint(w, `{"total_count":0,"check_runs":[]}`)
@@ -219,6 +239,10 @@ func (f *fixture) serveFacts(t *testing.T, w http.ResponseWriter, r *http.Reques
 	matches := fixtureAliases.FindAllStringSubmatch(posted.Query, -1)
 	if len(matches) > factsBatch {
 		t.Errorf("batch has %d pulls", len(matches))
+	}
+	heads := fixtureHeadAliases.FindAllStringSubmatch(posted.Query, -1)
+	if len(heads) > headBatch {
+		t.Errorf("batch has %d heads", len(heads))
 	}
 	cost, limit, reset := 1, 100000, f.cfg.Now().Add(time.Hour)
 	if f.recorded != nil {
@@ -295,6 +319,17 @@ func (f *fixture) serveFacts(t *testing.T, w http.ResponseWriter, r *http.Reques
 		selections[alias] = map[string]any{"isDraft": false, "headRefName": ref, "baseRefName": base, "createdAt": created, "stack": stack,
 			"timelineItems": map[string]any{"nodes": nodes, "totalCount": 283, "pageInfo": map[string]any{"hasNextPage": hasNext, "endCursor": cursor}}}
 	}
+	// Without the recorded answers the fake gives no head's commit, so each is read over REST.
+	if f.recorded != nil {
+		for _, head := range heads {
+			alias, sha := head[1], head[2]
+			selection, failed := f.headSelection(sha)
+			selections[alias] = selection
+			if failed {
+				failures = append(failures, map[string]any{"message": "synthetic head failure", "path": []string{"repository", alias}})
+			}
+		}
+	}
 	answer := map[string]any{"data": map[string]any{"rateLimit": map[string]any{"cost": cost, "remaining": limit - cost, "limit": limit, "resetAt": reset}, "repository": selections}}
 	if len(failures) > 0 {
 		answer["errors"] = failures
@@ -303,6 +338,53 @@ func (f *fixture) serveFacts(t *testing.T, w http.ResponseWriter, r *http.Reques
 		answer["errors"] = []any{map[string]any{"message": "synthetic whole-query failure"}}
 	}
 	_ = json.NewEncoder(w).Encode(answer)
+}
+
+// headSelection is the fake's GraphQL answer of one head's results (headSelection): the check runs
+// and the status the REST fake serves of it, and whether the answer names an error of its alias,
+// as it does of the forced head under failHead.
+func (f *fixture) headSelection(sha string) (any, bool) {
+	if f.recorded.failHead && sha == fixtureForcedHead {
+		return nil, true
+	}
+	whole := map[string]any{"hasNextPage": false}
+	suites := []any{}
+	var status any
+	if sha == f.head20 && !f.recorded.noStatuses {
+		status = map[string]any{"state": "SUCCESS"}
+	}
+	suitesNext := false
+	if sha == f.head10 {
+		switch f.recorded.headAnswer {
+		case "null":
+			return nil, false
+		case "alias-error":
+			return nil, true
+		}
+		suitesNext = f.recorded.headAnswer == "suites-next"
+		var app any = map[string]any{"databaseId": 7, "slug": "legion-reviewer"}
+		if f.recorded.headAnswer == "no-app" {
+			app = nil
+		}
+		suites = append(suites,
+			// The later attempt first: the collector orders a head's runs by their ids.
+			map[string]any{"app": app, "checkRuns": map[string]any{
+				"pageInfo": map[string]any{"hasNextPage": f.recorded.headAnswer == "runs-next"},
+				"nodes": []any{
+					map[string]any{"databaseId": 2, "name": "ci/test", "status": "COMPLETED", "conclusion": "SKIPPED",
+						"startedAt": "2001-03-05T10:03:00Z", "completedAt": "2001-03-05T10:02:00Z"},
+					map[string]any{"databaseId": 1, "name": "ci/test", "status": "COMPLETED", "conclusion": "FAILURE",
+						"startedAt": "2001-03-05T10:00:00Z", "completedAt": "2001-03-05T10:01:00Z"},
+				}}},
+			map[string]any{"app": map[string]any{"databaseId": 15368, "slug": "github-actions"}, "checkRuns": map[string]any{
+				"pageInfo": whole,
+				"nodes": []any{map[string]any{"databaseId": 3, "name": "ci/lint", "status": "IN_PROGRESS", "conclusion": nil,
+					"startedAt": "2001-03-05T10:04:00Z", "completedAt": nil}}}},
+			// A suite with no runs, as one GitHub requested and no App answered, names no App.
+			map[string]any{"app": nil, "checkRuns": map[string]any{"pageInfo": whole, "nodes": []any{}}})
+	}
+	return map[string]any{"oid": sha, "status": status,
+		"checkSuites": map[string]any{"pageInfo": map[string]any{"hasNextPage": suitesNext}, "nodes": suites}}, false
 }
 
 func (f *fixture) serveAdmin(t *testing.T, w http.ResponseWriter, r *http.Request) bool {

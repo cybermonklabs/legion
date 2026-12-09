@@ -79,7 +79,8 @@ const RawFormat = 1
 // repository_id:{repository_ids}} and rules:[{type,parameters}], without REST rule ids.
 // required_status_checks parameters hold required_status_checks:[{context,integration_id}].
 // Classic protection holds required_status_checks:{contexts:[],checks:[{context,app_id}]}
-// or required_status_checks:null. A 404 writes none:true; a 403 writes refusal.
+// or required_status_checks:null. A 404 whose body states "Branch not protected" writes
+// none:true; any other 404 or non-2xx refusal writes refusal, which is unread.
 //
 // grants/ is:
 //

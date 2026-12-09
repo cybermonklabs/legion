@@ -58,12 +58,13 @@ func TestCollectedRecordedFactsBuild(t *testing.T) {
 	if forced.Before != f.head10 || !forced.At.Equal(at(t, "2001-03-05T10:20:00Z")) {
 		t.Errorf("force push: %+v", forced)
 	}
-	if len(ten.CheckRuns) != 2 || ten.CheckRuns[0].Conclusion != "failure" || ten.CheckRuns[1].Conclusion != "skipped" ||
-		!ten.CheckRuns[1].Started.After(ten.CheckRuns[1].Completed) {
+	if len(ten.CheckRuns) != 3 || ten.CheckRuns[0].Conclusion != "failure" || ten.CheckRuns[1].Conclusion != "skipped" ||
+		!ten.CheckRuns[1].Started.After(ten.CheckRuns[1].Completed) || ten.CheckRuns[2].Status != "in_progress" {
 		t.Errorf("check attempts: %+v", ten.CheckRuns)
 	}
 	twenty := pullRequest(t, repo, 20)
-	if len(twenty.Statuses) != 1 || twenty.Statuses[0].Context != "ci/status" {
+	if len(twenty.Statuses) != 2 || twenty.Statuses[0].State != "pending" || twenty.Statuses[1].State != "success" ||
+		twenty.Statuses[1].Context != "ci/status" {
 		t.Errorf("statuses: %+v", twenty.Statuses)
 	}
 	if !slices.ContainsFunc(repo.RequiredChecks, func(v window.RequiredChecksAt) bool {
@@ -444,7 +445,9 @@ func TestRecordedFilesAreReusedAndDeterministic(t *testing.T) {
 func TestBudgetStopsBeforeUnit51AndResumeInTheNextWindowFinishes(t *testing.T) {
 	t.Parallel()
 	dirs := t.TempDir()
-	options := &recordedFixture{extra: 16}
+	// Each pull request of the week beyond the window's own costs one REST read, its timeline:
+	// GraphQL reads the check runs and statuses of its head. Forty take the run past 50.
+	options := &recordedFixture{extra: 40}
 	f := recordedCollection(t, filepath.Join(dirs, "whole"), options)
 	f.cfg.GitHubAdminTokens = nil
 	later := f.cfg.Now().Add(2 * time.Hour)
@@ -565,5 +568,298 @@ func TestKnownTinyLimitRefusesEvenTheFirstRequest(t *testing.T) {
 	}
 	if len(f.github.all()) != 0 {
 		t.Fatal("a request was sent although one unit exceeded the known half-limit")
+	}
+}
+
+// A ruleset GitHub answers with a 200 that is no JSON object is a refusal the rules snapshot holds,
+// a repository's and an organization's apart, as a protection answered so is: the snapshot still
+// encodes, and the collection reads on rather than ending.
+func TestARulesetAnsweredWithNoJSONObjectIsARefusal(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/repo-1/rulesets":
+			fmt.Fprint(w, `[{"id":1,"target":"branch","source_type":"Repository","source":"acme/repo-1"},`+
+				`{"id":3,"target":"branch","source_type":"Organization","source":"acme"}]`)
+		case "/repos/acme/repo-1/rulesets/1":
+			fmt.Fprint(w, `<html>a proxy's page</html>`)
+		case "/orgs/acme/rulesets/3":
+			fmt.Fprint(w, `[]`)
+		default:
+			t.Errorf("unexpected read: %s", r.URL.RequestURI())
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	reader, err := newGitHubReader(Config{GitHubAPI: server.URL, GitHubTokens: map[string]string{"acme": "synthetic-token"},
+		GitHubAdminTokens: map[string]string{"acme": fixtureAdminToken}, Stderr: io.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &collection{github: reader}
+	r := &repoReads{name: "acme/repo-1", owner: "acme", id: 1, defaultBranch: "main"}
+	if err := c.readRules(context.Background(), r); err != nil {
+		t.Fatalf("the rules of rulesets answered with no JSON object: %v", err)
+	}
+	for _, want := range []string{
+		"rulesets: ruleset 1: GitHub's answer of it is no JSON object",
+		"organization rulesets: ruleset 3: GitHub's answer of it is no JSON object",
+	} {
+		if !slices.ContainsFunc(c.unread, func(v window.UnreadableInput) bool {
+			return v.Repo == "acme/repo-1" && v.Kind == window.FactRequiredChecks && v.Reason == ReasonRefused && v.Detail == want
+		}) {
+			t.Errorf("the collection names no refusal %q among %+v", want, c.unread)
+		}
+	}
+	if r.rules == nil || len(r.rules.Sets) != 0 {
+		t.Errorf("the rules read: %+v", r.rules)
+	}
+}
+
+// headReads is the path of each REST read of a head's check runs or statuses among the requests
+// sent, and the number of heads each GraphQL query of heads' results named, in order.
+func headReads(sent []request) (rest []string, batches []int) {
+	for _, one := range sent {
+		switch {
+		case strings.HasSuffix(one.path, "/check-runs") || strings.HasSuffix(one.path, "/statuses"):
+			rest = append(rest, one.path)
+		case one.path == "/graphql" && strings.Contains(one.body, ":object("):
+			batches = append(batches, strings.Count(one.body, ":object("))
+		}
+	}
+	return rest, batches
+}
+
+// head10Runs is every check run both fakes give of head10, every attempt of each, as the window
+// holds them.
+func head10Runs(t *testing.T, f *fixture) []window.HeadCheckRun {
+	return []window.HeadCheckRun{
+		{Head: f.head10, ID: 1, Name: "ci/test", AppID: 7, AppSlug: "legion-reviewer", Status: "completed", Conclusion: "failure",
+			Started: at(t, "2001-03-05T10:00:00Z"), Completed: at(t, "2001-03-05T10:01:00Z")},
+		{Head: f.head10, ID: 2, Name: "ci/test", AppID: 7, AppSlug: "legion-reviewer", Status: "completed", Conclusion: "skipped",
+			Started: at(t, "2001-03-05T10:03:00Z"), Completed: at(t, "2001-03-05T10:02:00Z")},
+		{Head: f.head10, ID: 3, Name: "ci/lint", AppID: 15368, AppSlug: "github-actions", Status: "in_progress",
+			Started: at(t, "2001-03-05T10:04:00Z")},
+	}
+}
+
+// sameCheckRuns says whether two lists hold the same check runs in the same order.
+func sameCheckRuns(a, b []window.HeadCheckRun) bool {
+	return slices.EqualFunc(a, b, func(x, y window.HeadCheckRun) bool {
+		return x.Head == y.Head && x.ID == y.ID && x.Name == y.Name && x.AppID == y.AppID && x.AppSlug == y.AppSlug &&
+			x.Status == y.Status && x.Conclusion == y.Conclusion && x.Started.Equal(y.Started) && x.Completed.Equal(y.Completed)
+	})
+}
+
+// A collection reads each head's check runs and statuses in GraphQL queries of at most headBatch
+// heads, and sends no REST read of a head whose answer holds them whole: every check run, every
+// attempt of each, with the App of its suite and in the small letters REST gives, and a head with
+// no status at all as an empty read.
+func TestHeadResultsAreReadInGraphQLBatches(t *testing.T) {
+	t.Parallel()
+	f := recordedCollection(t, filepath.Join(t.TempDir(), "raw"), &recordedFixture{extra: 20, noStatuses: true})
+	f.cfg.GitHubAdminTokens = nil
+	collected, err := Collect(context.Background(), f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest, batches := headReads(f.github.all())
+	if len(rest) != 0 {
+		t.Errorf("read heads' results over REST although GraphQL gave them whole: %v", rest)
+	}
+	if len(batches) < 2 || batches[0] != headBatch || slices.Max(batches) > headBatch {
+		t.Errorf("GraphQL queries of %v heads, want more than one, each of at most %d and the first one full", batches, headBatch)
+	}
+	asked, written := 0, 0
+	for _, heads := range batches {
+		asked += heads
+	}
+	for name := range collected.Files {
+		if strings.HasPrefix(name, raw.RawChecksDir+"/") {
+			written++
+		}
+	}
+	if asked != written {
+		t.Errorf("the queries named %d heads and the collection wrote the check runs of %d", asked, written)
+	}
+	built, err := raw.Build(f.cfg.Out, raw.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := built.Repositories["acme/repo-1"]
+	if got, want := pullRequest(t, repo, 10).CheckRuns, head10Runs(t, f); !sameCheckRuns(got, want) {
+		t.Errorf("the check runs of head10 from GraphQL:\n%+v\nwant\n%+v", got, want)
+	}
+	if twenty := pullRequest(t, repo, 20); len(twenty.Statuses) != 0 || repo.UnreadAt(window.FactStatuses, "#20", at(t, "2001-03-05T11:00:00Z")) {
+		t.Errorf("a head with no status: statuses %+v, unread spans %+v", twenty.Statuses, repo.UnreadSpans)
+	}
+	if body, err := os.ReadFile(filepath.Join(f.cfg.Out, headPath("acme/repo-1", f.head20, window.FactStatuses))); err != nil ||
+		string(body) != "[]\n" {
+		t.Errorf("the statuses of a head with none: %q, %v", body, err)
+	}
+}
+
+// A head whose GraphQL answer may not hold every check run has them read over REST, every page:
+// where its check suites or a suite's runs go on past their page, and where a suite of runs names
+// no App, which REST names of each run. The window holds the runs the answer held whole gives.
+func TestHeadCheckRunsTheAnswerMayLackAreReadOverREST(t *testing.T) {
+	t.Parallel()
+	for _, answer := range []string{"suites-next", "runs-next", "no-app"} {
+		t.Run(answer, func(t *testing.T) {
+			t.Parallel()
+			f := recordedCollection(t, filepath.Join(t.TempDir(), "raw"), &recordedFixture{headAnswer: answer, noStatuses: true})
+			f.cfg.GitHubAdminTokens = nil
+			if _, err := Collect(context.Background(), f.cfg); err != nil {
+				t.Fatal(err)
+			}
+			rest, _ := headReads(f.github.all())
+			if want := "/repos/acme/repo-1/commits/" + f.head10 + "/check-runs"; !slices.Equal(rest, []string{want, want}) {
+				t.Errorf("REST reads of heads' results %v, want both pages of %s alone", rest, want)
+			}
+			built, err := raw.Build(f.cfg.Out, raw.BuildOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := pullRequest(t, built.Repositories["acme/repo-1"], 10).CheckRuns, head10Runs(t, f); !sameCheckRuns(got, want) {
+				t.Errorf("the check runs of head10 from REST:\n%+v\nwant\n%+v", got, want)
+			}
+		})
+	}
+}
+
+// A head with a commit status has its statuses read over REST, which gives every status it was
+// ever given with its creation; its check runs, which the GraphQL answer holds whole, are not.
+func TestAHeadWithAStatusHasItsStatusesReadOverREST(t *testing.T) {
+	t.Parallel()
+	f := recordedCollection(t, filepath.Join(t.TempDir(), "raw"), &recordedFixture{})
+	f.cfg.GitHubAdminTokens = nil
+	if _, err := Collect(context.Background(), f.cfg); err != nil {
+		t.Fatal(err)
+	}
+	rest, _ := headReads(f.github.all())
+	if want := "/repos/acme/repo-1/commits/" + f.head20 + "/statuses"; !slices.Equal(rest, []string{want}) {
+		t.Errorf("REST reads of heads' results %v, want the statuses of head20 alone", rest)
+	}
+	built, err := raw.Build(f.cfg.Out, raw.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []window.HeadStatus{
+		{Head: f.head20, Context: "ci/status", State: "pending", At: at(t, "2001-03-05T11:00:00Z")},
+		{Head: f.head20, Context: "ci/status", State: "success", At: at(t, "2001-03-05T11:01:00Z")},
+	}
+	if got := pullRequest(t, built.Repositories["acme/repo-1"], 20).Statuses; !slices.EqualFunc(got, want, func(a, b window.HeadStatus) bool {
+		return a.Head == b.Head && a.Context == b.Context && a.State == b.State && a.At.Equal(b.At)
+	}) {
+		t.Errorf("the statuses of head20:\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// A head GitHub's GraphQL answer gives no commit of, or names an error of, is read over REST, and
+// GitHub's refusal there names it unread as the REST read alone did: no file of it is written,
+// and the window holds the span it stood on unread.
+func TestAHeadTheGraphQLAnswerLacksIsReadOverREST(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ answer, reason string }{{"null", "http-404"}, {"alias-error", "http-422"}} {
+		t.Run(row.answer, func(t *testing.T) {
+			t.Parallel()
+			f := recordedCollection(t, filepath.Join(t.TempDir(), "raw"), &recordedFixture{headAnswer: row.answer})
+			f.cfg.GitHubAdminTokens = nil
+			collected, err := Collect(context.Background(), f.cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rest, _ := headReads(f.github.all())
+			for kind, route := range map[string]string{window.FactChecks: "check-runs", window.FactStatuses: "statuses"} {
+				if read := "/repos/acme/repo-1/commits/" + f.head10 + "/" + route; !slices.Contains(rest, read) {
+					t.Errorf("no REST read %s among %v", read, rest)
+				}
+				if !slices.ContainsFunc(collected.Unread, func(v window.UnreadableInput) bool {
+					return v.Repo == "acme/repo-1" && v.Kind == kind && v.Subject == f.head10 && v.Reason == row.reason &&
+						strings.Contains(v.Detail, "#10")
+				}) {
+					t.Errorf("the %s of head10 are not named unread with %s: %+v", kind, row.reason, collected.Unread)
+				}
+				if _, held := collected.Files[headPath("acme/repo-1", f.head10, kind)]; held {
+					t.Errorf("wrote the %s of head10, which GitHub refused", kind)
+				}
+			}
+			built, err := raw.Build(f.cfg.Out, raw.BuildOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo := built.Repositories["acme/repo-1"]
+			if ten := pullRequest(t, repo, 10); len(ten.CheckRuns) != 0 || !repo.UnreadAt(window.FactChecks, "#10", at(t, "2001-03-05T10:00:00Z")) {
+				t.Errorf("head10 refused: check runs %+v, unread spans %+v", ten.CheckRuns, repo.UnreadSpans)
+			}
+		})
+	}
+}
+
+// A commit a pull request's timeline and GraphQL facts place only at or after the inputs' end,
+// the head the pull request stands on now among them, is no head the collection reads: the window
+// holds no moment it stands on. A commit they place before the end, also where they place it
+// after the end too, one they place with no time, and each head a read names are read.
+func TestHeadsPastTheInputsEndAreNotRead(t *testing.T) {
+	t.Parallel()
+	end := at(t, "2001-03-05T13:30:00Z")
+	sha := func(digit string) string { return strings.Repeat(digit, 40) }
+	before, after, both, untimed, forced, forcedAfter := sha("a"), sha("b"), sha("c"), sha("d"), sha("e"), sha("f")
+	nowAfter, nowForcedAfter, nowBoth, now, named := sha("1"), sha("2"), sha("3"), sha("4"), sha("5")
+	c := &collection{end: end}
+	r := &repoReads{
+		name: "acme/repo-1", owner: "acme", numbers: []int{1, 2, 4}, week: []int{3},
+		pulls: map[int]raw.PullRequest{1: {Number: 1, HeadSHA: nowAfter}, 2: {Number: 2, HeadSHA: nowForcedAfter},
+			3: {Number: 3, HeadSHA: nowBoth}, 4: {Number: 4, HeadSHA: now}},
+		timelines: map[int][]raw.TimelineEvent{
+			1: {
+				{Kind: raw.EventCommitted, Commit: before, At: end.Add(-time.Minute)},
+				{Kind: raw.EventCommitted, Commit: both, At: end.Add(-time.Hour)},
+				{Kind: raw.EventCommitted, Commit: after, At: end},
+				{Kind: raw.EventForcePushed, Commit: both, At: end.Add(time.Hour)},
+				{Kind: raw.EventCommitted, Commit: untimed},
+				{Kind: raw.EventCommitted, Commit: nowAfter, At: end.Add(time.Minute)},
+			},
+			3: {
+				{Kind: raw.EventForcePushed, Commit: nowBoth, At: end.Add(time.Minute)},
+				{Kind: raw.EventCommitted, Commit: nowBoth, At: end.Add(-time.Minute)},
+			},
+		},
+		facts: map[int]raw.RawPullFacts{2: {TimelineItems: &raw.PullFactTimeline{Nodes: []raw.PullFactEvent{
+			{Type: "HeadRefForcePushedEvent", CreatedAt: end.Add(-time.Second), AfterCommit: &raw.FactCommit{OID: forced}},
+			{Type: "HeadRefForcePushedEvent", CreatedAt: end.Add(time.Second), AfterCommit: &raw.FactCommit{OID: forcedAfter}},
+			{Type: "HeadRefForcePushedEvent", CreatedAt: end.Add(time.Minute), AfterCommit: &raw.FactCommit{OID: nowForcedAfter}},
+		}}}},
+		reads: []mergeStateRead{{number: 2, headSHA: named, recordedHead: after, at: end.Add(time.Hour)}},
+	}
+	got := c.headsOf(r)
+	want := map[string][]int{before: {1}, both: {1}, untimed: {1}, forced: {2}, named: {2}, after: {2}, nowBoth: {3}, now: {4}}
+	if !maps.EqualFunc(got, want, slices.Equal[[]int]) {
+		t.Errorf("heads read %v, want %v", got, want)
+	}
+}
+
+// queryBound holds a query of heads' results to no fewer points than GitHub charged for it (1
+// for 1 head, 2 for 10 and 3 for 15), so that no such query stops the collection as a cost above
+// its bound, and still holds a query of pull requests' facts to its 1 point.
+func TestQueryBoundCoversWhatGitHubChargedForHeads(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ heads, charged, bound int }{{1, 1, 1}, {10, 2, 3}, {headBatch, 3, 4}} {
+		batch := make([]headAsk, row.heads)
+		for i := range batch {
+			batch[i] = headAsk{sha: fmt.Sprintf("%040x", i+1)}
+		}
+		document := headsQuery(batch)
+		if err := queryOnly(document); err != nil {
+			t.Errorf("the query of %d heads: %v", row.heads, err)
+		}
+		if got := queryBound(document); got != row.bound || got < row.charged {
+			t.Errorf("the bound of a query of %d heads is %d, want %d, no less than the %d GitHub charged", row.heads, got,
+				row.bound, row.charged)
+		}
+	}
+	facts := strings.Repeat(` p1:pullRequest(number:1){timelineItems(first:100){totalCount}}`, factsBatch)
+	if got := queryBound(`query{repository(owner:"acme",name:"repo-1"){` + facts + `}}`); got != 1 {
+		t.Errorf("the bound of a query of %d pull requests' facts is %d, want 1", factsBatch, got)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -300,8 +301,9 @@ func (r *Rule) QuestionReports() []sim.QuestionReport {
 }
 
 // RecordQuestions keeps the distinct questions of each repository paths names, for
-// WriteQuestions to write to its path. It refuses a repository the rule does not observe and a
-// path that exists already, before any step, rather than after the run.
+// WriteQuestions to write to its path. It refuses a repository the rule does not observe, a path
+// whose directory is missing or no directory, and a path that exists already, before any step,
+// rather than after the run.
 func (r *Rule) RecordQuestions(paths map[string]string) error {
 	for _, repo := range slices.Sorted(maps.Keys(paths)) {
 		book := r.books[repo]
@@ -309,6 +311,12 @@ func (r *Rule) RecordQuestions(paths map[string]string) error {
 			return fmt.Errorf("recorded-window observes no repository %s, so it records none of its questions", repo)
 		}
 		path := paths[repo]
+		if info, err := os.Stat(filepath.Dir(path)); err != nil {
+			return fmt.Errorf("the questions file %s of %s has no directory to be written in: %w", path, repo, err)
+		} else if !info.IsDir() {
+			return fmt.Errorf("the questions file %s of %s has no directory to be written in: %s is no directory", path, repo,
+				filepath.Dir(path))
+		}
 		if _, err := os.Lstat(path); err == nil {
 			return fmt.Errorf("the questions file %s of %s exists already, and it is never overwritten", path, repo)
 		} else if !errors.Is(err, fs.ErrNotExist) {

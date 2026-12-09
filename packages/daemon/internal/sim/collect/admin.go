@@ -119,9 +119,9 @@ const ReasonRefused = "refused"
 // readRulesets reads each ruleset the listing's pages name into the snapshot, whole and by its id,
 // from the repository or the organization its source names, in the order of their ids: a tag
 // ruleset too, which requires no context of a branch. A ruleset GitHub refuses is held as a refusal
-// of the snapshot, an organization's apart, and so is one of a target the reconstruction does not
-// read, which the snapshot cannot hold. An organization's ruleset is read once a collection for
-// every repository of the owner (readOrg).
+// of the snapshot, an organization's apart, and so is one GitHub answers with no JSON object and
+// one of a target the reconstruction does not read, neither of which the snapshot can hold. An
+// organization's ruleset is read once a collection for every repository of the owner (readOrg).
 func (c *collection) readRulesets(ctx context.Context, r *repoReads, pages []json.RawMessage, snapshot *raw.RawRules) error {
 	type listed struct {
 		id     int64
@@ -177,6 +177,10 @@ func (c *collection) readRulesets(ctx context.Context, r *repoReads, pages []jso
 			return fmt.Errorf("collect: the ruleset %s of %s: %w", id, r.name, err)
 		case set.target != "branch" && set.target != "tag":
 			refused = append(refused, fmt.Sprintf("ruleset %s targets %q, which the reconstruction does not read", id, set.target))
+		case !jsonObject(body) && set.source == "Organization":
+			orgRefused = append(orgRefused, "ruleset "+id+": GitHub's answer of it is no JSON object")
+		case !jsonObject(body):
+			refused = append(refused, "ruleset "+id+": GitHub's answer of it is no JSON object")
 		default:
 			snapshot.Rulesets = append(snapshot.Rulesets, compacted(body))
 		}
@@ -586,6 +590,13 @@ func compacted(value json.RawMessage) json.RawMessage {
 		return value
 	}
 	return content
+}
+
+// jsonObject says whether body is one JSON object: an answer GitHub gave with a 200 that is not
+// would leave the snapshot that joins it no JSON to encode.
+func jsonObject(body []byte) bool {
+	var members map[string]json.RawMessage
+	return json.Unmarshal(body, &members) == nil && members != nil
 }
 
 // auditFamily is one family of an organization's audit log the reconstructions read: its action

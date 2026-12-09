@@ -1721,7 +1721,8 @@ func TestRecordedWindowQuestionAccountingChangesNoVerdict(t *testing.T) {
 
 // A recorded repository's questions file holds each distinct question the run listed, and
 // nothing but the repository's name and commit SHAs. The rule refuses, before any step, a path
-// that exists, a repository it does not observe, and the simulator a rule that records none.
+// that exists, a path whose directory is missing or no directory, a repository it does not
+// observe, and the simulator a rule that records none.
 func TestRecordedWindowWritesItsDistinctQuestionsAsCommitsOnly(t *testing.T) {
 	t.Parallel()
 	source, base, protected, conflicting, clean := capturedRepo(t)
@@ -1777,6 +1778,8 @@ func TestRecordedWindowWritesItsDistinctQuestionsAsCommitsOnly(t *testing.T) {
 		merge, repo, path, says string
 	}{
 		{"recorded-window", repository, path, "exists already"},
+		{"recorded-window", repository, filepath.Join(dir, "missing", "questions.json"), "has no directory to be written in"},
+		{"recorded-window", repository, filepath.Join(path, "questions.json"), path + " is no directory"},
 		{"recorded-window", "acme/missing", filepath.Join(dir, "missing.json"), "observes no repository acme/missing"},
 		{"github-queue", repository, filepath.Join(dir, "github.json"), "records no Git questions"},
 	} {
@@ -1792,6 +1795,13 @@ func TestRecordedWindowWritesItsDistinctQuestionsAsCommitsOnly(t *testing.T) {
 	r := recordedRule(t)
 	if err := r.ObserveWindow(&w); err != nil {
 		t.Fatal(err)
+	}
+	if err := r.RecordQuestions(map[string]string{repository: filepath.Join(dir, "missing", "unit.json")}); err == nil ||
+		!strings.Contains(err.Error(), "has no directory to be written in") {
+		t.Fatalf("a questions file in a missing directory was taken before any step: %v", err)
+	}
+	if _, held := r.Questions(repository); held {
+		t.Fatal("the rule records the questions of a path it refused")
 	}
 	if err := r.RecordQuestions(map[string]string{repository: filepath.Join(dir, "unit.json")}); err != nil {
 		t.Fatal(err)

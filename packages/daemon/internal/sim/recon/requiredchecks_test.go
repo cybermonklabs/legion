@@ -255,6 +255,7 @@ func TestRequiredChecksUnplaceableAuditReasons(t *testing.T) {
 		{"classic old check unnamed", nil, "protected_branch.update", `"repo":"acme/repo-1","branch":"main","old_required_status_checks":"{\"checks\":[{\"context\":\"\"}]}"`, "old_required_status_checks has an empty context"},
 		{"classic old context empty", nil, "protected_branch.update", `"repo":"acme/repo-1","branch":"main","old_required_status_checks":"{\"contexts\":[\"\"]}"`, "old_required_status_checks has an empty context"},
 		{"classic subject missing", nil, "protected_branch.update", `"repo":"acme/repo-1"`, "missing repo or branch"},
+		{"classic branch prefix alone", nil, "protected_branch.update", `"repo":"acme/repo-1","branch":"refs/heads/","old_required_status_checks":"{\"contexts\":[\"classic/old\"]}"`, "missing repo or branch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
