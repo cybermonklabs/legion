@@ -32,7 +32,7 @@ import (
 // document windows', as a window arm runs them (searchMeaningBinaryCandidates): a walk of
 // store.MeaningGraphPool windows, rescored by exact cosine, of which the arm keeps its window
 // depth, searchWindowCandidates, measured as recall@100, the items a kind's arm ranks, under the
-// settings a statement over the binary graphs runs with (searchMeaningScan). The floor is set on
+// settings a statement over the binary graphs runs with (searchMeaningScans[meaningWalkBinary]). The floor is set on
 // this fixture, which holds 2400 windows of a kind: in four builds of each kind's graph a pool of
 // 2,000 measured 1.0000 and a pool of 200 0.8278 to 0.8299, and in three of them a pool of 1,000
 // measured 0.9986 to 0.9989 and a pool of 400 0.9541 to 0.9555. So 0.995 fails any pool of 400
@@ -57,7 +57,7 @@ func TestMeaningRecallOnFixedRealModelVectors(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	settings := append(searchScanSettings(searchMeaningScan, searchStatementBound), searchPlanSettings...)
+	settings := append(searchScanSettings(searchMeaningScans[meaningWalkBinary], searchStatementBound), searchPlanSettings...)
 	for _, kind := range kinds {
 		candidates := func(pool int) string {
 			return "with " + searchMeaningBinaryCandidates("measured", "e.id",

@@ -94,15 +94,15 @@ func TestTheMeaningArmsWalkTheBinaryGraphsWithinTheRecheckOfTheirBuild(t *testin
 	present := searchKinds(0).statements()
 	requests := []request{
 		{"every project", "/api/v1/search", url.Values{}, searchShapeMeaningEvery,
-			func(walk meaningWalk) []string { return []string{present.meaning(walk).meaningEvery} }},
+			func(walk meaningWalk) []string { return []string{present.meaning[walk].meaningEvery} }},
 		{"one project", "/api/v1/search", url.Values{"project": {"WALK"}}, searchShapeMeaningScoped,
-			func(walk meaningWalk) []string { return []string{present.meaning(walk).meaningScoped} }},
+			func(walk meaningWalk) []string { return []string{present.meaning[walk].meaningScoped} }},
 		{"filtered", "/api/v1/search/results", url.Values{"author": {"alice"}}, searchShapeMeaningJoined,
-			func(walk meaningWalk) []string { return []string{present.meaning(walk).meaningJoined} }},
+			func(walk meaningWalk) []string { return []string{present.meaning[walk].meaningJoined} }},
 		{"several projects", "/api/v2/search-results", url.Values{"project": {"WALK", "WALKB"}}, searchShapeMeaningScoped,
-			func(walk meaningWalk) []string { return []string{present.meaning(walk).meaningSeveral} }},
+			func(walk meaningWalk) []string { return []string{present.meaning[walk].meaningSeveral} }},
 		{"the window's end", "/api/v2/search-results", url.Values{"to": {"2100-01-01T00:00:00Z"}}, searchShapeMeaningJoined,
-			func(walk meaningWalk) []string { return []string{present.meaning(walk).meaningJoinedUntil} }},
+			func(walk meaningWalk) []string { return []string{present.meaning[walk].meaningJoinedUntil} }},
 		{"the related-item check", "/api/v1/projects/WALK/related", url.Values{}, "",
 			func(walk meaningWalk) []string {
 				scopes := relatedMeaningStatements[walk]
@@ -176,7 +176,7 @@ func TestEveryMeaningStatementTakesItsCommentAndDocumentWindowsOverItsWalk(t *te
 	var checked []named
 	for set := range searchKinds(len(searchStatementsByKinds)) {
 		statements := set.statements()
-		binary, float := statements.meaning(meaningWalkBinary), statements.meaning(meaningWalkFloat)
+		binary, float := &statements.meaning[meaningWalkBinary], &statements.meaning[meaningWalkFloat]
 		for _, field := range []struct {
 			name string
 			of   func(*searchMeaningStatements) string

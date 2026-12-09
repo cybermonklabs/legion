@@ -27,9 +27,9 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	if _, err := fixture.database.Pool.Exec(ctx, "drop index embeddings_cosine"); err != nil {
 		t.Fatal(err)
 	}
-	walkSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), searchPlanSettings...)
+	walkSettings := append(searchScanSettings(searchMeaningScans[meaningWalkBinary], searchStatementBound), searchPlanSettings...)
 	walkSettings = append(walkSettings, "set local jit = off", searchGenericPlanSetting)
-	exactSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound),
+	exactSettings := append(searchScanSettings(searchMeaningScans[meaningWalkBinary], searchStatementBound),
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
 	requireWalk := func(t *testing.T, statement string, arguments []any, indexName string) {
 		t.Helper()
@@ -69,11 +69,11 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 				selectText := func(s *searchStatements) string {
 					switch shape.field {
 					case "meaningScoped":
-						return s.meaningScoped
+						return s.meaning[meaningWalkBinary].meaningScoped
 					case "meaningJoined":
-						return s.meaningJoined
+						return s.meaning[meaningWalkBinary].meaningJoined
 					default:
-						return s.meaningEvery
+						return s.meaning[meaningWalkBinary].meaningEvery
 					}
 				}
 				live := selectText(parameters.kinds.statements())
@@ -140,7 +140,7 @@ select count(*) from ` + source
 		arguments := presentSearchArguments(t, ctx, fixture.database, parameters,
 			searchMeaningQueryArguments(parameters, fixture.embedder.vectors["wombat"], fixture.embedder.Identity()))
 		arguments[6] = 10 // Below this graph's short walk, so the candidate walk is full.
-		statement := parameters.kinds.statements().meaningEvery
+		statement := parameters.kinds.statements().meaning[meaningWalkBinary].meaningEvery
 		var raw []byte
 		runSearchStatement(t, ctx, fixture.database, "explain (analyze, format json) "+statement, arguments, walkSettings,
 			func(row pgx.CollectableRow) error { return row.Scan(&raw) })

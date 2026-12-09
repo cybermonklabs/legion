@@ -849,13 +849,17 @@ func mainAt4975Statement(base string, set uint8) string {
 		mainAt4975KindsFilter+"not (kind in ("+strings.Join(left, ", ")+")) and ", 1)
 }
 
-// mainAt4975Statements is main's four statements for one set of kinds (mainAt4975Statement).
+// mainAt4975Statements is main's four statements for one set of kinds (mainAt4975Statement). Main
+// had the float graph alone, so its meaning statements are the same over either walk.
 func mainAt4975Statements(set uint8) *searchStatements {
-	return &searchStatements{
-		keyword:       mainAt4975Statement(mainAt4975SearchQuery, set),
+	meaning := searchMeaningStatements{
 		meaningEvery:  mainAt4975Statement(mainAt4975SearchQueryMeaning, set),
 		meaningScoped: mainAt4975Statement(mainAt4975SearchQueryMeaningScoped, set),
 		meaningJoined: mainAt4975Statement(mainAt4975SearchQueryMeaningJoined, set),
+	}
+	return &searchStatements{
+		keyword: mainAt4975Statement(mainAt4975SearchQuery, set),
+		meaning: [len(meaningWalks)]searchMeaningStatements{meaningWalkFloat: meaning, meaningWalkBinary: meaning},
 	}
 }
 
@@ -3008,7 +3012,7 @@ const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan
 // kinds alone, at offsets 0 and 50, this build's text and main's over the same search, each bound
 // to its own arguments: this build's with the bm25 read's answer (presentSearchArguments), main's
 // with main's own (mainAt4975Arguments). The live statement uses the route's settings
-// (searchScanSettings over searchKeywordScan or searchMeaningScan), including its 15-second bound
+// (searchScanSettings over searchKeywordScan or searchMeaningScans[meaningWalkBinary]), including its 15-second bound
 // (D3). The meaning reference disables index scans and its SQL timeout to find candidates exactly;
 // the test harness still bounds the whole test.
 // The kinds are no kind named, each of the five kinds alone, and two
@@ -3049,11 +3053,11 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		{"keyword", false, []string{every, one}, false,
 			func(s *searchStatements) string { return s.keyword }},
 		{"meaningEvery", true, []string{every}, false,
-			func(s *searchStatements) string { return s.meaningEvery }},
+			func(s *searchStatements) string { return s.meaning[meaningWalkBinary].meaningEvery }},
 		{"meaningScoped", true, []string{one}, false,
-			func(s *searchStatements) string { return s.meaningScoped }},
+			func(s *searchStatements) string { return s.meaning[meaningWalkBinary].meaningScoped }},
 		{"meaningJoined", true, []string{every, one}, true,
-			func(s *searchStatements) string { return s.meaningJoined }},
+			func(s *searchStatements) string { return s.meaning[meaningWalkBinary].meaningJoined }},
 	}
 	for index, kind := range searchResultsKinds {
 		t.Run(kind.word, func(t *testing.T) {
@@ -3088,7 +3092,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
 								if statement.meaning {
 									arguments = searchMeaningQueryArguments(parameters, vectors[0], fixture.embedder.Identity())
-									settings = searchScanSettings(searchMeaningScan, searchStatementBound)
+									settings = searchScanSettings(searchMeaningScans[meaningWalkBinary], searchStatementBound)
 								}
 								mainArguments := mainAt4975Arguments(arguments, statement.meaning)
 								arguments = presentSearchArguments(t, ctx, fixture.database, parameters, arguments)
@@ -3143,7 +3147,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 // that reads them whole, answers the rows, the order, the total and the reachable main's at
 // 588af9ce answer (mainAt588aAsOfStatement), for each set of kinds a filter row names, over the
 // same arguments, at the same cut and under the settings the route runs them under
-// (searchScanSettings over searchKeywordScan or searchMeaningScanFloat), the 15-second bound among them,
+// (searchScanSettings over searchKeywordScan or searchMeaningScans[meaningWalkFloat]), the 15-second bound among them,
 // each sent in an Exec of its own as beginSearchScan sends them at a cut. Main had one meaning
 // statement at a cut, so both meaning statements answer as it does; the scoped one runs only for
 // the filter rows that name the project, since with $2 empty its walks keep no window and no
@@ -3256,7 +3260,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				live := searchAsOfQuery(versions, statement.ranksFirst, parameters.kinds)
 				if statement.meaning {
 					arguments = searchMeaningQueryArguments(parameters, vectors[0], w.embedder.Identity())
-					settings = searchScanSettings(searchMeaningScanFloat, searchStatementBound)
+					settings = searchScanSettings(searchMeaningScans[meaningWalkFloat], searchStatementBound)
 					live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
 				}
 				if statement.scoped {

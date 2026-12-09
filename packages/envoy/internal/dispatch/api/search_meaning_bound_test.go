@@ -47,7 +47,7 @@ import (
 // only because every test that writes one - this helper's callers
 // (including the search fallback and access-log tests), which change the bound,
 // splitSearchStatementsAtACut's, which change the budget too, and
-// TestMeaningScanRollsBackWhenASettingFails, which changes searchMeaningScan, calls no
+// TestMeaningScanRollsBackWhenASettingFails, which changes searchMeaningScans, calls no
 // t.Parallel: Go runs the part of a top-level test after its t.Parallel only once every
 // top-level test that does not call it has returned and put the variables back, so no reader
 // sees a shortened bound or a replaced list. A writer that called t.Parallel would race every one
@@ -126,8 +126,8 @@ func holdKeywordStatements(t *testing.T, database *store.Store) (release func())
 // index settings of the walk the transaction is opened for are read with them, for each walk: all
 // of them reach a query the same way, and a list that lost one of them fails here. Over the binary
 // graphs that is ef_search 400, relaxed_order, max_scan_tuples 200000 and scan_mem_multiplier 8
-// (searchMeaningScan); over the float graph the first two alone, the other two unset or pgvector's
-// defaults, 20000 and 1 (searchMeaningScanFloat). pgvector registers those two only once its
+// (searchMeaningScans[meaningWalkBinary]); over the float graph the first two alone, the other two
+// unset or pgvector's defaults, 20000 and 1 (searchMeaningScans[meaningWalkFloat]). pgvector registers those two only once its
 // library is loaded in the session, so each is read with missing_ok, and a `set local` of either
 // would have made a placeholder holding its value.
 //
@@ -245,12 +245,12 @@ func showSearchScanSettings(t *testing.T, q queryer, where string) (timeout, che
 // It reads the error's text too. The Go side no longer names which setting failed, since there
 // is one Exec to name; Postgres's own message still does, and that is what the server logs.
 func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
-	// Not parallel: it writes the package variable searchMeaningScan.
+	// Not parallel: it writes the package variable searchMeaningScans.
 	_, database, deps := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
-	healthy := searchMeaningScan
-	searchMeaningScan = []string{`set local statement_timeout = 'not a duration'`}
-	t.Cleanup(func() { searchMeaningScan = healthy })
+	healthy := searchMeaningScans[meaningWalkBinary]
+	searchMeaningScans[meaningWalkBinary] = []string{`set local statement_timeout = 'not a duration'`}
+	t.Cleanup(func() { searchMeaningScans[meaningWalkBinary] = healthy })
 
 	before := database.Pool.Stat().AcquiredConns()
 	tx, err := directServer(deps).beginMeaningScan(ctx, meaningWalkBinary)
@@ -682,9 +682,9 @@ type searchStatementField struct{ name, text string }
 func (s *searchStatements) fields() [4]searchStatementField {
 	return [...]searchStatementField{
 		{searchKeywordField, s.keyword},
-		{searchMeaningEveryField, s.meaningEvery},
-		{searchMeaningScopedField, s.meaningScoped},
-		{searchMeaningJoinedField, s.meaningJoined},
+		{searchMeaningEveryField, s.meaning[meaningWalkBinary].meaningEvery},
+		{searchMeaningScopedField, s.meaning[meaningWalkBinary].meaningScoped},
+		{searchMeaningJoinedField, s.meaning[meaningWalkBinary].meaningJoined},
 	}
 }
 
@@ -819,11 +819,11 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		{"keyword, degraded because no embedder answered", over("/api/v1/search",
 			url.Values{"q": {degradedQuery}}), every.keyword, every.bm25Read, true},
 		{"meaning, every project", over("/api/v1/search",
-			url.Values{"q": {"lighthouse"}}), every.meaningEvery, every.bm25Read, false},
+			url.Values{"q": {"lighthouse"}}), every.meaning[meaningWalkBinary].meaningEvery, every.bm25Read, false},
 		{"meaning, one project with the fill done", over("/api/v1/search",
-			url.Values{"q": {"lighthouse"}, "project": {"BOUND"}}), every.meaningScoped, every.bm25Read, false},
+			url.Values{"q": {"lighthouse"}, "project": {"BOUND"}}), every.meaning[meaningWalkBinary].meaningScoped, every.bm25Read, false},
 		{"meaning, joined for a filtered search", over("/api/v1/search/results",
-			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), every.meaningJoined, every.bm25Read, false},
+			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), every.meaning[meaningWalkBinary].meaningJoined, every.bm25Read, false},
 	}
 	for set := range searchKinds(sets) {
 		own := set.statements()
@@ -834,9 +834,9 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			name := fmt.Sprintf("set %d, every kind left out, which no request names", set)
 			shapes = append(shapes,
 				searchShape{name + ", keyword, keywords only", direct(keywords), own.keyword, own.bm25Read, false},
-				searchShape{name + ", meaning, every project", direct(every), own.meaningEvery, own.bm25Read, false},
-				searchShape{name + ", meaning, one project with the fill done", direct(scoped), own.meaningScoped, own.bm25Read, false},
-				searchShape{name + ", meaning, joined for a filtered search", direct(joined), own.meaningJoined, own.bm25Read, false},
+				searchShape{name + ", meaning, every project", direct(every), own.meaning[meaningWalkBinary].meaningEvery, own.bm25Read, false},
+				searchShape{name + ", meaning, one project with the fill done", direct(scoped), own.meaning[meaningWalkBinary].meaningScoped, own.bm25Read, false},
+				searchShape{name + ", meaning, joined for a filtered search", direct(joined), own.meaning[meaningWalkBinary].meaningJoined, own.bm25Read, false},
 			)
 			continue
 		}
@@ -850,11 +850,11 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			searchShape{name + ", keyword, keywords only",
 				over("/api/v1/search/results", query(url.Values{"keywords_only": {"true"}})), own.keyword, own.bm25Read, false},
 			searchShape{name + ", meaning, every project",
-				over("/api/v1/search", query(url.Values{})), own.meaningEvery, own.bm25Read, false},
+				over("/api/v1/search", query(url.Values{})), own.meaning[meaningWalkBinary].meaningEvery, own.bm25Read, false},
 			searchShape{name + ", meaning, one project with the fill done",
-				over("/api/v1/search", query(url.Values{"project": {"BOUND"}})), own.meaningScoped, own.bm25Read, false},
+				over("/api/v1/search", query(url.Values{"project": {"BOUND"}})), own.meaning[meaningWalkBinary].meaningScoped, own.bm25Read, false},
 			searchShape{name + ", meaning, joined for a filtered search",
-				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), own.meaningJoined, own.bm25Read, false},
+				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), own.meaning[meaningWalkBinary].meaningJoined, own.bm25Read, false},
 		)
 	}
 
@@ -954,7 +954,7 @@ func readBoundBetween(seen []backendStatement, readAt, at int) string {
 // context that carries a cut, and the bound and the check are read with `show` inside it, the
 // meaning scan's index settings with them, and the server's own defaults on the pool after it:
 // every setting is local to the transaction. A statement at a cut walks the float graphs
-// (runMeaningSearch), under searchMeaningScanFloat: ef_search 400 and relaxed_order, and
+// (runMeaningSearch), under searchMeaningScans[meaningWalkFloat]: ef_search 400 and relaxed_order, and
 // pgvector's own max_scan_tuples and scan_mem_multiplier, 20,000 and 1, none of the binary walks'
 // settings. pgvector registers those two only once its library is loaded in the session, so each
 // is read with missing_ok, and unset or pgvector's default both say the scan set neither.
@@ -1702,7 +1702,7 @@ func newHedgeWorld(t *testing.T, hedgeAfter time.Duration) *hedgeWorld {
 // project and the keyword statement, each of the set that names no kind.
 func hedgeStatements() (meaning, keyword string) {
 	statements := searchKinds(0).statements()
-	return statements.meaningEvery, statements.keyword
+	return statements.meaning[meaningWalkBinary].meaningEvery, statements.keyword
 }
 
 // search serves the world's search of hedgeQuery on ctx, on a goroutine of its own, and answers

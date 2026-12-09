@@ -794,17 +794,17 @@ func (k searchKinds) ranked() []string {
 // search that asks for it - and kept for the life of the process, rather than built again for
 // every request a reader's typing makes. The three meanings are the three project scopes
 // `meaningStatementFor` chooses between, built here so the choice of scope and the choice of
-// kinds compose rather than one overriding the other. Each meaning statement is built over both
-// walks of its comment and document arms (meaningWalk): searchMeaningStatements, embedded, over
-// the binary graphs, and float over embeddings_cosine (meaning).
+// kinds compose rather than one overriding the other. Each meaning statement is built over each
+// walk of its comment and document arms (meaningWalk), and meaning holds them by walk:
+// meaning[meaningWalkBinary] over the binary graphs, meaning[meaningWalkFloat] over
+// embeddings_cosine.
 type searchStatements struct {
 	once                sync.Once
 	keyword             string
 	keywordSeveral      string
 	keywordUntil        string
 	keywordSeveralUntil string
-	searchMeaningStatements
-	float searchMeaningStatements
+	meaning             [len(meaningWalks)]searchMeaningStatements
 	// bm25Read and its several and Until forms are the bm25 read each statement of the present
 	// takes its keyword candidates from (searchBM25ReadSQL), run before it in its transaction.
 	bm25Read             string
@@ -824,14 +824,6 @@ type searchMeaningStatements struct {
 	meaningSeveralJoined      string
 	meaningJoinedUntil        string
 	meaningSeveralJoinedUntil string
-}
-
-// meaning is the set's meaning statements over walk.
-func (s *searchStatements) meaning(walk meaningWalk) *searchMeaningStatements {
-	if walk == meaningWalkBinary {
-		return &s.searchMeaningStatements
-	}
-	return &s.float
 }
 
 var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
@@ -862,7 +854,7 @@ func (k searchKinds) statements() *searchStatements {
 				searchBM25MeaningPage(projects, window, k, exclude, searchBM25ParamsFor(12, seen, window))
 		}
 		for _, walk := range meaningWalks {
-			set := pair.meaning(walk)
+			set := &pair.meaning[walk]
 			set.meaningEvery = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningEveryProject, walk)
 			set.meaningScoped = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProject, walk)
 			set.meaningJoined = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProjectJoined, walk)
@@ -926,11 +918,13 @@ legs as (
 // caller's.
 var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 
-// searchMeaningScanFloat is what a meaning query's transaction sets before it runs over the float
-// graphs - a search at a cut, the related-item check's question of other projects, and a meaning
-// statement of the present until the binary graphs are built (meaningWalkFloat) - every statement
-// local to that transaction and no other. beginSearchScan sets the first setting below, the
-// server's bound, ahead of the list (searchScanSettings), and the list holds the rest:
+// searchMeaningScans is what a meaning query's transaction sets before it runs, by the walk its
+// comment and document arms take, every statement local to that transaction and no other.
+// searchMeaningScans[meaningWalkFloat] is what one over the float graphs sets - a search at a cut,
+// the related-item check's question of other projects, and a meaning statement of the present
+// until the binary graphs are built - and searchMeaningScans[meaningWalkBinary] what one over the
+// binary graphs sets. beginSearchScan sets the first setting below, the server's bound, ahead of
+// the list (searchScanSettings), and the float graphs' list holds the rest:
 //
 //   - statement_timeout: the only bound the server itself holds on a meaning query,
 //     searchStatementBound, and at a cut the meaning share of it (searchBoundsAtACut). The
@@ -975,17 +969,9 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 //     strict: every arm re-ranks its rows by r (distinct on, then ranked), so nothing downstream
 //     reads the index's order.
 //
-// Both meaning queries run in a transaction beginMeaningScan opens, and set them there.
-var searchMeaningScanFloat = []string{
-	searchClientConnectionCheck,
-	`set local hnsw.ef_search = 400`,
-	`set local hnsw.iterative_scan = relaxed_order`,
-}
-
-// searchMeaningScan is what the transaction of a meaning statement of the present over the binary
-// graphs sets (meaningWalkBinary): searchMeaningScanFloat's settings, which the issue, ask and
-// message arms' walks of their float graphs keep, and two the binary walks need beside them.
-// Each applies to every HNSW scan of the statement.
+// The binary graphs' list holds the float graphs' settings, which the issue, ask and message arms'
+// walks of their float graphs keep, and two the binary walks need beside them. Each applies to
+// every HNSW scan of the statement.
 //
 //   - hnsw.max_scan_tuples: how many index tuples a relaxed_order scan reads before it stops,
 //     pgvector's default 20,000. A binary walk of one project's comment or document windows,
@@ -1004,13 +990,23 @@ var searchMeaningScanFloat = []string{
 //     breadth the release before gave them, where the binary walks were measured at 200: a wider
 //     breadth walks more of the graph before the first window but widens no binary walk's pool,
 //     which is its LIMIT.
-var searchMeaningScan = append(slices.Clone(searchMeaningScanFloat),
-	`set local hnsw.max_scan_tuples = 200000`,
-	`set local hnsw.scan_mem_multiplier = 8`,
-)
+//
+// Both meaning queries run in a transaction beginMeaningScan opens, and set them there.
+var searchMeaningScans = func() (scans [len(meaningWalks)][]string) {
+	scans[meaningWalkFloat] = []string{
+		searchClientConnectionCheck,
+		`set local hnsw.ef_search = 400`,
+		`set local hnsw.iterative_scan = relaxed_order`,
+	}
+	scans[meaningWalkBinary] = append(slices.Clone(scans[meaningWalkFloat]),
+		`set local hnsw.max_scan_tuples = 200000`,
+		`set local hnsw.scan_mem_multiplier = 8`,
+	)
+	return scans
+}()
 
 // searchKeywordScan is what the keyword statement's transaction sets before it runs
-// (beginKeywordScan), after the same bound: the same connection check as searchMeaningScanFloat, for
+// (beginKeywordScan), after the same bound: the same connection check as searchMeaningScans, for
 // the same reasons, and neither index setting, since the keyword statement of the present
 // (searchKinds.statements, searchBM25QueryBody) reads no vector. The keyword statement serves the
 // bar's keystroke request (keywords_only) and every search whose query embedding could not be
@@ -1086,7 +1082,7 @@ func (s *server) searchFallbackAllowance() time.Duration {
 	return cmp.Or(s.searchFallbackBudget, searchTimeoutFallbackBudget)
 }
 
-// searchClientConnectionCheck is the connection check both scans set (searchMeaningScanFloat says
+// searchClientConnectionCheck is the connection check both scans set (searchMeaningScans says
 // what it is for).
 const searchClientConnectionCheck = `set local client_connection_check_interval = '1s'`
 
@@ -1155,20 +1151,15 @@ func searchFailed(ctx context.Context, err error) error {
 }
 
 // beginMeaningScan opens the read transaction a meaning query runs in, with the settings of the
-// walk its statement takes applied to it (beginSearchScan): searchMeaningScan's over the binary
-// graphs, searchMeaningScanFloat's over the float ones. Search's own query (runMeaningSearch) and
-// the related-item check's (relatedMeaningSearch) both start here, so neither can read the index
-// on other settings than the other, and neither can outlive the bound. At a cut the bound is the
-// meaning statement's share of it (searchBounds), which leaves the keyword fallback its time; only
-// a search runs at a cut, since the related-item check's routes hold no history, and a statement
-// at a cut walks the float graphs.
+// walk its statement takes applied to it (beginSearchScan, searchMeaningScans). Search's own query
+// (runMeaningSearch) and the related-item check's (relatedMeaningSearch) both start here, so
+// neither can read the index on other settings than the other, and neither can outlive the bound.
+// At a cut the bound is the meaning statement's share of it (searchBounds), which leaves the
+// keyword fallback its time; only a search runs at a cut, since the related-item check's routes
+// hold no history, and a statement at a cut walks the float graphs.
 func (s *server) beginMeaningScan(ctx context.Context, walk meaningWalk) (pgx.Tx, error) {
 	bound, _ := s.searchBounds(ctx)
-	scan := searchMeaningScanFloat
-	if walk == meaningWalkBinary {
-		scan = searchMeaningScan
-	}
-	return s.beginSearchScan(ctx, scan, bound)
+	return s.beginSearchScan(ctx, searchMeaningScans[walk], bound)
 }
 
 // beginKeywordScan opens a transaction with the bound for this keyword read.
@@ -1816,12 +1807,12 @@ func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow,
 //
 // The depth asked for is still ten times the items the arm keeps (searchWindowCandidates), for
 // the reason that constant gives: one long thread's windows would otherwise fill the arm. What
-// the index delivers against it is its own: searchMeaningScanFloat sets hnsw.iterative_scan to
+// the index delivers against it is its own: searchMeaningScans sets hnsw.iterative_scan to
 // relaxed_order, which lets an HNSW scan carry on past the first hnsw.ef_search = 400 vectors
 // rather than stopping there, and that is the whole of what it promises. It does not fill the
 // LIMIT - measured on the load-test corpus, this arm forced through embeddings_cosine over
 // 1,104 qualifying rows took 245, unmoved by every scan setting tried (the list beside
-// searchMeaningScanFloat holds the numbers) - so the depth is a request, not a guarantee, and a
+// searchMeaningScans holds the numbers) - so the depth is a request, not a guarantee, and a
 // project the index does not reach is as absent as one a predicate excluded.
 //
 // Everything else is as the other window arms have it, bar where q's filters run. The floor
@@ -2819,9 +2810,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		if parameters.until != nil {
 			// The end of the date window is one of q's filters, so the statement is a joined one,
 			// read in its form that binds the end (searchWindow).
-			statement, shape = statements.meaning(walk).meaningJoinedUntil, walk.shape(searchShapeMeaningJoined)
+			statement, shape = statements.meaning[walk].meaningJoinedUntil, walk.shape(searchShapeMeaningJoined)
 			if several {
-				statement = statements.meaning(walk).meaningSeveralJoinedUntil
+				statement = statements.meaning[walk].meaningSeveralJoinedUntil
 			}
 		}
 	}
@@ -2882,7 +2873,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 // scope and the kind parameter compose rather than one overriding the other. Each is the one over
 // walk, and its shape says so (meaningWalk.shape).
 func meaningStatementFor(statements *searchStatements, walk meaningWalk, project string, filled, filtered bool) (statement, shape string) {
-	set := statements.meaning(walk)
+	set := &statements.meaning[walk]
 	switch {
 	case filtered:
 		return set.meaningJoined, walk.shape(searchShapeMeaningJoined)
@@ -2901,7 +2892,7 @@ func meaningStatementFor(statements *searchStatements, walk meaningWalk, project
 // none of q's filters, and the joined shape otherwise, each the kind set's own (searchStatements)
 // over walk. Its shapes are the one-project shapes' names (noteShape).
 func meaningStatementForSeveral(statements *searchStatements, walk meaningWalk, filled, filtered bool) (statement, shape string) {
-	set := statements.meaning(walk)
+	set := &statements.meaning[walk]
 	if filled && !filtered {
 		return set.meaningSeveral, walk.shape(searchShapeMeaningScoped)
 	}
@@ -2993,7 +2984,7 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // narrows by none of them ever (relatedMeaningSearch). The other way out was to read the row
 // before beginMeaningScan opens the transaction at all, which costs no savepoint
 // but a second acquisition from the pool per search, and the pool is the resource a deployment
-// under meaning-search load runs out of first (searchMeaningScanFloat's own measurement of 219
+// under meaning-search load runs out of first (searchMeaningScans' own measurement of 219
 // backends holding it full). This way also keeps the read where both callers already make it,
 // on the transaction they pass in (runMeaningSearch, relatedMeaningSearch), rather than in two
 // places that could drift apart.

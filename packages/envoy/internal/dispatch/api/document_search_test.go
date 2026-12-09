@@ -218,7 +218,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			// Both sides are the scoped shape: subject binds the fixture's project, and that is
 			// what the route sends for one (runMeaningSearch).
 			name:      "search, meaning and keywords",
-			statement: present.meaningScoped,
+			statement: present.meaning[meaningWalkBinary].meaningScoped,
 			// Main's own meaning statement at 497581c7, written out whole (search_oracle_test.go):
 			// the older main's meaning arms read the whole-text rows this release deletes, for the
 			// reason document_search_oracle_test.go gives. It binds main's own eighteen parameters.

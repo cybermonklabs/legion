@@ -742,7 +742,7 @@ func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []mo
 // (beginMeaningScan), so that the check's meaning query reads the index as search's own does: it
 // runs the same arms over the walk the process reads now (meaningWalkNow), and that walk's
 // settings, which the transaction sets, are what either of them needs of the index scan
-// (searchMeaningScan and searchMeaningScanFloat say what each setting is for). beginSearchScan
+// (searchMeaningScans says what each setting is for). beginSearchScan
 // sets the bound the server holds on the statement (searchStatementBound) ahead of those
 // settings, and relatedMeaningStage, the caller, reports a statement that bound ends as the
 // meaning search not answering.

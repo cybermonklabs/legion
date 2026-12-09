@@ -303,9 +303,9 @@ func TestSearchKindFilterIsLiteralSQLThatBindsNothing(t *testing.T) {
 	// The three meaning statements are the three project scopes, each over this set's kinds, so
 	// each is compared with the unfiltered text of its own scope.
 	meanings := [...][2]string{
-		{statements.meaningEvery, every.meaningEvery},
-		{statements.meaningScoped, every.meaningScoped},
-		{statements.meaningJoined, every.meaningJoined},
+		{statements.meaning[meaningWalkBinary].meaningEvery, every.meaning[meaningWalkBinary].meaningEvery},
+		{statements.meaning[meaningWalkBinary].meaningScoped, every.meaning[meaningWalkBinary].meaningScoped},
+		{statements.meaning[meaningWalkBinary].meaningJoined, every.meaning[meaningWalkBinary].meaningJoined},
 	}
 	for _, pair := range meanings {
 		if got, want := highestParameter(pair[0]), highestParameter(pair[1]); got != want {

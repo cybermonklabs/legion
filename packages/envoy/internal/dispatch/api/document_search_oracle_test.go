@@ -647,7 +647,7 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 	// beside its window (searchMeaningDocumentArm): over the binary graphs the arm of these scopes
 	// takes its windows from embeddings alone and reads the date above its limit, which
 	// TestSearchAnswersMainsRowsOrderTotalAndReachable holds against main's answer.
-	present := searchKinds(0).statements().meaning(meaningWalkFloat)
+	present := &searchKinds(0).statements().meaning[meaningWalkFloat]
 	var statements []meaningDocumentArmStatement
 	for _, search := range []struct {
 		name, live, main, mainArm string
@@ -827,7 +827,8 @@ func (f meaningDocumentDateFixture) requireDocumentsAndDates(t *testing.T, rows 
 // and compares each row's document, window, date and cosine, for every project scope and with
 // an updated_since between two versions' dates. Then it runs each whole statement, this build's
 // and main's, under the settings the route runs meaning statements under
-// (searchScanSettings with searchMeaningScan and the statement bound), and compares the answers:
+// (searchScanSettings with searchMeaningScans[meaningWalkBinary] and the statement bound), and
+// compares the answers:
 // the related-item check's row for row, and search's as far as a search of the present still
 // answers main's (requirePresentAnswer). A search of the present ranks its keyword half by BM25
 // and fuses its lists by reciprocal rank, so the order and the scores of its rows are its own and
@@ -864,7 +865,7 @@ func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 			}
 			fixture.requireDocumentsAndDates(t, got, statement.project, statement.since)
 
-			settings := searchScanSettings(searchMeaningScan, searchStatementBound)
+			settings := searchScanSettings(searchMeaningScans[meaningWalkBinary], searchStatementBound)
 			wantAnswer := readStatementAnswer(t, ctx, fixture.database, statement.main, statement.mainArguments, settings)
 			gotAnswer := readStatementAnswer(t, ctx, fixture.database, statement.live, statement.arguments, settings)
 			if statement.present {

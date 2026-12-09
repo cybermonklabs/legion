@@ -23,7 +23,7 @@ const (
 )
 
 // On a database whose embeddings statistics are production's shape, the planner itself, under
-// the settings a statement over the binary graphs runs with (searchMeaningScan) and with no
+// the settings a statement over the binary graphs runs with (searchMeaningScans[meaningWalkBinary]) and with no
 // setting that prices a plan out, walks the comment windows' binary graph and the document
 // windows' binary graph for the two arms of the meaning statement of the present over every
 // project and over one project. The shape is what production's statistics say of those kinds:
@@ -92,8 +92,8 @@ func TestTheBinaryWalksAreThePlannersChoiceOnProductionShapedStatistics(t *testi
 
 	statements := searchKinds(0).statements()
 	rows := []struct{ name, statement, project string }{
-		{"every project", statements.meaningEvery, ""},
-		{"one project", statements.meaningScoped, "PLANBIG"},
+		{"every project", statements.meaning[meaningWalkBinary].meaningEvery, ""},
+		{"one project", statements.meaning[meaningWalkBinary].meaningScoped, "PLANBIG"},
 	}
 	// The statement's own plan alone, bound as runMeaningSearch binds it (presentMeaningArguments):
 	// meaningPlanOf also holds the reads of search_items to their indexes, which a planner left to
@@ -102,7 +102,7 @@ func TestTheBinaryWalksAreThePlannersChoiceOnProductionShapedStatistics(t *testi
 		t.Helper()
 		parameters := searchParameters{text: "index test", project: project, limit: searchDefaultLimit}
 		return planTreeOf(t, database, statement,
-			presentMeaningArguments(t, ctx, database, parameters, queryVector(), embedder.Identity()), searchMeaningScan...)
+			presentMeaningArguments(t, ctx, database, parameters, queryVector(), embedder.Identity()), searchMeaningScans[meaningWalkBinary]...)
 	}
 	walkOf := func(t *testing.T, root planNode, planJSON []byte, kind string) (*planNode, string) {
 		t.Helper()

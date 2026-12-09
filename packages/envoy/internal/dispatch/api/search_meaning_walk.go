@@ -19,12 +19,12 @@ type meaningWalk int
 const (
 	// meaningWalkFloat: the two arms walk embeddings_cosine, the float graph of every kind's
 	// vectors, by `e.embedding <=> $9`. These are the statements of the release before the binary
-	// graphs, word for word, under its settings (searchMeaningScanFloat), which a process runs until
-	// both binary graphs are built.
+	// graphs, word for word, under its settings (searchMeaningScans[meaningWalkFloat]), which a
+	// process runs until both binary graphs are built.
 	meaningWalkFloat meaningWalk = iota
 	// meaningWalkBinary: the two arms walk their kind's binary graph (store's meaningIndexes) and
 	// rescore the windows it gives by exact cosine (searchMeaningBinaryCandidates), under
-	// searchMeaningScan.
+	// searchMeaningScans[meaningWalkBinary].
 	meaningWalkBinary
 )
 

@@ -58,7 +58,7 @@ func TestMeaningFullBinaryWalkRescoresByExactCosine(t *testing.T) {
 	if binaryFirst != "quantized-full/hamming-nearest" {
 		t.Fatalf("the negative control's binary winner is %q, want quantized-full/hamming-nearest", binaryFirst)
 	}
-	settings := append(searchScanSettings(searchMeaningScan, searchStatementBound), searchPlanSettings...)
+	settings := append(searchScanSettings(searchMeaningScans[meaningWalkBinary], searchStatementBound), searchPlanSettings...)
 	for _, row := range []struct {
 		model string
 		full  bool

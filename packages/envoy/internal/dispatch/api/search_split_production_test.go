@@ -83,7 +83,7 @@ type searchSplitJoinedFile struct {
 // the production form runs them after the split's runs: where the one-project form runs another
 // meaning statement, runs custom runs a side of the joined one for each word, alternating the
 // sides; for each word and side its custom plan explained without ANALYZE; and for each side its
-// generic plan, under searchMeaningScanFloat's settings alone. split.sql runs none of them.
+// generic plan, under searchMeaningScans[meaningWalkFloat]'s settings alone. split.sql runs none of them.
 func searchSplitJoinedRuns(t *testing.T, subjects searchSplitSubjects, runs int, settings []string,
 	statements map[string]map[string]searchSplitSQL) []searchSplitExplain {
 	t.Helper()
@@ -118,7 +118,7 @@ func searchSplitJoinedRuns(t *testing.T, subjects searchSplitSubjects, runs int,
 	}
 	for _, side := range searchSplitSides {
 		generic := joined(searchSplitPlanGeneric, fmt.Sprintf("project-meaning-joined-%s-generic.json", side), searchSplitWord{}, side, 0)
-		generic.settings = searchMeaningScanFloat
+		generic.settings = searchMeaningScans[meaningWalkFloat]
 		list = append(list, generic)
 	}
 	return list

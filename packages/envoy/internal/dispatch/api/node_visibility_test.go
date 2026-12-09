@@ -450,7 +450,7 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	present := searchKinds(0).statements()
 	for name, statement := range map[string]string{
 		"the keyword statement of the present": present.keyword,
-		"the meaning statement of the present": present.meaningEvery,
+		"the meaning statement of the present": present.meaning[meaningWalkBinary].meaningEvery,
 		"the bm25 read":                        present.bm25Read,
 	} {
 		if !strings.Contains(statement, refs.VisibilityMarker) {

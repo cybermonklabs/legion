@@ -488,7 +488,7 @@ func searchSplitScript(out string, runs int, subjects searchSplitSubjects, list 
 // each side's run followed by its rank-free run. Each run is `explain (analyze, buffers, verbose,
 // format json) execute` of the prepared statement with its literals, in a read-only transaction
 // that is rolled back, under `plan_cache_mode = force_custom_plan`, as production's first runs of a
-// statement plan it, and searchMeaningScanFloat's settings, not the bound beginSearchScan sets ahead of
+// statement plan it, and searchMeaningScans[meaningWalkFloat]'s settings, not the bound beginSearchScan sets ahead of
 // them (TestStatementTimings says why a measurement leaves it out). Each run carries no statement
 // bound of its own. The seeded database bounds nothing. On production the read-only login holds
 // every statement to 30 s and refuses a `SET` of `statement_timeout`. psql writes each plan under
@@ -503,7 +503,7 @@ func searchSplitScript(out string, runs int, subjects searchSplitSubjects, list 
 // one-project form runs another meaning statement, the same number of runs a side of the joined
 // one, alternating; for each word and side its custom plan explained without ANALYZE; and for each
 // side its generic plan, `explain (generic_plan, verbose, format json)` of the text with its
-// parameters under searchMeaningScanFloat's settings. split.sql runs none of them. Every text a file
+// parameters under searchMeaningScans[meaningWalkFloat]'s settings. split.sql runs none of them. Every text a file
 // writes values into is prepared again on the migrated database, which must find no parameter
 // left, and every generic plan is explained there, so that a text Postgres cannot type fails here
 // rather than on production.
@@ -560,7 +560,7 @@ func TestSearchReadSplitScript(t *testing.T) {
 			t.Fatalf("%s=%q; want an odd number of runs, 3 or more, so each side has a middle run and a spread", searchSplitRunsEnv, value)
 		}
 	}
-	settings := append([]string{"set local plan_cache_mode = force_custom_plan"}, searchMeaningScanFloat...)
+	settings := append([]string{"set local plan_cache_mode = force_custom_plan"}, searchMeaningScans[meaningWalkFloat]...)
 
 	statements := searchSplitStatements(t)
 	list := slices.Concat(searchSplitRuns(t, subjects, runs, settings, statements),

@@ -1039,7 +1039,7 @@ func uploadSearchDocument(t *testing.T, handler http.Handler, issueKey, name, bo
 // (searchMeaningBinaryCandidates). This test drops embeddings_cosine in its own database too, so
 // over the float graph the two arms would read the same exact order. With HNSW, an approximate
 // walk can miss the short document or comment among the long document's nearer windows even at
-// the correct candidate depth. The index walk's reach is searchMeaningScan's concern, not this
+// the correct candidate depth. The index walk's reach is searchMeaningScans' concern, not this
 // test's subject.
 func TestMeaningSearchFindsOtherItemsPastOneLongDocumentsWindows(t *testing.T) {
 	t.Parallel()

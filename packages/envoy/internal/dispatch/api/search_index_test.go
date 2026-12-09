@@ -124,7 +124,7 @@ func searchMeaningArmIndexesOver(walk meaningWalk) map[string]string {
 // the plan says nothing about the statement's shape.
 func meaningQueryPlan(t *testing.T, database *store.Store, embedder embed.Embedder, walk meaningWalk) (planNode, []byte) {
 	t.Helper()
-	return meaningPlanOf(t, database, embedder, searchKinds(0).statements().meaning(walk).meaningEvery, "",
+	return meaningPlanOf(t, database, embedder, searchKinds(0).statements().meaning[walk].meaningEvery, "",
 		"set local enable_seqscan = off", "set local enable_sort = off")
 }
 
@@ -467,7 +467,7 @@ func TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin(t *testing.T) {
 		statement string
 		project   string
 	}{
-		{"every project", searchKinds(0).statements().meaningEvery, ""},
+		{"every project", searchKinds(0).statements().meaning[meaningWalkBinary].meaningEvery, ""},
 		{"one project", meaningStatementAsSearchPicksIt(t, database, "IARM"), "IARM"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -511,7 +511,7 @@ func TestASearchAtACutWalksEachArmThroughTheHNSWIndex(t *testing.T) {
 	statement := explaintest.Statement{SQL: bound, Args: searchMeaningQueryArguments(
 		searchParameters{text: "index test", limit: searchDefaultLimit}, queryVector(), embedder.Identity())}
 	plan := explainSearch(t, database, statement,
-		append(slices.Clone(searchMeaningScanFloat), "set local enable_seqscan = off", "set local enable_sort = off"), "analyze", "search at the cut", 1)
+		append(slices.Clone(searchMeaningScans[meaningWalkFloat]), "set local enable_seqscan = off", "set local enable_sort = off"), "analyze", "search at the cut", 1)
 	requireCutWalkPlan(t, database, plan, true)
 }
 
@@ -540,7 +540,7 @@ func TestASearchAtACutReadsEachArmOnceAtSmallScale(t *testing.T) {
 	statements := &statementCounter{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder})
 	statement := cutReadsMeaningStatement(t, statements, handler, "/api/v1/search/results?q="+searchAtCutQuery, cut)
-	plan := explainSearch(t, database, statement, searchMeaningScanFloat, "analyze", "scale-0.01 search", 1)
+	plan := explainSearch(t, database, statement, searchMeaningScans[meaningWalkFloat], "analyze", "scale-0.01 search", 1)
 	requireCutWalkPlan(t, database, plan, false)
 }
 

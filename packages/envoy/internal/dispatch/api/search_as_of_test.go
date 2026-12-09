@@ -685,7 +685,7 @@ const hiddenNodesIndex = "graph_nodes_hidden"
 // A Bitmap Heap Scan is judged by the Bitmap Index Scans under it, which name the index it reads.
 func cutHiddenSetReads(t *testing.T, database *store.Store, statement explaintest.Statement, what string) (json.RawMessage, map[string][]string) {
 	t.Helper()
-	plan := explainSearch(t, database, statement, append(slices.Clone(searchMeaningScanFloat), "set local enable_seqscan = off"), "costs off", what, 1)
+	plan := explainSearch(t, database, statement, append(slices.Clone(searchMeaningScans[meaningWalkFloat]), "set local enable_seqscan = off"), "costs off", what, 1)
 	tree := newSearchPlanTree(t, plan)
 	catalog := newPlanIndexCatalog(database)
 	arms, found := tree.meaningArms(t, catalog)

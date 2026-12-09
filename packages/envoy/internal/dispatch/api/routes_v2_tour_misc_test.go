@@ -434,7 +434,7 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 	slices.Sort(want)
 	parameters := searchParameters{text: "unmatched words", projects: []string{"MSVA", "MSVB"}, limit: searchDefaultLimit}
 	present := searchKinds(0).statements()
-	for name, statement := range map[string]string{"column": present.meaningSeveral, "joined": present.meaningSeveralJoined} {
+	for name, statement := range map[string]string{"column": present.meaning[meaningWalkBinary].meaningSeveral, "joined": present.meaning[meaningWalkBinary].meaningSeveralJoined} {
 		rows, err := database.Pool.Query(context.Background(), statement,
 			presentMeaningArguments(t, context.Background(), database, parameters, queryVector(), embedder.Identity())...)
 		if err != nil {
