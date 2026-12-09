@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { cp, readdir, readFile, realpath } from "node:fs/promises";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   type Cleanup,
   ompRoot,
@@ -9,40 +10,52 @@ import {
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import {
   buildOneModuleCopy,
   compareCopyImports,
+  copiedPopulations,
   ENTRIES,
   EVAL_LOG,
   evaluationStatement,
-  INSTRUMENTED,
+  instrumentFile,
+  isExecutableSourceFile,
   LEGION_ENTRY,
   type OneModuleCopy,
   staticImportChain,
   TRANSPORT,
+  unobservedLinkedFiles,
 } from "../test/one-module-copy";
+import {
+  buildCountReport,
+  COUNT_REPORT,
+  type ContextKeyFamily,
+  EvaluationLine,
+  parseEvaluationFrame,
+  writeCountReport,
+} from "../test/one-module-counter";
 
 // One extension load evaluates each source file once, on the real Oh My Pi. Its legacy loader
 // imports each entry with `?mtime=<tag>`, a tag of that load, and rewrites each graph file's
-// imports as Bun loads it: a relative import takes the importer's tag, but a workspace package
-// imported by name takes it only from an importer the loader marked for it, and a file reached
-// by name is not so marked unless a marked file also reaches it by a relative path. So pi-shared's
-// `phase-reminder.ts`, which the Legion entry's graph reaches by name alone, imports
-// `@legion/envoy-client/transport` with no tag, while the entry imports the same file under its
-// tag, and Bun makes two module records of one file: every module-scope value of `transport.ts`
-// exists twice in the pane (dispatch://INFRA-8096).
+// imports as Bun loads it: on merge-base Oh My Pi, a workspace package imported by name from a
+// file reached by name alone loses the tag, so `packages/envoy-client/src/transport.ts` evaluates
+// twice in one Legion pane (once under the entry's tag and once with no query; dispatch://INFRA-8096).
+// Context-owned source records under the fix use `?mtime=<rank>` or `?omp-context=<rank>`, sharing
+// one numeric rank per extension load.
 //
 // The evidence comes from inside the pane's own process. A separate probe extension would get a
 // load and a tag of its own, so the pane loads a copy of the two entries and of every workspace
-// package they reach (test/one-module-copy.ts), whose `transport.ts` and two entries append a
-// line to the log `LEGION_TEST_EVAL_LOG` names each time Bun evaluates one of their records. Bun
-// keeps the load's query in `import.meta.url`, so each line names the load that evaluated it.
-// The second row holds the copy to the checkout: the same import specifiers, resolving to the
-// same files, so the copy's graph is the checkout's.
+// package they reach (test/one-module-copy.ts), where every copied executable source file carries
+// one kind-neutral appended statement that writes its physical file, `process.pid`, and raw
+// `Error().stack` to `LEGION_TEST_EVAL_LOG` on each evaluation.
+// The second row holds the copy to the checkout: every copied executable file carries its
+// statement, import specifiers and resolutions match the checkout, and each population is inventoried.
 //
 // LEGION_TEST_OMP names the binary, the fork pin in .omp-pin that CI's pi-legion job installs
 // (.github/actions/install-omp). The pane is an ordinary session, with no LEGION_* variable, no
@@ -61,10 +74,10 @@ const onActions = process.env.GITHUB_ACTIONS === "true";
 // omp, stopping the stand-in) also outlast 5000 ms under load.
 const COLD_PANE_GUARD_MS = 300_000;
 
-// The copy's row builds the copy when it runs first and then scans and resolves every import of
-// about 1,500 files from both sides: 6.2 s to 6.7 s in an issue pod (gVisor, shared CPUs) on
-// 2026-12-06, in three runs of the copy helper alone (build 2.6-3.2 s, comparison 3.4-3.5 s), more
-// than Bun's 5000 ms default. Its guard is well above twice that, for dev-box load.
+// The copy's row builds the copy when it runs first, checks every copied executable file's
+// appended statement, scans and resolves every import from both sides, and walks linked
+// dependencies outside the copy: ~10 s in an issue pod (gVisor, shared CPUs), more than Bun's
+// 5000 ms default. Its guard is well above twice that, for dev-box load.
 const COPY_GUARD_MS = 60_000;
 
 const cleanup: Cleanup = [];
@@ -74,26 +87,44 @@ afterEach(async () => {
 
 /** The copy's scratch root, which the file's hooks make and remove. */
 const scratch = temporaryDirectory("legion-one-module-copy-");
+/** Per-row scratch directories for the pane-free counter controls. */
+const counterDirs = temporaryDirectories("legion-counter-control-");
 let built: Promise<OneModuleCopy> | undefined;
 
-/** The copy both rows read, built into `scratch` by whichever row runs first. */
+/** The copy P1 and P2 share, built into `scratch` by whichever row runs first. */
 function oneModuleCopy(): Promise<OneModuleCopy> {
   built ??= buildOneModuleCopy(scratch);
   return built;
 }
 
-/** One line an instrumented copy appends (`evaluationStatement`). */
-const Evaluation = z.object({ file: z.string(), url: z.string(), pid: z.number() });
-type Evaluation = z.infer<typeof Evaluation>;
-
-/** The `?mtime=` tag of the load that evaluated a record, from its `import.meta.url`; null for a
- *  record imported with none. */
-function loadTag(url: string): string | null {
-  return new URL(url).searchParams.get("mtime");
-}
-
 /** The id of the RPC `get_state` request whose answer shows that the pane started. */
 const STATE_REQUEST = "one-module-state";
+
+/** Decodes a context record key (`?mtime=<n>` or `?omp-context=<n>`) from an evaluation line,
+ *  failing with a message that prints the key when the frame or key is in neither family. */
+function requireContextKey(
+  line: EvaluationLine,
+  context: string
+): { readonly family: ContextKeyFamily; readonly rank: number; readonly raw: string } {
+  const parsed = parseEvaluationFrame(line.frame);
+  if (!parsed.ok) {
+    throw new Error(
+      `${line.file} recorded an unparseable evaluation frame (${parsed.reason}): ${JSON.stringify(parsed.raw)}\n${context}`
+    );
+  }
+  if (parsed.key.kind !== "context") {
+    const printedKey =
+      parsed.key.kind === "plain"
+        ? "(plain: no query)"
+        : parsed.key.kind === "native-asset"
+          ? parsed.key.raw
+          : parsed.key.key;
+    throw new Error(
+      `${line.file} evaluated under key ${printedKey} (${parsed.location}), which is in neither ?mtime= nor ?omp-context=\n${context}`
+    );
+  }
+  return { family: parsed.key.family, rank: parsed.key.rank, raw: parsed.key.raw };
+}
 
 test.skipIf(omp === undefined && !onActions)(
   "a pane of the pinned Oh My Pi evaluates transport.ts once per extension load, under that load's tag",
@@ -146,9 +177,11 @@ test.skipIf(omp === undefined && !onActions)(
     );
     rpc.send({ id: STATE_REQUEST, type: "get_state" });
 
-    const readLog = async (): Promise<Evaluation[]> =>
+    // 1. Collect the pane's own pid and every log line from that pid, for both entries and for
+    //    transport.ts, before decoding any record key.
+    const readLog = async (): Promise<EvaluationLine[]> =>
       completeLines(await readFile(log, "utf8").catch(() => "")).map((line) =>
-        Evaluation.parse(JSON.parse(line))
+        EvaluationLine.parse(JSON.parse(line))
       );
     const evaluations = await Promise.race([
       until(
@@ -170,41 +203,85 @@ test.skipIf(omp === undefined && !onActions)(
         `${error}\nthe evaluation log:\n${written}\nthe pane's frames other than responses:\n${seen}`
       );
     });
+    const own = evaluations.filter((line) => line.pid === rpc.pid);
+    const entryLines = new Map<string, readonly EvaluationLine[]>(
+      ENTRIES.map((entry) => [entry, own.filter((line) => line.file === entry)])
+    );
+    const transports = own.filter((line) => line.file === TRANSPORT);
+
+    // 2. Write the count report when LEGION_TEST_COUNT_REPORT names a path, before any assertion,
+    //    so a failing run still leaves the report. The variable changes no assertion.
+    const reportPath = process.env[COUNT_REPORT];
+    if (reportPath !== undefined && reportPath.length > 0) {
+      const unobservedLinked = await unobservedLinkedFiles(copy);
+      const report = buildCountReport({
+        copy,
+        pid: rpc.pid,
+        evaluations,
+        unobservedLinked,
+      });
+      await writeCountReport(reportPath, report);
+    }
+
     expect(answer, "the pane's answer to get_state").toMatchObject({ success: true });
 
     const context = [
       `the pane's pid: ${rpc.pid}`,
       `the entries that reach ${TRANSPORT}:`,
       ...reach,
-      "the evaluation log:",
-      ...evaluations.map((line) => JSON.stringify(line)),
+      `the evaluation log for entries and ${TRANSPORT}:`,
+      ...own
+        .filter((line) => ENTRIES.includes(line.file) || line.file === TRANSPORT)
+        .map((line) => JSON.stringify(line)),
     ].join("\n");
-    const own = evaluations.filter((line) => line.pid === rpc.pid);
-    const tags = new Map<string, string>();
+
+    // 3. Assert each entry evaluated exactly once in the pane's process.
     for (const entry of ENTRIES) {
-      const lines = own.filter((line) => line.file === entry);
-      expect(lines, `${entry}'s evaluations in the pane's process\n${context}`).toHaveLength(1);
-      const tag = lines[0] === undefined ? null : loadTag(lines[0].url);
-      if (tag === null) {
-        throw new Error(`${entry} was loaded with no ?mtime= tag, so no load is known\n${context}`);
-      }
-      tags.set(entry, tag);
-    }
-    const transports = own.filter((line) => line.file === TRANSPORT);
-    for (const entry of chains.keys()) {
-      const tag = tags.get(entry);
       expect(
-        transports.filter((line) => loadTag(line.url) === tag),
-        `${TRANSPORT}'s evaluations under the tag ${tag} of ${entry}'s load\n${context}`
+        entryLines.get(entry) ?? [],
+        `${entry}'s evaluations in the pane's process\n${context}`
       ).toHaveLength(1);
     }
-    const loads = [...tags.values()];
+
+    // 4. Assert transport.ts's total evaluations in the pane's process equal the number of entry
+    //    contexts whose static graph reaches it. On M this fails first (duplicate evaluation).
     expect(
-      transports.filter((line) => {
-        const tag = loadTag(line.url);
-        return tag === null || !loads.includes(tag);
-      }),
-      `${TRANSPORT}'s evaluations with no ?mtime= tag or with a tag of no extension load: each is a second module record of the file in the pane\n${context}`
+      transports,
+      `${TRANSPORT}'s total evaluations in the pane's process (expected ${chains.size}, one per reaching entry context)\n${context}`
+    ).toHaveLength(chains.size);
+
+    // 5. Only now decode each record key (`?mtime=<n>` or `?omp-context=<n>`, sharing one numeric
+    //    rank). A key in neither family fails with a message printing the key.
+    const entryRanks = new Map<string, number>();
+    for (const entry of ENTRIES) {
+      const line = entryLines.get(entry)?.[0];
+      if (line === undefined) {
+        throw new Error(`missing evaluation line for ${entry}\n${context}`);
+      }
+      entryRanks.set(entry, requireContextKey(line, context).rank);
+    }
+    expect(
+      new Set(entryRanks.values()).size,
+      `each extension entry must evaluate under a distinct context rank: ${JSON.stringify([...entryRanks])}\n${context}`
+    ).toBe(ENTRIES.length);
+
+    const decodedTransports = transports.map((line) => ({
+      line,
+      key: requireContextKey(line, context),
+    }));
+    for (const entry of chains.keys()) {
+      const rank = entryRanks.get(entry);
+      expect(
+        decodedTransports.filter((item) => item.key.rank === rank),
+        `${TRANSPORT}'s evaluations under context rank ${rank} of ${entry}'s load\n${context}`
+      ).toHaveLength(1);
+    }
+    const reachingRanks = new Set(
+      [...chains.keys()].map((entry) => entryRanks.get(entry)).filter((rank) => rank !== undefined)
+    );
+    expect(
+      decodedTransports.filter((item) => !reachingRanks.has(item.key.rank)),
+      `${TRANSPORT}'s evaluations under a context rank of no reaching extension load\n${context}`
     ).toEqual([]);
   },
   COLD_PANE_GUARD_MS
@@ -215,11 +292,29 @@ test(
   async () => {
     useRowGuard(COPY_GUARD_MS);
     const copy = await oneModuleCopy();
-    for (const file of INSTRUMENTED) {
-      expect(await readFile(path.join(copy.root, file), "utf8")).toEndWith(
-        evaluationStatement(file)
-      );
+    const populations = await copiedPopulations(copy);
+
+    // Every copied executable source file must carry its appended evaluation statement.
+    const missingStatement: string[] = [];
+    for (const file of populations.executable) {
+      const text = await readFile(path.join(copy.root, file), "utf8");
+      if (!text.endsWith(evaluationStatement(file))) missingStatement.push(file);
     }
+    expect(
+      missingStatement,
+      `copied executable files missing their appended evaluation statement (of ${populations.executable.length} executable files)`
+    ).toEqual([]);
+
+    // Declaration files are never instrumented.
+    const instrumentedDeclarations: string[] = [];
+    for (const file of populations.declaration) {
+      const text = await readFile(path.join(copy.root, file), "utf8");
+      if (text.endsWith(evaluationStatement(file))) instrumentedDeclarations.push(file);
+    }
+    expect(
+      instrumentedDeclarations,
+      `declaration files must not be instrumented (of ${populations.declaration.length} declaration files)`
+    ).toEqual([]);
 
     const comparison = await compareCopyImports(copy);
     expect(comparison.files, `the source files of ${copy.packages.join(", ")}`).toBeGreaterThan(0);
@@ -227,6 +322,400 @@ test(
       comparison.differences,
       `the imports of a copied file that differ from its original's, of ${comparison.files} files and ${comparison.resolved} specifiers resolved`
     ).toEqual([]);
+
+    const unobserved = await unobservedLinkedFiles(copy);
+    expect(
+      populations.executable.length,
+      "instrumented executable files population"
+    ).toBeGreaterThan(0);
+    expect(populations.declaration.length, "declaration files population").toBeGreaterThan(0);
+    expect(populations.other.length, "data/other files population").toBeGreaterThan(0);
+    expect(unobserved.count, "unobserved linked dependency files population").toBeGreaterThan(0);
+    console.info(
+      `one-module-copy populations: instrumented executable=${populations.executable.length}, declaration=${populations.declaration.length}, data/other=${populations.other.length}, unobserved linked=${unobserved.count}`
+    );
   },
   COPY_GUARD_MS
 );
+
+const FIXTURE_DIR = path.resolve(import.meta.dir, "../test/fixtures/one-module-counter");
+const EXTERNAL_LOG = "LEGION_TEST_EXTERNAL_LOG";
+const ExternalLogLine = z.object({ file: z.string(), pid: z.number() });
+const DriverOutput = z.object({
+  pid: z.number(),
+  order: z.enum(["esm-first", "cjs-first"]),
+  esm: z.object({
+    cjsDefault: z.object({
+      tag: z.string(),
+      sum: z.number(),
+      leaf: z.object({ tag: z.string(), value: z.number() }),
+    }),
+    cjsNamespaceKeys: z.array(z.string()),
+    cjsNamespaceTag: z.string(),
+    cjsNamespaceSum: z.number(),
+    cjsNamespaceDefaultTag: z.string(),
+    cjsNamespaceDefaultSum: z.number(),
+    kindOpenNamespaceKeys: z.array(z.string()),
+    importMetaResolveCjs: z.string(),
+    importMetaResolveKindOpen: z.string(),
+    esmRequireResolveCjs: z.string(),
+    esmRequireResolveKindOpen: z.string(),
+  }),
+  cjs: z.object({
+    cjsEntry: z.object({
+      tag: z.string(),
+      sum: z.number(),
+      leaf: z.object({ tag: z.string(), value: z.number() }),
+    }),
+    kindOpenKeys: z.array(z.string()),
+    resolvedCjsEntry: z.string(),
+    resolvedCjsLeaf: z.string(),
+    resolvedKindOpen: z.string(),
+    inRequireCache: z.object({
+      cjsEntry: z.boolean(),
+      cjsLeaf: z.boolean(),
+      kindOpen: z.boolean(),
+    }),
+  }),
+  kindOpenRuns: z.number(),
+});
+type DriverOutput = z.infer<typeof DriverOutput>;
+
+/** Normalizes absolute paths and `file://` URLs inside a fixture run directory to relative paths
+ *  so original and instrumented runs compare 1:1. */
+function normalizeDriverOutput(output: DriverOutput, runDir: string) {
+  const relPath = (absolute: string): string => path.relative(runDir, absolute);
+  const relUrl = (url: string): string => path.relative(runDir, fileURLToPath(new URL(url)));
+  return {
+    order: output.order,
+    kindOpenRuns: output.kindOpenRuns,
+    esm: {
+      ...output.esm,
+      importMetaResolveCjs: relUrl(output.esm.importMetaResolveCjs),
+      importMetaResolveKindOpen: relUrl(output.esm.importMetaResolveKindOpen),
+      esmRequireResolveCjs: relPath(output.esm.esmRequireResolveCjs),
+      esmRequireResolveKindOpen: relPath(output.esm.esmRequireResolveKindOpen),
+    },
+    cjs: {
+      ...output.cjs,
+      resolvedCjsEntry: relPath(output.cjs.resolvedCjsEntry),
+      resolvedCjsLeaf: relPath(output.cjs.resolvedCjsLeaf),
+      resolvedKindOpen: relPath(output.cjs.resolvedKindOpen),
+    },
+  };
+}
+
+function countByFile(lines: readonly { readonly file: string }[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const line of lines) {
+    counts[line.file] = (counts[line.file] ?? 0) + 1;
+  }
+  return counts;
+}
+
+async function runFixtureSubprocess(options: {
+  readonly fixtureRoot: string;
+  readonly order: "esm-first" | "cjs-first";
+  readonly externalLog: string;
+  readonly evalLog?: string;
+}): Promise<{
+  readonly output: DriverOutput;
+  readonly externalLines: readonly z.infer<typeof ExternalLogLine>[];
+  readonly evalLines: readonly EvaluationLine[];
+}> {
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+    [EXTERNAL_LOG]: options.externalLog,
+  };
+  if (options.evalLog !== undefined) {
+    env[EVAL_LOG] = options.evalLog;
+  } else {
+    delete env[EVAL_LOG];
+  }
+  const proc = Bun.spawn(
+    [process.execPath, path.join(options.fixtureRoot, "driver.mjs"), options.order],
+    {
+      cwd: options.fixtureRoot,
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  expect(
+    exitCode,
+    `fixture subprocess exited ${exitCode}\nstderr:\n${stderr}\nstdout:\n${stdout}`
+  ).toBe(0);
+  const output = DriverOutput.parse(JSON.parse(stdout.trim()));
+  const externalLines = completeLines(await readFile(options.externalLog, "utf8").catch(() => ""))
+    .map((line) => ExternalLogLine.parse(JSON.parse(line)))
+    .filter((line) => line.pid === output.pid);
+  const evalLines =
+    options.evalLog === undefined
+      ? []
+      : completeLines(await readFile(options.evalLog, "utf8").catch(() => ""))
+          .map((line) => EvaluationLine.parse(JSON.parse(line)))
+          .filter((line) => line.pid === output.pid);
+  return { output, externalLines, evalLines };
+}
+
+test("the evaluation statement preserves CommonJS and kind-open module behaviour, kind, resolution, and counts", async () => {
+  const workDir = await realpath(counterDirs());
+  const originalDir = path.join(workDir, "original");
+  const instrumentedDir = path.join(workDir, "instrumented");
+  await cp(FIXTURE_DIR, originalDir, { recursive: true });
+  await cp(FIXTURE_DIR, instrumentedDir, { recursive: true });
+
+  // Apply the exact same instrumentFile helper the copy uses to every executable fixture file.
+  const instrumentedFiles: string[] = [];
+  for (const name of (await readdir(instrumentedDir)).sort()) {
+    if (!isExecutableSourceFile(name)) continue;
+    await instrumentFile(path.join(instrumentedDir, name), name);
+    instrumentedFiles.push(name);
+  }
+  expect(instrumentedFiles).toEqual([
+    "cjs-entry.cjs",
+    "cjs-leaf.cjs",
+    "cjs-requirer.cjs",
+    "driver.mjs",
+    "esm-importer.mjs",
+    "kind-open.js",
+  ]);
+
+  for (const order of ["esm-first", "cjs-first"] as const) {
+    const original = await runFixtureSubprocess({
+      fixtureRoot: originalDir,
+      order,
+      externalLog: path.join(workDir, `original-${order}-external.jsonl`),
+    });
+    const instrumented = await runFixtureSubprocess({
+      fixtureRoot: instrumentedDir,
+      order,
+      externalLog: path.join(workDir, `instrumented-${order}-external.jsonl`),
+      evalLog: path.join(workDir, `instrumented-${order}-eval.jsonl`),
+    });
+
+    // Export behaviour, chosen kind (require.cache, ES namespace shape of CJS), and native
+    // resolution (require.resolve and import.meta.resolve) must match identically.
+    expect(
+      normalizeDriverOutput(instrumented.output, instrumentedDir),
+      `behaviour, kind, and resolution for load order ${order}`
+    ).toEqual(normalizeDriverOutput(original.output, originalDir));
+
+    // External evaluation counts must match between original and instrumented runs.
+    const originalExternalCounts = countByFile(original.externalLines);
+    const instrumentedExternalCounts = countByFile(instrumented.externalLines);
+    expect(
+      instrumentedExternalCounts,
+      `external evaluation counts for load order ${order}`
+    ).toEqual(originalExternalCounts);
+
+    // In the instrumented run, the instrument's own line count for each file equals its external count.
+    const instrumentCounts = countByFile(instrumented.evalLines);
+    expect(
+      instrumentCounts,
+      `instrument line counts vs external counts for load order ${order}`
+    ).toEqual(instrumentedExternalCounts);
+
+    // Every recorded instrument line must parse cleanly and name the exact physical fixture file.
+    for (const line of instrumented.evalLines) {
+      const parsed = parseEvaluationFrame(line.frame);
+      expect(parsed.ok, `parsed frame for ${line.file}: ${JSON.stringify(line.frame)}`).toBe(true);
+      if (parsed.ok) {
+        expect(parsed.filePath).toBe(path.join(instrumentedDir, line.file));
+      }
+    }
+  }
+
+  // With LEGION_TEST_EVAL_LOG unset, the instrumented fixtures do nothing extra and write no log.
+  const unsetEvalLog = path.join(workDir, "unset-eval.jsonl");
+  const withoutLog = await runFixtureSubprocess({
+    fixtureRoot: instrumentedDir,
+    order: "esm-first",
+    externalLog: path.join(workDir, "instrumented-unset-external.jsonl"),
+  });
+  expect(await readFile(unsetEvalLog, "utf8").catch(() => undefined)).toBeUndefined();
+  expect(withoutLog.output.esm.cjsDefault.sum).toBe(42);
+  expect(withoutLog.output.cjs.cjsEntry.sum).toBe(42);
+});
+
+test("the frame parser classifies record keys and marks unknown or missing frames incomplete", () => {
+  // file:// URL and plain path, with and without function-name wrapper, with async, with/without :line:col.
+  expect(
+    parseEvaluationFrame(
+      "Error\n    at file:///copy/packages/envoy-client/src/transport.ts?mtime=1700000:42:15"
+    )
+  ).toEqual({
+    ok: true,
+    frameLine: "at file:///copy/packages/envoy-client/src/transport.ts?mtime=1700000:42:15",
+    location: "file:///copy/packages/envoy-client/src/transport.ts?mtime=1700000",
+    filePath: "/copy/packages/envoy-client/src/transport.ts",
+    key: { kind: "context", family: "mtime", rank: 1700000, raw: "?mtime=1700000" },
+  });
+
+  expect(
+    parseEvaluationFrame(
+      "    at <anonymous> (/copy/packages/envoy-client/src/transport.ts?omp-context=1700000:42:15)"
+    )
+  ).toEqual({
+    ok: true,
+    frameLine:
+      "at <anonymous> (/copy/packages/envoy-client/src/transport.ts?omp-context=1700000:42:15)",
+    location: "/copy/packages/envoy-client/src/transport.ts?omp-context=1700000",
+    filePath: "/copy/packages/envoy-client/src/transport.ts",
+    key: { kind: "context", family: "omp-context", rank: 1700000, raw: "?omp-context=1700000" },
+  });
+
+  expect(
+    parseEvaluationFrame(
+      "    at async module code (file:///copy/packages/pi-legion/extensions/legion.ts?omp-context=7:9)"
+    )
+  ).toEqual({
+    ok: true,
+    frameLine:
+      "at async module code (file:///copy/packages/pi-legion/extensions/legion.ts?omp-context=7:9)",
+    location: "file:///copy/packages/pi-legion/extensions/legion.ts?omp-context=7",
+    filePath: "/copy/packages/pi-legion/extensions/legion.ts",
+    key: { kind: "context", family: "omp-context", rank: 7, raw: "?omp-context=7" },
+  });
+
+  expect(
+    parseEvaluationFrame(
+      "    at file:///copy/packages/pi-legion/assets/native.node?omp-native-import:1:1"
+    )
+  ).toEqual({
+    ok: true,
+    frameLine: "at file:///copy/packages/pi-legion/assets/native.node?omp-native-import:1:1",
+    location: "file:///copy/packages/pi-legion/assets/native.node?omp-native-import",
+    filePath: "/copy/packages/pi-legion/assets/native.node",
+    key: { kind: "native-asset", raw: "?omp-native-import" },
+  });
+
+  expect(parseEvaluationFrame("    at /copy/packages/envoy-client/src/transport.ts:10:5")).toEqual({
+    ok: true,
+    frameLine: "at /copy/packages/envoy-client/src/transport.ts:10:5",
+    location: "/copy/packages/envoy-client/src/transport.ts",
+    filePath: "/copy/packages/envoy-client/src/transport.ts",
+    key: { kind: "plain" },
+  });
+
+  expect(
+    parseEvaluationFrame("file:///copy/packages/envoy-client/src/transport.ts?mtime=99")
+  ).toEqual({
+    ok: true,
+    frameLine: "file:///copy/packages/envoy-client/src/transport.ts?mtime=99",
+    location: "file:///copy/packages/envoy-client/src/transport.ts?mtime=99",
+    filePath: "/copy/packages/envoy-client/src/transport.ts",
+    key: { kind: "context", family: "mtime", rank: 99, raw: "?mtime=99" },
+  });
+
+  // Unrecognized keys stay classified as unrecognized (never plain, never context).
+  for (const query of [
+    "?",
+    "?mtime=abc",
+    "?mtime=",
+    "?omp-context=-1",
+    "?mtime=1&omp-context=1",
+    "?other=1",
+    "#frag",
+  ]) {
+    const parsed = parseEvaluationFrame(`    at file:///copy/a.ts${query}:1:1`);
+    expect(parsed.ok, `query ${query}`).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.key, `query ${query}`).toEqual({ kind: "unrecognized", key: query });
+    }
+  }
+
+  // Missing or non-file frames fail parsing cleanly.
+  for (const bad of [
+    "",
+    "Error",
+    "    at native",
+    "    at [eval]:1:1",
+    "    at anonymous (unknown)",
+  ]) {
+    expect(parseEvaluationFrame(bad).ok, `bad frame ${JSON.stringify(bad)}`).toBe(false);
+  }
+
+  // Count report groups context ranks, separates plain/native/incomplete, and never collapses incomplete to zero.
+  const syntheticCopy: OneModuleCopy = {
+    checkout: "/checkout",
+    root: "/copy",
+    packages: ["packages/pi-legion"],
+    rootFiles: ["package.json"],
+    populations: {
+      executable: [
+        "packages/envoy-client/src/transport.ts",
+        "packages/pi-legion/extensions/legion.ts",
+      ],
+      declaration: ["packages/pi-shared/src/omp-host.d.ts"],
+      other: ["packages/pi-legion/package.json"],
+    },
+  };
+  const report = buildCountReport({
+    copy: syntheticCopy,
+    pid: 100,
+    evaluations: [
+      {
+        file: "packages/pi-legion/extensions/legion.ts",
+        pid: 100,
+        frame: "Error\n    at file:///copy/packages/pi-legion/extensions/legion.ts?mtime=5:1:1",
+      },
+      {
+        file: "packages/envoy-client/src/transport.ts",
+        pid: 100,
+        frame:
+          "Error\n    at file:///copy/packages/envoy-client/src/transport.ts?omp-context=5:1:1",
+      },
+      {
+        file: "packages/envoy-client/src/transport.ts",
+        pid: 100,
+        frame: "Error\n    at /copy/packages/envoy-client/src/transport.ts:1:1",
+      },
+      {
+        file: "packages/pi-legion/assets/native.ts",
+        pid: 100,
+        frame:
+          "Error\n    at file:///copy/packages/pi-legion/assets/native.ts?omp-native-import=1:1:1",
+      },
+      {
+        file: "packages/envoy-client/src/transport.ts",
+        pid: 100,
+        frame: "Error\n    at file:///copy/packages/envoy-client/src/transport.ts?unknown=9:1:1",
+      },
+      { file: "packages/envoy-client/src/transport.ts", pid: 100, frame: "    at native" },
+      {
+        file: "packages/envoy-client/src/transport.ts",
+        pid: 999,
+        frame: "Error\n    at /copy/packages/envoy-client/src/transport.ts:1:1",
+      },
+    ],
+    unobservedLinked: { count: 1, files: ["node_modules/.bun/zod/index.js"] },
+  });
+
+  expect(report.pid).toBe(100);
+  expect(report.totalLinesInProcess).toBe(6);
+  expect(report.foreignPidLines).toBe(1);
+  expect(report.complete).toBe(false);
+  expect(report.plainRecords).toHaveLength(1);
+  expect(report.nativeAssetRecords).toHaveLength(1);
+  expect(report.incompleteRecords).toHaveLength(2);
+  expect(report.observedFiles["packages/envoy-client/src/transport.ts"]?.total).toBe(4);
+  expect(report.observedFiles["packages/envoy-client/src/transport.ts"]?.complete).toBe(false);
+  expect(
+    report.observedFiles["packages/envoy-client/src/transport.ts"]?.byContextRank["5"]
+  ).toHaveLength(1);
+  expect(report.observedFiles["packages/pi-legion/extensions/legion.ts"]?.complete).toBe(true);
+  expect(report.observedPopulation.count).toBe(2);
+  expect(report.otherPopulations.declaration.count).toBe(1);
+  expect(report.otherPopulations.other.count).toBe(1);
+  expect(report.unobservedLinkedPopulation).toEqual({
+    count: 1,
+    files: ["node_modules/.bun/zod/index.js"],
+  });
+});

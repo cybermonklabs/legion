@@ -1,11 +1,12 @@
 // The test-only copy that extensions/legion-one-module-omp.test.ts loads in a real Oh My Pi pane:
 // the workspace packages the Envoy and Legion entries' graphs reach, copied into a scratch root
 // with the checkout's layout, so each import specifier of a copied file resolves inside the copy as
-// it resolves inside the checkout. Three copied files carry one more statement each, which appends
-// a line naming the file, its `import.meta.url` and the process to the file `EVAL_LOG` names, each
-// time Bun evaluates that module record. Oh My Pi's legacy loader imports each extension entry
-// with a `?mtime=<tag>` of that load, and Bun keeps the query in `import.meta.url`, so a line says
-// which load evaluated it, and two lines of one file under one load are two module records.
+// it resolves inside the checkout. Every copied executable source file carries one appended
+// kind-neutral statement that writes a JSON line naming the physical file, `process.pid`, and the
+// evaluating record's raw `Error().stack` to the file `EVAL_LOG` names each time Bun evaluates that
+// module record. The record key (such as `?mtime=<n>`, `?omp-context=<n>`, `?omp-native-import`, or
+// plain) comes from the evaluating frame in that stack rather than `import.meta.url`, so the
+// statement works identically in ES modules, CommonJS files, and kind-open `.js` files.
 // The copy's own `node_modules` are links to what the checkout's resolve to, except a copied
 // workspace package, which links to its copy, and every other entry beside a copied package is a
 // link to the checkout's: so a workspace import never leaves the copy, and any other import reaches
@@ -38,9 +39,6 @@ export const ENTRIES: readonly string[] = [ENVOY_ENTRY, LEGION_ENTRY];
 /** The module whose records the pane test counts: every Envoy client the plugins build. */
 export const TRANSPORT = "packages/envoy-client/src/transport.ts";
 
-/** The copied files that carry the evaluation statement. */
-export const INSTRUMENTED: readonly string[] = [TRANSPORT, LEGION_ENTRY, ENVOY_ENTRY];
-
 /** What a copied package directory leaves out: installs, builds and changelog fragments. */
 const LEFT_OUT: readonly string[] = ["node_modules", "dist", ".changes"];
 
@@ -59,6 +57,43 @@ const LOADERS: Readonly<Record<string, "ts" | "tsx" | "js" | "jsx">> = {
   ".jsx": "jsx",
 };
 
+/** TypeScript declaration file suffixes, which are never executed or instrumented. */
+const DECLARATION_SUFFIXES = [".d.ts", ".d.mts", ".d.cts"] as const;
+
+/** Import kinds followed when enumerating linked dependencies outside the copy. */
+const LINKED_IMPORT_KINDS: Readonly<Partial<Record<Bun.ImportKind, true>>> = {
+  "import-statement": true,
+  "dynamic-import": true,
+  "require-call": true,
+};
+
+/** Whether `file` is a TypeScript declaration file (`.d.ts`, `.d.mts`, `.d.cts`). */
+export function isDeclarationFile(file: string): boolean {
+  const lower = file.toLowerCase();
+  return DECLARATION_SUFFIXES.some((suffix) => lower.endsWith(suffix));
+}
+
+/** Whether `file` is an executable source file (`LOADERS` extension, excluding declarations). */
+export function isExecutableSourceFile(file: string): boolean {
+  return path.extname(file) in LOADERS && !isDeclarationFile(file);
+}
+
+/** The three mutually exclusive file populations under the copy's copied packages. */
+export interface CopiedPopulations {
+  /** Every copied executable source file (instrumented), sorted, as paths from the root. */
+  readonly executable: readonly string[];
+  /** Every copied declaration file (`.d.ts`, `.d.mts`, `.d.cts`, uninstrumented), sorted. */
+  readonly declaration: readonly string[];
+  /** Every other copied file (JSON, Markdown, assets/data, uninstrumented), sorted. */
+  readonly other: readonly string[];
+}
+
+/** Linked dependency files reachable from the copy's executable files outside the copy root. */
+export interface UnobservedLinkedPopulation {
+  readonly count: number;
+  readonly files: readonly string[];
+}
+
 /** A copy `buildOneModuleCopy` made. */
 export interface OneModuleCopy {
   /** The checkout's root, its realpath. */
@@ -69,6 +104,8 @@ export interface OneModuleCopy {
   readonly packages: readonly string[];
   /** The root files copied, as paths from either root. */
   readonly rootFiles: readonly string[];
+  /** The file populations inventory of the copied packages. */
+  readonly populations: CopiedPopulations;
 }
 
 interface Manifest {
@@ -172,11 +209,51 @@ async function linkNodeModules(
   }
 }
 
-/** The statement appended to an instrumented copy, `file` being its path from the root. It names
- *  no import specifier: `process.getBuiltinModule` hands it `node:fs` with no import at all. */
+/**
+ * The kind-neutral statement appended to every copied executable source file, `file` being its
+ * path from the root. It contains no ES-only syntax (`import`, `export`, `import.meta`, top-level
+ * `await`), no CommonJS syntax or identifier (`require`, `module`, `exports`, `__filename`,
+ * `__dirname`), and no new top-level binding. Appending it at the end keeps hashbang lines and
+ * directive prologues (`"use strict"`) first. When `EVAL_LOG` is unset it does nothing.
+ */
 export function evaluationStatement(file: string): string {
-  const line = `JSON.stringify({ file: ${JSON.stringify(file)}, url: import.meta.url, pid: process.pid }) + "\\n"`;
-  return `\n;process.getBuiltinModule("node:fs").appendFileSync(process.env.${EVAL_LOG}, ${line});\n`;
+  const line = `globalThis.JSON.stringify({ file: ${JSON.stringify(file)}, pid: globalThis.process.pid, frame: new globalThis.Error().stack || "" }) + "\\n"`;
+  return `\n;if (globalThis.process.env.${EVAL_LOG}) { globalThis.process.getBuiltinModule("node:fs").appendFileSync(globalThis.process.env.${EVAL_LOG}, ${line}); }\n`;
+}
+
+/** Appends the evaluation statement for `logicalFile` to `absolutePath`. */
+export async function instrumentFile(absolutePath: string, logicalFile: string): Promise<void> {
+  await appendFile(absolutePath, evaluationStatement(logicalFile));
+}
+
+/** Partitions every file under `packages` inside `root` (skipping `node_modules`) into executable
+ *  source files, declaration files, and other data/asset files. */
+async function collectCopiedPopulations(
+  root: string,
+  packages: readonly string[]
+): Promise<CopiedPopulations> {
+  const executable: string[] = [];
+  const declaration: string[] = [];
+  const other: string[] = [];
+  const walk = async (dir: string): Promise<void> => {
+    for (const entry of await readdir(path.join(root, dir), { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== "node_modules") await walk(file);
+      } else if (isDeclarationFile(entry.name)) {
+        declaration.push(file);
+      } else if (entry.isFile() && path.extname(entry.name) in LOADERS) {
+        executable.push(file);
+      } else {
+        other.push(file);
+      }
+    }
+  };
+  for (const dir of packages) await walk(dir);
+  executable.sort();
+  declaration.sort();
+  other.sort();
+  return { executable, declaration, other };
 }
 
 /**
@@ -188,7 +265,8 @@ export function evaluationStatement(file: string): string {
  * that pi-legion's scenarios import) reaches the very file the checkout's reaches; a dot entry
  * (`.git`, `.jj`, `.github`) holds no module and is left out. Each `node_modules` at the root, in a
  * copied package or in a directory between one and the root, wherever the checkout has one, is
- * made of links (`linkNodeModules`). Each of `INSTRUMENTED` ends with the evaluation statement.
+ * made of links (`linkNodeModules`). Every copied executable source file ends with its evaluation
+ * statement (`instrumentFile`).
  */
 export async function buildOneModuleCopy(root: string): Promise<OneModuleCopy> {
   const into = await realpath(root);
@@ -230,10 +308,21 @@ export async function buildOneModuleCopy(root: string): Promise<OneModuleCopy> {
     if (!(await lstat(from).catch(() => undefined))?.isDirectory()) continue;
     await linkNodeModules(from, path.join(into, dir, "node_modules"), copies);
   }
-  for (const file of INSTRUMENTED) {
-    await appendFile(path.join(into, file), evaluationStatement(file));
+  const populations = await collectCopiedPopulations(into, packages);
+  const batchSize = 64;
+  for (let i = 0; i < populations.executable.length; i += batchSize) {
+    await Promise.all(
+      populations.executable
+        .slice(i, i + batchSize)
+        .map((file) => instrumentFile(path.join(into, file), file))
+    );
   }
-  return { checkout: CHECKOUT, root: into, packages, rootFiles };
+  return { checkout: CHECKOUT, root: into, packages, rootFiles, populations };
+}
+
+/** Re-walks the copy's packages and returns its three file populations. */
+export async function copiedPopulations(copy: OneModuleCopy): Promise<CopiedPopulations> {
+  return collectCopiedPopulations(copy.root, copy.packages);
 }
 
 /** `dir` and each directory above it, up to and without the root. */
@@ -397,4 +486,49 @@ export async function staticImportChain(
     }
   }
   return undefined;
+}
+
+/**
+ * Lists the linked dependency files the copy cannot observe: starting from every copied executable
+ * file, follows static imports, `export … from`, literal dynamic `import()` and literal
+ * `require()` (`scanImports` and `Bun.resolveSync`) to every target resolving outside `copy.root`
+ * (linked `node_modules` or other linked checkout entries), and transitively follows those targets'
+ * own literal imports while they stay outside `copy.root`. Paths inside `copy.checkout` are
+ * returned relative to `copy.checkout`; any target outside `copy.checkout` keeps its realpath.
+ */
+export async function unobservedLinkedFiles(
+  copy: OneModuleCopy
+): Promise<UnobservedLinkedPopulation> {
+  const outsideByRealpath = new Set<string>();
+  const queue: string[] = [];
+
+  const scanAndEnqueue = async (absoluteFile: string): Promise<void> => {
+    if (!isExecutableSourceFile(absoluteFile)) return;
+    const text = await readFile(absoluteFile, "utf8");
+    for (const found of scanImports(absoluteFile, text)) {
+      if (!LINKED_IMPORT_KINDS[found.kind] || isRuntimeModule(found.path)) continue;
+      const target = resolved(found.path, path.dirname(absoluteFile));
+      if ("refused" in target) continue;
+      if (target.file === copy.root || target.file.startsWith(`${copy.root}/`)) continue;
+      if (!outsideByRealpath.has(target.file)) {
+        outsideByRealpath.add(target.file);
+        queue.push(target.file);
+      }
+    }
+  };
+
+  for (const file of copy.populations.executable) {
+    await scanAndEnqueue(path.join(copy.root, file));
+  }
+  for (let i = 0; i < queue.length; i += 1) {
+    const next = queue[i];
+    if (next !== undefined) await scanAndEnqueue(next);
+  }
+
+  const files = [...outsideByRealpath]
+    .map((target) =>
+      target.startsWith(`${copy.checkout}/`) ? path.relative(copy.checkout, target) : target
+    )
+    .sort();
+  return { count: files.length, files };
 }
