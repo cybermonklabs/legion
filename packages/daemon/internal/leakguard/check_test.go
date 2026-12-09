@@ -389,9 +389,9 @@ func stopsAfterItsInput(pids string) string {
 
 // stoppedPush is a push under ctx through a guard whose shared check is stopsAfterItsInput, as
 // the setup failure it must be, and how long the push took, once the stop the guard made of the
-// check has also ended the check's sleep (sleepEnded). onceSleeping, when it is not nil, runs as
-// soon as the check has written its sleep's pid, and the row then requires that sleep's end. The
-// shared check runs before a push reads anything of its repository, so the push needs none. It
+// check has also ended the check's sleep (sleepEnded). onceSleeping runs on the test's goroutine
+// as soon as the check has written its sleep's pid; a push that answers before then fails the row.
+// The shared check runs before a push reads anything of its repository, so the push needs none. It
 // also answers the pid file and the call's start, for the interval to an event deadline.
 func stoppedPush(t *testing.T, ctx context.Context, onceSleeping func()) (*SetupFailure, time.Duration, string, time.Time) {
 	t.Helper()
@@ -404,7 +404,7 @@ func stoppedPush(t *testing.T, ctx context.Context, onceSleeping func()) (*Setup
 		Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: noSHA, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	pushed, watched := make(chan struct{}), make(chan struct{})
+	pushed := make(chan struct{})
 	t.Cleanup(func() {
 		cancel()
 		teardown, stop := testwait.TeardownContext(t)
@@ -413,11 +413,6 @@ func stoppedPush(t *testing.T, ctx context.Context, onceSleeping func()) (*Setup
 		case <-pushed:
 		case <-teardown.Done():
 			t.Errorf("the stopped push did not return during cleanup: %v", teardown.Err())
-		}
-		select {
-		case <-watched:
-		case <-teardown.Done():
-			t.Errorf("the shared check's readiness watcher did not return during cleanup: %v", teardown.Err())
 		}
 	})
 	var err error
@@ -429,29 +424,23 @@ func stoppedPush(t *testing.T, ctx context.Context, onceSleeping func()) (*Setup
 		err = guard.Push(ctx, req)
 		took = time.Since(began)
 	}()
-	go func() {
-		defer close(watched)
-		for onceSleeping != nil {
-			select {
-			case <-pushed:
-				return
-			default:
-			}
-			if text, _ := os.ReadFile(pids); strings.TrimSpace(string(text)) != "" {
-				onceSleeping()
-				return
-			}
-			select {
-			case <-pushed:
-				return
-			case <-time.After(testwait.Poll):
-			}
+	testwait.Until(t, "the stand-in check to write its sleep's pid before its stop", func() (bool, bool) {
+		select {
+		case <-pushed:
+			t.Fatalf("the push answered before the stand-in check wrote its sleep's pid: %v", err)
+		default:
 		}
-	}()
+		text, err := os.ReadFile(pids)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("read the stand-in check's pid of its sleep: %v", err)
+		}
+		written := strings.TrimSpace(string(text)) != ""
+		return written, written
+	})
+	onceSleeping()
 	testwait.Receive(t, "the push whose shared check never answers", pushed)
-	testwait.Receive(t, "the shared check's readiness watcher to finish", watched)
 	failed := setupFailure(t, err)
-	sleepEnded(t, pids, onceSleeping != nil)
+	sleepEnded(t, pids)
 	return failed, took, pids, began
 }
 
@@ -472,21 +461,12 @@ func answered(t *testing.T, what string, call func()) {
 // sleep whose pid the stand-in check wrote to pids to be gone: the kill the guard sends the
 // check's process group reaches it. A sleep the kill missed would run on for a day, past any
 // deadline, so the wait fails the row by name; it is killed when the test ends, whatever the wait
-// read. A check the stop reached before it wrote the pid, which a loaded machine can make it, fails
-// a row that required the sleep; any other row says in its log that it tested that case, and that
-// the kill reaching the sleep went untested in this run.
-func sleepEnded(t *testing.T, pids string, required bool) {
+// read.
+func sleepEnded(t *testing.T, pids string) {
 	t.Helper()
 	text, err := os.ReadFile(pids)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err != nil {
 		t.Fatalf("read the stand-in check's pid of its sleep: %v", err)
-	}
-	if strings.TrimSpace(string(text)) == "" {
-		if required {
-			t.Fatalf("the stand-in check wrote no pid of its sleep to %s, though its stop was to come after it", pids)
-		}
-		t.Logf("this run tested a stop that came before the stand-in check wrote its sleep's pid to %s; the kill reaching that sleep went untested", pids)
-		return
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(text)))
 	if err != nil {
@@ -727,17 +707,13 @@ func TestASharedCheckStoppedByItsBoundNamesTheCheckItsTimeAndItsBound(t *testing
 	deadline, _ := ctx.Deadline()
 	stoppedByItsBound(t, failed, deadline.Sub(began))
 	written, err := os.Stat(pids)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		t.Logf("the stand-in wrote no process id before its bound ended: no floor read")
-	case err != nil:
+	if err != nil {
 		t.Fatal(err)
-	default:
-		floor := asSaid(t, deadline.Sub(written.ModTime())-50*time.Millisecond)
-		if _, bound, _ := sharedStop(t, failed); bound < floor {
-			t.Errorf("the setup failure says %q: a bound of %s, want one no shorter than the %s left of the deadline when the stand-in wrote its sleep's process id, after the check had started",
-				failed.Error(), spoken(bound), spoken(floor))
-		}
+	}
+	floor := asSaid(t, deadline.Sub(written.ModTime())-50*time.Millisecond)
+	if _, bound, _ := sharedStop(t, failed); bound < floor {
+		t.Errorf("the setup failure says %q: a bound of %s, want one no shorter than the %s left of the deadline when the stand-in wrote its sleep's process id, after the check had started",
+			failed.Error(), spoken(bound), spoken(floor))
 	}
 	if failed.Err != nil {
 		t.Errorf("the setup failure carries %q beneath it, want the stop said once", failed.Err)
