@@ -48,11 +48,22 @@ func TestDockerCommandHelper(t *testing.T) {
 	switch args[0] {
 	case "run":
 		cid := slices.Index(args, "--cidfile")
-		if cid < 0 || cid+1 == len(args) || !slices.Contains(args, "--rm") {
+		name := slices.Index(args, "--name")
+		if cid < 0 || cid+1 == len(args) || name < 0 || name+1 == len(args) || !slices.Contains(args, "--rm") {
 			t.Fatalf("Docker run has no ownership protocol: %q", args)
 		}
-		if err := os.WriteFile(args[cid+1], []byte(fakeContainerID), 0o600); err != nil {
-			t.Fatal(err)
+		// The real CLI makes the cidfile empty before the pull and the create, and writes the ID
+		// only once the create returns: "empty-cid" and "no-cid" are a client killed before that.
+		switch mode {
+		case "no-cid":
+		case "empty-cid":
+			if err := os.WriteFile(args[cid+1], nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		default:
+			if err := os.WriteFile(args[cid+1], []byte(fakeContainerID), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if mode == "exit" {
 			fmt.Fprintln(os.Stdout, "out")
@@ -157,7 +168,7 @@ func (f *fakeDocker) wait(t *testing.T, phase string) []string {
 	return args
 }
 
-func (f *fakeDocker) requireExactRemoval(t *testing.T) {
+func (f *fakeDocker) requireExactRemoval(t *testing.T, target string) {
 	t.Helper()
 	data, err := os.ReadFile(f.removal)
 	if err != nil {
@@ -167,8 +178,8 @@ func (f *fakeDocker) requireExactRemoval(t *testing.T) {
 	if err := json.Unmarshal(data, &args); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"rm", "-f", "-v", fakeContainerID}; !reflect.DeepEqual(args, want) {
-		t.Fatalf("removal = %q, want only the recorded container: %q", args, want)
+	if want := []string{"rm", "-f", "-v", target}; !reflect.DeepEqual(args, want) {
+		t.Fatalf("removal = %q, want only the owned container: %q", args, want)
 	}
 }
 
@@ -231,13 +242,52 @@ func TestDockerCommandCancellationBoundsFailedRemoval(t *testing.T) {
 			case <-time.After(10*time.Second - time.Since(cancelled)):
 				t.Fatal("Docker cancellation exceeded run's 10s abandonment allowance")
 			}
-			f.requireExactRemoval(t)
+			f.requireExactRemoval(t, fakeContainerID)
 			want := "removal refused"
 			if mode == "remove-stalls" {
 				want = context.DeadlineExceeded.Error()
 			}
 			if !strings.Contains(logs.String(), "Docker cancellation cleanup") || !strings.Contains(logs.String(), want) {
 				t.Fatalf("cleanup diagnostic = %q, want the failed removal reason %q", logs.String(), want)
+			}
+		})
+	}
+}
+
+// A client killed before Docker wrote the ID leaves no ID (an empty cidfile, or none): nothing was
+// started, and the container the daemon may still create is removed by the run's own name.
+func TestDockerCancellationWithNoContainerIDRemovesByTheOwnedName(t *testing.T) {
+	names := map[string]bool{}
+	for _, mode := range []string{"empty-cid", "no-cid"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFakeDocker(t, mode)
+			var logs bytes.Buffer
+			previous := log.Writer()
+			log.SetOutput(&logs)
+			t.Cleanup(func() { log.SetOutput(previous) })
+			dir := t.TempDir()
+			cancel, done := startDockerCall(t, func(ctx context.Context) error {
+				_, err := dockerRun(ctx, dir, "test-image")
+				return err
+			})
+			args := f.wait(t, "run")
+			name := args[slices.Index(args, "--name")+1]
+			if !strings.HasPrefix(name, "quality-") || names[name] {
+				t.Fatalf("container name %q, want a quality- name of this call alone (earlier: %v)", name, names)
+			}
+			names[name] = true
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("Docker cancellation = %v, want context.Canceled", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("Docker cancellation exceeded run's 10s abandonment allowance")
+			}
+			f.requireExactRemoval(t, name)
+			if strings.Contains(logs.String(), "Docker cancellation cleanup") {
+				t.Fatalf("cleanup diagnostic = %q, want none for a run with no container ID", logs.String())
 			}
 		})
 	}
@@ -286,7 +336,7 @@ func TestDockerAdaptersCancelTheirOwnedContainers(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("adapter did not finish owned-container cancellation")
 			}
-			f.requireExactRemoval(t)
+			f.requireExactRemoval(t, fakeContainerID)
 		})
 	}
 }

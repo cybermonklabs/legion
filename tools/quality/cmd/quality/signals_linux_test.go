@@ -21,16 +21,39 @@ func TestQualityCLISessionHelper(t *testing.T) {
 	processtest.Helper(t)
 }
 
-// The external verifier builds the real CLI once and supplies its absolute path. This case
-// builds nothing and never runs Docker; the owned native ShellCheck fixture declares its PIDs.
+// qualityBinary is the built quality CLI the hangup case runs. Under Bazel it is the :quality
+// runfile: quality_test's data holds :quality, and its env names the runfile's rlocationpath
+// (QUALITY_TEST_BINARY_RUNFILE), which is under $TEST_SRCDIR. Under go test, QUALITY_TEST_BINARY
+// names a built CLI by its absolute path, and it wins under Bazel too. With neither the case
+// skips and says how to run it.
+func qualityBinary(t *testing.T) string {
+	t.Helper()
+	if binary := os.Getenv("QUALITY_TEST_BINARY"); binary != "" {
+		if !filepath.IsAbs(binary) {
+			t.Fatalf("QUALITY_TEST_BINARY must be absolute, not %q", binary)
+		}
+		return binary
+	}
+	runfile, srcdir := os.Getenv("QUALITY_TEST_BINARY_RUNFILE"), os.Getenv("TEST_SRCDIR")
+	if runfile == "" || srcdir == "" {
+		t.Skip("the built-CLI hangup case needs a built quality CLI: run `bazel test //tools/quality/cmd/quality:quality_test`, " +
+			"or, from the repository root, `go build -o <dir>/quality ./tools/quality/cmd/quality` and set QUALITY_TEST_BINARY to that absolute path")
+	}
+	binary, err := filepath.Abs(filepath.Join(srcdir, filepath.FromSlash(runfile)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(binary); err != nil {
+		t.Fatalf("the quality runfile: %v", err)
+	}
+	return binary
+}
+
+// The built quality CLI, given a hangup, stops its tool's whole session and names the hangup in
+// its report. This case builds nothing and never runs Docker; the owned native ShellCheck
+// fixture declares its PIDs.
 func TestQualityCLIHangupStopsItsSession(t *testing.T) {
-	binary := os.Getenv("QUALITY_TEST_BINARY")
-	if binary == "" {
-		t.Skip("external built-CLI proof: supply QUALITY_TEST_BINARY")
-	}
-	if !filepath.IsAbs(binary) {
-		t.Fatal("QUALITY_TEST_BINARY must be absolute")
-	}
+	binary := qualityBinary(t)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

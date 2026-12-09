@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -363,5 +366,93 @@ func TestFindingClassReadCancellationNamesTheReportCause(t *testing.T) {
 				t.Fatal("finding classification ignored report cancellation")
 			}
 		})
+	}
+}
+
+// The base side of a file tool with no base worktree reads each file's blob from the base commit
+// (root's gitx.Blobs) on the report's context. A report that ends during that read names its own
+// cause, not the error of the git process it stopped.
+func TestBaseBlobReadCancellationNamesTheReportCause(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "plan9" {
+		t.Skip("the blocking Git wrapper requires a POSIX shell")
+	}
+	repo := testgit.Init(t, map[string]string{
+		".gitattributes": "*.sh quality-class=shell\n",
+		"a.sh":           "echo base\n",
+	})
+	base := testgit.Git(t, repo, "rev-parse", "HEAD")
+	head := testgit.Commit(t, repo, map[string]string{"a.sh": "echo head\n"}, nil, "head")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	env, err := NewEnv(ctx, repo, base, head, t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	reading := filepath.Join(t.TempDir(), "reading")
+	script := `#!/bin/sh
+if [ "$3" = cat-file ] && [ "$4" = --batch ]; then
+	: > "$QUALITY_TEST_BLOB_READING"
+	exec sleep 60
+fi
+exec "$QUALITY_TEST_REAL_GIT" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QUALITY_TEST_REAL_GIT", realGit)
+	t.Setenv("QUALITY_TEST_BLOB_READING", reading)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	tool := shellTool()
+	done := make(chan Row, 1)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		done <- Execute(ctx, tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
+	}()
+	t.Cleanup(func() {
+		cancel(nil)
+		// Join before t.Setenv restores PATH, so every git the row starts is the wrapper.
+		select {
+		case <-finished:
+		case <-time.After(10 * time.Second):
+			t.Error("the base blob read did not finish cancellation")
+		}
+	})
+	// The wrapper marks the read before it blocks, so the report ends while git holds the read.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(reading); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		select {
+		case row := <-done:
+			t.Fatalf("the row ended before the base blob read started: %+v", row)
+		default:
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatal("the base side's blob read did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cause := errors.New("the job's deadline left no time for the quality report")
+	cancel(cause)
+	select {
+	case row := <-done:
+		requireStatus(t, row, StatusFailed)
+		if want := "base: " + cause.Error(); row.Reason != want {
+			t.Fatalf("base blob read failure = %q, want %q", row.Reason, want)
+		}
+		if tool.ran("base") || tool.ran("head") {
+			t.Fatalf("the tool ran after the base blob read was cancelled: %v", tool.calls)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the base blob read ignored report cancellation")
 	}
 }

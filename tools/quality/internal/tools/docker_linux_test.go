@@ -76,12 +76,12 @@ func startDockerContainer(t *testing.T, parent context.Context, root string) *do
 		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
 		out, err := command(cleanup, root, nil, "docker", "rm", "-f", "-v", c.name)
-		if err != nil || (out.Exit != 0 && !strings.Contains(string(out.Stderr), "No such container: "+c.name)) {
+		if err != nil || out.Exit != 0 {
 			t.Errorf("fixture removal of %s: %+v, %v", c.name, out, err)
 		}
 	})
 	go func() {
-		_, c.err = dockerRun(ctx, root, "--name", c.name, "--cpus", "0.25", "--memory", "64m", "--entrypoint", "sh", ShellCheckImage,
+		_, c.err = dockerRunNamed(ctx, root, c.name, "--cpus", "0.25", "--memory", "64m", "--entrypoint", "sh", ShellCheckImage,
 			"-c", "echo quality-container-ready; exec sleep 300")
 		close(c.done)
 	}()

@@ -16,7 +16,11 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-func TestReportIgnoresInheritedGitOverrides(t *testing.T) {
+// testgit.Main's guard takes the inherited Git variables out of the test process before the
+// report's Git calls run: the report itself does not, since gitx.Run inherits the process's
+// environment. A child report under an inherited GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and
+// injected configuration reads its own fixture and leaves the decoy untouched.
+func TestMainGuardsTheReportsGitCalls(t *testing.T) {
 	const marker = "QUALITY_TEST_GIT_ENV_REPO"
 	if repo := os.Getenv(marker); repo != "" {
 		// This exactly selected child still passes through the package's ordinary TestMain.
@@ -56,7 +60,7 @@ func TestReportIgnoresInheritedGitOverrides(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestReportIgnoresInheritedGitOverrides$", "-test.v")
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestMainGuardsTheReportsGitCalls$", "-test.v")
 	cmd.Dir = t.TempDir()
 	cmd.WaitDelay = time.Second
 	cmd.Env = append(os.Environ(),

@@ -50,9 +50,31 @@ func guarded(key string) bool {
 	return false
 }
 
-// Guard protects code under test that starts Git with the process's own environment.
-// Test inputs and PATH stay intact, including the tests' fake Git and helper-binary protocols.
-func Guard(home string) error {
+// fences are the Git settings Guard puts on the test process: no transport but local files, no
+// prompt, no system or global configuration file, and, through the GIT_CONFIG_COUNT pairs git
+// reads as it reads `-c`, no default attributes or excludes file. Git reads those two
+// ($XDG_CONFIG_HOME/git/attributes and git/ignore, else under $HOME/.config) whatever
+// GIT_CONFIG_GLOBAL names, and Guard leaves the home where it is.
+var fences = []string{
+	"GIT_ALLOW_PROTOCOL=file",
+	"GIT_TERMINAL_PROMPT=0",
+	"GIT_CONFIG_NOSYSTEM=1",
+	"GIT_CONFIG_GLOBAL=" + os.DevNull,
+	"GIT_CONFIG_COUNT=2",
+	"GIT_CONFIG_KEY_0=core.attributesFile",
+	"GIT_CONFIG_VALUE_0=" + os.DevNull,
+	"GIT_CONFIG_KEY_1=core.excludesFile",
+	"GIT_CONFIG_VALUE_1=" + os.DevNull,
+}
+
+// Guard protects code under test that starts Git with the process's own environment, as
+// packages/daemon/internal/fixtureenv's Guard does for the daemon's tests: it takes every
+// variable that could lead Git to another repository, configuration or credential out of the
+// process, keeping the test inputs, and sets the fences on it. HOME, the XDG directories and PATH
+// stay as they are, so the caches a test reads under the home (the Go module cache,
+// run.DefaultCache) outlive it, and the tests' fake Git and helper-binary protocols keep working.
+// testgit's own Git children get a home of their own through Env.
+func Guard() error {
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
 		if guarded(key) && key != "GITHUB_ACTIONS" && !strings.HasPrefix(key, "LEGION_TEST_") && !strings.HasPrefix(key, "LEGION_E2E") {
@@ -61,7 +83,7 @@ func Guard(home string) error {
 			}
 		}
 	}
-	for _, entry := range Env(home) {
+	for _, entry := range fences {
 		key, value, _ := strings.Cut(entry, "=")
 		if err := os.Setenv(key, value); err != nil {
 			return err
@@ -70,25 +92,15 @@ func Guard(home string) error {
 	return nil
 }
 
-// Main guards an entire test process, then removes only the home it created.
-// A TestMain with a helper-child branch handles that branch before calling Main.
+// Main guards an entire test process and runs its tests. It makes and removes nothing, so a
+// helper copy of the test binary that ends inside m.Run leaves nothing behind. A TestMain with a
+// helper-child branch handles that branch before calling Main.
 func Main(m *testing.M) {
-	home, err := os.MkdirTemp("", "quality-test-home-*")
-	if err != nil {
+	if err := Guard(); err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
 	}
-	code := 1
-	if err := Guard(home); err != nil {
-		fmt.Fprintln(os.Stderr, "TestMain:", err)
-	} else {
-		code = m.Run()
-	}
-	if err := os.RemoveAll(home); err != nil {
-		fmt.Fprintln(os.Stderr, "TestMain: remove owned home:", err)
-		code = 1
-	}
-	os.Exit(code)
+	os.Exit(m.Run())
 }
 
 // Git runs git in repo and returns its standard output with the trailing newline removed. A
