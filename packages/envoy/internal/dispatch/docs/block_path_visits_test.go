@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
@@ -42,13 +43,9 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 	// Build once and subtract a child that stops just before the call. The counted child
 	// makes the weak load rendering and settlement deterministic before the two paths split.
 	dir := t.TempDir()
-	// Resolve the declared module file to the checkout: go:embed refuses runfiles symlinks.
+	// Use the checkout's module: go:embed refuses runfiles symlinks.
 	// The host build and the visit-site parser must read that same source tree.
-	moduleFile, err := filepath.EvalSymlinks(filepath.Join("..", "..", "..", "go.mod"))
-	if err != nil {
-		t.Fatalf("resolve module go.mod for counted docs tests: %v", err)
-	}
-	module := filepath.Dir(moduleFile)
+	module := testcheckout.In(t, filepath.Join("..", "..", ".."))
 	binary := filepath.Join(dir, "counted.test")
 	// Atomic is the only coverage mode that allows -race, which GOFLAGS can pass to this build.
 	build := exec.CommandContext(testwait.Context(t), "go", "test", "-c", "-o", binary,
