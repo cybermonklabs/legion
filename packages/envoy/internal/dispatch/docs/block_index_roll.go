@@ -475,12 +475,13 @@ func (s *Service) startAgainFromTheFirstEvent(ctx context.Context, evidence bloc
 // objectPassBatches bounds the batches one tick's object pass writes across the four kinds, so a
 // first deploy's whole backlog never holds the block-index lease in one tick: a pass that stops
 // with rows left leaves its debt and makes the tick full, and the next one runs blockIndexStep
-// later. At the backfill's batch size of 200 it writes the nodes of up to 800 rows a tick. Rows no
-// pass can write - a refused party, a node held in another project, live or gone - spend none of
-// it and open no transaction: each pass leaves them before it writes a batch, and reads them
-// again, two index reads for each 200 of them (graphcensus's writeObjectKind). It also bounds, apart
-// from those, the batches of queued issues and documents that owe nothing whose queue rows the pass
-// deletes a tick (graphcensus's clearObjectKind): up to 800 of the rows a first deploy queues.
+// later. At the backfill's batch size of 200 it writes the nodes of up to 800 rows a tick. Rows the
+// pass reads and cannot write - a refused party, or a node held in another project, gone or, for a
+// removable document, made live for another row - spend none of it and open no transaction: each
+// pass leaves them before it writes a batch, and reads them again, two index reads for each 200 of
+// them (graphcensus's writeObjectKind). It also bounds, apart from those, the batches of queued
+// issues and documents that owe nothing whose queue rows the pass deletes a tick (graphcensus's
+// clearObjectKind): up to 800 of the rows a first deploy queues.
 const objectPassBatches = 4
 
 // orphanedNodesSwept bounds the orphaned document nodes one tick states gone, each in a

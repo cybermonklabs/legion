@@ -363,9 +363,10 @@ func WriteOwedObjectNodes(ctx context.Context, database *store.Store, batches in
 // spent the walk reads whether a row a pass can write is left for the next run (more) and writes
 // nothing more.
 //
-// A row no pass can write - between a party the store refuses, or whose node the store holds in
-// another project, live or gone - stays unmarked, so every run reads it again from the start of
-// the key. So the walk writes only the rows of each batch a pass can write (writableRows), and
+// A row the walk reads that no pass can write - between a party the store refuses, or whose node
+// the store holds in another project, gone or, for a removable document, made live for another
+// row (unmarkedDocument) - stays unmarked, so every run reads it again from the start of the
+// key. So the walk writes only the rows of each batch a pass can write (writableRows), and
 // leaves the rest before any transaction opens: a refused party counted in Skipped, a node in
 // another project answered in moved. A batch that writes nothing spends no budget, and the read
 // past the budget skips such rows (writableRowLeft). Otherwise those rows would take the budget

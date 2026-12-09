@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// planShapeAsks lays out A's asks, the other open asks, the largest issue's and each copy's.
 func planShapeAsks(counts *ShapeCounts, issues []issuePlan, copyIssues []int) ([]askPlan, string) {
 	largestCounts := &counts.LargestIssue
 	largest := shapeLargestIndex
@@ -78,7 +77,6 @@ func planShapeAsks(counts *ShapeCounts, issues []issuePlan, copyIssues []int) ([
 	return askPlans, subjectAsk
 }
 
-// planShapeComments lays out A's comments, then the largest issue's and each copy's.
 func planShapeComments(counts *ShapeCounts, issues []issuePlan, blockIDs []string, largestSpec int, copyIssues []int) []commentPlan {
 	largestCounts := &counts.LargestIssue
 	largest := shapeLargestIndex
@@ -155,7 +153,6 @@ func planShapeComments(counts *ShapeCounts, issues []issuePlan, blockIDs []strin
 	return comments
 }
 
-// planShapeMessages lays out the largest issue's messages and each copy's messages and threads.
 func planShapeMessages(counts *ShapeCounts, roster []string, copyIssues []int) []messagePlan {
 	largestCounts := &counts.LargestIssue
 	largest := shapeLargestIndex
@@ -191,7 +188,6 @@ func planShapeMessages(counts *ShapeCounts, roster []string, copyIssues []int) [
 	return messages
 }
 
-// planShapeFiles lays out each copy's uploaded images.
 func planShapeFiles(counts *ShapeCounts, copyIssues []int) []shapeFilePlan {
 	var files []shapeFilePlan
 	// The files: each copy's uploads of one image.
