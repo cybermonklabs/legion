@@ -885,12 +885,13 @@ describe("owner_cases_session", () => {
    * (label_texts) and the RPC session (launch_rpc) its stand-ins, and the real daemon stand-in, or,
    * with PLANTED_DAEMON among EXTRA, one that only listens, its arguments recorded as the real
    * one's; EXTRA over the replay's values the session gets (SKILL_SCENARIOS_REPLAY_ROLES and
-   * SKILL_SCENARIOS_REPLAY_SUB_OWNER among them). */
+   * SKILL_SCENARIOS_REPLAY_SUB_OWNER among them). The run directory R starts empty: a sub-owner's
+   * holds only its sub-owner.json when its session starts (owner-cases-run.ts subOwnerSessions),
+   * and the session makes each directory it writes in. */
   function session(arm: string, guidance: string, extra: Record<string, string> = {}) {
     const work = realpathSync(fresh("work"));
     const R = path.join(work, "runs/0123456789abcdef");
-    for (const dir of ["logs", "bin", "sessions", "cwd"])
-      mkdirSync(path.join(R, dir), { recursive: true });
+    mkdirSync(R, { recursive: true });
     mkdirSync(path.join(work, "profile/home/.omp"), { recursive: true });
     mkdirSync(path.join(work, "maps/built-from"), { recursive: true });
     const name = `owner-cases-infra6680-${arm}-claude-head-1`;
@@ -1049,7 +1050,9 @@ describe("owner_cases_session", () => {
   // the planned issue left in the backlog while its task stands at its parts, the owner's texts put
   // into the checkout again, the stored task or the question in place of the label's start of the
   // sub-owner, or the owner's replay session. The control is the owner's session of the first test
-  // of this describe. The real daemon stand-in serves the sub-owner's claim.
+  // of this describe. The real daemon stand-in serves the sub-owner's claim, in a run directory
+  // that starts empty as a sub-owner's does, so a session that does not make its own logs
+  // directory fails before the stand-in starts.
   test("a sub-owner's session launches the claim of its task with the plan the label took, and starts with the label's text alone", () => {
     const guidance = path.join(fresh("guidance"), "guidance.md");
     writeFileSync(guidance, "# Plan guidance\n");

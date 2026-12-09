@@ -233,7 +233,11 @@ owner_cases_session() {
     role=sub-owner
   fi
   project=${issue%-*}
-  mkdir -p "$texts" "$R/state"
+  # A sub-owner's run directory holds only its sub-owner.json when its session starts
+  # (owner-cases-run.ts subOwnerSessions). cmd_run made the owner's logs directory. This makes a
+  # sub-owner's, where start_process writes the logs of the daemon stand-in, the model stand-in
+  # and Oh My Pi.
+  mkdir -p "$texts" "$R/state" "$R/logs"
   if [ "$kind" = root ]; then phase=admitted status=todo; else phase=implementing status=in_progress; fi
   claimed=$phase
   [ -z "$sub" ] || claimed=planning
