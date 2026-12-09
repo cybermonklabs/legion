@@ -3,11 +3,16 @@
 # (packages/daemon/internal/leakguard/prepush_step_test.go): every commit of such a case holds it as
 # .github/actions/setup-bazel/bootstrap.sh, which the commit's own bazel/prepush.sh sources and
 # calls, as it sources and calls the real one:
-#   setup_bazel_install <checkout root> <bin dir> <bazelisk cache dir> <with bazel-diff>
-# It installs the commit's stand-in Bazel (standin/bazel) as <bin dir>/bazel, renamed into place so
-# a run beside it never meets half a file, and exports what the real one exports. A commit that
-# holds PREPFAIL is a preparation that cannot finish: it installs nothing and returns 7.
+#   setup_bazel_install <checkout root> <bin dir> <bazelisk cache dir>
+# It refuses any other count of arguments with the real one's usage line and status 2. It installs
+# the commit's stand-in Bazel (standin/bazel) as <bin dir>/bazel, renamed into place so a run
+# beside it never meets half a file, and exports what the real one exports. A commit that holds
+# PREPFAIL is a preparation that cannot finish: it installs nothing and returns 7.
 setup_bazel_install() {
+  if [ "$#" -ne 3 ]; then
+    echo 'setup-bazel: usage: setup_bazel_install <checkout root> <bin dir> <bazelisk cache dir>' >&2
+    return 2
+  fi
   if [ -e "$1/PREPFAIL" ]; then
     echo "setup-bazel: the harness's PREPFAIL refuses this preparation" >&2
     return 7

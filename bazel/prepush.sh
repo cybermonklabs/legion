@@ -281,7 +281,7 @@ def bootstrap():
                       for path in (".bazelversion", ".github/ci-tools.yaml"))
     tool_root = cache / "tools" / hashlib.sha256(pins).hexdigest() / f"{sys.platform}-{os.uname().machine}"
     shell = '''source "$1" || exit 1
-setup_bazel_install "$2" "$3" "$4" false || exit $?
+setup_bazel_install "$2" "$3" "$4" || exit $?
 printf '%s\\0' "$PATH" "$BAZELISK_HOME" "$BAZELISK_VERIFY_SHA256" > "$5"
 '''
     exported = scratch / "bootstrap-env"

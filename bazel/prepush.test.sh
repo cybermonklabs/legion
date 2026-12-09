@@ -352,12 +352,11 @@ setup_bazel_install() {
   [ "$(cat "$1/case")" != failed-setup ] || return 7
   [ "$(cat "$1/.bazelversion")" = fixture-bazel-pin ] || return 8
   [ "$(cat "$1/.github/ci-tools.yaml")" = 'fixture pin manifest' ] || return 8
-  [ "$4" = false ] || return 8
+  [ "$#" -eq 3 ] || return 8
   mkdir -p "$2" "$3"
   cp "$1/stand-in-bazel" "$2/bazel"
   chmod +x "$2/bazel"
   export PATH="$2:$PATH" BAZELISK_HOME="$3" BAZELISK_VERIFY_SHA256=fixture-digest
-  printf '%s\n' "$4" >> "$PROBE_SETUP"
 }
 SH
   cat > "$root/.github/workflows/ci.yaml" <<'YAML'
@@ -405,7 +404,7 @@ run_case() {
   (cd "$root" && "${fixture_env[@]}" "PATH=$work/bin:$PATH" "TEST_REAL_GIT=$real_git" \
     "PREPUSH_CACHE=$root/cache" "PREPUSH_SCRATCH_PARENT=$root/scratch-parent" \
     "PREPUSH_FAILURE_MARKER=$root/failures" "PREPUSH_EVIDENCE_DIR=$root/evidence" \
-    "PROBE_LOG=$root/bazel.jsonl" "PROBE_SETUP=$root/setup.log" \
+    "PROBE_LOG=$root/bazel.jsonl" \
     "PROBE_NATIVE=$native_reader" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=fixture.kept \
     GIT_CONFIG_VALUE_0=kept GIT_TERMINAL_PROMPT=0 "$@" \
     bash "$consumer_script" "$head" "$ref") > "$root/stdout" 2> "$root/stderr" || status=$?
@@ -632,7 +631,7 @@ root = Path(root)
 env = dict(os.environ, PATH=path, TEST_REAL_GIT=real_git, PREPUSH_CACHE=str(root / 'cache'),
            PREPUSH_SCRATCH_PARENT=str(root / 'scratch-parent'), PREPUSH_FAILURE_MARKER=str(root / 'failures'),
            PREPUSH_EVIDENCE_DIR=str(root / 'evidence'), PROBE_LOG=str(root / 'bazel.jsonl'),
-           PROBE_SETUP=str(root / 'setup.log'), PROBE_NATIVE=native)
+           PROBE_NATIVE=native)
 process = subprocess.Popen(['bash', script, head, 'base'], cwd=root, env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
 lines, sent, before_output = [], False, False

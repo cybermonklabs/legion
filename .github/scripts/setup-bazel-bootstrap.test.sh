@@ -32,9 +32,8 @@ printf '9.9.9\n' > "$checkout/.bazelversion"
 printf '0.0.0\n' > "$work/other-checkout/.bazelversion"
 printf 'caller bazelrc\n' > "$work/home/.bazelrc"
 cp -- "$work/home/.bazelrc" "$work/expected-bazelrc"
-# Every row a supported platform can select. As in .github/ci-tools.yaml, bazel-diff has Linux
-# rows alone.
-rows=(bazelisk bazel bazel-diff bazelisk-aarch64 bazel-aarch64 bazel-diff-aarch64
+# Every row a supported platform can select.
+rows=(bazelisk bazel bazelisk-aarch64 bazel-aarch64
   bazelisk-darwin bazel-darwin bazelisk-darwin-aarch64 bazel-darwin-aarch64)
 for row in "${rows[@]}"; do
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "%s" >> "$BOOTSTRAP_EXECUTIONS"\n' "$row" \
@@ -47,8 +46,9 @@ digest_of() {
   printf '%s\n' "${digest%% *}"
 }
 bazel_digest=$(digest_of "$work/payloads/bazel")
-# A complete digest no Bazel row has, for metadata an earlier invocation published.
-other_digest=$(digest_of "$work/payloads/bazel-diff")
+# A complete digest no Bazel row has, the bazelisk row's, for metadata an earlier invocation
+# published.
+other_digest=$(digest_of "$work/payloads/bazelisk")
 
 # Build a fixture manifest, not a second reader of the production manifest. The helper
 # reads it through its normal supplied-checkout default, and cases use its override: one
@@ -61,7 +61,7 @@ from pathlib import Path
 import yaml
 
 manifest, split, payloads = map(Path, sys.argv[1:4])
-versions = {"bazelisk": "1.0.0", "bazel": "9.9.9", "bazel-diff": "2.0.0"}
+versions = {"bazelisk": "1.0.0", "bazel": "9.9.9"}
 tools = []
 for row in sys.argv[4:]:
     name = row.removesuffix("-aarch64").removesuffix("-darwin")
@@ -205,15 +205,13 @@ begin_case() {
 }
 
 # expect_platform <system>/<machine>: what that platform must select, the expectation of each
-# case: the suffix of its rows, its bazel-diff row (none on Darwin), the <os>-<machine> bazelisk
-# names its metadata by, and its Bazel row's digest. An unsupported platform selects nothing.
+# case: the suffix of its rows, the <os>-<machine> bazelisk names its metadata by, and its Bazel
+# row's digest. An unsupported platform selects nothing.
 expect_platform() {
-  expect_suffix='' expect_diff='' expect_metadata='' expect_digest=''
+  expect_suffix='' expect_metadata='' expect_digest=''
   case "$1" in
-    Linux/x86_64) expect_diff=bazel-diff expect_metadata=linux-x86_64 ;;
-    Linux/aarch64 | Linux/arm64)
-      expect_suffix=-aarch64 expect_diff=bazel-diff-aarch64 expect_metadata=linux-arm64
-      ;;
+    Linux/x86_64) expect_metadata=linux-x86_64 ;;
+    Linux/aarch64 | Linux/arm64) expect_suffix=-aarch64 expect_metadata=linux-arm64 ;;
     Darwin/x86_64) expect_suffix=-darwin expect_metadata=darwin-x86_64 ;;
     Darwin/aarch64 | Darwin/arm64) expect_suffix=-darwin-aarch64 expect_metadata=darwin-arm64 ;;
     *) return 0 ;;
@@ -221,11 +219,11 @@ expect_platform() {
   expect_digest=$(digest_of "$work/payloads/bazel$expect_suffix")
 }
 
-# run_install [<system>/<machine> [<with bazel-diff> [strict|plain]]]
+# run_install [<system>/<machine> [strict|plain]]
 # Each invocation has no inherited CI variables, manifest, launcher environment or proxy.
 # Its cwd has the wrong pin, to prove the checkout argument decides both pin and rows.
 run_install() {
-  local platform=${1:-Linux/x86_64} with_diff=${2:-true} mode=${3:-strict}
+  local platform=${1:-Linux/x86_64} mode=${2:-strict}
   local shell=(bash) manifest_env=()
   expect_platform "$platform"
   [ "$mode" != strict ] || shell+=(-euo pipefail)
@@ -240,7 +238,7 @@ run_install() {
         METADATA_OBSERVATION="$dest/metadata-observation.json" \
         "${manifest_env[@]}" "${shell[@]}" -c '
           source "$1"
-          setup_bazel_install "$2" "$3" "$4" "$5"
+          setup_bazel_install "$2" "$3" "$4"
           status=$?
           [ "$status" -eq 0 ] || exit "$status"
           exec bash -euo pipefail -c '\''
@@ -249,8 +247,8 @@ run_install() {
             [ "$BAZELISK_VERIFY_SHA256" = "$3" ]
             [ -z "${GITHUB_ENV+x}${GITHUB_PATH+x}${GITHUB_WORKSPACE+x}${GITHUB_ACTION_PATH+x}${RUNNER_TEMP+x}" ]
             echo "exported launcher environment checked without CI variables"
-          '\'' _ "$3" "$4" "$6"
-        ' _ "$bootstrap" "$checkout" "$dest/private bin" "$dest/bazelisk" "$with_diff" "$expect_digest" 2>&1
+          '\'' _ "$3" "$4" "$5"
+        ' _ "$bootstrap" "$checkout" "$dest/private bin" "$dest/bazelisk" "$expect_digest" 2>&1
   ) || status=$?
 }
 
@@ -294,12 +292,12 @@ only_pinned_files() {
   echo true
 }
 
-# metadata_publication <system>/<machine> <with bazel-diff>: on the case's verified warm cache,
-# publish the metadata over a different complete digest, which makes an in-place rewrite
-# distinguishable from atomic replacement to a reader that already has the file open, and then
-# refuse the rename.
+# metadata_publication <system>/<machine>: on the case's verified warm cache, publish the
+# metadata over a different complete digest, which makes an in-place rewrite distinguishable
+# from atomic replacement to a reader that already has the file open, and then refuse the
+# rename.
 metadata_publication() {
-  local platform=$1 with_diff=$2 metadata expected_status metadata_publication_mode
+  local platform=$1 metadata expected_status metadata_publication_mode
   expect_platform "$platform"
   metadata="$dest/bazelisk/downloads/metadata/bazelbuild/bazel-9.9.9-$expect_metadata"
   printf 'another invocation owns this file\n' > "$metadata.unrelated"
@@ -307,7 +305,7 @@ metadata_publication() {
     echo "case: $platform metadata publication with reader — $metadata_publication_mode"
     printf '%s' "$other_digest" > "$metadata"
     rm -f -- "$dest/metadata-observation.json"
-    run_install "$platform" "$with_diff" plain
+    run_install "$platform" plain
     expected_status=0
     [ "$metadata_publication_mode" != refuse ] || expected_status=1
     check 'bootstrap reports the publication result' "$(is "$status" "$expected_status")"
@@ -353,8 +351,6 @@ check 'source performs no HTTP request' "$(is "$(cat "$work/requests")" '')"
 begin_case fresh
 run_install
 check_install
-check 'optional bazel-diff has the selected bytes and is executable' \
-  "$(cmp -s "$work/payloads/bazel-diff" "$dest/private bin/bazel-diff" && [ -x "$dest/private bin/bazel-diff" ] && echo true || echo false)"
 check 'the primary served the pinned fixture bytes' "$(contains "$out" 'bazel: github-release served the bytes')"
 
 # Keep the same cache, remove an executable bit, and make every network request fail.
@@ -362,18 +358,18 @@ echo 'case: warm verified artifacts need no network, also without errexit'
 printf 'all-fail bazelisk\n' > "$work/control"
 : > "$work/requests"
 chmod -x "$dest/private bin/bazel"
-run_install Linux/x86_64 true plain
+run_install Linux/x86_64 plain
 check_install
-check 'warm bootstrap verifies all three cached artifacts' \
-  "$(is "$(grep -c 'the setup-bazel cache served the bytes' <<< "$out")" 3)"
+check 'warm bootstrap verifies both cached artifacts' \
+  "$(is "$(grep -c 'the setup-bazel cache served the bytes' <<< "$out")" 2)"
 check 'warm bootstrap never reads the network' "$(is "$(cat "$work/requests")" '')"
-metadata_publication Linux/x86_64 true
+metadata_publication Linux/x86_64
 
 # A Darwin row's metadata is replaced the same way: the helper's rename takes no GNU-only option.
 begin_case darwin-metadata
-run_install Darwin/arm64 false
+run_install Darwin/arm64
 check_install
-metadata_publication Darwin/arm64 false
+metadata_publication Darwin/arm64
 
 # A directory at the metadata's name is refused, not published into, on either platform.
 for platform in Linux/x86_64 Darwin/arm64; do
@@ -382,7 +378,7 @@ for platform in Linux/x86_64 Darwin/arm64; do
   metadata="$dest/bazelisk/downloads/metadata/bazelbuild/bazel-9.9.9-$expect_metadata"
   mkdir -p -- "$metadata"
   printf 'another invocation owns this directory\n' > "$metadata/unrelated"
-  run_install "$platform" false
+  run_install "$platform"
   check 'a directory at the metadata name is refused' "$(is "$status" 1)"
   check 'the refusal names that directory' \
     "$(contains "$out" "bazel-9.9.9-$expect_metadata is a directory")"
@@ -390,41 +386,16 @@ for platform in Linux/x86_64 Darwin/arm64; do
     "$([ "$(ls -A -- "$metadata")" = unrelated ] && [ "$(ls -A -- "${metadata%/*}")" = "${metadata##*/}" ] && echo true || echo false)"
 done
 
-begin_case without-diff
-run_install Linux/x86_64 false
-check_install
-check 'bazel-diff is neither installed nor fetched when omitted' \
-  "$([ ! -e "$dest/private bin/bazel-diff" ] && ! grep -q bazel-diff "$work/requests" && echo true || echo false)"
-
-# Every other supported platform, Linux/x86_64 being the cases above. Linux asks for bazel-diff
-# and Darwin, which has no bazel-diff row, does not.
+# Every other supported platform, Linux/x86_64 being the cases above.
 for platform in Linux/aarch64 Linux/arm64 Darwin/x86_64 Darwin/aarch64 Darwin/arm64; do
   begin_case "row-mapping-${platform/\//-}"
-  with_diff=false
-  [ "${platform%%/*}" != Linux ] || with_diff=true
-  run_install "$platform" "$with_diff"
+  run_install "$platform"
   check_install
-  if [ -n "$expect_diff" ]; then
-    check 'bazel-diff uses its row' \
-      "$(cmp -s "$work/payloads/$expect_diff" "$dest/private bin/bazel-diff" && [ -x "$dest/private bin/bazel-diff" ] && echo true || echo false)"
-  else
-    check 'no bazel-diff is installed' "$([ ! -e "$dest/private bin/bazel-diff" ] && echo true || echo false)"
-  fi
   check "only the selected platform's metadata is published" \
     "$(is "$(ls -A -- "$dest/bazelisk/downloads/metadata/bazelbuild")" "bazel-9.9.9-$expect_metadata")"
   expected_rows=("bazelisk$expect_suffix" "bazel$expect_suffix")
-  [ -z "$expect_diff" ] || expected_rows+=("$expect_diff")
   check 'only the selected rows are fetched' \
     "$(is "$(requested_rows)" "$(printf '%s\n' "${expected_rows[@]}" | sort -u)")"
-done
-
-for platform in Darwin/x86_64 Darwin/arm64; do
-  begin_case "darwin-bazel-diff-${platform#*/}"
-  run_install "$platform" true
-  check 'bazel-diff on Darwin fails before installing or fetching' \
-    "$([ "$status" -eq 1 ] && [ ! -e "$dest/private bin" ] && [ ! -e "$dest/bazelisk" ] && [ ! -s "$work/requests" ] && echo true || echo false)"
-  check 'refusal names the missing bazel-diff row' \
-    "$(contains "$out" "bazel-diff has no row for Darwin on ${platform#*/}")"
 done
 
 begin_case manifest-override
@@ -439,7 +410,7 @@ unset manifest_override
 for mode in strict plain; do
   begin_case "version-mismatch-$mode"
   printf '0.0.0\n' > "$checkout/.bazelversion"
-  run_install Linux/x86_64 true "$mode"
+  run_install Linux/x86_64 "$mode"
   printf '9.9.9\n' > "$checkout/.bazelversion"
   check 'a pin mismatch fails before creating install directories or fetching' \
     "$([ "$status" -eq 1 ] && [ ! -e "$dest/private bin" ] && [ ! -e "$dest/bazelisk" ] && [ ! -s "$work/requests" ] && echo true || echo false)"
@@ -449,7 +420,7 @@ done
 # Only the selected platform's Bazel row is held to .bazelversion.
 manifest_override="$work/split-pin.yaml"
 begin_case selected-row-pin
-run_install Darwin/arm64 false
+run_install Darwin/arm64
 check "a pin the selected row does not match fails before creating install directories or fetching" \
   "$([ "$status" -eq 1 ] && [ ! -e "$dest/private bin" ] && [ ! -e "$dest/bazelisk" ] && [ ! -s "$work/requests" ] && echo true || echo false)"
 check 'refusal names the selected row and both versions' \
@@ -468,16 +439,14 @@ for platform in Linux/ppc64le FreeBSD/x86_64; do
     "$(contains "$out" "no bazelisk or bazel row for ${platform%%/*} on ${platform#*/}")"
 done
 
-for row in bazelisk bazel bazel-diff; do
+for row in bazelisk bazel; do
   begin_case "corrupt-cache-$row"
   mkdir -p "$dest/private bin" "$dest/bazelisk/downloads/sha256/$bazel_digest/bin"
   cp -- "$work/payloads/bazelisk" "$dest/private bin/bazel"
   cp -- "$work/payloads/bazel" "$dest/bazelisk/downloads/sha256/$bazel_digest/bin/bazel"
-  cp -- "$work/payloads/bazel-diff" "$dest/private bin/bazel-diff"
   case "$row" in
     bazelisk) corrupt="$dest/private bin/bazel" ;;
     bazel) corrupt="$dest/bazelisk/downloads/sha256/$bazel_digest/bin/bazel" ;;
-    bazel-diff) corrupt="$dest/private bin/bazel-diff" ;;
   esac
   printf '#!/usr/bin/env bash\necho unverified >> "$BOOTSTRAP_EXECUTIONS"\n' > "$corrupt"
   chmod +x "$corrupt"
@@ -495,9 +464,9 @@ check 'a failed primary and mirror install no launcher or metadata' \
   "$([ "$status" -eq 1 ] && [ ! -e "$dest/private bin/bazel" ] && [ ! -e "$dest/bazelisk/downloads/metadata/bazelbuild/bazel-9.9.9-linux-x86_64" ] && echo true || echo false)"
 check 'fetch failure names both sources' "$(contains "$out" 'no source served the bytes; github-release:.*ghcr-mirror:')"
 
-for row in bazelisk bazel bazel-diff; do
+for row in bazelisk bazel; do
   begin_case "digest-refusal-$row" primary-corrupt "$row"
-  run_install Linux/x86_64 true plain
+  run_install Linux/x86_64 plain
   check 'primary digest mismatch fails without reading any second source' \
     "$([ "$status" -eq 1 ] && ! grep -q '/ghcr/' "$work/requests" && echo true || echo false)"
   check 'refusal names the row and the digest mismatch' \
@@ -505,7 +474,6 @@ for row in bazelisk bazel bazel-diff; do
   case "$row" in
     bazelisk) refused="$dest/private bin/bazel" ;;
     bazel) refused="$dest/bazelisk/downloads/sha256/$bazel_digest/bin/bazel" ;;
-    bazel-diff) refused="$dest/private bin/bazel-diff" ;;
   esac
   check 'unverified bytes never reach their executable path' "$([ ! -e "$refused" ] && echo true || echo false)"
 done
@@ -583,8 +551,6 @@ check_action_install() {
     "$(is "$(env_value BAZELISK_VERIFY_SHA256)" "$expect_digest")"
   check "GITHUB_ENV's BAZELISK_HOME holds the verified Bazel and its metadata" \
     "$(cmp -s "$work/payloads/bazel$expect_suffix" "$home/downloads/sha256/$expect_digest/bin/bazel" && printf '%s' "$expect_digest" | cmp -s - "$home/downloads/metadata/bazelbuild/bazel-9.9.9-$expect_metadata" && echo true || echo false)"
-  check 'the action installs no bazel-diff' \
-    "$([ -n "$bin" ] && [ ! -e "$bin/bazel-diff" ] && ! grep -q bazel-diff "$work/requests" && echo true || echo false)"
 }
 
 # check_action_refusal: a refused install fails the step before it writes anything a later

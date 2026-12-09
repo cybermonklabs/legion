@@ -142,7 +142,7 @@ runs:
         # download bazelisk would make after all, for a version the cache does not hold, to that
         # digest, so that download fails rather than runs. The job's later steps read both.
         bin="$RUNNER_TEMP/bazel-bin"
-        setup_bazel_install "$GITHUB_WORKSPACE" "$bin" "$RUNNER_TEMP/bazelisk" false
+        setup_bazel_install "$GITHUB_WORKSPACE" "$bin" "$RUNNER_TEMP/bazelisk"
         {
           echo "BAZELISK_HOME=$BAZELISK_HOME"
           echo "BAZELISK_VERIFY_SHA256=$BAZELISK_VERIFY_SHA256"

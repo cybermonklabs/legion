@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Source this file, then call:
-#   setup_bazel_install <checkout root> <bin dir> <bazelisk cache dir> <with bazel-diff>
-# Pass absolute paths to caller-owned directories; the last argument is true or false.
+#   setup_bazel_install <checkout root> <bin dir> <bazelisk cache dir>
+# Pass absolute paths to caller-owned directories.
 # It is the one install of bazelisk and Bazel: the first step of .github/actions/setup-bazel and
 # bazel/prepush.sh both call it, on Linux (x86_64, aarch64 or arm64) and on Darwin (x86_64,
-# aarch64 or arm64). bazel-diff has Linux rows alone, so asking for it on Darwin is refused.
+# aarch64 or arm64).
 # The checkout supplies .bazelversion, ci-tools.sh and its manifest. CI_TOOLS_MANIFEST and
 # the transport seams of ci-tools.sh remain available for fixture tests.
 # Sourcing defines functions only. Installation exports PATH, BAZELISK_HOME and
@@ -24,12 +24,12 @@ setup_bazel__install_row() {
 }
 
 setup_bazel_install() {
-  if [ "$#" -ne 4 ]; then
-    echo 'setup-bazel: usage: setup_bazel_install <checkout root> <bin dir> <bazelisk cache dir> <with bazel-diff>' >&2
+  if [ "$#" -ne 3 ]; then
+    echo 'setup-bazel: usage: setup_bazel_install <checkout root> <bin dir> <bazelisk cache dir>' >&2
     return 2
   fi
-  local checkout=$1 bin=$2 home=$3 with_bazel_diff=$4
-  local system machine bazelisk_row bazel_row bazel_diff_row='' bazel_os bazel_machine
+  local checkout=$1 bin=$2 home=$3
+  local system machine bazelisk_row bazel_row bazel_os bazel_machine
   local version pinned digest bazelisk_version metadata metadata_stage
   # Keep both reads on the supplied checkout, even when this file was sourced elsewhere.
   local CI_TOOLS_MANIFEST=${CI_TOOLS_MANIFEST:-$checkout/.github/ci-tools.yaml}
@@ -44,14 +44,12 @@ setup_bazel_install() {
     Linux/x86_64)
       bazelisk_row=bazelisk
       bazel_row=bazel
-      bazel_diff_row=bazel-diff
       bazel_os=linux
       bazel_machine=x86_64
       ;;
     Linux/aarch64 | Linux/arm64)
       bazelisk_row=bazelisk-aarch64
       bazel_row=bazel-aarch64
-      bazel_diff_row=bazel-diff-aarch64
       bazel_os=linux
       bazel_machine=arm64
       ;;
@@ -72,10 +70,6 @@ setup_bazel_install() {
       return 1
       ;;
   esac
-  if [ "$with_bazel_diff" = true ] && [ -z "$bazel_diff_row" ]; then
-    echo "::error::setup-bazel: bazel-diff has no row for $system on $machine" >&2
-    return 1
-  fi
   # The Bazel bazelisk runs is the one .bazelversion names, read where bazelisk reads it: the
   # checkout's root. The selected row must be that version, or bazelisk would pass the seeded
   # binary over for another version's download (.github/scripts/check-ci-tools.sh refuses
@@ -93,9 +87,6 @@ setup_bazel_install() {
     "$home/downloads/metadata/bazelbuild" || return 1
   setup_bazel__install_row "$bazelisk_row" "$bin/bazel" || return 1
   setup_bazel__install_row "$bazel_row" "$home/downloads/sha256/$digest/bin/bazel" || return 1
-  if [ "$with_bazel_diff" = true ]; then
-    setup_bazel__install_row "$bazel_diff_row" "$bin/bazel-diff" || return 1
-  fi
   # bazelisk v1.31.0's downloadBazelIfNecessary (core/core.go) reads
   # downloads/metadata/bazelbuild/bazel-<version>-<os>-<machine> for that release's digest,
   # then runs downloads/sha256/<digest>/bin/bazel. Seed both so no Bazel download is needed.
