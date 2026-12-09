@@ -10,6 +10,7 @@ import { withIssuePage } from "./issue-page-option";
 import { refPicker } from "./ref-picker";
 import { holdPosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
+import { CHOOSER, chooseAgent, chooserTrigger } from "./threads-design";
 import { ANCHOR, type BoxWorld, SESSION, seedWritingBoxes } from "./writing-boxes";
 
 const boxes = [
@@ -54,7 +55,13 @@ async function openBox(page: Page, world: BoxWorld, box: Box) {
     await withIssuePage(page.context(), "alice");
     await page.goto(`/issues/${world.host}/threads`);
     await page.getByRole("button", { exact: true, name: "New thread" }).click();
-    await page.locator(`[data-thread-party="session:${SESSION.session_id}"]`).click();
+    // New thread chooses its agent through `AgentRecipientList`'s single choice (spec R4), so the
+    // box's party is the session's option there, and the trigger names the session once chosen.
+    await chooseAgent(page, SESSION.title);
+    await expect(
+      chooserTrigger(page),
+      "New thread's chooser names the chosen session"
+    ).toHaveAccessibleName(`${CHOOSER} ${SESSION.title}`);
     scope = page.locator('[data-thread-box="new"]');
     field = scope.getByRole("textbox", { exact: true, name: "Message" });
   } else if (box === "reply") {
