@@ -1008,6 +1008,124 @@ const cases: {
     hits: ["outside-the-set status"],
   },
   {
+    name: "status transfer through a named-object children spread fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const props = {children: statusLabel(status)}; return <span {...props} />; }',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "status transfer through a named-object HTML payload spread fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const props = {dangerouslySetInnerHTML: {__html: statusLabel(status)}}; return <div {...props} />; }',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "a named-object spread of status words as title metadata passes",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const props = {title: statusLabel(status)}; return <span {...props}>plain</span>; }',
+  },
+  {
+    name: "a named-object children spread on a native option passes",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const props = {children: statusLabel(status)}; return <select><option {...props} /></select>; }',
+  },
+  {
+    name: "status transfer through a same-file arrow a same-file function returns fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; function make() { return (s: IssueStatus) => statusLabel(s); } export function Head({status}: {status: IssueStatus}) { return <span>{make()(status)}</span>; }',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "status transfer through a words-returning callback handed to a same-file function fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const apply = (f: () => string) => f(); const words = () => statusLabel(status); return <span>{apply(words)}</span>; }',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "a plain callback handed to a same-file function passes",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const apply = (f: () => string) => f(); return <span>{apply(() => "plain")}</span>; }',
+  },
+  {
+    name: "status transfer through an object-literal method fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const box = { text(): string { return statusLabel(status); } }; return <span>{box.text()}</span>; }',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "a plain object-literal getter beside a status field passes",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const box = { get text(): string { return "plain"; }, other: statusLabel(status) }; return <span>{box.text}</span>; }',
+  },
+  {
+    name: "status transfer through a method of a nested object field fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const box = {inner: {text(): string { return statusLabel(status); }}}; return <span>{box.inner.text()}</span>; }',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "status transfer through a method of an object written elsewhere fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const box: {text(): string; other?: number} = { text(): string { return statusLabel(status); } }; box.other = 1; return <span>{box.text()}</span>; }',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "status transfer through a method of a same-file call's result fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { function make() { return { text(): string { return statusLabel(status); } }; } return <span>{make().text()}</span>; }',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "status transfer through a getter that reads this fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const box = {raw: statusLabel(status), get text(): string { return this.raw; }}; return <span>{box.text}</span>; }',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "status transfer through a getter of a whole displayed object fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const box = { get text(): string { return statusLabel(status); } }; return <span>{JSON.stringify(box)}</span>; }',
+    hits: ["outside-the-set status"],
+  },
+  {
+    name: "a getter overriding an earlier spread status field passes",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const box = {...{text: statusLabel(status)}, get text(): string { return "plain"; }}; return <span>{box.text}</span>; }',
+  },
+  {
+    name: "a setter overriding an earlier spread status field passes",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const box = {...{text: statusLabel(status)}, set text(v: string) {}}; return <span>{String(box.text)}</span>; }',
+  },
+  {
+    name: "a method's parameter default in a whole displayed object passes",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const box = { fmt(v: string = statusLabel(status)): string { return "plain"; } }; return <span>{JSON.stringify(box)}</span>; }',
+  },
+  {
+    name: "explicit children beside a named-object children spread pass",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export function Head({status}: {status: IssueStatus}) { const props = {children: statusLabel(status)}; return <span {...props}>plain</span>; }',
+  },
+  {
     name: "status words handed to a call beside an object around a drawn object fail as an unread transfer",
     file: "features/consumer/Consumer.tsx",
     source:

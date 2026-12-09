@@ -19,6 +19,24 @@ export interface ValueAnalysis {
   reactName(call: ts.CallExpression): string | undefined;
   resultCalls(name: ts.Identifier): ts.CallExpression[];
 }
+/** The object literal `this` stands for: the one that declares, directly, the method, getter or
+ *  setter that is the nearest function around `this` other than an arrow. Any other `this`,
+ *  including one inside a class, stays unresolved. */
+export function thisObject(node: ts.Node): ts.ObjectLiteralExpression | undefined {
+  if (node.kind !== ts.SyntaxKind.ThisKeyword) return undefined;
+  const owner = ts.findAncestor(
+    node.parent,
+    (ancestor) =>
+      ts.isClassLike(ancestor) || (ts.isFunctionLike(ancestor) && !ts.isArrowFunction(ancestor))
+  );
+  return owner &&
+    (ts.isMethodDeclaration(owner) ||
+      ts.isGetAccessorDeclaration(owner) ||
+      ts.isSetAccessorDeclaration(owner)) &&
+    ts.isObjectLiteralExpression(owner.parent)
+    ? owner.parent
+    : undefined;
+}
 
 export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysis {
   /** The symbol `name` stands for: for a shorthand property (`{label}`), the variable it reads or
@@ -519,15 +537,26 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
   };
   type Selection = { values: ts.Expression[]; dependencies: Set<ts.Symbol> };
   const selectedMemo = new Map<ts.Expression, Map<string, Selection>>();
+  // How many reads a re-entry guard has cut short: a call whose returns are being selected, an
+  // object read again through `this`, or an expression whose functions are being read. A memo
+  // keeps only a read that cut none.
+  let cuts = 0;
+  // The calls whose returns are being selected, so a call met again inside them ends there.
+  const selectingCalls = new Set<ts.CallExpression>();
+  // The object literals being read through `this`, with the least path length each is read at:
+  // as for a name's route, a re-entry at a path no shorter ends there and keeps `this`.
+  const selectingThis = new Map<ts.ObjectLiteralExpression, number>();
   /** Read a finite field path without flattening sibling fields. Follow local aliases,
-   *  patterns, literal spreads and choices; retain the value reached at an unsupported read,
-   *  as bound values do for a call result. `route` records the least remaining path length per
-   *  symbol: a shorter re-entry can resolve a self-reference; an equal or longer one ends a cycle.
-   *  Unknown selectors, array rest positions and spread lengths may reach more than one entry.
-   *  Specific reads never substitute deeper writes for their parent object; `includeDeeper`
-   *  keeps those writes when a whole displayed or bound value carries them. Callable selection
-   *  keeps the default precise-field mode. Nodes keep lexical identity. Cache only selections
-   *  independent of their incoming route, and propagate dependencies even on cache hits. */
+   *  patterns, literal spreads, choices, the returns of a same-file call and `this` of an
+   *  object-literal method or accessor; retain the value reached at an unsupported read, as bound
+   *  values do for a call result, and keep a followed call as well. `route` records the least
+   *  remaining path length per symbol: a shorter re-entry can resolve a self-reference; an equal
+   *  or longer one ends a cycle. Unknown selectors, array rest positions and spread lengths may
+   *  reach more than one entry. Specific reads never substitute deeper writes for their parent
+   *  object; `includeDeeper` keeps those writes when a whole displayed or bound value carries
+   *  them. Callable selection keeps the default precise-field mode. Nodes keep lexical identity.
+   *  Cache only selections independent of their incoming route that no re-entry guard cut
+   *  short, and propagate dependencies even on cache hits. */
   const selected = (
     expression: ts.Expression,
     path: Key[],
@@ -540,8 +569,9 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
     let saved = selectedMemo.get(expression)?.get(key);
     if (!saved || !outsideRoute(saved.dependencies, route)) {
       const read = new Set<ts.Symbol>();
+      const before = cuts;
       saved = { values: select(expression, path, includeDeeper, route, read), dependencies: read };
-      if (outsideRoute(read, route)) {
+      if (outsideRoute(read, route) && cuts === before) {
         let entries = selectedMemo.get(expression);
         if (!entries) {
           entries = new Map();
@@ -553,6 +583,11 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
     if (dependencies) for (const symbol of saved.dependencies) dependencies.add(symbol);
     return saved.values;
   };
+  /** In an object literal, read from its last property back: a data field, a getter's returns
+   *  or a method's name (standing for the method, with no fields of its own) at the selected key
+   *  ends the read. A setter ends it as well; only the nearest earlier definition of its field,
+   *  where that is the getter of its pair, still yields. A call keeps itself and adds what its
+   *  same-file callees return at the path. */
   const select = (
     expression: ts.Expression,
     path: Key[],
@@ -613,15 +648,61 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
       const properties = objectProperties(inner, route, dependencies);
       for (let at = properties.length - 1; at >= 0; at--) {
         const property = properties[at];
-        if (ts.isSpreadAssignment(property)) add(property.expression, path);
-        else if (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) {
-          const field = fieldOf(property.name);
-          if (key !== undefined && field !== undefined && field !== key) continue;
-          add(ts.isPropertyAssignment(property) ? property.initializer : property.name, rest);
-          if (key !== undefined && field === key) break;
+        if (ts.isSpreadAssignment(property)) {
+          add(property.expression, path);
+          continue;
         }
+        const field = fieldOf(property.name);
+        if (key !== undefined && field !== undefined && field !== key) continue;
+        if (ts.isPropertyAssignment(property)) add(property.initializer, rest);
+        else if (ts.isShorthandPropertyAssignment(property)) add(property.name, rest);
+        else if (ts.isGetAccessorDeclaration(property))
+          for (const value of returned(property)) add(value, rest);
+        else if (ts.isMethodDeclaration(property)) {
+          if (rest.length === 0 && property.body && ts.isIdentifier(property.name))
+            found.add(property.name);
+        } else if (key !== undefined && field === key)
+          for (let earlier = at - 1; earlier >= 0; earlier--) {
+            const paired = properties[earlier];
+            if (ts.isSpreadAssignment(paired) || fieldOf(paired.name) !== key) continue;
+            if (ts.isGetAccessorDeclaration(paired))
+              for (const value of returned(paired)) add(value, rest);
+            break;
+          }
+        if (key !== undefined && field === key) break;
       }
       return [...found];
+    }
+    if (ts.isCallExpression(inner)) {
+      // The call stays the value reached, judged whole, since no parameter is bound to its
+      // argument; a call met again while its returns are selected adds nothing more there.
+      found.add(expression);
+      if (selectingCalls.has(inner)) {
+        cuts++;
+        return [...found];
+      }
+      selectingCalls.add(inner);
+      try {
+        for (const fn of callees(inner)) for (const value of returned(fn)) add(value, path);
+      } finally {
+        selectingCalls.delete(inner);
+      }
+      return [...found];
+    }
+    const object = thisObject(inner);
+    if (object) {
+      const readAt = selectingThis.get(object);
+      if (readAt !== undefined && path.length >= readAt) {
+        cuts++;
+        return [expression];
+      }
+      selectingThis.set(object, path.length);
+      try {
+        return selected(object, path, includeDeeper, route, dependencies);
+      } finally {
+        if (readAt === undefined) selectingThis.delete(object);
+        else selectingThis.set(object, readAt);
+      }
     }
     if (!ts.isIdentifier(inner)) return [expression];
     const symbol = symbolOf(inner);
@@ -681,15 +762,28 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
     if (!symbol) return [];
     const saved = boundMemo.get(symbol);
     if (saved !== undefined) return saved;
+    const before = cuts;
     const values = boundValues(symbol, new Map([[symbol, 0]]));
-    boundMemo.set(symbol, values);
+    if (cuts === before) boundMemo.set(symbol, values);
     return values;
   };
+  // The expressions whose functions are being read, so a call whose callee's returns lead back
+  // to one of them ends there.
+  const following = new Set<ts.Node>();
   /** The functions of its own file an expression evaluates to. Reuse finite field selection for
-   *  local aliases, patterns and literal containers; wrappers, choices and React's useCallback
-   *  keep the same callable identity. Each node is visited once and each reachable declaration
-   *  is returned once. A function of another module is not followed. */
+   *  local aliases, patterns and literal containers, including getter returns, the returns of a
+   *  same-file call and `this` of an object-literal method; the name of an object-literal method,
+   *  as selection yields it, stands for the method. Wrappers, choices and React's useCallback
+   *  keep callable identity; another call follows what its same-file callees return, including
+   *  a callable result. Each node is visited once per search and each declaration is returned
+   *  once; a callee is read by a search of its own, and one already being read returns nothing
+   *  more, so recursive calls end. A function of another module is not followed. */
   const functionsOf = (expression: ts.Expression): ts.FunctionLikeDeclaration[] => {
+    if (following.has(expression)) {
+      cuts++;
+      return [];
+    }
+    following.add(expression);
     const seen = new Set<ts.Node>();
     const found = new Set<ts.FunctionLikeDeclaration>();
     const visit = (value: ts.Expression): void => {
@@ -698,7 +792,14 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
       seen.add(inner);
       const written = functionOf(inner);
       if (written) found.add(written);
-      else if (ts.isIdentifier(inner)) {
+      else if (
+        ts.isIdentifier(inner) &&
+        ts.isMethodDeclaration(inner.parent) &&
+        inner.parent.name === inner &&
+        ts.isObjectLiteralExpression(inner.parent.parent)
+      ) {
+        if (inner.parent.body) found.add(inner.parent);
+      } else if (ts.isIdentifier(inner)) {
         const declarations = (symbolOf(inner)?.declarations ?? []).filter(
           (declaration): declaration is ts.FunctionDeclaration =>
             ts.isFunctionDeclaration(declaration) && declaration.body !== undefined
@@ -721,18 +822,22 @@ export function valueAnalysis({ checker, origin }: ModuleIdentity): ValueAnalysi
           visit(inner.left);
           visit(inner.right);
         }
-      } else if (
-        ts.isCallExpression(inner) &&
-        reactName(inner) === "useCallback" &&
-        inner.arguments[0] !== undefined
-      )
-        visit(inner.arguments[0]);
+      } else if (ts.isCallExpression(inner)) {
+        if (reactName(inner) === "useCallback") {
+          if (inner.arguments[0] !== undefined) visit(inner.arguments[0]);
+        } else for (const fn of callees(inner)) for (const held of returned(fn)) visit(held);
+      }
     };
-    visit(expression);
+    try {
+      visit(expression);
+    } finally {
+      following.delete(expression);
+    }
     return [...found].filter((fn) => fn.getSourceFile() === expression.getSourceFile());
   };
   /** The functions a call runs that this reader follows: what its callee evaluates to
-   *  (`functionsOf`), or for React's `useMemo`, what its first argument evaluates to. */
+   *  (`functionsOf`), including a same-file call's callable result, or for React's `useMemo`,
+   *  what its first argument evaluates to. */
   const callees = (call: ts.CallExpression): ts.FunctionLikeDeclaration[] => {
     if (reactName(call) !== "useMemo") return functionsOf(call.expression);
     const fn = call.arguments[0];

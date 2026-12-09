@@ -13,7 +13,7 @@ import {
   unwrapped,
 } from "./syntax";
 import type { Part, Signal } from "./table";
-import type { ValueAnalysis } from "./value-analysis";
+import { thisObject, type ValueAnalysis } from "./value-analysis";
 
 export interface StatusWordContext {
   parts: Part[];
@@ -27,8 +27,16 @@ export interface StatusWordRules {
   forFile(file: string): (node: ts.Node) => void;
 }
 type FieldPath = Parameters<ValueAnalysis["selected"]>[1];
+/** A place a node is drawn: the element, how a hit names it, the value judged there and the
+ *  field path of that value the place displays. */
+type Drawing = {
+  element: ts.JsxElement | ts.JsxOpeningLikeElement;
+  place: string;
+  value: ts.Expression;
+  path?: FieldPath;
+};
 
-/** Where `node` is drawn: the climb passes through expressions, transparent fragments and
+/** Every place `node` is drawn: the climb passes through expressions, transparent fragments and
  *  functions, and on from a `return` to the function it returns from. It ends at the first
  *  element whose children hold it, except an <option>, whose native control draws its words,
  *  or at a component's prop other than `key`, `aria-*` or `data-*`. A component's prop after a
@@ -36,19 +44,16 @@ type FieldPath = Parameters<ValueAnalysis["selected"]>[1];
  *  is an <option> or the climb passed a property inside that prop or a function. Of its other
  *  props it draws only `dangerouslySetInnerHTML.__html`, even through a function. Both props
  *  may be attributes or spreads written in place; a whole HTML payload selects only `__html`.
+ *  A spread of any other value selects its `children` (except on <option>) and its
+ *  `dangerouslySetInnerHTML.__html`, only while still selecting and before passing a function,
+ *  and not a prop a later attribute sets, nor `children` where the element has JSX children
+ *  (whitespace text holding a line break and an empty expression are none: JSX drops them).
  *  `value` captures field reads, not surrounding composites or fragments. A method keeps its
  *  receiver rather than its callable field; a call stops capture. A drawing path applies only
  *  to a whole payload still being captured, never to a receiver or argument inside a call.
  *  A tag, another intrinsic prop, a verdict, a discarded comma operand, an element-access index
  *  or another statement draws nothing. */
-function drawnIn(node: ts.Expression):
-  | {
-      element: ts.JsxElement | ts.JsxOpeningLikeElement;
-      place: string;
-      value: ts.Expression;
-      path?: FieldPath;
-    }
-  | undefined {
+function drawnIn(node: ts.Expression): Drawing[] {
   let called = false;
   let value = node;
   let selecting = true;
@@ -64,7 +69,7 @@ function drawnIn(node: ts.Expression):
         parent.parent,
         ts.isFunctionLike
       );
-      if (!fn) return undefined;
+      if (!fn) return [];
       called = true;
       parent = fn;
     } else if (
@@ -73,34 +78,62 @@ function drawnIn(node: ts.Expression):
         parent.operatorToken.kind === ts.SyntaxKind.CommaToken &&
         parent.left === child)
     )
-      return undefined;
+      return [];
     else if (ts.isJsxAttribute(parent) || ts.isJsxSpreadAttribute(parent)) {
       const element = parent.parent.parent;
       const tag = element.tagName.getText();
       if (intrinsic(tag)) {
+        if (ts.isJsxSpreadAttribute(parent) && fields.length === 0) {
+          if (called || !selecting) return [];
+          const attributes = element.attributes.properties;
+          // The props a later attribute sets replace what the spread sets.
+          const later = new Set<string>();
+          for (const attribute of attributes.slice(attributes.indexOf(parent) + 1))
+            if (ts.isJsxAttribute(attribute)) later.add(attribute.name.getText());
+          // JSX children replace its `children`; JSX drops whitespace text holding a line break
+          // and an empty expression.
+          const ownChildren =
+            ts.isJsxOpeningElement(element) &&
+            element.parent.children.some(
+              (item) =>
+                !(ts.isJsxText(item) && item.containsOnlyTriviaWhiteSpaces) &&
+                !(ts.isJsxExpression(item) && item.expression === undefined)
+            );
+          const drawings: Drawing[] = [];
+          if (tag !== "option" && !ownChildren && !later.has("children"))
+            drawings.push({ element, place: `<${tag}>`, value, path: ["children"] });
+          if (!later.has("dangerouslySetInnerHTML"))
+            drawings.push({
+              element,
+              place: `<${tag} dangerouslySetInnerHTML>`,
+              value,
+              path: ["dangerouslySetInnerHTML", "__html"],
+            });
+          return drawings;
+        }
         // A spread written in place sets the attribute its outermost property names.
         const name = ts.isJsxAttribute(parent) ? parent.name.getText() : fields[fields.length - 1];
         const inner = ts.isJsxAttribute(parent) ? fields : fields.slice(0, -1);
         if (name === "children")
           return inner.length === 0 && !called && tag !== "option"
-            ? { element, place: `<${tag}>`, value }
-            : undefined;
-        if (name !== "dangerouslySetInnerHTML") return undefined;
+            ? [{ element, place: `<${tag}>`, value }]
+            : [];
+        if (name !== "dangerouslySetInnerHTML") return [];
         const place = `<${tag} dangerouslySetInnerHTML>`;
         if (inner.length === 0)
-          return { element, place, value, path: selecting ? ["__html"] : undefined };
-        return inner[inner.length - 1] === "__html" ? { element, place, value } : undefined;
+          return [{ element, place, value, path: selecting ? ["__html"] : undefined }];
+        return inner[inner.length - 1] === "__html" ? [{ element, place, value }] : [];
       }
       if (ts.isJsxSpreadAttribute(parent))
-        return called ? undefined : { element, place: `<${tag} {...}>`, value };
+        return called ? [] : [{ element, place: `<${tag} {...}>`, value }];
       const name = parent.name.getText();
       return called || name === "key" || /^(?:aria|data)-/.test(name)
-        ? undefined
-        : { element, place: `<${tag} ${name}>`, value };
+        ? []
+        : [{ element, place: `<${tag} ${name}>`, value }];
     } else if (ts.isJsxElement(parent)) {
       const tag = parent.openingElement.tagName.getText();
-      return tag === "option" ? undefined : { element: parent, place: `<${tag}>`, value };
-    } else if (opening(parent) || verdict(parent)) return undefined;
+      return tag === "option" ? [] : [{ element: parent, place: `<${tag}>`, value }];
+    } else if (opening(parent) || verdict(parent)) return [];
     else if (ts.isFunctionLike(parent)) called = true;
     else if (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent))
       fields.push(fieldOf(parent.name));
@@ -112,7 +145,7 @@ function drawnIn(node: ts.Expression):
         ts.isTemplateSpan(parent)
       )
     )
-      return undefined;
+      return [];
     if (
       !called &&
       selecting &&
@@ -136,7 +169,7 @@ function drawnIn(node: ts.Expression):
       }
     }
   }
-  return undefined;
+  return [];
 }
 /** What a value may carry of a part's words: true for the words, the call they may reach it
  *  through that the census does not read (an unread transfer), or undefined for neither. */
@@ -190,15 +223,18 @@ export function statusWordRules({
    *  follows (`callees`), which carries what that function returns, or a local name bound to a
    *  value that carries them (`bound`), or a contributing subexpression carries them. A selected
    *  field keeps its path; a comma contributes only its last operand and an element-access
-   *  index is not text. Blocks, JSX, functions and verdicts carry nothing: JSX's words are judged
-   *  where it draws them, a function is not called by React's `useCallback`, and a comparison,
-   *  `in`, `instanceof`, `!`, `typeof`, `void` or `delete` cannot return its input words. What a
-   *  function returns is read once per drawing context; one met again in the same context while
-   *  it is being read returns nothing more there, and only the head of such a cycle keeps what
-   *  it read. Where the words may reach the value through a call this rule does not
-   *  read, the value carries that call as an unread transfer: a call it does not follow handed
-   *  one of the words' functions, or a function whose returns carry the words; for a local
-   *  name, a call of a function that comes from the same call result as its value
+   *  index is not text. Object-literal getters carry their returns; methods and setters carry
+   *  nothing until called; `this` of an object-literal method or accessor carries what its
+   *  object does, read once per drawing as a name is. Blocks, JSX, other functions and verdicts
+   *  carry nothing: JSX's words are judged where it draws them, a function is not called by
+   *  React's `useCallback`, and a comparison, `in`, `instanceof`, `!`, `typeof`, `void` or
+   *  `delete` cannot return its input words. What a function returns is read once per drawing
+   *  context; one met again in the same context while it is being read returns nothing more
+   *  there, and only the head of such a cycle keeps what it read. Where the words may reach the
+   *  value through a call this rule does not read, the value carries that call as an unread
+   *  transfer: a call, followed or not, handed one of the words' functions or a function whose
+   *  returns carry the words, since no parameter is bound to its argument; for a local name, a
+   *  call of a function that comes from the same call result as its value
    *  (`resultCalls`) whose arguments carry them; and, for the drawn local name itself where its
    *  values are not all primitive literals, a call its value is handed to (`handed`) whose other
    *  arguments carry them at an overlapping field path. Displayed fields and whole HTML payloads
@@ -236,7 +272,8 @@ export function statusWordRules({
     };
     /** Whether an expression evaluates to one of the words' functions. The finite grammar follows
      *  lexical origins, wrappers, the last comma operand, conditional and logical choices,
-     *  React's useCallback and local bound values. Field reads reuse `selected`, preserving
+     *  React's useCallback, local bound values and returns of same-file callees, so a call of a
+     *  same-file function's result can speak the words. Field reads reuse `selected`, preserving
      *  literal selectors through local aliases, patterns and literal spreads. Array rest positions
      *  are conservative; later field keys remain selected. `seen` visits each node once per search. */
     const wordFunction = (expression: ts.Node, seen: Set<ts.Node>): boolean => {
@@ -257,6 +294,10 @@ export function statusWordRules({
         found = wordFunction(inner.whenTrue, seen) || wordFunction(inner.whenFalse, seen);
       else if (ts.isCallExpression(inner) && reactName(inner) === "useCallback")
         found = inner.arguments[0] !== undefined && wordFunction(inner.arguments[0], seen);
+      else if (ts.isCallExpression(inner))
+        found = callees(inner).some((fn) =>
+          returned(fn).some((value) => wordFunction(value, seen))
+        );
       else if (ts.isPropertyAccessExpression(inner) || ts.isElementAccessExpression(inner))
         found = selected(inner.expression, [fieldOf(inner)]).some((value) =>
           wordFunction(value, seen)
@@ -275,8 +316,8 @@ export function statusWordRules({
       spokenMemo.set(call, found);
       return found;
     };
-    // What an argument carries where the call's use of it is not read: one of the words'
-    // functions, or a function it evaluates to whose returns carry the words, may be run by the
+    // What an argument carries: even a followed call binds no parameter to its argument here.
+    // A words-source function or a function whose returns carry the words may be run by the
     // call, an unread transfer through it.
     const argumentCarries = (
       argument: ts.Expression,
@@ -304,6 +345,12 @@ export function statusWordRules({
       call.arguments.some(
         (argument) => argument !== except && argumentCarries(argument, call, seen) !== undefined
       );
+    /** A call whose callee evaluates to one of the words' functions (`spoken`) carries them, and
+     *  React's useCallback carries nothing; both end the read there. Otherwise the receiver, the
+     *  returns of the followed callees (React's useMemo runs its callback) and every argument are
+     *  read: proven words from any of them win (`combined`), and otherwise the first unread call
+     *  in the order receiver, returns, arguments. Every argument uses the unread-transfer rule,
+     *  followed or not, because no parameter is bound to its argument. */
     const callCarries = (
       call: ts.CallExpression,
       seen: Set<ts.Node>,
@@ -322,12 +369,7 @@ export function statusWordRules({
       );
       for (const fn of fns) found = combined(found, returns(fn, drawing));
       for (const argument of call.arguments)
-        found = combined(
-          found,
-          fns.length > 0
-            ? carry(argument, seen, drawing)
-            : argumentCarries(argument, call, seen, drawing)
-        );
+        found = combined(found, argumentCarries(argument, call, seen, drawing));
       return found;
     };
     const nameCarries = (
@@ -364,6 +406,10 @@ export function statusWordRules({
       const inner = unwrapped(expression);
       if (ts.isPropertyAccessExpression(inner) || ts.isElementAccessExpression(inner))
         return project(inner.expression, [fieldOf(inner), ...path], seen, drawing);
+      if (thisObject(inner)) {
+        if (seen.has(inner)) return undefined;
+        seen.add(inner);
+      }
       const picked = selected(expression, path, true);
       if (ts.isIdentifier(inner))
         return (
@@ -376,6 +422,7 @@ export function statusWordRules({
     const carry = (value: ts.Node, seen: Set<ts.Node>, drawing = false): Carried => {
       const inner = unwrapped(value);
       if (inner !== value) return carry(inner, seen, drawing);
+      if (ts.isGetAccessorDeclaration(value)) return returns(value, drawing);
       if (
         ts.isBlock(value) ||
         ts.isJsxElement(value) ||
@@ -383,9 +430,17 @@ export function statusWordRules({
         ts.isJsxFragment(value) ||
         ts.isArrowFunction(value) ||
         ts.isFunctionExpression(value) ||
+        ts.isMethodDeclaration(value) ||
+        ts.isSetAccessorDeclaration(value) ||
         verdict(value)
       )
         return undefined;
+      const object = thisObject(value);
+      if (object) {
+        if (seen.has(value)) return undefined;
+        seen.add(value);
+        return carry(object, seen, drawing);
+      }
       if (ts.isCallExpression(value)) return callCarries(value, seen, drawing);
       if (ts.isIdentifier(value))
         return nameCarries(value, seen) ?? (drawing ? unread(value, [], seen) : undefined);
@@ -446,22 +501,24 @@ export function statusWordRules({
           wordParts.length > 0 &&
           (ts.isCallExpression(node) || (ts.isIdentifier(node) && reference(node)))
         ) {
-          const drawn = drawnIn(node);
-          if (drawn)
+          // One hit per node and part, however many places draw the node.
+          const hit = new Set<string>();
+          for (const drawn of drawnIn(node))
             for (const { part, carries } of wordParts) {
-              if (owned(drawn.element, part.part)) continue;
+              if (hit.has(part.part) || owned(drawn.element, part.part)) continue;
               const carried = carries(drawn.value, drawn.path);
-              if (carried !== undefined)
-                add({
-                  file,
-                  node,
-                  rule: "outside-the-set",
-                  part: part.part,
-                  detail:
-                    carried === true
-                      ? `${part.part} words drawn in ${drawn.place}`
-                      : `${part.part} words may reach ${drawn.place} through an unread call of ${normal(carried.expression.getText())}`,
-                });
+              if (carried === undefined) continue;
+              hit.add(part.part);
+              add({
+                file,
+                node,
+                rule: "outside-the-set",
+                part: part.part,
+                detail:
+                  carried === true
+                    ? `${part.part} words drawn in ${drawn.place}`
+                    : `${part.part} words may reach ${drawn.place} through an unread call of ${normal(carried.expression.getText())}`,
+              });
             }
         }
       };

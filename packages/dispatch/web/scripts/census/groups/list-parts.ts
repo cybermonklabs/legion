@@ -22,14 +22,30 @@
  *  property inside that prop. The `__html` of its dangerouslySetInnerHTML draws the words
  *  (`<div dangerouslySetInnerHTML>`), even after passing a function. Both props can be set as
  *  attributes or by a spread of an object written in place; a whole HTML payload is judged by
- *  its `__html` alone. That selection is not applied to an argument or method receiver inside
- *  a call producing the payload. Nothing is drawn inside the children of a component that
- *  resolves to one of the part's files, wrappers and render callbacks included. A value carries
- *  the words where it calls one of the part's words sources or a same-file function that returns
- *  them. Both callable readings follow lexical aliases and shorthand properties, wrappers,
- *  the last comma operand, conditional or logical choices, React's useCallback, and literal
- *  array/object fields and spreads, also through finite local aliases and destructuring.
- *  Callable choices visit each reachable node once and keep each callable declaration once.
+ *  its `__html` alone. A spread of any other value on an intrinsic element draws its `children`
+ *  (except on <option>) and its `dangerouslySetInnerHTML.__html`, before passing a function,
+ *  except a prop a later attribute of the element sets, and `children` where the element has
+ *  JSX children (whitespace text holding a line break and an empty expression are none: JSX
+ *  drops them). A node drawn in several such places has one hit per part. These selections
+ *  apply only to the value being captured, never to an argument or method receiver inside a
+ *  call producing it: a call producing a spread or a payload is judged as a whole value (its
+ *  returns, receiver and arguments), besides the fields its same-file callees return at the
+ *  selected path.
+ *  Nothing is drawn inside the children of a component that resolves to one of the part's files,
+ *  wrappers and render callbacks included. A value carries the words where it calls one of the
+ *  part's words sources or a same-file function that returns them, including a call of a
+ *  same-file function's result. Both callable readings follow lexical aliases and shorthand
+ *  properties, wrappers, the last comma operand, conditional or logical choices, React's
+ *  useCallback, and literal array/object fields and spreads, also through finite local aliases
+ *  and destructuring. Field selection also reads what a same-file call returns at the selected
+ *  path, besides the call itself, and reads `this` inside a method, getter or setter declared
+ *  directly in an object literal as that literal; any other `this` stays unresolved. An object
+ *  literal is read from its last property back: a data field, a getter's returns or a method
+ *  (which carries nothing until called) at the selected key ends the read, and so does a
+ *  setter, after which only the getter it pairs with, if that is the nearest earlier
+ *  definition of the field, still yields. Callable choices visit each node once per search and
+ *  keep each callable declaration once; a callee is read by a search of its own, and one
+ *  already being read adds nothing more.
  *  Selected-container choices reuse route-independent field selections and deduplicate candidate
  *  nodes before callers read them. Root holder writes are memoized per symbol; field selection
  *  reads each distinct candidate once against all of its write paths. Holder traversals keep
@@ -38,9 +54,10 @@
  *  through cache hits and recomputes. Only equal value nodes or call/argument nodes at the same
  *  exact path coalesce, in first-seen order; distinct field paths and arguments stay separate.
  *  Selection cache entries keep the complete field path and read mode, and reuse requires that
- *  none of their route dependencies is active. Cyclic reads retain their opaque value, while
- *  shorter-path re-entry may still resolve a self-reference. This finite traversal claims no
- *  worst-case cost bound.
+ *  none of their route dependencies is active. A selection or bound-value read that a re-entry
+ *  guard cut short (a call whose returns are already being selected, or a callee already being
+ *  read) is not cached. Cyclic reads retain their opaque value, while shorter-path re-entry may
+ *  still resolve a self-reference. This finite traversal claims no worst-case cost bound.
  *  A selected local arrow is the same callable whether invoked directly or handed to another
  *  call. Array rest selections may reach any source element, retaining later field keys;
  *  object rest keeps the selected key. Literal selectors otherwise keep their field or array
@@ -49,24 +66,30 @@
  *  field reads do not substitute sibling or deeper writes for the selected callable. A whole
  *  displayed field or method receiver carries writes inside that selected value, not its
  *  siblings. A method's receiver is judged separately from its callable field. A same-file
- *  function can be declared, bound to an arrow or function expression, or selected through that
- *  finite callable grammar; React's useMemo runs its callback. A value also carries the words
- *  where it reads a local name bound to a value that carries them: what it starts with, what an
- *  assignment or a useState setter writes,
+ *  function can be declared, bound to an arrow or function expression, returned by a same-file
+ *  call, declared as an object-literal method, or selected through that finite field grammar,
+ *  so a method is found through nested fields, choices, a receiver with other writes, a
+ *  same-file call's result and `this`. React's useMemo runs its callback. A value also carries
+ *  the words where it reads a local name bound to a value that carries them: what it starts
+ *  with, what an assignment or a useState setter writes,
  *  or what is written inside its object by an assignment or Object.assign, also through another
  *  name holding that object or a field of it. A write through a holder reaches the value only
  *  inside the field holding it. Contributing expressions carry words outside blocks, JSX,
- *  functions and verdicts. A comma contributes only its last operand, and an element-access
- *  index selects a value but is not itself displayed. A function, written in place, named or
- *  made with useCallback, carries nothing until it is called, so a callback handed to a prop
- *  draws nothing. A comparison, `in`, `instanceof`, `!`, `typeof`, `void` or `delete` never returns
- *  the words it evaluates. These resolved non-rendering computations are not drawings merely
- *  because they mention vocabulary. Where the words may reach a drawing through a call it does
- *  not read, it refuses the drawing as an unread transfer and names the call
+ *  functions and verdicts. Object-literal getters carry what they return when the whole object
+ *  is displayed, and `this` of an object-literal method or accessor carries what its object
+ *  does. A comma contributes only its last operand, and an element-access index selects a value
+ *  but is not itself displayed. A function, written in place, named, made with useCallback or
+ *  declared as an object-literal method, carries nothing until it is called; setters carry
+ *  nothing either, so parameter defaults are not displayed words. A callback handed to a prop
+ *  draws nothing. A comparison, `in`, `instanceof`, `!`, `typeof`, `void` or `delete` never
+ *  returns the words it evaluates. These resolved non-rendering computations are not drawings
+ *  merely because they mention vocabulary. Where the words may reach a drawing through a call
+ *  it does not read, it refuses the drawing as an unread transfer and names the call
  *  (`may reach <span> through an unread call of useWords`):
- *  a call it does not follow that is handed a words-source function or a function of its file whose
- *  returns carry the words (judged as any value is, JSX left to where it draws). Finite argument
- *  spreads select the tuple's entries and apply the same transfer policy as ordinary arguments;
+ *  a call, followed or not, that is handed a words-source function or a function of its file
+ *  whose returns carry the words (judged as any value is, JSX left to where it draws), since no
+ *  parameter is bound to its argument. Finite argument spreads select the tuple's entries and
+ *  apply the same transfer policy as ordinary arguments;
  *  an uncalled formatter reference is still no rendered text. It also refuses a call handed
  *  the drawn local name or an overlapping field as an argument (also inside an object or array
  *  literal) or as the receiver of a method, beside another argument that carries the words,
@@ -90,9 +113,10 @@
  *  React's useState setter keeps its precise reading as a write of the argument's value, and
  *  proven words win over an unread transfer. It does not follow a function of another file, so
  *  words such a function returns are out of its view unless they reach a drawing in the
- *  member's own code; nor does it see a spread of a named object (`<div {...props}/>`), a
- *  setter handed to another component or an imperative write to a DOM node. It is no complete
- *  analysis of JavaScript.
+ *  member's own code; nor does it see a setter handed to another component, an imperative write
+ *  to a DOM node, or a write through `this` or a call handed `this` that may change it: it
+ *  resolves `this` only to read its object.
+ *  It is no complete analysis of JavaScript.
  *  view-draws-frame refuses intrinsic overflow-auto/overflow-y-auto and ViewportAnchor in a
  *  view; view-draws-control refuses non-checkbox inputs, selects and picker/menu roles;
  *  view-draws-age-words refuses formatter calls in a view, even from the canonical age part.
