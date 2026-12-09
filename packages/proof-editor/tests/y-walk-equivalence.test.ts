@@ -25,6 +25,8 @@
  * the binding's reads once that transaction has ended. Yjs also starts a formatting-cleanup
  * transaction after a remote change to marked text. When that cleanup changes nothing, the
  * document is kept, so the next change's walk still starts at the block that holds the caret.
+ * A transaction appended to a local edit takes no walk: the patch's undo hunk keeps the caret its
+ * root saved, and the undo plugin's probe holds it to the old state's.
  *
  * Each row runs Dispatch's own editor (`createProofEditor`, with shared Undo and a cursor plugin)
  * in happy-dom, beside the room's other copy of the document, whose changes reach the reader at
@@ -183,7 +185,11 @@ function watch(reader: Reader, scenario: Plugin[] = []): Watch {
       apply(tr, _value, oldState, state) {
         const taken: Taken | null | undefined = yUndoPluginKey.getState(state)?.prevSel;
         if (taken == null) return null;
-        const upstream = json(getRelativeSelection(binding, oldState));
+        const root: Transaction | undefined = tr.getMeta("appendedTransaction");
+        const kept = root !== undefined && !root.getMeta(ySyncPluginKey)?.isChangeOrigin;
+        const before: Taken | null | undefined = yUndoPluginKey.getState(oldState)?.prevSel;
+        const upstream =
+          kept && before != null ? json(before) : json(getRelativeSelection(binding, oldState));
         compare("the undo plugin", `prevSel for ${kind(tr)}`, json(taken), upstream);
         return null;
       },
@@ -363,8 +369,8 @@ const UPSTREAM = {
     '"Second typed paragraph.":12@49',
     '"Second typed paragraph.":12@62',
     '"Closing paragraph where the caret stays put.":4@153',
-    // The Undo puts back the caret its step kept.
-    '"Second paragraph.":12@62',
+    // The Undo puts back the caret its step kept, where the typing started.
+    '"Second paragraph.":6@56',
     // The Redo keeps the caret it maps; its step's caret waits for the next transaction.
     '"Closing paragraph where the caret stays put.":1@150',
     // The Undo's own dispatch took the caret before it against the mapping the Undo left, six

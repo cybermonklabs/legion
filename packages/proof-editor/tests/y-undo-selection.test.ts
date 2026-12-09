@@ -1,6 +1,6 @@
 /**
  * Where the reader's selection stands through typing and shared Undo, Redo and Undo, held to what
- * the same row gives with the unpatched package.
+ * the same row gives with the walk's fast start turned off.
  *
  * On every Yjs transaction y-prosemirror's binding maps the reader's selection to Yjs relative
  * positions (`getRelativeSelection`), and so does the undo plugin's `apply` for each transaction's
@@ -13,12 +13,14 @@
  * mapping. The mapping's document, not the old state's, is what upstream's walk from the first
  * block counts, so the answers are upstream's (`tests/y-walk-equivalence.test.ts` compares the
  * undo plugin's, the binding's and the cursor plugin's); this row holds the carets a reader sees
- * to the unpatched package's.
+ * to the ones upstream's walk gives.
  *
  * The paragraph holding `Alpha` is the third top-level block, after a paragraph and a list, so a
  * walk that starts at the holding block starts elsewhere than upstream's walk from the first. The
- * first Undo leaves the caret at the start of the paragraph after it, which no key changes, so
- * the Redo runs with the caret past the paragraph it makes longer. In the Redo's dispatch, a walk
+ * first Undo puts the caret back after `Alpha`, where the typing started, as the patch's kept caret
+ * of a transaction appended to a local edit does; the row then moves it to the start of the
+ * paragraph after it, which no key changes, so the Redo runs with the caret past the paragraph it
+ * makes longer. In the Redo's dispatch, a walk
  * given the old state's document would start at the caret's own paragraph and the last Undo would
  * put the caret at 78; the walk over the mapping counts the longer paragraph, as upstream's does,
  * and the last Undo puts it back at 76.
@@ -75,19 +77,19 @@ function caret(text: string, offset: number, pos: number): Held {
   return { anchor: { offset, pos, text }, head: { offset, pos, text } };
 }
 
-/** The selections this row gives with the unpatched package, recorded from a run of this file at
- *  commit 5f38fc74b966fd82f7a4f125c4661574a24e112e, which applies no patch to y-prosemirror. The
- *  first Undo puts the caret at the start of the later paragraph rather than after `Alpha`, where
- *  the typing started: that is where the unpatched package places it, and what this row holds. */
-const UNPATCHED: Record<Step, Held> = {
+/** The selections this row gives with the walk's fast start turned off in
+ *  `absolutePositionToRelativePosition`, so that every walk goes from the first block as upstream's
+ *  does: recorded from a run of this file. The first Undo puts the caret back after `Alpha`, where
+ *  the typing started, as the patch's kept caret does. */
+const UPSTREAM_WALK: Record<Step, Held> = {
   before: caret("Alpha", 5, 76),
   typed: caret("Alpha beta gamma", 16, 87),
-  undo: caret(LATER, 0, 78),
+  undo: caret("Alpha", 5, 76),
   redo: caret(LATER, 0, 89),
   undoAgain: caret("Alpha", 5, 76),
 };
 
-test("type after Alpha, Undo, Redo, Undo: each selection is the one the unpatched package gives", async () => {
+test("type after Alpha, Undo, a caret moved past it, Redo, Undo: each selection is the one upstream's walk gives", async () => {
   await withTwoEditors(
     DOCUMENT,
     ({ alice, sync }) => {
@@ -111,12 +113,15 @@ test("type after Alpha, Undo, Redo, Undo: each selection is the one the unpatche
         ["redo", "Mod-Shift-z"],
         ["undoAgain", "Mod-z"],
       ] as const) {
+        // Before the Redo the caret moves to the start of the later paragraph, past the paragraph
+        // the Redo makes longer, which is where a walk given the old state's document goes wrong.
+        if (step === "redo") placeCaret(alice, endOfParagraph(alice.state.doc, 2) + 2);
         pressKey(alice, chord);
         sync();
         seen[step] = held(alice);
       }
       console.log(`y-undo-selection: ${JSON.stringify(seen)}`);
-      expect(seen).toEqual(UNPATCHED);
+      expect(seen).toEqual(UPSTREAM_WALK);
     },
     SHARED_UNDO
   );

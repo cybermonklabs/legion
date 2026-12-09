@@ -81,7 +81,7 @@ index 1fcf63aae3d5ba0152566c584d3ed972b4ba1cce..c9635eb276f4c8e0b1fa3b4f57b6b100
       * View is ready to listen to changes. Register observers.
       * @param {any} prosemirrorView
 diff --git a/dist/y-prosemirror.cjs b/dist/y-prosemirror.cjs
-index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..aa85e799a789315f0c5d617e84905e9fb35d20ab 100644
+index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273c8df454b 100644
 --- a/dist/y-prosemirror.cjs
 +++ b/dist/y-prosemirror.cjs
 @@ -297,10 +297,14 @@ const ySyncPlugin = (yXmlFragment, {
@@ -529,8 +529,12 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..aa85e799a789315f0c5d617e84905e9f
            );
            if (
              current.cursor == null ||
-@@ -2147,7 +2374,13 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
+@@ -2145,9 +2372,17 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
+       const hasUndoOps = undoManager.undoStack.length > 0;
+       const hasRedoOps = undoManager.redoStack.length > 0;
        if (binding) {
++        const root = tr.getMeta('appendedTransaction');
++        const appendedToALocalEdit = root !== undefined && !(root.getMeta(ySyncPluginKey) || {}).isChangeOrigin;
          return {
            undoManager,
 -          prevSel: getRelativeSelection(binding, oldState),
@@ -540,7 +544,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..aa85e799a789315f0c5d617e84905e9f
 +          // upstream's walk over the mapping does. Neither `oldState.doc` nor `state.doc` would:
 +          // in `_typeChanged`'s dispatch the mapping holds the new nodes, and in a transaction
 +          // the binding has not yet written to Yjs it holds the old ones.
-+          prevSel: getRelativeSelection(binding, oldState, binding._mappedDocNow()),
++          prevSel: appendedToALocalEdit ? val.prevSel : getRelativeSelection(binding, oldState, binding._mappedDocNow()),
            hasUndoOps,
            hasRedoOps
          }
@@ -1002,11 +1006,15 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
    }
  }
 diff --git a/src/plugins/undo-plugin.js b/src/plugins/undo-plugin.js
-index 7c9448ba4215a9904390468d8d22d5d7b6656435..98ca0f9ea3e33a3d5a196259a69a9da00ab0f788 100644
+index 7c9448ba4215a9904390468d8d22d5d7b6656435..4f75aacee0d610779da61fa4c67560ff2787431a 100644
 --- a/src/plugins/undo-plugin.js
 +++ b/src/plugins/undo-plugin.js
-@@ -85,7 +85,13 @@ export const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOri
+@@ -83,9 +83,17 @@ export const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOri
+       const hasUndoOps = undoManager.undoStack.length > 0
+       const hasRedoOps = undoManager.redoStack.length > 0
        if (binding) {
++        const root = tr.getMeta('appendedTransaction')
++        const appendedToALocalEdit = root !== undefined && !(root.getMeta(ySyncPluginKey) || {}).isChangeOrigin
          return {
            undoManager,
 -          prevSel: getRelativeSelection(binding, oldState),
@@ -1016,7 +1024,7 @@ index 7c9448ba4215a9904390468d8d22d5d7b6656435..98ca0f9ea3e33a3d5a196259a69a9da0
 +          // upstream's walk over the mapping does. Neither `oldState.doc` nor `state.doc` would:
 +          // in `_typeChanged`'s dispatch the mapping holds the new nodes, and in a transaction
 +          // the binding has not yet written to Yjs it holds the old ones.
-+          prevSel: getRelativeSelection(binding, oldState, binding._mappedDocNow()),
++          prevSel: appendedToALocalEdit ? val.prevSel : getRelativeSelection(binding, oldState, binding._mappedDocNow()),
            hasUndoOps,
            hasRedoOps
          }
