@@ -22,12 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // actorWriteAnswerProbes names real registered writes, not example response values.
-// Each invocation owns the objects it changes. The five browser-only lost-edit
-// participant answers are accounted for in the coverage inventory, not here.
+// Each invocation owns the objects it changes.
 func actorWriteAnswerProbes() map[string]actorWriteAnswerProbe {
 	probes := map[string]actorWriteAnswerProbe{}
 	add := func(method, route, status string, probe actorWriteAnswerProbe) {
@@ -134,6 +135,18 @@ func actorWriteAnswerProbes() map[string]actorWriteAnswerProbe {
 	add(http.MethodPut, "/api/v1/projects/{key}/spec-sources/{owner}/{repo}", "200", actorWriteSourceSave)
 	both(http.MethodPut, "/projects/{key}/legion/daemon", "200", actorWriteDaemon)
 	both(http.MethodPut, "/settings/delivery", "200", actorWriteDeliverySettings)
+	// The five lost-edit refusals register their own stored-row expectation (actorWriteLostEdit),
+	// so they are not routed through add: its actorWriteExpectStored reads an /edits answer's
+	// version, which a 409 does not have.
+	for _, name := range []string{
+		http.MethodPost + " /api/v1/artifacts/{id}/edits 409",
+		http.MethodPost + " /api/v1/issues/{key}/artifacts/{slug}/edits 409",
+		http.MethodPost + " /api/v1/projects/{key}/artifacts/{slug}/edits 409",
+		http.MethodPost + " /api/v2/artifacts/{id}/edits 409",
+		http.MethodPut + " /api/v2/comments/{id}/state 409",
+	} {
+		probes[name] = actorWriteLostEdit
+	}
 	return probes
 }
 
@@ -673,6 +686,140 @@ func actorWriteSuggestion(t *testing.T, w *actorAnswerWorld, login string, site 
 	}, http.StatusCreated))
 	awaitSettled(t, w.database, issue.PrimaryArtifactID)
 	return actorWritePost(t, w, login, site, map[string]string{"id": suggestion}, nil, "comments")
+}
+
+// actorWriteLostEditParagraph is the paragraph of a fresh write-answer document
+// (actorWriteNewDocument) a lost-edit probe writes into and T's socket removes.
+const actorWriteLostEditParagraph = "A passage the sweep reads."
+
+// actorWriteLostEdit is site's route's real 409 EDIT_LOST_TO_CONCURRENT_CHANGE, whose participants
+// are the document's connected actors (docs/lostedit.go, lostWriteParticipants): T among them,
+// connected through a writable document socket its broker token opens. On a fresh document the
+// login's own write, with no actor in its body, so that its writer is the login's person and never
+// T, replaces the text of a paragraph, or accepts a suggestion anchored in it. The write is held
+// after its first append (docs.PauseAfterFirstAppend), holding the document's advisory lock, while
+// T's socket removes that paragraph; once the room holds T's change the write goes on, finds its
+// text gone from the room, and is refused, naming T.
+//
+// The room holds T's change once it answers a request for its document, sent on T's socket after
+// the change, with a state holding everything T's copy holds (syncedPeer.barrier). The held write's
+// lock holds back only the store of T's change and the sync status that waits for that store
+// (ygo's Server.AnswerOnceStored): ygo answers a SyncStep1 at once, outside the answers a peer is
+// owed in order.
+//
+// The expected T, the whole actor and its act, is the author the version of an API write with
+// the same token stored (artifact_versions.authors), which is the actor that token's socket
+// connects as (TestADocumentSocketAdmitsABrokerTokenAsItsSession), never the answer under test.
+func actorWriteLostEdit(t *testing.T, w *actorAnswerWorld, login string, site sessionActorSite) *httptest.ResponseRecorder {
+	t.Helper()
+	hooks, ok := w.deps.Docs.(documentTestHooks)
+	if !ok {
+		t.Fatal("the world's document service has no test hooks (rlsServerConfig.docTestHooks)")
+	}
+	document := actorWriteNewDocument(t, w, site)
+	room := document.Artifact.ID
+	token := "lost-edit-T-" + uuid.NewString()
+	answer := personScopedTokenAnswer(w.caller.jkt)
+	answer.Session, answer.Person = sightHidden, rlsOwner
+	w.broker.Says(token, answer)
+	seeded := decodeBody[struct {
+		Version *struct {
+			Number int `json:"number"`
+		} `json:"version"`
+	}](t, wantStatus(t, "T's API write with its socket's token", w.serve(t, w.caller.presenting(t, http.MethodPost, "/api/v1/artifacts/"+room+"/edits", token, map[string]any{
+		"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "T's own line, written with its socket's token."}},
+	})), http.StatusOK))
+	if seeded.Version == nil {
+		t.Fatal("T's API write with its socket's token stored no version, so no stored author names T")
+	}
+	authors := actorWriteStoredJSON(t, w, `select authors from artifact_versions where artifact_id=$1 and number=$2`, room, seeded.Version.Number)
+	var stored map[string]any
+	for _, author := range actorsAt(authors, "$[]", sightHidden) {
+		if author["kind"] != "session" {
+			continue
+		}
+		if stored != nil {
+			t.Fatalf("version %d of %s lists T more than once: %v", seeded.Version.Number, room, authors)
+		}
+		stored = author
+	}
+	if stored == nil || stored["act"] == nil {
+		t.Fatalf("version %d of %s, written with T's token, lists no T author with an act: %v", seeded.Version.Number, room, authors)
+	}
+	w.expectActorAt(t, "$.participants[]", stored)
+	w.expectActorAt(t, "$.participants[].act", stored["act"])
+
+	target := actorWritePath(t, site, actorWriteDocumentValues(w, site, document))
+	body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": actorWriteLostEditParagraph, "with": "A passage the sweep reads, edited."}}}
+	if strings.HasSuffix(site.route, "/comments/{id}/state") {
+		suggestion := idOf(t, "T's fresh suggestion in the paragraph", actorWriteSeedT(t, w, http.MethodPost, "/api/v1/issues/"+w.issue+"/comments", map[string]any{
+			"body": "Say it plainer.", "anchor": map[string]any{"artifact": room, "quote": "A passage"}, "suggestion": map[string]any{"replace_with": "A paragraph"},
+		}, http.StatusCreated))
+		target, body = actorWritePath(t, site, map[string]string{"id": suggestion}), map[string]any{"state": "accepted"}
+	}
+	awaitSettled(t, w.database, room)
+	writer := w.readerToken(t, login, "lost-edit-"+uuid.NewString(), []string{model.ScopePerson, model.ScopeApprove})
+	request := brokerRequest(t, site.method, target, body, "Bearer "+writer.Token, "")
+	what := login + "'s " + site.method + " " + target
+
+	peer := w.openDocumentAs(t, room, token)
+	if scope := tokenMessageScope(t, peer); scope != "read-write" {
+		t.Fatalf("T's socket is answered %q, want read-write: its token may write the document", scope)
+	}
+	if err := hooks.ArmLiveWritePause(room, docs.PauseAfterFirstAppend); err != nil {
+		t.Fatalf("arm the pause after the first append of %s: %v", what, err)
+	}
+	// Released below once T's change is in the room; a run that fails first leaves no write held.
+	t.Cleanup(func() { _, _ = hooks.ReleaseLiveWritePause(room, docs.PauseAfterFirstAppend) })
+	awaiting, stopAwaiting := context.WithCancel(testwait.Context(t))
+	defer stopAwaiting()
+	written := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		w.handler.ServeHTTP(response, request)
+		written <- response
+		stopAwaiting()
+	}()
+	if err := hooks.AwaitLiveWriteParked(awaiting, room, docs.PauseAfterFirstAppend); err != nil {
+		select {
+		case response := <-written:
+			t.Fatalf("%s answered %d before it was held after its first append: %s", what, response.Code, cutBody(response.Body.String()))
+		default:
+		}
+		t.Fatalf("%s was never held after its first append: %v", what, err)
+	}
+	peer.edit(t, func(tree *pmdoc.Node) error {
+		kept := make([]*pmdoc.Node, 0, len(tree.Children))
+		for _, block := range tree.Children {
+			own := ""
+			for _, child := range block.Children {
+				if child.Type == "text" {
+					own += child.Text
+				}
+			}
+			if own != actorWriteLostEditParagraph {
+				kept = append(kept, block)
+			}
+		}
+		if len(kept) == len(tree.Children) {
+			return errors.New("T's copy of the document holds no paragraph " + strconv.Quote(actorWriteLostEditParagraph))
+		}
+		tree.Children = kept
+		return nil
+	})
+	peer.barrier(t)
+	if released, err := hooks.ReleaseLiveWritePause(room, docs.PauseAfterFirstAppend); err != nil || !released {
+		t.Fatalf("release %s held after its first append = %t, %v", what, released, err)
+	}
+	response := testwait.Receive(t, what+" to answer once released", written)
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil || response.Code != http.StatusConflict || refusal.Code != "EDIT_LOST_TO_CONCURRENT_CHANGE" {
+		t.Fatalf("%s, whose paragraph T's socket removed while it was held, answered %d %s, want 409 EDIT_LOST_TO_CONCURRENT_CHANGE", what, response.Code, cutBody(response.Body.String()))
+	}
+	peer.closeAndWait(t)
+	return response
 }
 
 func actorWriteCommentState(t *testing.T, w *actorAnswerWorld, login string, site sessionActorSite) *httptest.ResponseRecorder {
