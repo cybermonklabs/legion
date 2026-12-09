@@ -49,24 +49,29 @@ var (
 // ownTransactionFunctions are the functions that run in a transaction of their own, never their
 // caller's, and commit it before they return (see TestCopyLockComesBeforeEveryPendingRowAndEvent):
 // each settlement settleOwedNow runs opens and commits its own, and SettleIssueDocuments, which
-// settleIssueBeforeClose calls, refuses a joined context; sweepClosedIssueAsks begins and commits
-// its own; writeIssue, the PATCH's write core, begins and commits its own, so what one call of it
-// takes does not order its caller's later calls; the pass of R25's boot fix under its lease
-// (parentStatusFixPass.run) holds no transaction and no ledger across its steps: its planning
-// transaction rolls back before the first step, each step commits its own in writeIssue, and its
-// record is a statement of its own, so the pass holds nothing when it returns and a later try of
-// the lease is not ordered after it; and the two boot one-shots that main runs before that fix
-// (api.RunParentStatusFixAtBoot) and that take a pending row or append an event hold nothing when
-// they return, so main holds neither when the fix runs: restoreDecidedWordings runs
-// docs.Service.RestoreDecidedWordings, which begins one transaction and commits it or rolls it
-// back before it returns; and repairIssueAsks runs api.RepairIssueAsks, which repairs each issue
-// in a transaction of its own (repairIssueAsksOf) that its ledger commits or its deferred rollback
-// ends.
+// settleIssueBeforeClose calls, refuses a joined context; each attempt of a settlement
+// (settlement.inTransaction) begins its own and commits it or its deferred rollback ends it, and
+// one that ends to catch its room up outside it (catchUpOutside) has written nothing;
+// sweepClosedIssueAsks begins and commits its own; writeIssue, the PATCH's write core, begins and
+// commits its own, and writeIssueAgainOnStale, through which every caller runs it, runs it again
+// only once its last attempt has rolled back, so what one call of either takes does not order its
+// caller's later calls; the pass of R25's boot fix under its lease (parentStatusFixPass.run) holds
+// no transaction and no ledger across its steps: its planning transaction rolls back before the
+// first step, each step commits its own in writeIssue, and its record is a statement of its own,
+// so the pass holds nothing when it returns and a later try of the lease is not ordered after it;
+// and the two boot one-shots that main runs before that fix (api.RunParentStatusFixAtBoot) and
+// that take a pending row or append an event hold nothing when they return, so main holds neither
+// when the fix runs: restoreDecidedWordings runs docs.Service.RestoreDecidedWordings, which begins
+// one transaction and commits it or rolls it back before it returns; and repairIssueAsks runs
+// api.RepairIssueAsks, which repairs each issue in a transaction of its own (repairIssueAsksOf)
+// that its ledger commits or its deferred rollback ends.
 var ownTransactionFunctions = []string{
 	"docs.Service.settleOwedNow",
+	"docs.settlement.inTransaction",
 	"api.server.settleIssueBeforeClose",
 	"api.server.sweepClosedIssueAsks",
 	"api.server.writeIssue",
+	"api.server.writeIssueAgainOnStale",
 	"api.parentStatusFixPass.run",
 	"main.restoreDecidedWordings",
 	"main.repairIssueAsks",

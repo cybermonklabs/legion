@@ -369,8 +369,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(newBlockCounted, objectNodeCounted(graphstore.KindIssue), objectNodeCounted(graphstore.KindArtifact)),
 	}, {
-		Name: "api/artifacts.go#storeArtifact", Database: r.database,
-		Sites: []string{"api/artifacts.go#storeArtifact", "docs/new_document.go#QueueNewArtifact", "refs/blocks.go#Queue"},
+		Name: "api/artifacts.go#storeArtifactIn", Database: r.database,
+		Sites: []string{"api/artifacts.go#storeArtifactIn", "docs/new_document.go#QueueNewArtifact", "refs/blocks.go#Queue"},
 		Drive: func(t *testing.T) {
 			notes := decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
@@ -516,8 +516,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A session's ask on the issue: the ask's node, in the issue's project, who asked it, and
 		// the asker's follow, planned in the create's read phase (asks.PlanFollowNewAsk).
-		Name: "api/asks.go#openAsk", Database: r.database,
-		Sites: []string{"api/asks.go#openAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
+		Name: "api/asks.go#openAskPrepared", Database: r.database,
+		Sites: []string{"api/asks.go#openAskPrepared", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
 		Drive: func(t *testing.T) {
 			r.ask = decoded[model.Ask](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/asks", map[string]any{
 				"question": "Which store do the writers take?", "actor": sessionActor("ses_asker"),
@@ -746,8 +746,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: changedByRunCounted(graphstore.KindAsk),
 	}, {
 		// A comment of alice's reworded for a run she asked: the comment's node named changed by it.
-		Name: "api/comment_actions.go#editCommentAs, made for a run", Database: r.database,
-		Sites: []string{"api/comment_actions.go#editCommentAs"},
+		Name: "api/comment_actions.go#editCommentPrepared, made for a run", Database: r.database,
+		Sites: []string{"api/comment_actions.go#editCommentPrepared"},
 		Ready: func(t *testing.T) {
 			edited = decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
 				map[string]any{"body": "A remark a run rewords."}, "alice", http.StatusCreated)).ID
@@ -776,8 +776,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A comment of alice's on the issue deleted for a run she asked: the comment's node named
 		// changed by it.
-		Name: "api/comment_delete.go#deleteCommentAs, made for a run", Database: r.database,
-		Sites: []string{"api/comment_delete.go#deleteCommentAs"},
+		Name: "api/comment_delete.go#deleteCommentPrepared, made for a run", Database: r.database,
+		Sites: []string{"api/comment_delete.go#deleteCommentPrepared"},
 		Ready: func(t *testing.T) {
 			deletedComment = decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
 				map[string]any{"body": "A remark a run deletes."}, "alice", http.StatusCreated)).ID

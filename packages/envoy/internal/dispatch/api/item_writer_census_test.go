@@ -94,7 +94,8 @@ var itemRowWriters = map[string]map[string]string{
 			"(requireOpenOwner, store.LockOwnerAndRead)",
 	},
 	"internal/dispatch/api/asks.go": {
-		"openAsk": "the owner's lock (requireOpenOwnerStatus)",
+		"openAskPrepared": "the owner's lock, held before its transaction begins (beginHolding) " +
+			"and taken again inside it (requireOpenOwnerStatus)",
 		"writeAskEdit": "the ask's owner lock, which every caller takes before it reads the ask it " +
 			"hands over: the edit route, before the document's (rewordAsk, requireOpenOwner), and a " +
 			"person's Rewrite as it applies (applyAskRewrite, rewriteDecisionBlock)",
@@ -105,17 +106,20 @@ var itemRowWriters = map[string]map[string]string{
 			"body: only an issue message is edited or deleted",
 	},
 	"internal/dispatch/api/comment_actions.go": {
-		"commentActionAs": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
-		"editCommentAs":   "the comment's owner lock (lockedCommentForCorrection, lockOwnerOfComment)",
+		"commentActionIn": "the comment's owner lock, held before its transaction begins " +
+			"(beginCommentHolding) and taken again inside it (lockedComment, lockOwnerOfComment)",
+		"editCommentPrepared": "the comment's owner lock, held before its transaction begins " +
+			"(beginCommentHolding) and taken again inside it (lockedCommentForCorrection, lockOwnerOfComment)",
 		"recordOrphanedCommentAnchor": "the comment's owner lock, which both its callers hold " +
-			"(commentActionAs's lockedComment, deleteCommentAs's lockedCommentForCorrection)",
-		"reopenCommentAs": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
+			"(commentActionIn's lockedComment, deleteCommentPrepared's lockedCommentForCorrection)",
+		"reopenCommentPrepared": "the comment's owner lock, held before its transaction begins " +
+			"(beginCommentHolding) and taken again inside it (lockedComment, lockOwnerOfComment)",
 	},
 	"internal/dispatch/api/comment_create.go": {
-		"writeComment": "the owner's lock, taken inside the comment's transaction " +
-			"(lockCommentOwner)",
+		"writeCommentPrepared": "the owner's lock, held before the comment's transaction begins " +
+			"and taken again inside it (beginCommentWrite, lockCommentOwner)",
 		"queueCommentRow": "the owner's lock, which every caller holds: the comment route's, " +
-			"taken inside its transaction (createCommentFor, lockCommentOwner), and the issue " +
+			"taken inside its transaction (writeCommentPrepared, lockCommentOwner), and the issue " +
 			"write's that leaves a comment (writeIssue, lockIssueOwners)",
 	},
 	"internal/dispatch/api/comment_delivery.go": {
@@ -184,6 +188,14 @@ var itemRowWriters = map[string]map[string]string{
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
 			"opens (lockAskOwners, events.LockOwnerRows)",
 	},
+	"internal/dispatch/refs/blocks.go": {
+		"windowsStatement": "the item's owner lock, where the item has one, which every writer of an " +
+			"item's windows holds (LockItemOwner, taken by WriteItemWindows and by the window arm's " +
+			"CheckItemWindows before WriteItemWindowSet) and the post delete that queues TombstoneItem " +
+			"holds (api's clearDeletedPostBody); a direct message has none, and the window arm's " +
+			"statement fences on its state row's version instead. A document's windows stamp " +
+			"document_block_versions, no item row",
+	},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
 			"reads the rows (LockCommentOwners): the backfill's comment batch (graphcensus's " +
@@ -191,8 +203,6 @@ var itemRowWriters = map[string]map[string]string{
 			"(docs' readEventsAfterCursor)",
 	},
 	"internal/dispatch/refs/item_blocks.go": {
-		"clearItemWindowsOwed": "the item's owner lock, which the window arm takes (LockItemOwner) " +
-			"and the post delete that queues TombstoneItem holds (api's clearDeletedPostBody)",
 		"markItemBlocksOwed": "the item's owner lock, which the window arm takes (LockItemOwner)",
 		"queueBlockRefs": "the item's owner lock, which the caller holds (LockItemOwner, " +
 			"readSourceUnderOwner, or the writing route's own); its tables are the item's block " +
@@ -595,15 +605,15 @@ var itemRowLockNoRow = map[string]map[string]string{
 			"holds it behind both owners' locks (graphcensus' " +
 			"TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows)",
 	},
+	"internal/dispatch/refs/blocks.go":        {"windowsStatement": itemRowCallersTransaction},
 	"internal/dispatch/refs/comment_nodes.go": {"Queue": itemRowCallersTransaction},
 	"internal/dispatch/refs/item_blocks.go": {
-		"clearItemWindowsOwed": itemRowCallersTransaction,
-		"markItemBlocksOwed":   itemRowCallersTransaction,
-		"queueBlockRefs":       itemRowCallersTransaction,
-		"queueBlocks":          itemRowCallersTransaction,
-		"queueRecordIndexed":   itemRowCallersTransaction,
-		"queueStateLock":       itemRowCallersTransaction,
-		"TombstoneItem":        itemRowCallersTransaction,
+		"markItemBlocksOwed": itemRowCallersTransaction,
+		"queueBlockRefs":     itemRowCallersTransaction,
+		"queueBlocks":        itemRowCallersTransaction,
+		"queueRecordIndexed": itemRowCallersTransaction,
+		"queueStateLock":     itemRowCallersTransaction,
+		"TombstoneItem":      itemRowCallersTransaction,
 	},
 	"internal/dispatch/refs/refs.go": {"queueStamp": itemRowCallersTransaction},
 

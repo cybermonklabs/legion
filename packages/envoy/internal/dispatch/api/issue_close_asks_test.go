@@ -1178,3 +1178,52 @@ func TestACloseSweepThatWaitedOutAReopenWritesNothing(t *testing.T) {
 			"read the issue as closed before the issue's owner lock", issue.Key, writes)
 	}
 }
+
+// statusAskStateWrites is the document service with the ask-state writes of a close's withdrawal
+// and a reopen's restoration counted (prepareWithdrawal, prepareRestoration): each attempt of the
+// PATCH's transaction makes one. The sweep's, which marks unindexed blocks, are not counted.
+type statusAskStateWrites struct {
+	docs.API
+	writes atomic.Int32
+}
+
+func (c *statusAskStateWrites) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, markUnindexed bool) ([]docs.BlockRef, error) {
+	if !markUnindexed {
+		c.writes.Add(1)
+	}
+	return c.API.WriteIssueAskStates(ctx, issueKey, asks, actor, markUnindexed)
+}
+
+// A close, and then a reopen, of an issue whose document no room holds writes the asks' states
+// into that document in the PATCH's first attempt: the PATCH prepares the issue's documents before
+// its transaction (statusDocuments), so the transaction finds the cold document read, rather than
+// rolling back to read it and taking the issue's owner lock a second time, with any other writer
+// of the issue let in between. Two builds serve, since only then do the ask states reach the
+// document (docs.WriteIssueAskStates).
+func TestACloseAndAReopenOfAnIssueWithAColdDocumentWriteItsAskStatesInOneAttempt(t *testing.T) {
+	t.Parallel()
+	var service *docs.Service
+	counted := &statusAskStateWrites{}
+	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+		service = docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+		counted.API = service
+		return counted
+	})
+	registerTwoBuilds(t, database)
+	issue := createInteractionIssue(t, handler, "COLD", "Closed and reopened cold", closeDecision)
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
+	for _, step := range []struct{ name, status string }{{"close", "done"}, {"reopen", "todo"}} {
+		if err := service.Evict(context.Background(), issue.PrimaryArtifactID); err != nil {
+			t.Fatalf("close the document's room before the %s: %v", step.name, err)
+		}
+		counted.writes.Store(0)
+		written := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": step.status}, "alice")
+		if written.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", step.name, written.Code, written.Body.String())
+		}
+		if writes := counted.writes.Load(); writes != 1 {
+			t.Fatalf("the %s wrote the issue's ask states %d times, want once: its first attempt found the cold document unprepared", step.name, writes)
+		}
+	}
+}

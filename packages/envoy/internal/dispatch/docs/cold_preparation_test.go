@@ -796,6 +796,70 @@ func TestAMultiDocumentAskStateWritePreparesEachColdTargetOnce(t *testing.T) {
 	requireNoPreparationTurn(t, service, first)
 }
 
+// A write of an issue's ask states whose route lists the issue's documents on the pool before its
+// transaction (IssueDocuments), as api's close sweep and ask repair do, finds every cold target
+// prepared in its first attempt: one attempt commits, each document is read once and outside the
+// transaction, and none is discovered under the owner's lock to be prepared for a second.
+func TestAnAskStateWriteThatListsItsIssuesDocumentsFirstCommitsInOneAttempt(t *testing.T) {
+	t.Parallel()
+	service, loads, database, first := newPreparedLoadService(t, "Context\n\n"+freshBlock)
+	serveTwoBuilds(t, database)
+	documents := []string{first}
+	for range 2 {
+		document := createIssueDocument(t, database, 1, "Context\n\n"+freshBlock)
+		seedServiceText(t, service, document, "Context\n\n"+freshBlock)
+		closeDocumentRoom(t, service, document)
+		documents = append(documents, document)
+	}
+	loads.room = "" // Count every target, not merely the first.
+	loads.readCounts.Clear()
+	loads.documents.Store(0)
+	loads.writerRead.Store(false)
+	ctx := store.WithTransactionTracking(context.Background())
+	listed, err := IssueDocuments(ctx, database.Pool, "DOC-1")
+	if err != nil {
+		t.Fatalf("list the issue's documents: %v", err)
+	}
+	if len(listed) != len(documents) {
+		t.Fatalf("listed %v, want the issue's %d documents", listed, len(documents))
+	}
+	attempts := 0
+	var marked []BlockRef
+	if err := service.WithPrepared(ctx, listed, func(ctx context.Context) error {
+		attempts++
+		return preparedWrite(ctx, service, func(ctx context.Context) error {
+			tx, _ := txFromContext(ctx)
+			if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
+				return err
+			}
+			var err error
+			marked, err = service.WriteIssueAskStates(ctx, "DOC-1", nil, model.Actor{Kind: "user", ID: "carol"}, true)
+			return err
+		})
+	}); err != nil {
+		t.Fatalf("write the issue's cold documents: %v", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("the write ran %d attempts, want one: every document it writes was prepared before it", attempts)
+	}
+	if loads.writerRead.Load() {
+		t.Fatal("a writer transaction loaded or folded a document")
+	}
+	if len(marked) != len(documents) {
+		t.Fatalf("wrote %d unindexed ask blocks, want %d", len(marked), len(documents))
+	}
+	for _, document := range documents {
+		count, ok := loads.readCounts.Load(document)
+		if !ok || count.(*atomic.Int32).Load() != 1 {
+			t.Errorf("document %s was not prepared exactly once", document)
+		}
+		if got := storedMarkdown(t, database, document); !strings.Contains(got, `state="resolved"`) {
+			t.Errorf("document %s did not commit its ask state: %q", document, got)
+		}
+	}
+	requireNoPreparationTurn(t, service, first)
+}
+
 // A settlement that discovers a lagging room gives up its transaction before catch-up. Another
 // process may settle in that gap; the restart must re-read the latest version, fence and cursor,
 // not repeat the work decided by the transaction it rolled back.

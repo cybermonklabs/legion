@@ -4,15 +4,19 @@ body: |-
   behind the stored head, reads and decodes the stored document before its transaction opens and
   takes it up under the document's lock, so no other writer of the issue waits out that read inside
   its own transaction, and a settlement catches a lagging room up between its transactions. A
-  comment anchored to a browser's mark the store does not hold yet waits for the mark outside its
-  transaction, under the comment's own mark: on a closed issue it is answered 201 once the mark
-  lands and 409 ANCHOR_MISSING when it does not. A settlement whose room a prune's leftover
-  checkpoint holds behind the newest row is retried a settle delay later rather than at once. The
-  documents prepared this way are admitted against half of the cold reads' cache budget, each
-  weighed by its stored history's bytes and at least 1 MiB, a weight and not a bound on the heap its
-  decoded document holds, and given back when the write's transaction ends; the cache keeps the
-  other half. A published write's loss verdict is still read while the write holds its writer
-  slot, so no later write of the process is reported as what removed its text.
+  comment, a reply in a thread on a document, an issue's close and reopen, a closed issue's ask
+  sweep and the ask repair name the documents they write before their transaction, so its first
+  attempt finds them read and keeps the owner's lock through its commit. A comment anchored to a
+  browser's mark the store does not hold yet waits for the mark outside its transaction, under the
+  comment's own mark: on a closed issue it is answered 201 once the mark lands and 409
+  ANCHOR_MISSING when it does not. A settlement whose room a prune's leftover checkpoint holds
+  behind the newest row is retried a settle delay
+  later rather than at once. The documents prepared this way are admitted against half of the cold
+  reads' cache budget, each weighed by its stored history's bytes and at least 1 MiB, a weight and
+  not a bound on the heap its decoded document holds, and given back when the write's transaction
+  ends; the cache keeps the other half. A published write's loss verdict is still read while the
+  write holds its writer slot, so no later write of the process is reported as what removed its
+  text.
 time: 2026-12-09T12:50:42Z
 custom:
     Issue: LINUX-2878

@@ -158,7 +158,7 @@ func moduleRelative(source string) string {
 var askOpeningWriterCensus = map[string]string{
 	"openApprovalAsk": "internal/dispatch/api/reviews.go",
 	"Queue":           "internal/dispatch/asks/settle.go",
-	"openAsk":         "internal/dispatch/api/asks.go",
+	"openAskPrepared": "internal/dispatch/api/asks.go",
 	"createAskBlock":  "internal/dispatch/docs/ask_blocks.go",
 	"writeAsks":       "cmd/dispatch-seed/write_items.go",
 }

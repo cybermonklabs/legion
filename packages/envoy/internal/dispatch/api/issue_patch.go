@@ -239,15 +239,40 @@ type issueWriteResult struct {
 // it prepared before it stale (docs.ErrPreparationStale): each write prepares them afresh, outside
 // its transaction, and one that runs again has rolled its transaction back and answered nothing.
 // Only a change of a document between a write's preparation and its transaction's read of it makes
-// another, so ctx's end is the one bound. Every caller of writeIssue writes through this.
+// another, so ctx's end is the one bound. Every caller of writeIssue writes through this. The
+// documents a close or a reopen writes are prepared before the first write (statusDocuments).
 func (s *server) writeIssueAgainOnStale(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	var written issueWriteResult
-	err := s.deps.Docs.WithPrepared(ctx, nil, func(ctx context.Context) error {
+	err := s.deps.Docs.WithPrepared(ctx, s.statusDocuments(ctx, call), func(ctx context.Context) error {
 		var err error
 		written, err = s.writeIssue(ctx, call)
 		return err
 	})
 	return written, err
+}
+
+// statusDocuments is the documents call's write prepares before its transaction: the issue's
+// (issueDocuments) where the write may close or reopen it, whose transaction then writes the
+// issue's ask states into them (prepareWithdrawal, prepareRestoration), and none for any other
+// write. Which it is waits for the owner's lock; read here on the pool, the write may close it
+// where it asks for done, and may reopen it where it asks for any other status of an issue the
+// pool finds closed. A read that fails prepares nothing, and the transaction prepares what it
+// finds for the attempt after.
+func (s *server) statusDocuments(ctx context.Context, call issueWriteCall) []string {
+	if call.fields.Status == nil {
+		return nil
+	}
+	if strings.TrimSpace(*call.fields.Status) != "done" {
+		pool, err := s.readyPool()
+		if err != nil {
+			return nil
+		}
+		var closed bool
+		if err := pool.QueryRow(ctx, `select closed_at is not null from issues where key = $1`, call.key).Scan(&closed); err != nil || !closed {
+			return nil
+		}
+	}
+	return s.issueDocuments(ctx, call.key)
 }
 
 // writeIssue is the PATCH's write core. It parses the call's fields, takes the owner locks of

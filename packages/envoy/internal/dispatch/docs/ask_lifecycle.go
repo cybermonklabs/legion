@@ -51,6 +51,23 @@ var errSettleJoined = errors.New("docs: an issue's documents settle outside ever
 // under its owner's lock before it writes into it (retiredUnderOwnerLock).
 const issueDocumentIDs = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by a.id`
 
+// IssueDocuments lists issueKey's documents that are not retired, read on q, in the order
+// WriteIssueAskStates writes them (issueDocumentIDs). A route that writes the issue's ask states
+// reads it on the pool before its transaction, to prepare those documents for its first attempt
+// (Service.WithPrepared); WriteIssueAskStates reads it again under the owner's lock, and that read
+// decides.
+func IssueDocuments(ctx context.Context, q Queryer, issueKey string) ([]string, error) {
+	rows, err := q.Query(ctx, issueDocumentIDs, issueKey)
+	if err != nil {
+		return nil, fmt.Errorf("list the issue's documents: %w", err)
+	}
+	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list the issue's documents: %w", err)
+	}
+	return documents, nil
+}
+
 // issueDocumentRooms lists every document of the issue $1, a retired one too, in id order: the
 // order SettleIssueDocuments settles them. A retired document's settlement stores the updates it
 // reads and writes no version (commitVersion, which reads artifactOwner.Retired under the owner's
@@ -173,13 +190,9 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 	for _, ask := range asks {
 		given[ask.ID] = ask
 	}
-	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
+	documents, err := IssueDocuments(ctx, tx, issueKey)
 	if err != nil {
-		return nil, fmt.Errorf("list the issue's documents: %w", err)
-	}
-	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("list the issue's documents: %w", err)
+		return nil, err
 	}
 	// Every document the writes below reach, read under the owner's lock the caller holds, in the
 	// list's order and before the first of them can find its document stale, so one preparation

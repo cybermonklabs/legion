@@ -111,7 +111,7 @@ func (c itemRowLockCase) writer() string { return c.file + " " + c.function }
 // here - the five comment routes, the comment delete's clear, the four ask routes, the two
 // approval-request writers, the three message writers and the anchor-block backfill - and such a
 // writer added to the census is added here too, as a row of its own. A route's row names the
-// function that writes its row, which the route's handler runs (writeComment, writeAskEdit).
+// function that writes its row, which the route's handler runs (writeCommentPrepared, writeAskEdit).
 // Those that write inside a transaction their caller opened rest on that caller's lock, which no
 // row here drives; the gap map (itemRowLockNoRow) names each with why, and
 // TestTheLockTablePlacesEveryWriterTheCensusNames keeps the two lists one.
@@ -119,25 +119,25 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the comment create route",
 		file:     "internal/dispatch/api/comment_create.go",
-		function: "writeComment",
+		function: "writeCommentPrepared",
 		ready:    readyCommentCreate,
 	},
 	{
 		name:     "the comment edit route",
 		file:     "internal/dispatch/api/comment_actions.go",
-		function: "editCommentAs",
+		function: "editCommentPrepared",
 		ready:    readyCommentEdit,
 	},
 	{
 		name:     "the comment resolve route",
 		file:     "internal/dispatch/api/comment_actions.go",
-		function: "commentActionAs",
+		function: "commentActionIn",
 		ready:    readyCommentResolve,
 	},
 	{
 		name:     "the comment reopen route",
 		file:     "internal/dispatch/api/comment_actions.go",
-		function: "reopenCommentAs",
+		function: "reopenCommentPrepared",
 		ready:    readyCommentReopen,
 	},
 	{
@@ -155,7 +155,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the ask create route",
 		file:     "internal/dispatch/api/asks.go",
-		function: "openAsk",
+		function: "openAskPrepared",
 		ready:    readyAskCreate,
 	},
 	{

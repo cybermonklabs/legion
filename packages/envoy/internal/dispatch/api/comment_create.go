@@ -682,7 +682,7 @@ type commentWrite struct {
 	tx     pgx.Tx
 	status *string
 	// reservation is the writer slot of the document the comment anchors to, taken with the
-	// transaction's first locks (anchorReservation); the caller releases it once the transaction
+	// transaction's first locks (beginCommentWrite); the caller releases it once the transaction
 	// has ended, and a slot the transaction's write took over ends with that write instead.
 	reservation *docs.LiveWriteReservation
 	commentResolution
@@ -820,10 +820,15 @@ func (s *server) readCommentRoutes(ctx context.Context, owner owner, askID *stri
 // route the listener resolved is still the one the issue row carries, read under that lock. A
 // route that moved in between leaves the resolution unusable, so the write is resolved once more
 // rather than suppressing the wrong session's fan-out. The owner's lock is held before the
-// transaction begins, and for a comment anchored to a document, that document's flush, writer
-// slot and room after it (anchorReservation), in the order the anchor's write takes them.
-func (s *server) beginCommentWrite(ctx context.Context, owner owner, anchor *model.AnchorInput, resolved commentResolution, write closedWrite) (commentWrite, error) {
-	reservation := s.anchorReservation(ctx, owner, anchor)
+// transaction begins, and for a comment anchored to a document, anchorDocument, that document's
+// flush, writer slot and room after it (docs.ReserveLiveWrite), in the order the anchor's write
+// takes them. With no anchorDocument (commentDocuments) the transaction refuses the anchor, or
+// takes the slot inside, as before.
+func (s *server) beginCommentWrite(ctx context.Context, owner owner, anchorDocument string, resolved commentResolution, write closedWrite) (commentWrite, error) {
+	var reservation *docs.LiveWriteReservation
+	if anchorDocument != "" {
+		reservation = s.deps.Docs.ReserveLiveWrite(anchorDocument)
+	}
 	tx, err := s.beginHolding(ctx, append([]store.HoldStep{owner.hold()}, reservation.Steps()...)...)
 	if err != nil {
 		reservation.Release()
@@ -840,23 +845,49 @@ func (s *server) beginCommentWrite(ctx context.Context, owner owner, anchor *mod
 	return commentWrite{tx: tx, status: status, reservation: reservation, commentResolution: resolved}, nil
 }
 
-// anchorReservation is the reservation of the writer slot of the document anchor names, read on
-// the pool as the transaction reads it (loadAnchorArtifact), or nil for a comment with no anchor,
-// or one whose anchor names no document that read finds: its transaction refuses it, or takes the
-// slot inside, as before.
-func (s *server) anchorReservation(ctx context.Context, owner owner, anchor *model.AnchorInput) *docs.LiveWriteReservation {
-	if anchor == nil || s.deps.Docs == nil {
-		return nil
-	}
+// threadHeadDocument is the document the head of comment $1's thread is anchored to, the head
+// climbed to as threadHeadFrom climbs it, through at most $2 comments: no row where the thread is
+// an ask's or the climb stops short of its head, and a null where the head has no anchor.
+const threadHeadDocument = `
+	with recursive climb as (
+		select reply_to, ask_id, anchor, 1 as depth from comments where id = $1
+		union all
+		select c.reply_to, c.ask_id, c.anchor, climb.depth + 1
+		from climb join comments c on c.id = climb.reply_to
+		where climb.ask_id is null and climb.depth < $2
+	)
+	select anchor->>'artifact_id' from climb where ask_id is null and reply_to is null`
+
+// commentDocuments reads on the pool, before the comment's transaction, the documents that
+// transaction reads and writes: anchor, the document the comment's own anchor names, read as the
+// transaction reads it (loadAnchorArtifact), and the document the head of the thread a reply
+// joins is anchored to, whose mark the reply projects the thread onto (threadHeadFrom,
+// ProjectMark). It answers the anchor's document and every document to prepare
+// (docs.WithPrepared), so the transaction's first attempt finds them prepared rather than finding
+// them under the owner's lock, rolling back and taking the lock again. A read that finds none, or
+// fails, leaves the document out: the transaction's own reads, under the owner's lock, decide, and
+// prepare what they find for the attempt after.
+func (s *server) commentDocuments(ctx context.Context, owner owner, input commentInput) (anchor string, prepare []string) {
 	pool, err := s.readyPool()
 	if err != nil {
-		return nil
+		return "", nil
 	}
-	artifact, err := s.loadAnchorArtifact(ctx, pool, owner, strings.TrimSpace(anchor.Artifact))
-	if err != nil || artifact.Kind != "doc" {
-		return nil
+	if input.Anchor != nil {
+		artifact, err := s.loadAnchorArtifact(ctx, pool, owner, strings.TrimSpace(input.Anchor.Artifact))
+		if err == nil && artifact.Kind == "doc" {
+			anchor = artifact.ID
+			prepare = append(prepare, artifact.ID)
+		}
 	}
-	return s.deps.Docs.ReserveLiveWrite(artifact.ID)
+	if input.ReplyTo != nil {
+		if id, err := uuid.Parse(*input.ReplyTo); err == nil {
+			var head *string
+			if err := pool.QueryRow(ctx, threadHeadDocument, id.String(), parentDepthCap).Scan(&head); err == nil && head != nil {
+				prepare = append(prepare, *head)
+			}
+		}
+	}
+	return anchor, prepare
 }
 
 // lockCommentOwner takes the owner's lock inside an open comment transaction and returns its
@@ -905,16 +936,18 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 // answers it 201 with the write's advice: the work of POST
 // /api/v1/issues/{key}/comments and /api/v1/artifacts/{id}/comments (createCommentFor) and POST
 // /api/v2/issues/{key}/comments and /api/v2/artifacts/{id}/comments (createIssueCommentV2,
-// createArtifactCommentV2).
+// createArtifactCommentV2). The documents its transaction reads are prepared before it
+// (commentDocuments).
 func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
-	if err := s.deps.Docs.WithPrepared(r.Context(), nil, func(ctx context.Context) error {
-		return s.writeCommentPrepared(w, r.WithContext(ctx), owner, input)
+	anchorDocument, prepare := s.commentDocuments(r.Context(), owner, input)
+	if err := s.deps.Docs.WithPrepared(r.Context(), prepare, func(ctx context.Context) error {
+		return s.writeCommentPrepared(w, r.WithContext(ctx), owner, input, anchorDocument)
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 	}
 }
 
-func (s *server) writeCommentPrepared(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) (stale error) {
+func (s *server) writeCommentPrepared(w http.ResponseWriter, r *http.Request, owner owner, input commentInput, anchorDocument string) (stale error) {
 	// A comment's body and its suggestion are markdown a reader is shown, so both reach the store
 	// the way text written into a document reaches it (pmdoc.LineFeeds): the row, the event, the
 	// mention delivery and the tree the display read makes of the body all see one line ending.
@@ -991,7 +1024,7 @@ func (s *server) writeCommentPrepared(w http.ResponseWriter, r *http.Request, ow
 			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
 		},
 		func(ctx context.Context, resolved commentResolution) (commentWrite, error) {
-			return s.beginCommentWrite(ctx, owner, input.Anchor, resolved, write)
+			return s.beginCommentWrite(ctx, owner, anchorDocument, resolved, write)
 		},
 		errorf(apicode.RouteChanged,
 			"the issue's delivery route changed while this comment was being written; post it again"),

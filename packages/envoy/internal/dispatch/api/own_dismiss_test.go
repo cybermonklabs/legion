@@ -194,9 +194,9 @@ type ownDismissRow struct {
 const (
 	answerSite         = "api/ask_transitions.go#answerTransition asks.Answered"
 	settleSite         = "asks/settle.go#Queue update asks.answer"
-	closeSite          = "api/ask_transitions.go#closeAsk closeAskTx"
+	closeSite          = "api/ask_transitions.go#closeAskPrepared closeAskTx"
 	reviewSite         = "api/reviews.go#recordReview closeAskTx"
-	commentSite        = "api/comment_create.go#writeComment queueCommentRow"
+	commentSite        = "api/comment_create.go#writeCommentPrepared queueCommentRow"
 	queueCommentSite   = "api/comment_create.go#queueCommentRow insert comments"
 	systemCommentSite  = "api/comment_create.go#queueIssueComment queueCommentRow"
 	sessionCommentSite = "api/comment_delivery.go#answerCommentDelivery insert comments"
@@ -265,11 +265,11 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			}},
 		{name: "reopened ask", site: "docs/ask_row.go#WriteRestoredAsks asks.Reopened", route: "issue reopen",
 			reason: "reopen clears an ask's answer; it records no answer by the caller"},
-		{name: "ask create", site: "api/asks.go#openAsk insert asks", route: "POST /api/v1/issues/{key}/asks or /api/v1/artifacts/{id}/asks",
+		{name: "ask create", site: "api/asks.go#openAskPrepared insert asks", route: "POST /api/v1/issues/{key}/asks or /api/v1/artifacts/{id}/asks",
 			drive: func(t *testing.T) ownWrite {
 				return ownWrite{person: "alice", rootID: f.createAsk(t, "alice", "v1").ID}
 			}},
-		{name: "ask create v2", site: "api/asks.go#openAsk insert asks", route: "POST /api/v2/issues/{key}/asks or /api/v2/artifacts/{id}/asks",
+		{name: "ask create v2", site: "api/asks.go#openAskPrepared insert asks", route: "POST /api/v2/issues/{key}/asks or /api/v2/artifacts/{id}/asks",
 			drive: func(t *testing.T) ownWrite {
 				return ownWrite{person: "alice", rootID: f.createAsk(t, "alice", "v2").ID}
 			}},

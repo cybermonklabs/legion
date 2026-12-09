@@ -437,9 +437,26 @@ func (s *server) sweepClosedIssueAsks(ctx context.Context, issueKey string, with
 }
 
 func (s *server) sweepClosedIssueAsksTx(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) error {
-	return s.deps.Docs.WithPrepared(ctx, nil, func(ctx context.Context) error {
+	return s.deps.Docs.WithPrepared(ctx, s.issueDocuments(ctx, issueKey), func(ctx context.Context) error {
 		return s.sweepClosedIssueAsksPrepared(ctx, issueKey, withdrawn, actor)
 	})
+}
+
+// issueDocuments is the documents a write of issueKey's ask states writes (docs.IssueDocuments),
+// read on the pool before the write's transaction, so that its first attempt finds each of them
+// prepared (docs.WithPrepared) rather than finding them under the owner's lock, rolling back and
+// taking the lock again. A read that fails prepares none: the write's own read under the owner's
+// lock decides which documents it writes, and prepares those it finds.
+func (s *server) issueDocuments(ctx context.Context, issueKey string) []string {
+	pool, err := s.readyPool()
+	if err != nil {
+		return nil
+	}
+	documents, err := docs.IssueDocuments(ctx, pool, issueKey)
+	if err != nil {
+		return nil
+	}
+	return documents
 }
 
 func (s *server) sweepClosedIssueAsksPrepared(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) error {
