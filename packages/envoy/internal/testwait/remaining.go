@@ -15,7 +15,8 @@ import (
 
 // unbounded is Remaining's answer under -timeout 0, which sets no deadline: 1<<60 ns, about 36
 // years, a span no wait reaches that time.Now().Add and a timer still take.
-// A2's callers still use this, through Remaining and Left; A2 deletes it with its last caller.
+// Callers not yet on testwait.go's waits still use this, through Remaining and Left; migration to
+// those waits deletes it with its last caller.
 const unbounded = time.Duration(1 << 60)
 
 // Remaining is how long a wait that begins now in t may last when it must leave its test spare
@@ -24,7 +25,8 @@ const unbounded = time.Duration(1 << 60)
 // bounded by it ends on its fact or gives up with spare left, never at a fixed span. With spare or
 // less left there is no span to wait, and Remaining fails t at once (Fatal) on the one line Left
 // gives, written to stderr first, as a wait that gives up writes its line (gaveUp).
-// A2's callers still use this; A2 deletes it with its last caller.
+// Callers not yet on testwait.go's waits still use this; migration to those waits deletes it with
+// its last caller.
 func Remaining(t *testing.T, spare time.Duration) time.Duration {
 	t.Helper()
 	left, err := Left(t, spare)
@@ -39,7 +41,8 @@ func Remaining(t *testing.T, spare time.Duration) time.Duration {
 // a goroutine other than the test's, where t.Fatal would end the hook rather than the test: with
 // spare or less of the deadline left it fails nothing and returns, as an error, the line Remaining
 // fails with, "testwait: <test>: " and the cause (spent).
-// A2's callers still use this; A2 deletes it with its last caller.
+// Callers not yet on testwait.go's waits still use this; migration to those waits deletes it with
+// its last caller.
 func Left(t *testing.T, spare time.Duration) (time.Duration, error) {
 	deadline, bounded := t.Deadline()
 	if !bounded {
@@ -60,7 +63,8 @@ func Left(t *testing.T, spare time.Duration) (time.Duration, error) {
 // binary had been running its tests, the -timeout it began with less left (testing.M sets the
 // deadline that long after the tests begin, M.startAlarm). known is false when that -timeout could
 // not be read.
-// A2's callers still use this, through Remaining and Left; A2 deletes it with its last caller.
+// Callers not yet on testwait.go's waits still use this, through Remaining and Left; migration to
+// those waits deletes it with its last caller.
 func spent(left, spare, timeout time.Duration, known bool) string {
 	switch {
 	case !known:
@@ -77,7 +81,8 @@ func spent(left, spare, timeout time.Duration, known bool) string {
 
 // binaryTimeout is the -timeout the test binary began its tests under, testing's -test.timeout
 // flag, and false when that flag cannot be read.
-// A2's callers still use this, through Remaining and Left; A2 deletes it with its last caller.
+// Callers not yet on testwait.go's waits still use this, through Remaining and Left; migration to
+// those waits deletes it with its last caller.
 func binaryTimeout() (time.Duration, bool) {
 	registered := flag.Lookup("test.timeout")
 	if registered == nil {

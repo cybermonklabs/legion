@@ -14,7 +14,7 @@ const giveUpMargin = margin
 // 1 << 60 ns, about 36 years, a span no wait reaches. Callers multiply it by small factors (a
 // consumer's handler limit is intake.WindowsPerLimit ack waits, intake.HandlerLimitFor), so it
 // leaves room in an int64 for up to seven times itself (eight times is 1 << 63, which wraps):
-// 1 << 62 times 4 wraps to 0, which made such a limit fall to its floor. Now plus seven times it
+// 1 << 62 times 4 wraps to 0, which makes such a limit fall to its floor. Now plus seven times it
 // is still a time after now, as a read deadline or a timer built from it needs.
 const unboundedRemaining = time.Duration(1 << 60)
 

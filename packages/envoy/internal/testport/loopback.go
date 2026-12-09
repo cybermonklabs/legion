@@ -14,9 +14,7 @@ import (
 // A listener holds its port only while its test runs. A client that test leaves behind keeps
 // dialing the address (a bus client reconnects forever), and the kernel or Docker can give the
 // same port to a later listener, in the same test binary or in another of the binaries go test
-// runs beside it. That listener's test then takes a stranger's connections for its own: bus
-// clients that cmd/listener's tests left open went on dialing their servers' old addresses and
-// reached the test servers of other packages' binaries minutes after their tests ended. The
+// runs beside it. That listener's test then takes a stranger's connections for its own. The
 // leftover client dials the address its own listener had, so a listener on an address of its own
 // is out of its reach, whichever port it gets.
 func LoopbackIP() net.IP {
@@ -34,9 +32,9 @@ func ListenLoopback() (net.Listener, error) {
 // LoopbackPorts answers an address LoopbackIP picks and n ports on it the kernel chose, for a
 // process other than this one to bind, such as the host side of a port Docker publishes. Docker,
 // asked for port 0 on an address, picks the port from its own record of what it has published
-// there, and in envoy-infra-go it picked one already held, refusing the start with "failed to
-// listen on TCP socket: address already in use". The kernel, asked for port 0, never hands out a
-// port that is held.
+// there, so it can pick one already held and refuse the start with
+// "failed to listen on TCP socket: address already in use". The kernel, asked for port 0, never
+// hands out a port that is held.
 // The probes are closed before LoopbackPorts returns, so another program can take one of the
 // ports before the caller's process binds it: a caller retries a bind refused for that
 // (AddressInUse) on a fresh address and fresh ports. That freed-port race is the class Refused
