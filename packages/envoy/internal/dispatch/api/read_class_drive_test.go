@@ -694,8 +694,7 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 // would, for one more world's setup. Each world runs beside the other inside the test's own
 // -parallel slot, so no world waits for a slot of the package's queue inside the test's time: a
 // world run as a parallel subtest waits for a slot behind the whole package's queue once the
-// subtest above it returns, and in seven merge-group runs of envoy-go-race-api (47772931043 to
-// 47784508826) those waits took 92 to 402 s of a test time of 116 to 448 s.
+// subtest above it returns.
 const driveWorlds = 2
 
 // calibrate joins the known workers of GET /api/v1/limits under the shared token, then observes

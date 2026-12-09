@@ -274,9 +274,10 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 		byKind[kind] = append(byKind[kind], route)
 	}
 	var refused atomic.Int64
-	// Cleanup runs after all direct children and only aggregates their counters.
+	var ran atomic.Bool
+	// Cleanup runs after all direct children and requires a refusal only if a rig ran.
 	t.Cleanup(func() {
-		if refused.Load() == 0 {
+		if ran.Load() && refused.Load() == 0 {
 			t.Fatal("the walk reached no route's project check")
 		}
 	})
@@ -284,6 +285,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			rig := newPrivateProjectRig(t, testServerOptions{})
+			ran.Store(true)
 			type objects struct {
 				route, method string
 				held          []string

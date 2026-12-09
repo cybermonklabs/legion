@@ -50,6 +50,17 @@ type deliveryOracleFixture struct {
 	Stripped []string `json:"stripped"`
 }
 
+type deliveryOracleCounts struct {
+	requests      int
+	values        int
+	differing     int
+	moved         int
+	movedWindows  int
+	failureValues int
+	pipelines     int
+	pipelineCells int
+}
+
 // TestTheDeliveryRoutesAnswerWhatTheyAnsweredAtTheBaseHead is the oracle of the day parts and
 // folds that measures.Compute and the pipeline functions answer through (T7 of
 // dispatch://INFRA-2916's plan): over the deliverytest history of
@@ -121,7 +132,7 @@ func TestTheDeliveryRoutesAnswerWhatTheyAnsweredAtTheBaseHead(t *testing.T) {
 			fixture.Summary(), fixture.Repos, recorded.Fixture.Summary, recorded.Fixture.Repos)
 	}
 
-	counts := make([][8]int, len(recorded.Windows))
+	counts := make([]deliveryOracleCounts, len(recorded.Windows))
 	for index, window := range recorded.Windows {
 		t.Run(window.File, func(t *testing.T) {
 			t.Parallel()
@@ -198,31 +209,43 @@ func TestTheDeliveryRoutesAnswerWhatTheyAnsweredAtTheBaseHead(t *testing.T) {
 			}
 			t.Logf("%s..%s (%d days): %d deploys ship only pull requests merged before the window; the measures answers' with_prs moved by %s",
 				window.From.Format(time.DateOnly), window.To.Format(time.DateOnly), window.Days, earlier, strings.Join(slices.Compact(withPRsMoved), ", "))
-			counts[index] = [8]int{requests, values, differing, moved, movedWindows, failureValues, pipelines, pipelineCells}
+			counts[index] = deliveryOracleCounts{
+				requests:      requests,
+				values:        values,
+				differing:     differing,
+				moved:         moved,
+				movedWindows:  movedWindows,
+				failureValues: failureValues,
+				pipelines:     pipelines,
+				pipelineCells: pipelineCells,
+			}
 		})
 	}
 	t.Cleanup(func() {
-		var totals [8]int
+		var totals deliveryOracleCounts
 		for _, count := range counts {
-			for index, value := range count {
-				totals[index] += value
-			}
+			totals.requests += count.requests
+			totals.values += count.values
+			totals.differing += count.differing
+			totals.moved += count.moved
+			totals.movedWindows += count.movedWindows
+			totals.failureValues += count.failureValues
+			totals.pipelines += count.pipelines
+			totals.pipelineCells += count.pipelineCells
 		}
-		requests, values, differing, moved, movedWindows, failureValues, pipelines, pipelineCells :=
-			totals[0], totals[1], totals[2], totals[3], totals[4], totals[5], totals[6], totals[7]
 		t.Logf("history %s (seed %d, %d days to %s), recorded at %s: %d windows, %d requests, %d values compared, %d requests differing; "+
 			"deploys_with_prs moved in %d of the %d windows, by %d deploys in all; %d change-failure values compared; "+
 			"%d Pipeline answers read, %d Pipeline day cells compared on the days both answers show",
 			recorded.Fixture.Spec.Project, recorded.Fixture.Spec.Seed, recorded.Fixture.Spec.Days, recorded.Fixture.Spec.Now.Format(time.DateOnly),
-			recorded.Head, len(recorded.Windows), requests, values, differing, movedWindows, len(recorded.Windows), moved, failureValues,
-			pipelines, pipelineCells)
-		if failureValues == 0 {
+			recorded.Head, len(recorded.Windows), totals.requests, totals.values, totals.differing, totals.movedWindows, len(recorded.Windows), totals.moved, totals.failureValues,
+			totals.pipelines, totals.pipelineCells)
+		if totals.failureValues == 0 {
 			t.Error("no measures answer held a change-failure value to compare, so the comparison never read the change failure rate")
 		}
-		if pipelines == 0 {
+		if totals.pipelines == 0 {
 			t.Error("no Pipeline answer was read, so the Pipeline's oracle compared nothing")
 		}
-		if pipelineCells == 0 {
+		if totals.pipelineCells == 0 {
 			t.Error("no Pipeline day cell was compared, so the Pipeline's oracle compared nothing")
 		}
 	})

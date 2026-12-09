@@ -564,20 +564,19 @@ func TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord(t *testing.T) {
 	words := lineWordsFor([]string{"ACME"}, testOrigins)
 	widened := words
 	widened.punctuation += "\u200b"
-	kept, control := keptKeyFormingWords(words, widened)
-	if len(kept) != 0 {
-		t.Fatalf("the rule keeps %d key-forming words, the first %v", len(kept), kept[:min(len(kept), 5)])
+	ruleKept, controlKept := keptKeyFormingWords(words, widened)
+	if len(ruleKept) != 0 {
+		t.Fatalf("the rule keeps %d key-forming words, the first %v", len(ruleKept), ruleKept[:min(len(ruleKept), 5)])
 	}
-	kept = control
-	if len(kept) == 0 {
+	if len(controlKept) == 0 {
 		t.Fatalf("with U+200B let back in the property still holds: it cannot fail")
 	}
-	for _, word := range kept {
+	for _, word := range controlKept {
 		if !strings.HasPrefix(word, "U+200B ") {
 			t.Fatalf("with U+200B let back in the property fails on %s, which names another rune", word)
 		}
 	}
-	t.Logf("control: with U+200B let back in, the property fails on %v", kept)
+	t.Logf("control: with U+200B let back in, the property fails on %v", controlKept)
 }
 
 // plainPunctuation's doc comment lists its runes on a line of their own, and that list is the set.

@@ -812,7 +812,6 @@ func buildCutReadsScenario(t *testing.T, database *store.Store, corpus cutReadsT
 		fixture.beforeFill = cutSearchAt(t, database, cut, identity, "before_fill",
 			searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice}, false)
 	}
-	stop()
 	return fixture
 }
 

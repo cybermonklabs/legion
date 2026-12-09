@@ -156,7 +156,7 @@ type readOnlyWalkKind struct {
 func readOnlyWalkKinds(t *testing.T) []readOnlyWalkKind {
 	t.Helper()
 	answers := map[string]ciphertoken.Introspection{"the read entry's token": readOnlyToken("")}
-	for kind, answer := range ciphertokentest.NarrowedAnswers(t, "", brokerTestSession, time.Now().Add(time.Hour).Unix()) {
+	for kind, answer := range ciphertokentest.NarrowedAnswers(t, "", brokerTestSession, 0) {
 		answers["the token narrowed from a "+kind] = answer
 	}
 	var kinds []readOnlyWalkKind
