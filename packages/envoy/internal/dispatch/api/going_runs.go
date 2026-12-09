@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/going/agent"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -549,9 +550,80 @@ func sweepGoingRuns(ctx context.Context, pool *store.Pool) error {
 	return errors.Join(failed...)
 }
 
-// goingReapBatch is how many runs one pass of the reaper ends at the most; the next pass ends the
-// rest.
+// goingReapBatch is how many runs one pass of the reaper or queued recovery considers at most;
+// the next maintenance pass handles the rest.
 const goingReapBatch = 32
+
+// recoverGoingRuns ends queued runs this build reads only when this server is unavailable and
+// no live process can work their shape. Candidate locks, the serialized fleet read and the
+// queueGoingRuns hand-off share one transaction. A claim cannot take a locked candidate, and
+// registration cannot revive capability between the fleet decision and commit. Waiting plans
+// and working leases are never candidates, and newer shapes wait for a reader.
+func (s *server) recoverGoingRuns(ctx context.Context) error {
+	if s.deps.AgentUnavailable == "" {
+		// This also protects a healthy process before it joins the registry.
+		return nil
+	}
+	// A pass gets one second, leaving registry heartbeats their two-second transaction budget.
+	// Contention or a slow batch rolls back and retries on the existing maintenance tick.
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	tx, err := s.deps.Store.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		// Rollback still gets a bounded chance to release the registry lock after ctx ends.
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second/2)
+		defer cancel()
+		_ = tx.Rollback(rollback)
+	}()
+	if _, err := tx.Exec(ctx, `set local statement_timeout = '1s'`); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, `
+		select id::text, shape from going_runs
+		where state = 'queued' and shape <= $1
+		order by created_at, id
+		limit $2
+		for update skip locked
+	`, goingRunShape, goingReapBatch)
+	if err != nil {
+		return fmt.Errorf("read the queued runs for recovery: %w", err)
+	}
+	type candidate struct {
+		id    string
+		shape int
+	}
+	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
+		var run candidate
+		err := row.Scan(&run.id, &run.shape)
+		return run, err
+	})
+	if err != nil {
+		return fmt.Errorf("read the queued runs for recovery: %w", err)
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	liveShape, err := processes.LiveGoingRunShape(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if liveShape >= goingRunShape {
+		return tx.Commit(ctx)
+	}
+	runs := make([]string, 0, len(candidates))
+	for _, run := range candidates {
+		if liveShape == 0 || run.shape > liveShape {
+			runs = append(runs, run.id)
+		}
+	}
+	if _, err := s.queueGoingRuns(ctx, tx, runs); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
 
 // reapGoingRuns ends each run that works under no live lease and is past its working budget: its
 // lease ran out longer ago than what was left of its level's working time, so no agent took it up

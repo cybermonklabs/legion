@@ -16,8 +16,12 @@ import (
 	"github.com/sjawhar/envoy/going/agent"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // goingRunsRig is a server on the harness's database: its handler, which History is read
@@ -308,7 +312,7 @@ func TestGoingRunsSweepDeletesARunPastSevenDays(t *testing.T) {
 	start := time.Now()
 	fake := clocktest.New(start)
 	runSweep(t, func(ctx context.Context) {
-		runMaintenanceSweepOn(ctx, fake, rig.database.Pool, MaintenanceSweepInterval, leases, nil)
+		runMaintenanceSweepOn(ctx, fake, rig.database.Pool, MaintenanceSweepInterval, leases, nil, nil)
 	})
 	due := start.Add(MaintenanceSweepInterval)
 	fake.AwaitArmedCountAt(t, "the maintenance sweep's first tick", due, 1)
@@ -446,4 +450,362 @@ func TestTheReaperEndsOnlyARunPastItsBudgetWithNoLease(t *testing.T) {
 			kept(t, run)
 		}
 	})
+}
+
+// goingRecoverySnapshot reads the whole saved record of run in one database snapshot.
+// normalize leaves out only the state, reason and finish time recovery is allowed to change,
+// and the new failure frame; every earlier frame and all saved work still participate.
+func goingRecoverySnapshot(t *testing.T, database *store.Store, run string, normalize bool) string {
+	t.Helper()
+	var snapshot string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select jsonb_build_object(
+		  'run', (select case when $2 then to_jsonb(r) - array['state', 'stop_reason', 'finished_at'] else to_jsonb(r) end
+		          from going_runs r where id = $1::uuid),
+		  'plans', (select jsonb_agg(to_jsonb(p) order by plan) from going_plans p where run_id = $1::uuid),
+		  'rows', (select jsonb_agg(to_jsonb(p) order by plan, row) from going_plan_rows p where run_id = $1::uuid),
+		  'steps', (select jsonb_agg(to_jsonb(s) order by step) from going_run_steps s where run_id = $1::uuid),
+		  'frames', (select jsonb_agg(to_jsonb(e) order by sequence) from going_run_events e
+		             where run_id = $1::uuid and (not $2 or not (name = 'end' and data->>'state' = 'failed'))),
+		  'grant', (select to_jsonb(g) from going_run_grants g where run_id = $1::uuid)
+		)::text
+	`, run, normalize).Scan(&snapshot); err != nil {
+		t.Fatal(err)
+	}
+	return snapshot
+}
+
+// goingRecoveryWaitingPlan prepares a real saved model step and an unapproved plan through the
+// run and plan APIs. No agent loop races the person's later answer or recovery's pass.
+func goingRecoveryWaitingPlan(t *testing.T, rig goingAgentRig, listener *AgentListener) (string, goingPlanAnswer) {
+	t.Helper()
+	ctx := t.Context()
+	response := dispatchRequest(t, rig.mux, http.MethodPost, "/api/v1/going/runs",
+		map[string]any{"words": "Retitle the issue.", "mode": goingModeAsk}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create the plan's run: %d %s", response.Code, response.Body.String())
+	}
+	run := decodeBody[goingRun](t, response).ID
+	claimed, err := listener.claimOne(ctx, "prior", []string{run}, 0)
+	if err != nil || claimed == nil {
+		t.Fatalf("claim the plan's run: %+v, %v", claimed, err)
+	}
+	if _, refusal := listener.step(ctx, agentwire.StepRequest{
+		Run: run, LeaseToken: claimed.LeaseToken, Step: 1, Kind: agentwire.StepModel,
+		Body: json.RawMessage(`{"reply":"The saved model work."}`), Note: "Saved model work.",
+		Frames: []agentwire.Frame{{Name: "text", Data: json.RawMessage(`"The saved model work."`)}},
+	}); refusal != nil {
+		t.Fatal(refusal)
+	}
+	issue := createInteractionIssue(t, rig.mux, "DEMO", "The original title", "Context\n").Key
+	arguments, err := json.Marshal(retitle(issue, "The approved title"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := listener.runCall(ctx, agentwire.CallRequest{
+		Run: run, LeaseToken: claimed.LeaseToken, Step: 2, Call: 1, Kind: agentwire.KindPlan,
+		Proposal: &agentwire.PlanProposal{Summary: "Retitle the issue.", Changes: []agentwire.PlanChange{
+			{Tool: "dispatch_issue_update", Arguments: arguments},
+		}},
+	})
+	if result.refusal != nil {
+		t.Fatal(result.refusal)
+	}
+	if _, refusal := listener.end(ctx, agentwire.EndRequest{
+		Run: run, LeaseToken: claimed.LeaseToken, State: agentwire.StateWaiting,
+	}); refusal != nil {
+		t.Fatal(refusal)
+	}
+	response = dispatchRequest(t, rig.mux, http.MethodGet, "/api/v1/going/runs/"+run+"/plan", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the waiting plan: %d %s", response.Code, response.Body.String())
+	}
+	plan := decodeBody[goingPlanAnswer](t, response)
+	if plan.State != "waiting" || len(plan.Rows) != 1 {
+		t.Fatalf("plan = %+v, want one unapproved row", plan)
+	}
+	return run, plan
+}
+
+func TestQueuedRunRecoveryRespectsLiveProcessCapability(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                        string
+		peerShape, runShape         int
+		peer, lapsed, healthy, kept bool
+	}{
+		{name: "empty fleet", runShape: goingRunShape},
+		{name: "lapsed capable peer", peer: true, lapsed: true, peerShape: goingRunShape, runShape: goingRunShape},
+		{name: "live peer with NULL capability", peer: true, runShape: goingRunShape},
+		{name: "live capable peer", peer: true, peerShape: goingRunShape, runShape: goingRunShape, kept: true},
+		{name: "higher peer shape protects lower run", peer: true, peerShape: goingRunShape + 1, runShape: goingRunShape, kept: true},
+		{name: "newer run waits for a reader", runShape: goingRunShape + 1, kept: true},
+		{name: "healthy before registry join", runShape: goingRunShape, healthy: true, kept: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := t.Context()
+			handler, database, _, healthy := newRegisteredTestServer(t, testServerOptions{answerer: &fakeAnswerer{}})
+			rig := goingAgentRig{goingWritesRig: goingWritesRig{mux: handler, served: healthy, database: database}}
+			listener := &AgentListener{s: healthy, suspects: map[string]bool{}}
+			waiting, _ := goingRecoveryWaitingPlan(t, rig, listener)
+			working, _ := rig.working(t, "bob", "Another replica is still working.")
+			terminal := (goingRunsRig{handler: handler, database: database}).run(t, "alice", "Already finished.")
+			run := rig.queued(t, "alice", row.runShape, "Queued before restart.")
+			before := goingRecoverySnapshot(t, database, run, false)
+			unchanged := map[string]string{}
+			for _, id := range []string{waiting, working, terminal} {
+				unchanged[id] = goingRecoverySnapshot(t, database, id, false)
+			}
+			if row.peer {
+				rig.exec(t, `
+					insert into server_processes (instance, commit, dashboard_build, signing_keys,
+					  owner_lock_protocol, going_run_shape, heartbeat_at)
+					values (gen_random_uuid(), 'capable-peer', '', array['shared-key'], $1, nullif($2::integer, 0),
+					  now() + case when $3 then interval '-1 hour' else interval '1 hour' end)
+				`, store.OwnerLockProtocol, row.peerShape, row.lapsed)
+			}
+			// Distinct pools model two real server processes sharing the registry and run queue.
+			_, _, _, unavailable := newRegisteredTestServer(t, testServerOptions{
+				store: storetest.SecondProcess(t, database), answerer: &fakeAnswerer{},
+				agentUnavailable: contracts.GoingErrorAgentUnavailable + ": the chat quota is unavailable",
+			})
+			recover := unavailable.recoverGoingRuns
+			if row.healthy {
+				recover = healthy.recoverGoingRuns
+			}
+			if err := recover(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for id, want := range unchanged {
+				if after := goingRecoverySnapshot(t, database, id, false); after != want {
+					t.Fatalf("recovery changed preserved run %s:\nbefore %s\nafter  %s", id, want, after)
+				}
+			}
+			if row.kept {
+				if after := goingRecoverySnapshot(t, database, run, false); after != before {
+					t.Fatalf("protected queued run changed:\nbefore %s\nafter  %s", before, after)
+				}
+				if ends := rig.count(t, `select count(*) from going_run_events where run_id = $1::uuid and name = 'end'`, run); ends != 0 {
+					t.Fatalf("protected run has %d terminal events", ends)
+				}
+				if row.runShape <= goingRunShape {
+					claimed, err := listener.claimOne(ctx, "healthy-peer", []string{run}, 0)
+					if err != nil || claimed == nil || claimed.ID != run {
+						t.Fatalf("healthy replica claim = %+v, %v, want %s", claimed, err, run)
+					}
+					// Recovery must also leave the healthy replica's newly acquired lease alone.
+					held := goingRecoverySnapshot(t, database, run, false)
+					if err := recover(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if after := goingRecoverySnapshot(t, database, run, false); after != held {
+						t.Fatal("recovery changed the healthy replica's live lease")
+					}
+				}
+			} else {
+				response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/going/runs/"+run, nil, "alice")
+				stored := decodeBody[goingRun](t, response)
+				if response.Code != http.StatusOK || stored.State != agentwire.StateFailed ||
+					stored.StopReason == nil || *stored.StopReason != unavailable.deps.AgentUnavailable || stored.FinishedAt == nil {
+					t.Fatalf("unserviceable run = %+v, status %d", stored, response.Code)
+				}
+				if ends := rig.count(t, `select count(*) from going_run_events where run_id = $1::uuid and name = 'end'
+					and data->>'state' = 'failed' and data->>'reason' = $2`, run, unavailable.deps.AgentUnavailable); ends != 1 {
+					t.Fatalf("unserviceable run has %d matching failure frames, want 1", ends)
+				}
+			}
+		})
+	}
+}
+
+func TestQueuedRunRecoveryCommitsItsFailureAndFrameTogether(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{answerer: &fakeAnswerer{}})
+	rig := goingAgentRig{goingWritesRig: goingWritesRig{mux: handler, served: served, database: database}}
+	listener := &AgentListener{s: served, suspects: map[string]bool{}}
+	run, plan := goingRecoveryWaitingPlan(t, rig, listener)
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/going/runs/"+run+"/plan/approve",
+		map[string]any{"plan": plan.Plan, "version": plan.Version}, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("approve: %d %s", response.Code, response.Body.String())
+	}
+	accepted := decodeBody[goingPlanAnswer](t, response)
+	if accepted.State != "approved" || len(accepted.Rows) != 1 || accepted.Rows[0].State != "approved" {
+		t.Fatalf("accepted plan = %+v", accepted)
+	}
+	if grants := rig.count(t, `select count(*) from going_run_grants where run_id = $1::uuid`, run); grants != 1 {
+		t.Fatalf("approved run has %d grants, want 1", grants)
+	}
+	var person agentwire.PersonStep
+	var body []byte
+	if err := database.Pool.QueryRow(ctx, `select body from going_run_steps where run_id = $1::uuid and kind = $2`,
+		run, agentwire.StepPerson).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(body, &person); err != nil || person.Plan != plan.Plan || len(person.Approved) != 1 {
+		t.Fatalf("saved accepted answer = %+v, %v", person, err)
+	}
+	before := goingRecoverySnapshot(t, database, run, false)
+	work := goingRecoverySnapshot(t, database, run, true)
+	watch, err := database.Pool.Dedicated(ctx, "queued-recovery-notifications")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = watch.Close(context.Background()) })
+	if _, err := watch.Exec(ctx, "listen "+GoingRunsChannel); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, unavailable := newRegisteredTestServer(t, testServerOptions{
+		store: storetest.SecondProcess(t, database), answerer: &fakeAnswerer{},
+		agentUnavailable: contracts.GoingErrorAgentUnavailable + ": the server quarter cannot serve its least call",
+	})
+	rig.exec(t, `
+		create function refuse_handoff_end() returns trigger language plpgsql as $$
+		begin
+		  if new.name = 'end' then raise exception 'the test refuses the terminal frame'; end if;
+		  return new;
+		end $$;
+		create trigger refuse_handoff_end before insert on going_run_events
+		  for each row execute function refuse_handoff_end()
+	`)
+	if err := unavailable.recoverGoingRuns(ctx); err == nil {
+		t.Fatal("recovery succeeded despite the refused terminal frame")
+	}
+	if after := goingRecoverySnapshot(t, database, run, false); after != before {
+		t.Fatalf("refused recovery changed its saved record:\nbefore %s\nafter  %s", before, after)
+	}
+	rig.exec(t, `drop trigger refuse_handoff_end on going_run_events; drop function refuse_handoff_end()`)
+	for range 2 {
+		if err := unavailable.recoverGoingRuns(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if after := goingRecoverySnapshot(t, database, run, true); after != work {
+		t.Fatalf("recovery changed saved work or the accepted answer:\nbefore %s\nafter  %s", work, after)
+	}
+	response = dispatchRequest(t, handler, http.MethodGet, "/api/v1/going/runs/"+run, nil, "alice")
+	stored := decodeBody[goingRun](t, response)
+	if response.Code != http.StatusOK || stored.State != agentwire.StateFailed ||
+		stored.StopReason == nil || *stored.StopReason != unavailable.deps.AgentUnavailable || stored.FinishedAt == nil {
+		t.Fatalf("recovered run = %+v, status %d", stored, response.Code)
+	}
+	if ends := rig.count(t, `select count(*) from going_run_events where run_id = $1::uuid and name = 'end'
+		and data->>'state' = 'failed'`, run); ends != 1 {
+		t.Fatalf("recovery wrote %d failure frames, want exactly 1", ends)
+	}
+	stream := dispatchRequest(t, handler, http.MethodGet, "/api/v1/going/runs/"+run+"/events", nil, "alice")
+	var last goingStreamFrame
+	for _, block := range strings.Split(strings.TrimSpace(stream.Body.String()), "\n\n") {
+		var frame goingStreamFrame
+		for _, line := range strings.Split(block, "\n") {
+			frame.take(line)
+		}
+		last = frame
+	}
+	var end agentwire.EndFrame
+	if stream.Code != http.StatusOK || last.name != agentwire.FrameEnd || json.Unmarshal([]byte(last.data), &end) != nil ||
+		end.State != agentwire.StateFailed || end.Reason != unavailable.deps.AgentUnavailable || len(end.Offers) != 0 {
+		t.Fatalf("terminal stream = %d %s", stream.Code, stream.Body.String())
+	}
+	const barrier = "queued-recovery-barrier"
+	if _, err := watch.Exec(ctx, "select pg_notify($1, $2)", GoingRunsChannel, barrier); err != nil {
+		t.Fatal(err)
+	}
+	notification, err := watch.WaitForNotification(ctx)
+	if err != nil || notification.Payload != barrier {
+		t.Fatalf("recovery notified a worker: %+v, %v", notification, err)
+	}
+}
+
+func TestQueuedRunRecoveryMakesOneBatchOfProgressPerMaintenancePass(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{answerer: &fakeAnswerer{}})
+	rig := goingAgentRig{goingWritesRig: goingWritesRig{mux: handler, served: served, database: database}}
+	var runs []string
+	for range goingReapBatch + 1 {
+		runs = append(runs, rig.queued(t, "alice", goingRunShape, "Queued before restart."))
+	}
+	// Fix the queue order on the database's clock rather than on insert timing.
+	rig.exec(t, `update going_runs r set created_at = now() - interval '1 minute' + n.position * interval '1 millisecond'
+		from unnest($1::uuid[]) with ordinality as n(id, position) where r.id = n.id`, runs)
+	served.deps.AgentUnavailable = contracts.GoingErrorAgentUnavailable + ": the chat quota is unavailable"
+	pass := func(wantFailed, wantQueued int) {
+		t.Helper()
+		var recoveryErr error
+		maintenancePass(ctx, database.Pool, nil, func(ctx context.Context) error {
+			recoveryErr = served.recoverGoingRuns(ctx)
+			return recoveryErr
+		})
+		if recoveryErr != nil {
+			t.Fatal(recoveryErr)
+		}
+		if failed := rig.count(t, `select count(*) from going_runs where state = 'failed'`); failed != wantFailed {
+			t.Fatalf("failed runs = %d, want %d", failed, wantFailed)
+		}
+		if queued := rig.count(t, `select count(*) from going_runs where state = 'queued'`); queued != wantQueued {
+			t.Fatalf("queued runs = %d, want %d", queued, wantQueued)
+		}
+		if frames := rig.count(t, `select count(*) from going_run_events where name = 'end'`); frames != wantFailed {
+			t.Fatalf("terminal events = %d, want %d", frames, wantFailed)
+		}
+	}
+	peer := uuid.NewString()
+	rig.exec(t, `insert into server_processes (instance, commit, dashboard_build, signing_keys,
+		owner_lock_protocol, going_run_shape, heartbeat_at)
+		values ($1::uuid, 'healthy-peer', '', array['shared-key'], $2, $3, now() + interval '1 hour')`,
+		peer, store.OwnerLockProtocol, goingRunShape)
+	pass(0, goingReapBatch+1)
+	rig.exec(t, `delete from server_processes where instance = $1::uuid`, peer)
+	pass(goingReapBatch, 1)
+	var queued string
+	if err := database.Pool.QueryRow(ctx, `select id::text from going_runs where state = 'queued'`).Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	if queued != runs[len(runs)-1] {
+		t.Fatalf("first pass left %s, want the last queued run %s", queued, runs[len(runs)-1])
+	}
+	pass(goingReapBatch+1, 0)
+	pass(goingReapBatch+1, 0)
+}
+
+func TestRegisterAdvertisesOnlyAvailableGoingRunCapability(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, unavailable string
+		noModel           bool
+		want              int
+	}{
+		{name: "available", want: goingRunShape},
+		{name: "no model still starts an agent", noModel: true, want: goingRunShape},
+		{name: "unavailable", unavailable: contracts.GoingErrorAgentUnavailable + ": unknown quota"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			options := testServerOptions{agentUnavailable: row.unavailable}
+			if !row.noModel {
+				options.answerer = &fakeAnswerer{}
+			}
+			_, database, deps := newTestServer(t, options)
+			lifetime, stop := context.WithCancel(t.Context())
+			background := Register(http.NewServeMux(), lifetime, deps)
+			testcleanup.Add(t, func() { stop(); background.Wait() })
+			registration, err := processes.Register(t.Context(), database.Pool, processes.Instance{
+				SigningKeys: []string{"shared-key"}, GoingRunShape: background.GoingRunShape,
+				Clock: clocktest.Held(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, func() { _ = registration.Deregister(context.Background()) })
+			var shape *int
+			if err := database.Pool.QueryRow(t.Context(), `select going_run_shape from server_processes where instance = $1`,
+				registration.ID).Scan(&shape); err != nil {
+				t.Fatal(err)
+			}
+			if (shape == nil) != (row.want == 0) || (shape != nil && *shape != row.want) {
+				t.Fatalf("registered capability = %v, want %d (NULL for 0)", shape, row.want)
+			}
+		})
+	}
 }

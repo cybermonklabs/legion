@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -1234,4 +1235,157 @@ func TestNarrowingKeywordVersionsNamesTheLiveProcessesOfThisBuild(t *testing.T) 
 		t.Errorf("NarrowingKeywordVersions = %v, want only the registered process %s: not the earlier build's %s, nor %s, silent past LiveWindow",
 			ids, registration.ID, earlier, lapsed)
 	}
+}
+
+func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	shape := func(want int) {
+		t.Helper()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		got, err := LiveGoingRunShape(ctx, tx)
+		if err != nil || got != want {
+			t.Fatalf("live run shape = %d, %v, want %d", got, err, want)
+		}
+	}
+	shape(0)
+	insert := func(capability *int, lapsed bool) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `
+			insert into server_processes (instance, commit, dashboard_build, signing_keys,
+			  owner_lock_protocol, going_run_shape, heartbeat_at)
+			values (gen_random_uuid(), 'peer', '', array['shared-key'], $1, $2,
+			  now() + case when $3 then interval '-1 hour' else interval '1 hour' end)
+		`, store.OwnerLockProtocol, capability, lapsed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(nil, false)
+	shape(0)
+	newer := 7
+	insert(&newer, true)
+	shape(0)
+	older := 2
+	insert(&older, false)
+	shape(older)
+	insert(&newer, false)
+	shape(newer)
+
+	// A real registration holds the gate while recovery queues behind it. The capability
+	// read must happen after that registration commits, not before its lock was granted.
+	gate, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
+	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+		t.Fatal(err)
+	}
+	instance := Instance{SigningKeys: []string{"shared-key"}, GoingRunShape: newer + 1}
+	if refusal, err := admit(ctx, gate, "00000000-0000-0000-0000-000000000001", instance); refusal != nil || err != nil {
+		t.Fatalf("register a capable process under the gate: %v, %v", refusal, err)
+	}
+	if _, err := gate.Exec(ctx, `update server_processes set heartbeat_at = now() + interval '1 hour'
+		where instance = '00000000-0000-0000-0000-000000000001'`); err != nil {
+		t.Fatal(err)
+	}
+	recovery, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = recovery.Rollback(context.Background()) })
+	type readResult struct {
+		shape int
+		err   error
+	}
+	read := make(chan readResult, 1)
+	go func() {
+		got, err := LiveGoingRunShape(ctx, recovery)
+		read <- readResult{got, err}
+	}()
+	if result, returned := storetest.WaitForQueuedBehind(t, gate, recovery.Conn().PgConn().PID(), read); returned {
+		t.Fatalf("capability read returned before registration released the gate: %+v", result)
+	}
+	if err := gate.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	result := testwait.Receive(t, "capability read after registration committed", read)
+	if result.err != nil || result.shape != instance.GoingRunShape {
+		t.Fatalf("capability read after registration = %+v, want shape %d", result, instance.GoingRunShape)
+	}
+
+	// Recovery retains the same lock until its terminal changes commit: neither a new
+	// registration nor a returning lapsed process may change the fleet during that decision.
+	config := database.Pool.Config()
+	config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := conn.Conn().PgConn().PID()
+	conn.Release()
+	registered := make(chan error, 1)
+	go func() {
+		refusal, err := tryRegister(ctx, pool, "00000000-0000-0000-0000-000000000002", instance)
+		registered <- errors.Join(refusal, err)
+	}()
+	if err, returned := storetest.WaitForQueuedBehind(t, recovery, pid, registered); returned {
+		t.Fatalf("registration passed recovery's fleet decision before commit: %v", err)
+	}
+	if err := recovery.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "registration after recovery committed", registered); err != nil {
+		t.Fatal(err)
+	}
+
+	// Renewal uses the gate too. With its timers held, only this explicit renew can revive
+	// the row, and it cannot do so until recovery releases its decision.
+	fake := clocktest.Held()
+	registration, err := registerInstance(t, database, Instance{
+		SigningKeys: instance.SigningKeys, GoingRunShape: instance.GoingRunShape + 1, Clock: fake,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ageHeartbeat(t, database, registration.ID, LiveWindow+time.Hour)
+	decision, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = decision.Rollback(context.Background()) }()
+	if got, err := LiveGoingRunShape(ctx, decision); err != nil || got != instance.GoingRunShape {
+		t.Fatalf("shape without the lapsed process = %d, %v", got, err)
+	}
+	held, err := registration.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid = held.Conn().PgConn().PID()
+	held.Release()
+	renewed := make(chan error, 1)
+	go func() {
+		refusal, err := registration.renew(ctx)
+		renewed <- errors.Join(refusal, err)
+	}()
+	if err, returned := storetest.WaitForQueuedBehind(t, decision, pid, renewed); returned {
+		t.Fatalf("renewal passed recovery's fleet decision before commit: %v", err)
+	}
+	if err := decision.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "renewal after recovery committed", renewed); err != nil {
+		t.Fatal(err)
+	}
+	shape(instance.GoingRunShape + 1)
 }

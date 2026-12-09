@@ -3146,8 +3146,15 @@ A process that finds it held tries again
 
   - The reading takes no lease and runs in every process with the App's private key, since the own counts are each process's; a pass costs each installation one core call, the workflows read, and one more where the installation's repository is listed again, at its first pass and after GitHub answered the remembered repository 404; an installation whose listing gives no repository is read from that listing alone, one call a pass.
 
-- The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) deletes the `Idempotency-Key` rows past their 24 hours, ends the answer runs the going routes leave behind, states gone each run asked more than an hour ago and removes its rows (Answering a question, below), deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below), and then sends every delivery a process that died left owed (Keyed writes, below), once a minute across the processes:
-  its pass records its period in `duty_passes` like the timers above, so the other process's tick inside a period already served skips.
+- The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) runs once a minute across the processes.
+  It deletes `Idempotency-Key` rows past their 24 hours and ends the answer runs that the going routes leave behind.
+  It states gone each run asked more than an hour ago and removes its rows (Answering a question, below).
+  It deletes command-bar conversations whose newest turn is older than seven days.
+  It stops working command-bar runs without live leases once their working budget expires.
+  On an unavailable process, it recovers at most 32 queued runs when no live process can work their saved shape.
+  It deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below).
+  It then sends every delivery that a process which died left owed (Keyed writes, below).
+  Its pass records its period in `duty_passes`, so another process's tick inside a period already served skips.
   Once it has ended the overdue runs, it reads the runs whose `going_requests` row is more than an hour old (`goingRunsPastTheHour`), and the `interaction` nodes of the source `going_requests`, not gone and more than an hour old, whose row a process of the release before deleted (`goingRowlessRuns`, through `graph_nodes_interaction_live`, migration `20261122230407`), each read at most 200 runs a pass (`goingGoneBatch`), and states each run's node gone and removes its rows in a transaction of its own (`goRunGone`).
   It logs `dispatch: the going sweep stated the runs past the hour gone` where it did anything, with how many runs of the first read it stated gone (`runs_stated_gone`), how many runs' rows it removed (`rows_removed`) and how many nodes of the second read it stated gone (`rowless_nodes_stated_gone`).
   `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` replaces the minute for an end-to-end test, and a deployment never sets it.
@@ -7172,6 +7179,19 @@ Every worker hand-off uses the same transaction-bound function, including follow
 With an unavailable agent, that transaction records the failed run and terminal frame without notifying a worker.
 An answered plan keeps its normal answer, rows and person step, with its plan frame before the failure frame.
 Rejecting a plan ends the run on the server as before, without a worker hand-off.
+The maintenance pass stops working runs without live leases once their working budget expires.
+It also recovers at most 32 queued runs whose saved shape this build reads.
+An unavailable process registers NULL for `server_processes.going_run_shape`.
+An available process registers the highest shape its agent reads.
+With no model configured, the process still starts an agent, advertises its shape and leaves that agent to end runs.
+Recovery leaves a queued run alone while any live process can serve its shape, including a newer build.
+It locks the queued rows and reads live capability under the registry lock shared with registration and heartbeats.
+It then calls the same worker hand-off and commits once.
+If no live process can serve them, their failed state, reason and end frames commit together.
+Recovery preserves saved steps, grants, plans and accepted answers.
+It never touches an unapproved waiting plan, a working run's lease or a shape newer than this build.
+It runs no recovery on a healthy process, including before that process joins the registry.
+Each pass considers one bounded batch and retries failures on the existing maintenance timer.
 Each caller's own tokens-per-minute setting is a ceiling on its share inside that limiter, and each limiter holds a minute's tokens as its burst.
 So a caller whose ceiling is under the deployment's rate leaves the rest to the others, and where no quota is set, the caller with the largest ceiling can take the whole rate; a quota above each caller's ceiling leaves each of them a part.
 The answerer joins this one pacer at boot; a call it cannot pace inside the run's time left is never sent and ends the run `SERVER_BUSY`, while a window ending with a model reply outstanding ends it `ANSWER_DID_NOT_ARRIVE`.

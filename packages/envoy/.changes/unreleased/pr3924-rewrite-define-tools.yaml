@@ -10,6 +10,8 @@ body: |-
   Plan results report no message delivery for either operation. The approval warning names
   Rewrite requests and definitions as irreversible, and their completed rows and Undo results
   read "Recorded, not undone".
+  Approval, result and History rows use each person-only tool's catalogue label, so Rewrite
+  requests and Define requests remain distinct.
   Landed Rewrite and Define calls record their 202 acceptance or 201 private create before
   commit. A retry keeps that snapshot, including the definition's id, rather than reading a later
   asynchronous result. Define's normal response still reads the state after the side-question

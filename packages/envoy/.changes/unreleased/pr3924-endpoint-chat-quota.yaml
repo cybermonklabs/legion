@@ -8,6 +8,12 @@ body: |-
   New runs and worker hand-offs that resume existing work fail with that reason and a
   terminal frame in the same transaction. Follow-ups and Continue have the same finite
   outcome. An answered plan keeps its answer, and no worker is notified.
+  The existing maintenance sweep also recovers queued runs left by an earlier server when
+  no live process can serve their saved shape. Unavailable processes register no run
+  capability. Recovery serializes with registration and heartbeats, and commits the failed
+  state, reason and terminal frame together through the same hand-off. Saved steps, grants
+  and accepted plan answers remain intact. Waiting plans, working leases and newer saved
+  shapes remain unchanged. A healthy replica can still claim shared queued work.
   `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` remains required for the Azure form. An available
   agent paces its model calls at floor(3Q/4), and server callers share floor(Q/4).
   `DISPATCH_CHAT_ENDPOINT` takes https or http on a cluster-local host: localhost, a loopback

@@ -48,10 +48,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// goingRunShape is the highest saved shape of a run (going_runs.shape) this build reads: it
-// claims only a run whose shape is at or below it, and writes it into its row of server_processes
-// at boot (Background.GoingRunShape), so a run a newer build saved waits for a build that reads
-// it.
+// goingRunShape is the highest saved shape of a run (going_runs.shape) this build reads.
+// Its agent claims only a run whose shape is at or below it. An available process registers
+// this capability at boot (Background.GoingRunShape); an unavailable one registers none.
+// A run a newer build saved waits for a build that reads it.
 const goingRunShape = 1
 
 // GoingRunsChannel is the NOTIFY channel a run that becomes ready, or is stopped, is announced

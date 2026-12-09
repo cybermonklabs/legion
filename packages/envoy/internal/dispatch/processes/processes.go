@@ -85,7 +85,8 @@ const heartbeatTimeout = 2 * time.Second
 // two processes booting at once are serialised and the second one's read sees the first one's row.
 // Every heartbeat takes it too, so a process whose heartbeat lapsed and a process registering
 // meanwhile are serialised the same way (Registration.renew).
-// It is a single 64-bit key ("DPROCREG"): every other single-key advisory lock of the server is
+// LiveGoingRunShape holds it through a queued-run recovery's capability decision and commit.
+// registryLock is a single 64-bit key ("DPROCREG"): every other single-key advisory lock of the server is
 // either a hashtext, which Postgres widens from 32 bits and so never reaches this value, or one of
 // three fixed keys of their own (the migration runner's 8150001 in store/store.go, the events'
 // commit order "DISPATCH" in events/broker.go and the file backfill's "LEGION52" in
@@ -289,6 +290,24 @@ func Live(ctx context.Context, db Querier) ([]Process, error) {
 		return nil, fmt.Errorf("read the live server processes: %w", err)
 	}
 	return live, nil
+}
+
+// LiveGoingRunShape returns the highest saved command-bar run shape a live process can work,
+// or 0 when none can. It holds registryLock until tx ends, serializing the decision with
+// registration and renewal. Read the database's clock after taking the lock so a heartbeat
+// that lapsed while this transaction waited no longer protects queued work.
+func LiveGoingRunShape(ctx context.Context, tx pgx.Tx) (int, error) {
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+		return 0, fmt.Errorf("lock the live run capability: %w", err)
+	}
+	var shape int
+	if err := tx.QueryRow(ctx, `
+		select coalesce(max(going_run_shape), 0) from server_processes
+		where heartbeat_at > clock_timestamp() - make_interval(secs => $1)
+	`, LiveWindow.Seconds()).Scan(&shape); err != nil {
+		return 0, fmt.Errorf("read the live run capability: %w", err)
+	}
+	return shape, nil
 }
 
 // Bucketless returns the live processes (Live) with no bucket: each one started without

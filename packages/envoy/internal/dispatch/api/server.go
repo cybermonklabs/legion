@@ -861,15 +861,20 @@ type RouteMux interface {
 // started the relay, or at once under the test hooks.
 func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	s := register(mux, lifetime, deps)
+	shape := goingRunShape
+	if deps.AgentUnavailable != "" {
+		shape = 0
+	}
 	return Background{
 		Wait:              s.waitBackground,
 		ArmExit:           s.natsExit.arm,
 		ResumeDeliveries:  s.resumeOwedDeliveries,
+		RecoverGoingRuns:  s.recoverGoingRuns,
 		EventHead:         s.eventFeedHead,
 		EventHorizon:      s.horizon,
 		PostSystemMessage: s.postSystemMessage,
 		ListenAgent:       s.listenAgentAtItsDirectory,
-		GoingRunShape:     goingRunShape,
+		GoingRunShape:     shape,
 		GoingRunCounts:    s.goingRunCounts,
 		ListAnswerBytes:   s.listAnswers.Held,
 	}
@@ -888,8 +893,9 @@ type Background struct {
 	// process's XDG_RUNTIME_DIR), or in a directory of its own under the system's temporary
 	// directory where that is empty, each of mode 0700. The api package reads no environment.
 	ListenAgent func(runtimeDir string) (*AgentListener, error)
-	// GoingRunShape is the highest saved shape of a command-bar run this build reads, which the
-	// process writes into its row of server_processes (processes.Instance.GoingRunShape).
+	// GoingRunShape is the highest saved shape of a command-bar run this process can work,
+	// or 0 when its agent is unavailable. The registry stores 0 as NULL
+	// (processes.Instance.GoingRunShape). A no-model boot still starts its agent.
 	GoingRunShape int
 	// GoingRunCounts counts the command-bar runs that work, wait in the queue and wait for their
 	// person, which the process's /metrics shows.
@@ -901,6 +907,9 @@ type Background struct {
 	// process that died left owed is sent, once, under its own attempt number. The maintenance loop
 	// runs it (RunMaintenanceSweep).
 	ResumeDeliveries func(context.Context) error
+	// RecoverGoingRuns is one bounded pass over queued runs no live process can work, through
+	// the same hand-off as new work. RunMaintenanceSweep runs it separately from deliveries.
+	RecoverGoingRuns func(context.Context) error
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
 	EventHead func(context.Context) (int64, error)
