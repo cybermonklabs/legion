@@ -12,8 +12,9 @@
 # below. The three functions it gives the caller:
 #
 #   baseline_start
-#       Inputs. BASELINE_SHA or BASELINE_BINARY must be set; LEGION_WORKSPACE and
-#       BASELINE_EXTRA_ENV are optional. The database and the bearer follow them.
+#       Inputs. BASELINE_SHA or BASELINE_BINARY must be set; LEGION_WORKSPACE,
+#       BASELINE_EXTRA_ENV and BASELINE_LISTEN_LIMIT are optional. The database and the bearer
+#       follow them.
 #
 #       BASELINE_SHA, the commit the baseline server is built from (any revision this repository
 #       resolves to a commit): the release this branch lands after. It has no default. Unset or
@@ -56,6 +57,15 @@
 #       against. Every server baseline_boot starts gets the pairs, this branch's server under
 #       --selftest too: both serve one database, and whatever made the caller need the setting
 #       holds for both.
+#
+#       BASELINE_LISTEN_LIMIT, how many seconds each server gets to report that it is listening:
+#       a whole number from 1 to 999999, 180 when unset or empty. A server reports it only once
+#       its migrations and the fills that come before serving have ended, so a caller whose
+#       database is production-sized, where those take longer than 180 s, sets it for its own
+#       runs. It changes nothing else: the listening line is still the one sign that a server is
+#       ready, and a server that exits or stays silent past the limit still fails the run. Any
+#       other value is refused before anything is read out of the checkout or made, and the
+#       refusal does not print the value.
 #
 #       The database is the run's when the run gives one. `c-decisions-converted` and `c-derived`
 #       each drop and create an empty database of their own and hand it to their driver as
@@ -169,13 +179,16 @@ if ! declare -F usage >/dev/null; then
   usage() {
     cat >&2 <<'USAGE'
 Usage: {BASELINE_SHA=<commit> | BASELINE_BINARY=<path>} [BASELINE_EXTRA_ENV=$'NAME=value\n...'] \
+         [BASELINE_LISTEN_LIMIT=<seconds>] \
          LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable \
          bash e2e/acceptance/lib-baseline.sh --selftest
        (BASELINE_SHA is the commit of the release this branch lands after, and has no default:
        only the caller knows which release that is. BASELINE_BINARY, set instead, boots that
        prebuilt server and builds none. BASELINE_EXTRA_ENV is one NAME=value per line, given to
-       every server. LEGION_WORKSPACE names the checkout the commit is read from; unset, this
-       file's own. Sourced instead, it gives baseline_start, baseline_stop_server and baseline_stop)
+       every server. BASELINE_LISTEN_LIMIT is how many seconds each server gets to report that it
+       is listening, 1 to 999999, 180 when unset. LEGION_WORKSPACE names the checkout the commit
+       is read from; unset, this file's own. Sourced instead, it gives baseline_start,
+       baseline_stop_server and baseline_stop)
 USAGE
   }
 fi
@@ -202,9 +215,11 @@ baseline_log=""
 baseline_boot_pid=""
 baseline_boot_url=""
 
-# How long a server gets to report that it is listening. Its first boot migrates a whole schema
-# from empty, which is the longest this wait ever has to cover.
-readonly baseline_listen_limit=180
+# How long a server gets to report that it is listening, in seconds: BASELINE_LISTEN_LIMIT when the
+# caller sets it (baseline_read_listen_limit), 180 otherwise. A first boot migrates a whole schema
+# from empty, which 180 s covers; the migrations and pre-serving fills of a production-sized
+# database can take longer, which is what the input is for.
+baseline_listen_limit=180
 
 # The names BASELINE_EXTRA_ENV may not set: every variable baseline_boot exports itself, and the
 # three held-port.py sets after it. The head comment lists the same names, for the caller who reads
@@ -328,6 +343,20 @@ baseline_require_sha_or_binary() {
     baseline_refuse "BASELINE_SHA is unset: set it to the commit of the release this branch" \
       "lands after (any revision this repository resolves to one), or set BASELINE_BINARY to a" \
       "server already built from it. It has no default: only the caller knows that release"
+}
+
+# baseline_read_listen_limit: sets baseline_listen_limit from BASELINE_LISTEN_LIMIT, a whole number
+# of seconds from 1 to 999999, and keeps 180 when it is unset or empty. Any other value is refused
+# without being printed: a value set in the wrong variable can be a secret. baseline_start calls it
+# right after baseline_require_sha_or_binary, before it reads the checkout or makes anything.
+baseline_read_listen_limit() {
+  local limit="${BASELINE_LISTEN_LIMIT:-}"
+  baseline_listen_limit=180
+  [[ -n "$limit" ]] || return 0
+  [[ "$limit" =~ ^[1-9][0-9]{0,5}$ ]] ||
+    baseline_refuse "BASELINE_LISTEN_LIMIT must be a whole number of seconds from 1 to 999999;" \
+      "its value is not printed"
+  baseline_listen_limit="$limit"
 }
 
 # baseline_read_extra_env: checks BASELINE_EXTRA_ENV line by line and keeps its pairs in
@@ -516,6 +545,7 @@ baseline_start() {
   # Refused before anything is read out of the checkout or made: a run that names no baseline has
   # nothing to build or boot, and none is guessed for it.
   baseline_require_sha_or_binary
+  baseline_read_listen_limit
   [[ -n "$given_database_url" ]] || require_env LEGION_TEST_PG_DSN
   # A binary given is booted as it is, with whatever stamp its caller's build gave it: nothing
   # reads the repository and nothing is built.
@@ -611,9 +641,11 @@ fi
   usage
   exit 2
 }
-# A run that names no baseline is refused at once, as baseline_start refuses it, before the
-# refusal is proved below and before anything else is checked or made.
+# A run that names no baseline, or a listening limit that is no whole number of seconds, is refused
+# at once, as baseline_start refuses it, before the refusal is proved below and before anything
+# else is checked or made.
 baseline_require_sha_or_binary
+baseline_read_listen_limit
 # Every input is baseline_start's own, which refuses a missing or bad one by name. This run builds
 # this branch's server itself whatever baseline_start boots, and stamps it with the commit HEAD
 # names, so it needs git and go even when BASELINE_BINARY spares baseline_start its own build. It

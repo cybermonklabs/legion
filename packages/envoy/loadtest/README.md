@@ -1261,7 +1261,8 @@ resource:
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen stub-embed -key-file <path> \
-  [-listen 127.0.0.1:8443] [-cert-out $LOADTEST_ROOT/stub-embed.pem] [-host <name or address>] [-throttle-every 0]
+  [-listen 127.0.0.1:8443] [-cert-out $LOADTEST_ROOT/stub-embed.pem] [-host <name or address>] [-throttle-every 0] \
+  [-query-vectors <json>]
 ```
 
 Dispatch's own client is the contract (`internal/dispatch/embed/azure.go`): the stub serves the
@@ -1280,6 +1281,20 @@ production deployment — and background work gets two thirds of it. The stub an
 can hash, which is faster than that pace, so a seed waits on Dispatch's queue and not on this
 server. `-throttle-every n` answers 429 to every nth batch, which is the one way to exercise the
 queue's throttle path without a real quota.
+
+`-query-vectors <file>` is the one exception to a text's hashed vector. The file is one JSON object
+whose every member is a query text and the vector to answer for it, of 1,536 numbers, not all
+zero, which the stub serves as given: meaning search's cosine distance reads a vector's direction,
+not its length. The stub refuses, before it takes its port, a file it cannot read, one that names
+no text or an empty one, or a vector of another width or of no direction, and its refusal quotes
+neither the path nor anything the file holds. When Dispatch embeds a text the file names **as a
+query** (meaning search's `input_type` `query`), the stub answers the file's vector; every other
+text, a document of the same words included, keeps its hashed vector, and without the flag nothing
+changes. It exists for a caller whose stored vectors are not the stub's: a hashed query is near
+orthogonal to every vector a seed drew, so meaning search would rank nothing above its floor, where
+a query answered with a seeded vector lands in that seed's space. With the flag, each batch's log
+line also counts the texts the file answered (`… 1 from -query-vectors, HTTP 200`). The
+transaction recipe below uses it.
 
 `LOADTEST_DISPATCH_ENV` names a file of `NAME=value` lines that `stack.sh` appends to Dispatch's
 environment when it starts it. It is a file rather than a variable so a key never reaches another
@@ -5219,6 +5234,314 @@ leaves half:
   traps `INT` and `TERM` beside `EXIT`, and ends with the status a shell killed by that signal
   has (130 and 143). The load is waited on in the background, so the trap runs the moment the
   signal arrives rather than when that `ssh` returns, which for a step's load is an hour away.
+
+## The transaction recipe (`scripts/short-transactions.sh`)
+
+`packages/envoy/scripts/short-transactions.sh` reproduces the long database transactions of
+Dispatch's server on a production-sized local fixture, and measures every transaction the server
+holds open while a fixed HTTP load runs. One recipe runs a baseline build and a head build on the
+same fixture with the same rates, concurrency and length, and judges each run against its own
+expectation. Its Bun half, `short-transactions.ts` beside it, writes the editable documents,
+samples `pg_stat_activity`, sends the load and analyses a run. It does not use `stack.sh`: the
+server is the bare `envoy-dispatch` started by the repository's e2e harness,
+`packages/dispatch/e2e/acceptance/lib-baseline.sh`, on a PostgreSQL of the recipe's own.
+
+A run is a production-sized seed and a load of at least 10 minutes, so it runs in a `builds-linux`
+Job, never in an issue pod. The Job needs PostgreSQL 18 with pgvector, `btree_gin`,
+`pg_stat_statements` and `auto_explain`,
+`bun`, `psql`, `python3`, `openssl`, `curl`, GNU `date`, and these binaries, built before the
+recipe starts:
+
+- each server under test, built from its commit and stamped with it, as the image build stamps
+  it: `go build -ldflags "-X main.buildCommit=<commit>" -o <bin> ./cmd/dispatch`. The recipe
+  refuses a server whose `/healthz` reports another commit, or none. Without `--server-binary`,
+  `lib-baseline.sh` builds and stamps the commit itself from the checkout's history;
+- `dispatch-seed` and `loadgen` (`go build ./cmd/dispatch-seed`, `go build -o loadgen ./loadtest`
+  in `packages/envoy`), both from one commit, the tooling commit. Both arms use the same two
+  binaries: a drive refuses a `loadgen` whose sha256 is not the fixture's.
+
+### The commands, in order
+
+```bash
+S=packages/envoy/scripts/short-transactions.sh
+# A loopback PostgreSQL of the recipe's own, with the settings below. It prints two DSNs and
+# writes them to admin.dsn (superuser postgres) and app.dsn (role dispatch, no superuser).
+$S postgres-start --pgbin /usr/lib/postgresql/18/bin --dir "$SCRATCH/pg" --port 55432 \
+  [--shared-buffers 2GB] [--max-connections 400]
+export ST_ADMIN_DSN="$(cat "$SCRATCH/pg/admin.dsn")" ST_APP_DSN="$(cat "$SCRATCH/pg/app.dsn")"
+
+# The fixture, once, with the baseline server writing the schema.
+$S fixture --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN --database st_fixture \
+  --server-commit "$BASE" --server-binary "$BIN/dispatch-base" \
+  --seed-binary "$BIN/dispatch-seed" --loadgen-binary "$BIN/loadgen" --tooling-commit "$HEAD" \
+  --out "$OUT/fixture" [--scale 1] [--embedded-fraction 0.99] [--editable-docs 64] [--large-every 8] \
+  [--stub-port 18443] [--settle-timeout 7200] [--listen-limit 3600]
+
+# The baseline under load, then the head on the same inputs.
+$S drive --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN --fixture-dir "$OUT/fixture" \
+  --database st_base_loaded --server-commit "$BASE" --server-binary "$BIN/dispatch-base" \
+  --loadgen-binary "$BIN/loadgen" --mode loaded --expect baseline \
+  --r3-reader "$BIN/dispatch-head" --out "$OUT/base-loaded" \
+  [--rate edit=2,upload=0.2,search=0.5,coverage=0.2,inbox=0.2,inbox-read=0.05] \
+  [--concurrency 16] [--duration-s 720] [--sample-interval-ms 50] [--keep-database]
+$S drive --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN --fixture-dir "$OUT/fixture" \
+  --database st_head_loaded --server-commit "$HEAD" --server-binary "$BIN/dispatch-head" \
+  --loadgen-binary "$BIN/loadgen" --mode loaded --match-run "$OUT/base-loaded" --expect head \
+  --r3-reader "$BIN/dispatch-head" --out "$OUT/head-loaded"
+
+# Meaning search with no other client, on each build.
+$S drive ... --database st_base_idle --server-commit "$BASE" ... --mode idle-search \
+  --expect baseline --out "$OUT/base-idle"
+$S drive ... --database st_head_idle --server-commit "$HEAD" ... --mode idle-search \
+  --match-run "$OUT/base-idle" --expect head --out "$OUT/head-idle"
+
+# A run's analysis again, after the fact.
+$S analyze --run "$OUT/head-loaded" --expect head
+$S postgres-stop --pgbin /usr/lib/postgresql/18/bin --dir "$SCRATCH/pg"
+```
+
+Each DSN is named by its variable and never given on a command line. Both must name a loopback
+server: the recipe reads them with `scripts/e2e/lib/loopback-dsn.sh`, the repository's guard, and
+refuses any other. The administrative role creates and drops the recipe's databases and installs
+the extensions; the application role owns them, and the server, the seed and the sampler connect
+as it. The recipe refuses a database named `postgres`, `template0`, `template1` or the
+administrative DSN's own, writes no row into a DSN's own database, and creates every database it
+writes; a fixture or a run whose database exists already is refused, not reused. Making a
+database owned by the application role needs a superuser or a member of that role, as
+`postgres-start`'s `postgres` is.
+
+`postgres-start` runs `initdb` once in `--dir` and starts the server on `127.0.0.1:<port>` with
+trust authentication on loopback. The settings it writes are the ones the recipe reads, and a
+fixture or a drive refuses a server without them: `fsync`, `synchronous_commit` and
+`full_page_writes` on, as production's writes are durable; `track_activity_query_size` of 64kB
+(at least 32kB), so the samples hold whole statements; and, for a drive, `pg_stat_statements`
+(`track = all`) and `auto_explain` (every statement past 5 s, with row counts and buffers, no
+per-node timing) preloaded. It also logs every statement past 1 s and
+every lock wait past 1 s, and keeps dynamic shared memory in files, since a container's `/dev/shm`
+is too small for a parallel plan over a production-sized table. A `--dir` whose cluster an
+earlier `postgres-start` made keeps that cluster's settings: one that predates a setting here is
+refused by the fixture or the drive, and is made again in a new `--dir`.
+
+### The fixture
+
+`fixture` makes one database and keeps its record in `--out`:
+
+1. It creates the database, owned by the application role, installs `vector` and `btree_gin`, as
+   a deployment's bootstrap does, and starts `loadgen stub-embed` on `127.0.0.1:<stub port>`.
+2. `lib-baseline.sh` boots the named server (`--server-commit`, or `--server-binary` built from
+   it) on the empty database, which its own migrations bring to its schema. The server must
+   report the commit and register the embedder identity `azure:127.0.0.1:<stub port>/embed-v-4-0`.
+   The stub's port is part of that identity, so it is fixed, and every drive starts the stub on
+   the fixture's port.
+3. `dispatch-seed --profile expert-press --scale <scale> --no-migrate`, with
+   `--embedded-fraction <f>` where the fixture is given one, fills that schema with the
+   production census of the expert-press profile (16,371 issues, 110,090 documents, 602,385
+   versions, the block index, document windows, the graph, the HNSW indexes and vectors). Its
+   report is `seed-report.txt`. A seed the baseline's schema cannot take fails here, naming the
+   statement, and nothing is left out to make it pass. Without `--embedded-fraction` the seed
+   gives vectors by its own rule, half the issues and one window of half the documents, asks,
+   comments and messages; with it, that share of the issues and of every window row of each kind
+   (`cmd/dispatch/README.md`, "A large test database"), so `--embedded-fraction 0.99` makes a
+   fixture whose vectors are nearly complete. The seed judges the fraction before it opens the
+   database, and so does the recipe before it creates one. The seed's report names the rule it
+   took in its `embedded rows` line and the vectors of each kind in its distributions; a share
+   near 1 writes many times the default's vectors and builds its HNSW indexes over all of them,
+   twice, here and in step 4, within the cluster's `maintenance_work_mem`.
+4. Every seeded vector carries the seed's model, `seed-embed-v1`, and the server's identity pass
+   drops every vector of another model (`embedqueue`'s `dropForeignVectors`), which would send the
+   corpus back to be embedded. So the vectors take the stub's identity: one transaction drops the
+   HNSW indexes, updates `embeddings.model`, builds each index again from its own definition, and
+   records the identity in `embedder_active`. The rows the seed left without a vector stay
+   pending, and the drive's queue embeds them through the stub at production's quota of 1,000,000
+   tokens a minute, which is the vector commit the drive measures.
+5. The server boots again and fills its coverage counts (`search_coverage_filled`); the fixture
+   waits for that fill, so each drive's boot recounts at once. Through the API, as the agent
+   bearer, it creates `--editable-docs` issues in the seed's largest project, each with a spec of
+   dispatch-seed's own size bands: 1 to 20 KiB, and 100 to 660 KiB for every `--large-every`th.
+   Each spec is deterministic and holds one line `Revision token r0.` that every edit and upload
+   advances. It waits until the block index has windowed every one of them, then stops the
+   server and the stub. No step waits for the object pass to settle anything: the seed's nodes
+   stay as the seed wrote them.
+6. It writes `query-vectors.json`, the stub's `-query-vectors` file (The embedding gate and the
+   stub embedder, above): every search query of the fixture, answered with the embedding of the
+   row the seed's report names as its query vector, read back from the database. That row is one
+   of the seed's cluster centres, so a drive's meaning search queries the seeded vectors' space,
+   where the stub's own hash of a query is near orthogonal to every seeded vector and finds no row
+   above meaning search's floor.
+7. It counts the fixture's rows (`counts.json`, the vectors of each `embeddings` kind among them),
+   writes `fixture.json` and its `fingerprint` (the sha256 of the record's canonical JSON),
+   comments the database with that fingerprint, and makes it a template that takes no connection.
+   A drive copies it file by file and refuses a database whose comment does not match the record.
+
+`--settle-timeout` bounds each wait of step 5. `--listen-limit` is `BASELINE_LISTEN_LIMIT`, the
+seconds the harness gives a server to log that it listens: a production-sized boot runs its
+migrations and its pre-serving fills before that line. To make a fixture again under the same
+name, drop the old one first:
+`alter database st_fixture with is_template false allow_connections true; drop database st_fixture`.
+
+`fixture.json` holds the server commit and binary's sha256, the tooling commit, the seed's and
+`loadgen`'s sha256, the profile and scale, the seed's arguments and the rule of embedded rows its
+report names, the stub's port and the embedder identity, the project, the person whose Inbox the
+load reads (the project's default assignee), every project, the search queries (the seed report's
+rare, medium and common words, alone, paired and as a phrase), the query vector's row and
+`query-vectors.json`'s sha256, each editable document (issue key, document id, size band, bytes,
+sha256, revision 0), the row counts and the applied schema versions. A baseline run and a head run
+copy the one fixture, so both see the same rows, vectors and query vectors.
+
+### The drive
+
+`drive` copies the fixture into `--database` and runs, in this order:
+
+1. The stub starts with the fixture's `query-vectors.json` (`-query-vectors`), a copy the drive
+   checks against the sha256 `fixture.json` records, and `lib-baseline.sh` boots the server under
+   test on the copy: a head build migrates the baseline's schema here. The preflight
+   (`preflight.json`) checks the `/healthz` commit, signs the Inbox's person in at the dev sign-in
+   route, and reads search, coverage, the Inbox and two editable documents, writing nothing; any
+   failure stops the drive before the window. Then the server stops.
+2. The sampler starts, `pg_stat_statements` is reset, and the window starts: the server boots
+   again through the harness's own boot, with the same bearer and signing key. That boot recounts
+   the coverage counts at once and runs the object pass at its first block-index tick, inside the
+   window, so no restart happens during the load.
+3. The load starts once the server listens (`loaded`), or once the boot's recount has ended
+   (`idle-search`, so the searches measure the search alone, not the recount beside it). It runs
+   `--duration-s` (720 by default, 600 at least, which also covers the recount scheduled 580 s after
+   the first). The window ends 5 s after the load, its tail, and the sampling goes on 6 s past
+   that, so every transaction open at the window's end is seen to end or to pass 5 s.
+4. The statement statistics, the server's logs, the stub's log and PostgreSQL's own log are kept,
+   R3's reading program (`--r3-reader`, a head `envoy-dispatch`) reads both boots' logs from the
+   first boot to the end of the tail, and the run is analysed. The copy is dropped unless
+   `--keep-database`.
+
+The load sends each kind at its own fixed rate, on a schedule fixed from the load's start, through
+one pool of `--concurrency` requests. Every request is recorded with its scheduled and sent times,
+so a request that waited for a slot or for its document shows that wait.
+
+| Kind | Request | Default rate (loaded) |
+| --- | --- | --- |
+| `edit` | `POST /api/v1/artifacts/{id}/edits`, replacing the document's revision line with the next, round-robin over the editable documents | 2/s |
+| `upload` | `GET /api/v1/artifacts/{id}/text`, then `POST /api/v1/issues/{key}/artifacts` of the whole document with the next revision, under its document token | 0.2/s |
+| `search` | `GET /api/v1/search?q=<query>&limit=20`, round-robin over the fixture's queries | 0.5/s |
+| `coverage` | `GET /api/v1/search/coverage` | 0.2/s |
+| `inbox` | `GET /api/v1/inbox?assignee=me`, as the person | 0.2/s |
+| `inbox-read` | `POST /api/v1/me/inbox/read` with `read_through` now, one project at a time, as the person | 0.05/s |
+| `inbox-dismiss` | `POST /api/v1/me/inbox/dismiss` with `dismiss_through` now, one project at a time, as the person | 0 |
+
+`idle-search` sends `search` alone, at 0.2/s with a concurrency of 1 by default, and refuses any
+other kind. A document's edits and uploads go one at a time, so each knows the revision it
+replaces; an edit that fails, or gets no answer, is followed by a read of the document, recorded as
+`resync`, before the next. Nothing is retried in silence, and a failed request stays a failure in
+the records and the summary.
+
+`inputs.json` holds the mode, every rate, the concurrency, the length, the sampling interval, the
+fixture's fingerprint, `loadgen`'s sha256, the stub's port, `query-vectors.json`'s sha256 and the
+sha256 of the recipe's three files. `--match-run <run dir>` refuses a drive whose `inputs.json`
+differs from that run's by one byte, which is how the head arm runs on the baseline arm's exact
+inputs, its query vectors and the fixture's embedded rows among them.
+
+### What a run directory holds
+
+| File | What it is |
+| --- | --- |
+| `run.json` | The mode, the server commit and binary's sha256, the recipe's commit, the fixture, the application role, the times of the first boot, the window and the load (microseconds since the epoch), and the inputs |
+| `inputs.json`, `preflight.json`, `postgres-settings.json` | The inputs, the preflight's answers, and the PostgreSQL settings the run read |
+| `samples.ndjson.gz` | The raw samples: a header line (version 3), then one line per sample (`t_us` from `clock_timestamp()`, and per backend its pid, backend type, application name, user, client, state, `xact_start`, `query_start`, `state_change`, `backend_start`, the virtual transaction id (`vxid`) it holds the lock of in `pg_locks`, wait event, `backend_xid`, `backend_xmin`, `query_id`, whether it held the migration runner's advisory key, and its CPU ticks), and one `text` line with each statement's whole text the first time its backend (pid and `backend_start`) and `query_start` are seen |
+| `samples.ndjson.gz.summary.json` | The sampler's count, errors, first and last sample and widest gap |
+| `load/requests.ndjson.gz`, `load/summary.json` | Every request (an error's body, every search answer whole, and a summary of every other answer), and per kind the counts by status and error code, the search outcomes (`full` or the `degraded` value), latency and lateness |
+| `statements.json` | `pg_stat_statements` of the run's database over the window |
+| `logs/boot1.log`, `logs/measured.log` | The server's own log of each boot |
+| `logs/stub-embed.log`, `logs/sampler.log`, `logs/postgresql.log` | The stub's batches, each with how many of its texts it answered from the query vectors, the sampler's output, and PostgreSQL's log with the slow statements and their plans |
+| `r3.json`, `r3.txt`, `r3.status` | R3's reader verdict as JSON, its text report, and its exit status (0 pass, 1 nonpassing evidence, 2 unreadable) |
+| `analysis.json`, `analysis.md` | The analysis, below |
+
+The sampler reads, every `--sample-interval-ms` (50 by default, 50 at most), every backend of the
+run's database that holds its own `vxid`'s lock or reports a transaction open (`xact_start` set,
+read-only transactions included, with no filter on `backend_xid`), and every `listen` session,
+leaving out only itself. A backend's CPU is read from `/proc/<pid>/stat`, which holds it when
+PostgreSQL runs in the sampler's own process namespace, as the recipe's own server does; where no
+process named `postgres` has that pid, its CPU is recorded as unknown, never guessed.
+
+### The analysis
+
+`analyze --run <dir> --expect baseline|head|none` writes `analysis.json` and `analysis.md`:
+
+- **The evidence.** The samples must be of version 3, begin before the window, end after its tail
+  with at least two samples past it, and never be more than 100 ms apart inside the window or in
+  the gap on either side of it, with no sampler error. The load must have run its whole length
+  with every kind of a rate above 0 answered 2xx at least once, and where `search` has a rate the
+  stub must have answered at least one query from the fixture's query vectors
+  (`stub.query_vector_answers`). Without these no expectation passes.
+- **The transactions.** A transaction is a backend, its pid and `backend_start`, and the virtual
+  transaction id it held, which every transaction holds from its start to its end and `pg_locks`
+  gives whole. Each sample reads `pg_locks` and `pg_stat_activity` once, at two instants apart,
+  both after the sample's `t_us` and before the next sample's, since the sampler runs one
+  statement at a time. So a transaction's length is known within bounds of the samples' times
+  alone: open at least from the sample after its first sighting to its last sighting
+  (`open_at_least_ms`), and at most from the sample before its first sighting to the sample after
+  the first that lacked it (`open_at_most_ms`), unknown (`null`) where the first sample saw it or
+  no sample follows its end. `xact_start` bounds nothing: it is the start of a transaction's first
+  statement, every transaction of one simple-protocol message shares the message's, and at a
+  transaction's boundary a row can pair one transaction's activity with its neighbour's `vxid`.
+  Each transaction reports it apart (`reported_xact_start`, `reported_xact_age_ms`), with the
+  statements, states and wait events of the sightings between its first and last, which are
+  read between two reads that saw its `vxid`. A transaction no sample saw lasted less than two
+  gaps between samples. Its verdict is `over 5 s` where sightings with no sample lacking it
+  between them put its lower bound above 5 s, `5 s or less` where its upper bound is at most 5 s,
+  and otherwise `indeterminate`, with the reason (`indeterminate_because`): a sample between its
+  sightings lacked it, its start or end is unbounded, or its bounds lie either side of 5 s. A row
+  that reports a transaction open but names none, with no `vxid` at the read of the locks or no
+  `backend_start`, counts apart (`rows_naming_none`); one that holds a `vxid`, or whose reported
+  `xact_start` is more than 5 s old, is unsettled (`rows_naming_none_unsettled`). A transaction
+  counts where it can have been open in the window, from the sample before its first sighting to
+  the one after its end. R2's transactions are the client backends' other than the `listen`
+  sessions (a backend seen with a `listen` statement) and the migration runner (a backend holding
+  its advisory key in that sample); the left-out ones are counted apart.
+- **The paths.** A transaction takes the first path whose statement fragment any of its statements
+  holds: the coverage recount's window statement, the counts lock, the block index's window write,
+  the embedding commit, the version insert of an edit or upload, the object pass's read of
+  documents, the meaning search (`<=>`), the keyword search, the search coverage reads, and
+  otherwise `other`, which counts against R2 like any path. Each path reports its transactions,
+  those over 5 s and those indeterminate, its longest with its statements, states, wait events,
+  CPU and the paths open beside it, and its statements' lengths within bounds: at least to the
+  last sample that saw a statement active, and at most to the `state_change` of the first that
+  saw its backend out of it, which the backend reports after the statement's work and its answer;
+  neither is when the database ended the statement, and either is unknown where no sample saw it.
+  A request's sent and answered times in the load's records bound the server's work on it the
+  same way. CPU is the backend's ticks between its first and last sample, unknown with one sample
+  or none.
+- **Driven or not.** A path counts as driven only on evidence: a sampled transaction, a call in
+  `pg_stat_statements`, a log line (the recount's, the block index's windows, the stub's batches)
+  or a 2xx of a kind that drives it. A path with none is reported as not driven, never as proven.
+- **`--expect baseline`**, in `loaded` mode: each R1 group (the recount, the window write, the
+  embedding commit, the version insert and the object pass's read) must have a transaction whose
+  verdict is `over 5 s`. In `idle-search` mode it records the search's cost and judges the evidence.
+- **`--expect head`**: no included transaction is `over 5 s` or `indeterminate`, and no row is
+  unsettled. R3's reader must exit 0 and return `Pass: true` in `r3.json`.
+  It reads both logs and judges the measured process from its observer's start through the load's tail.
+  Its verdict requires full process coverage, no long transaction and no coverage failure.
+  The analysis keeps the verdict's transaction and coverage records as JSON strings in `r3.log_lines`.
+  In `loaded` mode each R1 group is driven, and each path bounded above 5 s at the baseline
+  (the meaning and keyword search, search coverage) whose kind has a rate is driven.
+  No request got a 5xx or no answer.
+- **`--expect none`** records the analysis and fails only on missing evidence.
+
+`drive` and `analyze` exit 0 when the expectation holds, 1 when it does not or the evidence cannot
+judge it, and 2 on a bad input. The recipe changes no bound, retry or answer of Dispatch: what it
+finds is evidence for a fix, which is made in Dispatch.
+
+Differences from production: one server process, not two; NATS off and no dashboard build, as
+`lib-baseline.sh` boots every server; the stub embedder in place of Azure; the seed's share of
+vectors (by default half the issues and one window of half the documents, asks, comments and
+messages, or the `--embedded-fraction` the fixture names), the rest pending; and the recipe's own
+PostgreSQL settings in place of Cloud SQL's.
+
+The vectors are a synthetic model's, and what a meaning search finds measures its cost, not its
+relevance. The seed draws every vector around one of 50 random cluster centres, so a query scores
+about 0.89 against the rows of its own cluster and about zero against the rest, where a model's
+scores spread over every row; a row the stub embeds in a drive gets its text's hashed vector,
+which no seeded query is near. Every search query of the fixture is answered with one vector, the
+seed's first cluster centre, so each meaning search reads that one cluster, about a fiftieth of
+the seeded vectors, and the same rows every time, where production's queries spread over the
+whole index and its cache; the keyword half still reads each query's own words.
 
 ## What this harness does not do
 

@@ -1,0 +1,1037 @@
+#!/usr/bin/env bash
+# packages/envoy/scripts/short-transactions.sh
+#
+# The transaction recipe: it reproduces the long database transactions of Dispatch's server on a
+# production-sized local fixture, and measures every transaction the server holds open while a
+# fixed HTTP load runs, so one recipe judges a baseline build and a head build on identical inputs.
+# packages/envoy/loadtest/README.md, "The transaction recipe", is its manual: the order of the
+# commands, what each writes, and how a baseline run and a head run are compared. Its load runs at
+# least 10 minutes on a production-sized database, so it runs in a Job, never in an issue pod.
+#
+#   postgres-start  initdb and start a loopback PostgreSQL with the settings the recipe reads
+#                   (durable writes, full query text, pg_stat_statements, auto_explain and a
+#                   statement log), and write its administrative and application DSNs
+#   postgres-stop   stop that PostgreSQL
+#   fixture         make the fixture database once: the named server migrates an empty database,
+#                   cmd/dispatch-seed --no-migrate fills it at the expert-press profile, its vectors
+#                   take the stub embedder's identity, the server fills its counts and Dispatch's
+#                   API writes the editable documents; the search queries take one seeded vector
+#                   (query-vectors.json); then the database becomes a template
+#   drive           copy the fixture, start the named server on the copy through
+#                   packages/dispatch/e2e/acceptance/lib-baseline.sh, restart it at the window's
+#                   start, sample pg_stat_activity, drive the load, and analyze the run
+#   analyze         analyze a run directory again, against the baseline or the head expectation
+#
+# Every database the recipe writes is one it creates, named by the caller, on the server the
+# administrative DSN names; scripts/e2e/lib/loopback-dsn.sh refuses a DSN that is not this
+# machine's, and the recipe refuses the names postgres, template0, template1 and the DSN's own
+# database. No row of the recipe or of Dispatch goes into the database a DSN names. The JSON work
+# and the load are short-transactions.ts, beside this file, run with bun.
+#
+# Exit status: 0 done (drive and analyze: the expectation holds, or none was asked), 1 a step failed
+# or the expectation does not hold, 2 a bad or missing input.
+
+set -euo pipefail
+
+st_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
+st_ts="$st_root/packages/envoy/scripts/short-transactions.ts"
+
+usage() {
+  cat >&2 <<'USAGE'
+usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
+                                            [--shared-buffers SIZE] [--max-connections N]
+       short-transactions.sh postgres-stop --pgbin DIR --dir DIR
+       short-transactions.sh fixture --admin-dsn-env NAME --app-dsn-env NAME --database NAME
+                                     --server-commit SHA [--server-binary PATH]
+                                     --seed-binary PATH --loadgen-binary PATH --tooling-commit SHA
+                                     --out DIR [--scale F] [--embedded-fraction F]
+                                     [--editable-docs N] [--large-every N]
+                                     [--stub-port N] [--settle-timeout S] [--listen-limit S]
+       short-transactions.sh drive --admin-dsn-env NAME --app-dsn-env NAME --fixture-dir DIR
+                                   --database NAME --server-commit SHA [--server-binary PATH]
+                                   --loadgen-binary PATH --out DIR --mode loaded|idle-search
+                                   [--rate kind=r,...] [--concurrency N] [--duration-s N]
+                                   [--sample-interval-ms N] [--match-run DIR] [--r3-reader PATH]
+                                   [--expect baseline|head|none] [--listen-limit S]
+                                   [--keep-database]
+       short-transactions.sh analyze --run DIR [--expect baseline|head|none]
+
+--admin-dsn-env and --app-dsn-env name environment variables holding loopback PostgreSQL DSNs:
+the administrative role creates and drops the recipe's databases, and the application role, the
+one Dispatch, the seed and the sampler connect as, owns them. --server-commit is the commit the
+server was built from, which its /healthz must report; --server-binary boots a binary built and
+stamped from it (go build -ldflags "-X main.buildCommit=<commit>") instead of building one.
+packages/envoy/loadtest/README.md, "The transaction recipe", gives every flag's meaning.
+USAGE
+}
+
+# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/loopback-dsn.sh
+. "$st_root/scripts/e2e/lib/loopback-dsn.sh"
+# The repository's e2e harness for a server of a given commit or binary. It sources the acceptance
+# drivers' lib.sh and keeps this file's usage; every name this file defines starts with st_, so
+# none of lib.sh's names is replaced.
+# shellcheck source-path=SCRIPTDIR source=../../dispatch/e2e/acceptance/lib-baseline.sh
+. "$st_root/packages/dispatch/e2e/acceptance/lib-baseline.sh"
+
+# The connection settings that send libpq somewhere other than the DSN it is given
+# (require_loopback_dsn in scripts/e2e/lib/loopback-dsn.sh says why each goes).
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE
+
+# The stub embedder's deployment name and quota: production's (DISPATCH_AZURE_EMBED_DEPLOYMENT's
+# default and the production deployment's 1,000,000 tokens a minute, loadtest/stubembed.go).
+readonly st_deployment=embed-v-4-0
+readonly st_tokens_per_minute=1000000
+# The seconds sampled after the load, which R3's reading covers too.
+readonly st_tail_s=5
+# The seconds the sampler goes on after that tail, past R2's 5 s and two sampling gaps, so that
+# every transaction open at the window's end is seen to end or to pass 5 s, never cut off unknown.
+readonly st_settle_s=6
+
+# What a command made, each empty until it exists, for st_cleanup to undo.
+st_work=""
+st_out=""
+st_stub_pid=""
+st_sampler_pid=""
+st_created_databases=()
+# The statement statistics' database, which every drive drops, kept or not.
+st_stats_database=""
+# Set: keep the databases this command created. A fixture sets it once it is whole; a drive sets
+# it from --keep-database.
+st_keep_databases=""
+# The editable documents' ids, comma-separated, which the fixture waits for the windows of.
+st_doc_ids=""
+st_admin_env=""
+
+st_refuse() {
+  printf 'short-transactions.sh: %s\n' "$*" >&2
+  usage
+  exit 2
+}
+
+st_die() {
+  printf 'short-transactions.sh: %s\n' "$*" >&2
+  exit 1
+}
+
+st_log() {
+  printf '%s short-transactions.sh: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"
+}
+
+st_now_us() {
+  date +%s%6N
+}
+
+st_sha256() {
+  local sum
+  sum="$(sha256sum "$1")" || st_die "could not read $1"
+  printf '%s\n' "${sum%% *}"
+}
+
+# st_value NAME VALUE: refuses an empty value for flag NAME.
+st_value() {
+  [[ -n "$2" ]] || st_refuse "$1 takes a value"
+}
+
+st_database_name() {
+  local flag=$1 name=$2
+  [[ "$name" =~ ^[a-z][a-z0-9_]{0,50}$ ]] ||
+    st_refuse "$flag must be a lower-case database name of letters, digits and _ (at most 51)"
+  case "$name" in
+    postgres | template0 | template1) st_refuse "$flag must not name $name" ;;
+  esac
+}
+
+st_executable() {
+  [[ -f "$2" && -x "$2" ]] || st_refuse "$1 '$2' is not an executable file"
+}
+
+st_commit() {
+  [[ "$2" =~ ^[0-9a-f]{40}$ ]] || st_refuse "$1 must be a full 40-digit lower-case commit"
+}
+
+st_positive() {
+  [[ "$2" =~ ^[1-9][0-9]{0,6}$ ]] || st_refuse "$1 must be a whole number above 0"
+}
+
+# st_admin_psql ARG…: psql on the administrative DSN, which psql_env reads by its variable's name.
+st_admin_psql() {
+  psql_env "$st_admin_env" -X -q -v ON_ERROR_STOP=1 "$@"
+}
+
+# st_psql CONNINFO ARG…: psql on a connection string run_database_url rebuilt.
+st_psql() {
+  local conninfo=$1
+  shift
+  psql "$conninfo" -X -q -v ON_ERROR_STOP=1 "$@"
+}
+
+# st_guard_dsns ADMIN APP: refuses either DSN unless it is a loopback server's, and sets
+# st_admin_env, st_app_env, st_app_role and st_admin_database.
+st_guard_dsns() {
+  local answer super
+  st_admin_env=$1
+  st_app_env=$2
+  [[ "$st_admin_env" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || st_refuse "--admin-dsn-env must name a variable"
+  [[ "$st_app_env" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || st_refuse "--app-dsn-env must name a variable"
+  require_loopback_env answer "$st_admin_env" "this recipe creates and drops its databases there" ||
+    st_refuse "$answer"
+  require_loopback_env answer "$st_app_env" "this recipe's server, seed and sampler connect there" ||
+    st_refuse "$answer"
+  st_admin_database="$(st_admin_psql -tAc 'select current_database()')" ||
+    st_die "the administrative DSN does not connect"
+  answer="$(psql_env "$st_app_env" -X -q -tA -F ' ' -c 'select current_user, rolsuper from pg_roles where rolname = current_user')" ||
+    st_die "the application DSN does not connect"
+  st_app_role="${answer%% *}"
+  super="${answer##* }"
+  [[ "$st_app_role" =~ ^[a-z_][a-z0-9_]*$ ]] || st_die "the application role's name is not a plain identifier"
+  st_app_super="$super"
+}
+
+# st_check_postgres WHAT: refuses a server whose settings would change what the recipe measures,
+# and writes the settings it read into $st_out/postgres-settings.json. Writes stay durable, as
+# production's are, and pg_stat_activity must hold whole statements. A drive also needs the
+# statement statistics and plans its evidence reads.
+st_check_postgres() {
+  local what=$1 line fsync sync fpw size preload
+  line="$(st_admin_psql -tA -F ' ' -c "select current_setting('fsync'), current_setting('synchronous_commit'), current_setting('full_page_writes'), current_setting('track_activity_query_size'), replace(current_setting('shared_preload_libraries'), ' ', '')")" ||
+    st_die "could not read the server's settings"
+  read -r fsync sync fpw size preload <<<"$line"
+  [[ "$fsync" == on && "$fpw" == on && "$sync" != off && "$sync" != local ]] ||
+    st_die "the server runs with fsync=$fsync, synchronous_commit=$sync, full_page_writes=$fpw: the recipe measures durable writes"
+  [[ "$size" =~ ^([0-9]+)(kB|MB)?$ ]] || st_die "could not read track_activity_query_size ('$size')"
+  local bytes="${BASH_REMATCH[1]}"
+  if [[ "${BASH_REMATCH[2]}" == kB ]]; then
+    bytes=$((bytes * 1024))
+  elif [[ "${BASH_REMATCH[2]}" == MB ]]; then
+    bytes=$((bytes * 1024 * 1024))
+  fi
+  [[ "$bytes" -ge 32768 ]] ||
+    st_die "track_activity_query_size is $size; the samples need whole statements, at least 32kB"
+  if [[ "$what" == drive ]]; then
+    [[ ",$preload," == *,pg_stat_statements,* && ",$preload," == *,auto_explain,* ]] ||
+      st_die "shared_preload_libraries is '$preload'; a drive needs pg_stat_statements and auto_explain (postgres-start sets both)"
+  fi
+  st_admin_psql -tAc "select json_object_agg(name, setting || coalesce(unit, '')) from pg_settings where name in ('server_version', 'fsync', 'synchronous_commit', 'full_page_writes', 'track_activity_query_size', 'shared_preload_libraries', 'shared_buffers', 'work_mem', 'maintenance_work_mem', 'max_connections', 'max_wal_size', 'effective_cache_size', 'max_parallel_workers_per_gather', 'dynamic_shared_memory_type', 'auto_explain.log_min_duration', 'auto_explain.log_analyze', 'log_min_duration_statement', 'pg_stat_statements.track')" \
+    >"$st_out/postgres-settings.json" || st_die "could not record the server's settings"
+}
+
+st_database_exists() {
+  local found
+  found="$(st_admin_psql -tA -v name="$1" <<<"select count(*) from pg_database where datname = :'name'")" ||
+    st_die "could not read pg_database"
+  [[ "$found" == 1 ]]
+}
+
+# st_create_database NAME [TEMPLATE]: creates a database the application role owns, from TEMPLATE
+# when given (copied file by file: a production-sized template copied through the WAL takes far
+# longer), and remembers it for st_cleanup.
+st_create_database() {
+  local name=$1 template=${2:-}
+  [[ "$name" != "$st_admin_database" ]] || st_refuse "$name is the administrative DSN's own database"
+  ! st_database_exists "$name" || st_die "the database $name exists already; drop it or name another"
+  if [[ -n "$template" ]]; then
+    st_admin_psql -c "create database \"$name\" template \"$template\" owner \"$st_app_role\" strategy file_copy" ||
+      st_die "could not copy $template into $name"
+  else
+    st_admin_psql -c "create database \"$name\" owner \"$st_app_role\"" || st_die "could not create $name"
+  fi
+  st_created_databases+=("$name")
+}
+
+st_drop_database() {
+  st_admin_psql -c "drop database if exists \"$1\" with (force)" ||
+    printf 'short-transactions.sh: could not drop the database %s\n' "$1" >&2
+}
+
+st_stop_pid() {
+  local pid=${1:-} waited=0
+  [[ -n "$pid" ]] || return 0
+  kill -TERM "$pid" 2>/dev/null || return 0
+  while [[ "$waited" -lt 100 ]] && kill -0 "$pid" 2>/dev/null; do
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+
+# st_copy_server_logs: copies each server log the harness wrote into $st_out/logs, under the name
+# the run gives it (st_log_names), before baseline_stop removes the harness's directory.
+declare -A st_log_names=()
+st_copy_server_logs() {
+  local name
+  [[ -n "$baseline_work" && -n "$st_out" ]] || return 0
+  for name in "${!st_log_names[@]}"; do
+    if [[ -f "$baseline_work/logs/$name.log" ]]; then
+      cp "$baseline_work/logs/$name.log" "$st_out/logs/${st_log_names[$name]}"
+    fi
+  done
+  return 0
+}
+
+st_cleanup() {
+  local rc=$1 name
+  trap - EXIT INT TERM
+  set +e
+  st_stop_pid "$st_sampler_pid"
+  baseline_stop_server
+  st_copy_server_logs
+  baseline_stop
+  st_stop_pid "$st_stub_pid"
+  if [[ -n "$st_out" && -n "$st_work" && -f "$st_work/stub-embed.log" ]]; then
+    cp "$st_work/stub-embed.log" "$st_out/logs/stub-embed.log"
+  fi
+  [[ -z "$st_stats_database" ]] || st_drop_database "$st_stats_database"
+  if [[ -z "$st_keep_databases" ]]; then
+    for name in "${st_created_databases[@]}"; do
+      st_drop_database "$name"
+    done
+  fi
+  [[ -z "$st_work" ]] || rm -rf "$st_work"
+  exit "$rc"
+}
+
+st_arm_cleanup() {
+  trap 'st_cleanup "$?"' EXIT
+  trap 'st_cleanup 130' INT
+  trap 'st_cleanup 143' TERM
+}
+
+# st_start_stub LOADGEN PORT [QUERY_VECTORS]: starts loadgen's stub embedder
+# (loadtest/stubembed.go) on PORT with a key and certificate of this run's own, and waits for it
+# to serve. The port is fixed rather than chosen by the kernel: it is part of the embedder's
+# identity (azure:<host:port>/<deployment>), which every vector of the fixture carries. With
+# QUERY_VECTORS the stub answers each search query that file names with its vector
+# (-query-vectors): a drive gives it the fixture's, and a fixture, which sends no search, none.
+st_start_stub() {
+  local loadgen=$1 port=$2 query_vectors=${3:-} waited=0
+  local calibration=()
+  [[ -z "$query_vectors" ]] || calibration=(-query-vectors "$query_vectors")
+  (umask 077 && openssl rand -hex 24 >"$st_work/stub-key") || st_die "could not make the stub's key"
+  "$loadgen" stub-embed -key-file "$st_work/stub-key" -listen "127.0.0.1:$port" \
+    -cert-out "$st_work/stub-embed.pem" "${calibration[@]}" >"$st_work/stub-embed.log" 2>&1 &
+  st_stub_pid=$!
+  until grep -q "serving https://127.0.0.1:$port" "$st_work/stub-embed.log" 2>/dev/null; do
+    kill -0 "$st_stub_pid" 2>/dev/null ||
+      st_die "the stub embedder exited: $(tail -n 5 "$st_work/stub-embed.log")"
+    [[ "$waited" -lt 300 ]] || st_die "the stub embedder did not serve within 60 s"
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+}
+
+# st_server_inputs COMMIT BINARY TOKEN PORT LISTEN_LIMIT: sets what baseline_start reads: the
+# server by commit or binary, the run's database (st_conninfo), its bearer, the stub embedder's
+# settings as BASELINE_EXTRA_ENV pairs, and the listening limit. None is exported: baseline_start
+# reads the shell's own variables, and its boot clears the environment of every server.
+st_server_inputs() {
+  local commit=$1 binary=$2 port=$4
+  BASELINE_SHA=""
+  BASELINE_BINARY=""
+  if [[ -n "$binary" ]]; then
+    BASELINE_BINARY="$binary"
+  else
+    BASELINE_SHA="$commit"
+  fi
+  DATABASE_URL="$st_conninfo"
+  DISPATCH_TOKEN="$3"
+  BASELINE_LISTEN_LIMIT="$5"
+  BASELINE_EXTRA_ENV="DISPATCH_EMBEDDER=azure
+DISPATCH_AZURE_EMBED_ENDPOINT=https://127.0.0.1:$port
+DISPATCH_AZURE_EMBED_KEY_FILE=$st_work/stub-key
+DISPATCH_AZURE_EMBED_DEPLOYMENT=$st_deployment
+DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=$st_tokens_per_minute
+SSL_CERT_FILE=$st_work/stub-embed.pem"
+}
+
+# st_reboot NAME: starts the same server again, on the same database with the same bearer and
+# signing key, through the harness's own boot, and waits for it to listen.
+st_reboot() {
+  baseline_boot "$1" "$baseline_binary" "$baseline_database_url"
+  baseline_pid="$baseline_boot_pid"
+  baseline_url="$baseline_boot_url"
+}
+
+# st_check_commit COMMIT: the server's /healthz must report the commit the run names.
+st_check_commit() {
+  local body served
+  body="$(curl -fsS --max-time 30 "$baseline_url/healthz")" || st_die "GET /healthz failed"
+  served="$(printf '%s' "$body" | bun -e 'let d = ""; process.stdin.on("data", (c) => { d += c; }); process.stdin.on("end", () => { const v = JSON.parse(d).commit; console.log(typeof v === "string" ? v : ""); });')" ||
+    st_die "could not read /healthz: $body"
+  [[ "$served" == "$1" ]] ||
+    st_die "the server reports commit '${served:-none}', not $1: boot a binary built and stamped from that commit"
+}
+
+# st_wait_for SECONDS WHAT COMMAND…: runs COMMAND every 10 s until it succeeds, for at most SECONDS.
+st_wait_for() {
+  local limit=$1 what=$2 waited=0
+  shift 2
+  until "$@"; do
+    [[ "$waited" -lt "$limit" ]] || st_die "$what did not happen within ${limit}s"
+    kill -0 "$baseline_pid" 2>/dev/null || st_die "the server exited while waiting for $what"
+    sleep 10
+    waited=$((waited + 10))
+  done
+}
+
+st_counts_filled() {
+  [[ "$(st_psql "$st_conninfo" -tAc 'select exists (select 1 from search_coverage_filled where id)')" == t ]]
+}
+
+# st_docs_windowed: every editable document has its block state row and owes no windows.
+st_docs_windowed() {
+  local answer
+  answer="$(st_psql "$st_conninfo" -tA -v ids="$st_doc_ids" <<<"select count(*) filter (where windows_owed_at is null) = cardinality(string_to_array(:'ids', ',')) from document_block_versions where artifact_id = any(string_to_array(:'ids', ',')::uuid[])")" ||
+    return 1
+  [[ "$answer" == t ]]
+}
+
+# st_recipe_sha256: one digest of the recipe's own three files, which the inputs of every run
+# carry, so a baseline run and a head run are made by the same recipe.
+st_recipe_sha256() {
+  printf '%s\n' "$(st_sha256 "$st_root/packages/envoy/scripts/short-transactions.sh")" \
+    "$(st_sha256 "$st_ts")" \
+    "$(st_sha256 "$st_root/packages/dispatch/e2e/acceptance/lib-baseline.sh")" | sha256sum | cut -d' ' -f1
+}
+
+# --- postgres-start, postgres-stop -----------------------------------------------------------------
+
+st_postgres_start() {
+  local pgbin="" dir="" port="" shared_buffers=2GB max_connections=400
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --pgbin) pgbin=${2:-}; st_value "$1" "$pgbin"; shift 2 ;;
+      --dir) dir=${2:-}; st_value "$1" "$dir"; shift 2 ;;
+      --port) port=${2:-}; st_value "$1" "$port"; shift 2 ;;
+      --shared-buffers) shared_buffers=${2:-}; st_value "$1" "$shared_buffers"; shift 2 ;;
+      --max-connections) max_connections=${2:-}; st_value "$1" "$max_connections"; shift 2 ;;
+      *) st_refuse "postgres-start does not take $1" ;;
+    esac
+  done
+  [[ -n "$pgbin" && -n "$dir" && -n "$port" ]] || st_refuse "postgres-start needs --pgbin, --dir and --port"
+  st_executable --pgbin "$pgbin/initdb"
+  st_executable --pgbin "$pgbin/pg_ctl"
+  st_positive --port "$port"
+  st_positive --max-connections "$max_connections"
+  [[ "$shared_buffers" =~ ^[0-9]+(kB|MB|GB)$ ]] || st_refuse "--shared-buffers takes a size such as 2GB"
+  [[ "$dir" == /* ]] || st_refuse "--dir must be an absolute path"
+  if [[ ! -f "$dir/data/PG_VERSION" ]]; then
+    mkdir -p "$dir/log" || st_die "could not make $dir"
+    "$pgbin/initdb" -D "$dir/data" -U postgres --auth=trust --encoding=UTF8 --locale=C.UTF-8 \
+      >"$dir/initdb.log" 2>&1 || st_die "initdb failed: $(tail -n 20 "$dir/initdb.log")"
+    # Each setting is one the recipe reads or one that keeps its measurement production's:
+    # - durable writes (fsync, synchronous_commit, full_page_writes), as Cloud SQL's are;
+    # - whole statements in pg_stat_activity (track_activity_query_size), which the samples hold;
+    # - pg_stat_statements over every statement, nested ones included, for which paths ran;
+    # - auto_explain's plan, with row counts and buffers, of every statement past 5 s, and the
+    #   statement log past 1 s, for which part of a long transaction cost the time;
+    # - dynamic shared memory in files: a container's /dev/shm is too small for a parallel plan
+    #   over a production-sized table, and a parallel worker refused there changes the plan.
+    cat >>"$dir/data/postgresql.conf" <<CONF
+
+# short-transactions.sh postgres-start
+listen_addresses = '127.0.0.1'
+port = $port
+unix_socket_directories = '$dir'
+max_connections = $max_connections
+shared_buffers = '$shared_buffers'
+maintenance_work_mem = '2GB'
+max_wal_size = '16GB'
+checkpoint_timeout = '15min'
+fsync = on
+synchronous_commit = on
+full_page_writes = on
+dynamic_shared_memory_type = mmap
+track_activity_query_size = 65536
+track_io_timing = on
+shared_preload_libraries = 'pg_stat_statements,auto_explain'
+pg_stat_statements.max = 10000
+pg_stat_statements.track = all
+auto_explain.log_min_duration = '5s'
+auto_explain.log_analyze = on
+auto_explain.log_timing = off
+auto_explain.log_buffers = on
+auto_explain.log_nested_statements = on
+logging_collector = on
+log_directory = '$dir/log'
+log_filename = 'postgresql-%Y%m%dT%H%M%S.log'
+log_rotation_age = 0
+log_rotation_size = 0
+log_line_prefix = '%m [%p] %u@%d %a xid=%x '
+log_min_duration_statement = 1000
+log_lock_waits = on
+deadlock_timeout = '1s'
+log_checkpoints = on
+log_autovacuum_min_duration = 1000
+CONF
+  fi
+  "$pgbin/pg_ctl" -D "$dir/data" -l "$dir/postmaster.log" -w -t 300 start >/dev/null ||
+    st_die "the server did not start: $(tail -n 20 "$dir/postmaster.log")"
+  local admin="postgres://postgres@127.0.0.1:$port/postgres?sslmode=disable"
+  local app="postgres://dispatch@127.0.0.1:$port/postgres?sslmode=disable"
+  psql "$admin" -X -q -v ON_ERROR_STOP=1 \
+    -c "do \$\$ begin if not exists (select 1 from pg_roles where rolname = 'dispatch') then create role dispatch login; end if; end \$\$" ||
+    st_die "could not create the application role dispatch"
+  printf '%s\n' "$admin" >"$dir/admin.dsn"
+  printf '%s\n' "$app" >"$dir/app.dsn"
+  printf 'administrative DSN (superuser postgres): %s\n' "$admin"
+  printf 'application DSN (role dispatch, no superuser): %s\n' "$app"
+}
+
+st_postgres_stop() {
+  local pgbin="" dir=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --pgbin) pgbin=${2:-}; st_value "$1" "$pgbin"; shift 2 ;;
+      --dir) dir=${2:-}; st_value "$1" "$dir"; shift 2 ;;
+      *) st_refuse "postgres-stop does not take $1" ;;
+    esac
+  done
+  [[ -n "$pgbin" && -n "$dir" ]] || st_refuse "postgres-stop needs --pgbin and --dir"
+  "$pgbin/pg_ctl" -D "$dir/data" -m fast -w -t 300 stop
+}
+
+# --- fixture ---------------------------------------------------------------------------------------
+
+st_fixture() {
+  local admin_env="" app_env="" database="" commit="" binary="" seed="" loadgen="" tooling=""
+  local out="" scale=1 fraction="" docs=64 large_every=8 stub_port=18443 settle=7200 listen_limit=3600
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --admin-dsn-env) admin_env=${2:-}; st_value "$1" "$admin_env"; shift 2 ;;
+      --app-dsn-env) app_env=${2:-}; st_value "$1" "$app_env"; shift 2 ;;
+      --database) database=${2:-}; st_value "$1" "$database"; shift 2 ;;
+      --server-commit) commit=${2:-}; st_value "$1" "$commit"; shift 2 ;;
+      --server-binary) binary=${2:-}; st_value "$1" "$binary"; shift 2 ;;
+      --seed-binary) seed=${2:-}; st_value "$1" "$seed"; shift 2 ;;
+      --loadgen-binary) loadgen=${2:-}; st_value "$1" "$loadgen"; shift 2 ;;
+      --tooling-commit) tooling=${2:-}; st_value "$1" "$tooling"; shift 2 ;;
+      --out) out=${2:-}; st_value "$1" "$out"; shift 2 ;;
+      --scale) scale=${2:-}; st_value "$1" "$scale"; shift 2 ;;
+      --embedded-fraction) fraction=${2:-}; st_value "$1" "$fraction"; shift 2 ;;
+      --editable-docs) docs=${2:-}; st_value "$1" "$docs"; shift 2 ;;
+      --large-every) large_every=${2:-}; st_value "$1" "$large_every"; shift 2 ;;
+      --stub-port) stub_port=${2:-}; st_value "$1" "$stub_port"; shift 2 ;;
+      --settle-timeout) settle=${2:-}; st_value "$1" "$settle"; shift 2 ;;
+      --listen-limit) listen_limit=${2:-}; st_value "$1" "$listen_limit"; shift 2 ;;
+      *) st_refuse "fixture does not take $1" ;;
+    esac
+  done
+  [[ -n "$admin_env" && -n "$app_env" && -n "$database" && -n "$commit" && -n "$seed" && -n "$loadgen" && -n "$tooling" && -n "$out" ]] ||
+    st_refuse "fixture needs --admin-dsn-env, --app-dsn-env, --database, --server-commit, --seed-binary, --loadgen-binary, --tooling-commit and --out"
+  require_commands bun curl openssl psql python3 sha256sum
+  st_database_name --database "$database"
+  st_commit --server-commit "$commit"
+  st_commit --tooling-commit "$tooling"
+  [[ -z "$binary" ]] || st_executable --server-binary "$binary"
+  st_executable --seed-binary "$seed"
+  st_executable --loadgen-binary "$loadgen"
+  [[ "$scale" =~ ^[0-9]+(\.[0-9]+)?$ ]] || st_refuse "--scale takes a number, such as 1"
+  # dispatch-seed judges the fraction too, before it opens the database; this refuses it before
+  # the recipe creates one. The shape check keeps anything but a number away from python3, which
+  # reads it as the same float64 the seed's strconv.ParseFloat does.
+  if [[ -n "$fraction" ]]; then
+    if ! [[ "$fraction" =~ ^[0-9]*\.?[0-9]+([eE][-+]?[0-9]+)?$ ]] ||
+      ! python3 -c 'import sys; sys.exit(0 if 0 < float(sys.argv[1]) <= 1 else 1)' "$fraction"; then
+      st_refuse "--embedded-fraction takes a number above 0 and at most 1, such as 0.99"
+    fi
+  fi
+  st_positive --editable-docs "$docs"
+  st_positive --large-every "$large_every"
+  st_positive --stub-port "$stub_port"
+  st_positive --settle-timeout "$settle"
+  st_positive --listen-limit "$listen_limit"
+  [[ ! -e "$out" ]] || st_refuse "--out $out exists already: a fixture's record is written once"
+  st_guard_dsns "$admin_env" "$app_env"
+  mkdir -p "$out/logs" || st_die "could not make $out"
+  st_out="$(cd "$out" && pwd)"
+  st_check_postgres fixture
+  st_work="$(mktemp -d "${TMPDIR:-/tmp}/short-transactions.XXXXXXXX")"
+  st_arm_cleanup
+  run_database_url_env st_conninfo "$st_app_env" "$database" "this recipe writes the fixture database there" ||
+    st_refuse "$st_conninfo"
+  local admin_conninfo
+  run_database_url_env admin_conninfo "$st_admin_env" "$database" "this recipe writes the fixture database there" ||
+    st_refuse "$admin_conninfo"
+
+  st_log "creating the fixture database $database, owned by $st_app_role"
+  st_create_database "$database"
+  # The extensions Dispatch's migrations take as given, which a deployment's bootstrap installs as
+  # the cluster's master role (0072_embeddings_core.up.sql and the btree_gin migration).
+  st_psql "$admin_conninfo" -c 'create extension if not exists vector' -c 'create extension if not exists btree_gin' ||
+    st_die "could not install vector and btree_gin in $database"
+  st_start_stub "$loadgen" "$stub_port"
+  local identity="azure:127.0.0.1:$stub_port/$st_deployment"
+  st_server_inputs "$commit" "$binary" "" "$stub_port" "$listen_limit"
+
+  st_log "the server migrates the empty database (log fixture-schema.log)"
+  st_log_names["baseline-server"]=fixture-schema.log
+  baseline_start
+  st_check_commit "$commit"
+  local served_identity="" waited=0
+  until [[ -n "$served_identity" ]]; do
+    served_identity="$(st_psql "$st_conninfo" -tAc "select embedder_identity from server_processes where embedder_identity <> '' limit 1")" ||
+      st_die "could not read server_processes"
+    [[ -n "$served_identity" ]] && break
+    [[ "$waited" -lt 120 ]] || st_die "the server registered no embedder identity within 120 s"
+    sleep 1
+    waited=$((waited + 1))
+  done
+  [[ "$served_identity" == "$identity" ]] ||
+    st_die "the server's embedder identity is '$served_identity', not $identity"
+  baseline_stop_server
+  st_psql "$st_conninfo" -tAc 'select version from schema_migrations order by version' >"$st_out/schema-versions.txt" ||
+    st_die "could not read schema_migrations"
+
+  # Without --embedded-fraction the seed embeds by its own rule (half the issues, one window of
+  # half the owners); with it, that share of the issues and of every window row. The report's
+  # "embedded rows" line names the rule it took, and fixture.json keeps it and the seed's arguments.
+  local seed_args=(--profile expert-press --scale "$scale" --no-migrate)
+  [[ -z "$fraction" ]] || seed_args+=(--embedded-fraction "$fraction")
+  st_log "dispatch-seed fills the database: ${seed_args[*]} (log dispatch-seed.log)"
+  local seed_started=$SECONDS
+  env -i PATH="$PATH" HOME=/nonexistent TMPDIR="$st_work" \
+    "$seed" --database-url "$st_conninfo" "${seed_args[@]}" \
+    >"$st_out/seed-report.txt" 2>"$st_out/logs/dispatch-seed.log" ||
+    st_die "dispatch-seed failed: $(tail -n 20 "$st_out/logs/dispatch-seed.log")"
+  st_log "dispatch-seed took $((SECONDS - seed_started)) s"
+  local embedded_rows
+  embedded_rows="$(grep -m 1 '^dispatch-seed: embedded rows: ' "$st_out/seed-report.txt")" ||
+    st_die "the seed's report names no rule of embedded rows (seed-report.txt): build dispatch-seed from a tooling commit that reports it"
+
+  # Every seeded vector carries the seed's model, seed-embed-v1 (cmd/dispatch-seed/embeddings.go),
+  # and the identity pass drops every vector whose model is not the configured identity
+  # (embedqueue dropForeignVectors), which would send the whole corpus to be embedded again. The
+  # vectors take the stub's identity instead. Each HNSW index is dropped and built again around
+  # the update, as the seed builds them around its own writes: every updated row would otherwise
+  # be inserted into each graph one at a time. The embedder_active row names the same identity, so
+  # the server's queue works for it.
+  st_log "the seeded vectors take the identity $identity"
+  st_psql "$st_conninfo" -v identity="$identity" -tA >"$st_out/vectors.txt" <<'SQL' ||
+begin;
+set local max_parallel_maintenance_workers = 0;
+create temporary table st_hnsw on commit drop as
+  select indexname, indexdef from pg_indexes
+  where schemaname = 'public' and tablename = 'embeddings' and indexdef ~* ' using hnsw ';
+do $$
+declare r record;
+begin
+  for r in select indexname from st_hnsw loop
+    execute format('drop index public.%I', r.indexname);
+  end loop;
+end $$;
+with moved as (update embeddings set model = :'identity' where model = 'seed-embed-v1' returning 1)
+select 'vectors moved to the stub identity: ' || count(*) from moved;
+do $$
+declare r record;
+begin
+  for r in select indexdef from st_hnsw loop
+    execute r.indexdef;
+  end loop;
+end $$;
+select 'HNSW indexes built again: ' || count(*) from st_hnsw;
+insert into embedder_active (identity) values (:'identity')
+  on conflict (one) do update set identity = excluded.identity, since = now();
+commit;
+SQL
+    st_die "could not move the seeded vectors to the stub's identity"
+  local foreign
+  foreign="$(st_psql "$st_conninfo" -tA -v identity="$identity" <<<"select count(*) from embeddings where embedding is not null and model is distinct from :'identity'")" ||
+    st_die "could not count the vectors of another identity"
+  [[ "$foreign" == 0 ]] || st_die "$foreign vectors still carry another identity"
+
+  st_log "the server fills its counts and the editable documents are written (log fixture-settle.log)"
+  st_log_names["fixture-settle"]=fixture-settle.log
+  st_reboot fixture-settle
+  local project person
+  project="$(st_psql "$st_conninfo" -tAc 'select project_key from issues group by project_key order by count(*) desc, project_key limit 1')" ||
+    st_die "could not read the largest project"
+  person="$(st_psql "$st_conninfo" -tA -v project="$project" <<<"select default_assignee from projects where key = :'project'")" ||
+    st_die "could not read the project's default assignee"
+  [[ -n "$project" && -n "$person" ]] || st_die "the seeded database names no project with a default assignee"
+  st_psql "$st_conninfo" -tAc 'select key from projects order by key' >"$st_work/projects.txt" ||
+    st_die "could not read the projects"
+  ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" docs --url "$baseline_url" --token-env ST_AGENT_TOKEN \
+    --project "$project" --count "$docs" --large-every "$large_every" --out "$st_out/docs.json" ||
+    st_die "the editable documents were not written"
+  st_doc_ids="$(bun "$st_ts" get --file "$st_out/docs.json" --key docs --join artifact_id)" ||
+    st_die "could not read the editable documents' ids"
+  st_wait_for "$settle" "the coverage counts' fill" st_counts_filled
+  st_wait_for "$settle" "the block index's windows of the editable documents" st_docs_windowed
+  baseline_stop_server
+  st_stop_pid "$st_stub_pid"
+  st_stub_pid=""
+
+  # The search queries: the seed's own rare, medium and common words (its report's words lines),
+  # alone, paired and as a phrase, so keyword search reads lists of every length.
+  local rare="" medium="" common="" line
+  while IFS= read -r line; do
+    [[ "$line" =~ ^[[:space:]]+(rare|medium|common)[[:space:]]+([^[:space:]]+)[[:space:]]+[0-9]+[[:space:]]documents ]] || continue
+    case "${BASH_REMATCH[1]}" in
+      rare) rare=${BASH_REMATCH[2]} ;;
+      medium) medium=${BASH_REMATCH[2]} ;;
+      common) common=${BASH_REMATCH[2]} ;;
+    esac
+  done <"$st_out/seed-report.txt"
+  [[ -n "$rare" && -n "$medium" && -n "$common" ]] ||
+    st_die "the seed's report names no rare, medium and common word (seed-report.txt, its words lines)"
+  printf '%s\n' "$common" "$medium" "$rare" "$common $medium" "$medium $rare" "\"$common $medium\"" \
+    >"$st_work/queries.txt"
+
+  # The search queries' vector. The stub hashes a text into a vector near orthogonal to every
+  # seeded one, so a query it hashed would find no row above meaning search's floor. Each query is
+  # answered instead with the embedding of the row the seed's report names as its query vector,
+  # one of the seed's cluster centres (cmd/dispatch-seed/embeddings.go): query-vectors.json, which
+  # every drive gives the stub (-query-vectors) and fixture.json records by its sha256.
+  local vector_line='^[[:space:]]+query vector[[:space:]]+the embedding of ([a-z_]+) ([^;[:space:]]+);'
+  local vector_kind="" vector_id=""
+  while IFS= read -r line; do
+    [[ "$line" =~ $vector_line ]] || continue
+    vector_kind=${BASH_REMATCH[1]}
+    vector_id=${BASH_REMATCH[2]}
+  done <"$st_out/seed-report.txt"
+  [[ -n "$vector_kind" ]] || st_die "the seed's report names no query vector's row (seed-report.txt, its query vector line)"
+  st_psql "$st_conninfo" -tA -v kind="$vector_kind" -v id="$vector_id" -v identity="$identity" \
+    >"$st_work/query-vector.txt" <<<"select embedding::text from embeddings where kind = :'kind' and id = :'id' and model = :'identity' and embedding is not null" ||
+    st_die "could not read the query vector's row"
+  [[ -s "$st_work/query-vector.txt" ]] ||
+    st_die "the query vector's row, $vector_kind $vector_id, holds no vector under $identity"
+  bun "$st_ts" query-vectors --queries "$st_work/queries.txt" --vector "$st_work/query-vector.txt" \
+    --out "$st_out/query-vectors.json" || st_die "could not write query-vectors.json"
+
+  st_psql "$st_conninfo" -tA -v identity="$identity" >"$st_out/counts.json" <<'SQL' ||
+select json_build_object(
+  'projects', (select count(*) from projects),
+  'issues', (select count(*) from issues),
+  'artifacts', (select count(*) from artifacts),
+  'artifact_versions', (select count(*) from artifact_versions),
+  'comments', (select count(*) from comments),
+  'asks', (select count(*) from asks),
+  'messages', (select count(*) from messages),
+  'events', (select count(*) from events),
+  'graph_nodes', (select count(*) from graph_nodes),
+  'graph_tuples', (select count(*) from graph_tuples),
+  'embeddings', (select count(*) from embeddings),
+  'embeddings_with_vector', (select count(*) from embeddings where embedding is not null),
+  'embeddings_by_kind', (select json_object_agg(kind, json_build_object('rows', n, 'with_vector', v) order by kind)
+                         from (select kind, count(*) as n, count(embedding) as v from embeddings group by kind) k),
+  'embeddings_pending', (select count(*) from embeddings where embedding is null and not dead),
+  'embeddings_dead', (select count(*) from embeddings where dead),
+  'embeddings_dead_under_another_model', (select count(*) from embeddings where dead and dead_model is distinct from :'identity'),
+  'search_coverage_filled', (select exists (select 1 from search_coverage_filled where id)),
+  'schema_migrations', (select count(*) from schema_migrations),
+  'database_bytes', pg_database_size(current_database())
+);
+SQL
+    st_die "could not count the fixture's rows"
+
+  bun "$st_ts" manifest --out "$st_out/fixture.json" --fingerprint yes -- \
+    "database:s=$database" \
+    "created_at:s=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    "server_commit:s=$commit" \
+    "server_binary_sha256:s=$(st_sha256 "$baseline_binary")" \
+    "tooling_commit:s=$tooling" \
+    "seed_sha256:s=$(st_sha256 "$seed")" \
+    "loadgen_sha256:s=$(st_sha256 "$loadgen")" \
+    "profile:s=expert-press" \
+    "scale:n=$scale" \
+    "stub_port:n=$stub_port" \
+    "deployment:s=$st_deployment" \
+    "embedder_identity:s=$identity" \
+    "project:s=$project" \
+    "person:s=$person" \
+    "projects:lines=$st_work/projects.txt" \
+    "search_queries:lines=$st_work/queries.txt" \
+    "docs:json-member=$st_out/docs.json:docs" \
+    "counts:json=$st_out/counts.json" \
+    "schema_versions:lines=$st_out/schema-versions.txt" \
+    "seed_args:s=${seed_args[*]}" \
+    "embedded_rows:s=${embedded_rows#dispatch-seed: embedded rows: }" \
+    "seed_report_sha256:s=$(st_sha256 "$st_out/seed-report.txt")" \
+    "query_vector_row:s=$vector_kind $vector_id" \
+    "query_vectors_sha256:s=$(st_sha256 "$st_out/query-vectors.json")" ||
+    st_die "could not write fixture.json"
+  local fingerprint
+  fingerprint="$(bun "$st_ts" get --file "$st_out/fixture.json" --key fingerprint)" || st_die "could not read the fingerprint"
+  # The fixture is read only as a template from here on: no connection may change it, and its
+  # comment names the record that describes it.
+  st_admin_psql -c "comment on database \"$database\" is 'short-transactions fixture $fingerprint'" \
+    -c "alter database \"$database\" with allow_connections false is_template true" ||
+    st_die "could not mark $database as the fixture"
+  st_keep_databases=1
+  st_log "fixture $database ready: $st_out/fixture.json (fingerprint $fingerprint)"
+}
+
+# --- drive -----------------------------------------------------------------------------------------
+
+st_drive() {
+  local admin_env="" app_env="" fixture_dir="" database="" commit="" binary="" loadgen="" out=""
+  local mode="" rates="" concurrency="" duration="" interval="" match="" r3="" expect=none
+  local listen_limit=3600 keep=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --admin-dsn-env) admin_env=${2:-}; st_value "$1" "$admin_env"; shift 2 ;;
+      --app-dsn-env) app_env=${2:-}; st_value "$1" "$app_env"; shift 2 ;;
+      --fixture-dir) fixture_dir=${2:-}; st_value "$1" "$fixture_dir"; shift 2 ;;
+      --database) database=${2:-}; st_value "$1" "$database"; shift 2 ;;
+      --server-commit) commit=${2:-}; st_value "$1" "$commit"; shift 2 ;;
+      --server-binary) binary=${2:-}; st_value "$1" "$binary"; shift 2 ;;
+      --loadgen-binary) loadgen=${2:-}; st_value "$1" "$loadgen"; shift 2 ;;
+      --out) out=${2:-}; st_value "$1" "$out"; shift 2 ;;
+      --mode) mode=${2:-}; st_value "$1" "$mode"; shift 2 ;;
+      --rate) rates=${2:-}; st_value "$1" "$rates"; shift 2 ;;
+      --concurrency) concurrency=${2:-}; st_value "$1" "$concurrency"; shift 2 ;;
+      --duration-s) duration=${2:-}; st_value "$1" "$duration"; shift 2 ;;
+      --sample-interval-ms) interval=${2:-}; st_value "$1" "$interval"; shift 2 ;;
+      --match-run) match=${2:-}; st_value "$1" "$match"; shift 2 ;;
+      --r3-reader) r3=${2:-}; st_value "$1" "$r3"; shift 2 ;;
+      --expect) expect=${2:-}; st_value "$1" "$expect"; shift 2 ;;
+      --listen-limit) listen_limit=${2:-}; st_value "$1" "$listen_limit"; shift 2 ;;
+      --keep-database) keep=1; shift ;;
+      *) st_refuse "drive does not take $1" ;;
+    esac
+  done
+  [[ -n "$admin_env" && -n "$app_env" && -n "$fixture_dir" && -n "$database" && -n "$commit" && -n "$loadgen" && -n "$out" && -n "$mode" ]] ||
+    st_refuse "drive needs --admin-dsn-env, --app-dsn-env, --fixture-dir, --database, --server-commit, --loadgen-binary, --out and --mode"
+  require_commands bun cmp curl diff openssl psql python3 sha256sum
+  st_database_name --database "$database"
+  st_commit --server-commit "$commit"
+  [[ -z "$binary" ]] || st_executable --server-binary "$binary"
+  st_executable --loadgen-binary "$loadgen"
+  [[ -z "$r3" ]] || st_executable --r3-reader "$r3"
+  [[ "$expect" == baseline || "$expect" == head || "$expect" == none ]] ||
+    st_refuse "--expect must be baseline, head or none"
+  st_positive --listen-limit "$listen_limit"
+  [[ -f "$fixture_dir/fixture.json" ]] || st_refuse "--fixture-dir holds no fixture.json"
+  [[ -f "$fixture_dir/query-vectors.json" ]] || st_refuse "--fixture-dir holds no query-vectors.json"
+  [[ -z "$match" || -f "$match/inputs.json" ]] || st_refuse "--match-run holds no inputs.json"
+  [[ ! -e "$out" ]] || st_refuse "--out $out exists already: a run's record is written once"
+  local fixture_json fixture fingerprint stub_port fixture_loadgen identity stats_database query_vectors_sha
+  fixture_json="$(cd "$fixture_dir" && pwd)/fixture.json"
+  fixture="$(bun "$st_ts" get --file "$fixture_json" --key database)" || st_die "could not read $fixture_json"
+  fingerprint="$(bun "$st_ts" get --file "$fixture_json" --key fingerprint)" || st_die "could not read $fixture_json"
+  stub_port="$(bun "$st_ts" get --file "$fixture_json" --key stub_port)" || st_die "could not read $fixture_json"
+  fixture_loadgen="$(bun "$st_ts" get --file "$fixture_json" --key loadgen_sha256)" || st_die "could not read $fixture_json"
+  identity="$(bun "$st_ts" get --file "$fixture_json" --key embedder_identity)" || st_die "could not read $fixture_json"
+  query_vectors_sha="$(bun "$st_ts" get --file "$fixture_json" --key query_vectors_sha256)" ||
+    st_refuse "$fixture_json records no query_vectors_sha256: make the fixture again with this recipe"
+  [[ "$database" != "$fixture" ]] || st_refuse "--database must name the run's own copy, not the fixture $fixture"
+  [[ "$(st_sha256 "$loadgen")" == "$fixture_loadgen" ]] ||
+    st_refuse "--loadgen-binary is not the loadgen the fixture was made with (its sha256 is in fixture.json)"
+  stats_database="${database}_stats"
+  [[ "${#stats_database}" -le 63 ]] || st_refuse "--database is too long to name its statistics database"
+
+  st_guard_dsns "$admin_env" "$app_env"
+  mkdir -p "$out/logs" "$out/load" || st_die "could not make $out"
+  st_out="$(cd "$out" && pwd)"
+  st_check_postgres drive
+  st_work="$(mktemp -d "${TMPDIR:-/tmp}/short-transactions.XXXXXXXX")"
+  st_keep_databases="$keep"
+  st_arm_cleanup
+
+  local comment
+  comment="$(st_admin_psql -tA -v name="$fixture" <<<"select shobj_description(oid, 'pg_database') from pg_database where datname = :'name'")" ||
+    st_die "could not read the fixture's comment"
+  [[ "$comment" == "short-transactions fixture $fingerprint" ]] ||
+    st_refuse "the database $fixture is not the fixture $fixture_json describes (its comment is '$comment')"
+  # The stub reads the copy whose digest was checked, so the vectors it answers are the ones the
+  # fixture's fingerprint covers.
+  cp "$fixture_dir/query-vectors.json" "$st_work/query-vectors.json" || st_die "could not copy query-vectors.json"
+  [[ "$(st_sha256 "$st_work/query-vectors.json")" == "$query_vectors_sha" ]] ||
+    st_refuse "$fixture_dir/query-vectors.json is not the file fixture.json records (query_vectors_sha256)"
+
+  local inputs_args=(--mode "$mode" --fixture-fingerprint "$fingerprint" --loadgen-sha256 "$fixture_loadgen"
+    --stub-port "$stub_port" --query-vectors-sha256 "$query_vectors_sha" --recipe-sha256 "$(st_recipe_sha256)")
+  [[ -z "$rates" ]] || inputs_args+=(--rate "$rates")
+  [[ -z "$concurrency" ]] || inputs_args+=(--concurrency "$concurrency")
+  [[ -z "$duration" ]] || inputs_args+=(--duration-s "$duration")
+  [[ -z "$interval" ]] || inputs_args+=(--sample-interval-ms "$interval")
+  local inputs_status=0
+  bun "$st_ts" inputs "${inputs_args[@]}" >"$st_out/inputs.json" || inputs_status=$?
+  [[ "$inputs_status" -eq 0 ]] || exit "$inputs_status"
+  if [[ -n "$match" ]]; then
+    cmp -s "$st_out/inputs.json" "$match/inputs.json" ||
+      st_refuse "the inputs differ from --match-run's: $(diff "$match/inputs.json" "$st_out/inputs.json" | tr '\n' ' ')"
+  fi
+  local load_start interval_ms duration_s
+  load_start="$(bun "$st_ts" get --file "$st_out/inputs.json" --key load_start)" || st_die "could not read the inputs"
+  interval_ms="$(bun "$st_ts" get --file "$st_out/inputs.json" --key sample_interval_ms)" || st_die "could not read the inputs"
+  duration_s="$(bun "$st_ts" get --file "$st_out/inputs.json" --key duration_s)" || st_die "could not read the inputs"
+
+  run_database_url_env st_conninfo "$st_app_env" "$database" "this recipe writes the run's copy of the fixture there" ||
+    st_refuse "$st_conninfo"
+  local stats_conninfo
+  run_database_url_env stats_conninfo "$st_admin_env" "$stats_database" "this recipe reads the statement statistics there" ||
+    st_refuse "$stats_conninfo"
+  st_log "copying the fixture $fixture into $database"
+  st_create_database "$database" "$fixture"
+  # pg_stat_statements is read from a database of its own, so the run's copy holds nothing the
+  # fixture does not.
+  st_admin_psql -c "create database \"$stats_database\"" || st_die "could not create $stats_database"
+  st_stats_database="$stats_database"
+  st_psql "$stats_conninfo" -c 'create extension if not exists pg_stat_statements' ||
+    st_die "could not install pg_stat_statements in $stats_database"
+  local foreign
+  foreign="$(st_psql "$st_conninfo" -tA -v identity="$identity" <<<"select count(*) from embeddings where embedding is not null and model is distinct from :'identity'")" ||
+    st_die "could not count the vectors of another identity"
+  [[ "$foreign" == 0 ]] || st_die "$foreign vectors of the copy carry another identity than the stub's"
+
+  st_start_stub "$loadgen" "$stub_port" "$st_work/query-vectors.json"
+  st_server_inputs "$commit" "$binary" "" "$stub_port" "$listen_limit"
+  local boot1_start
+  boot1_start="$(st_now_us)"
+  st_log "first boot: the server migrates and fills what it owes (log boot1.log)"
+  st_log_names["baseline-server"]=boot1.log
+  baseline_start
+  st_check_commit "$commit"
+  ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" preflight --url "$baseline_url" --token-env ST_AGENT_TOKEN \
+    --fixture "$fixture_json" --commit "$commit" --out "$st_out/preflight.json" ||
+    st_die "the preflight failed (preflight.json): no route may fail before the window starts"
+  baseline_stop_server
+
+  st_log "sampling pg_stat_activity of $database every ${interval_ms} ms"
+  ST_SAMPLE_DATABASE="$st_conninfo" bun "$st_ts" sample --database-env ST_SAMPLE_DATABASE \
+    --interval-ms "$interval_ms" --out "$st_out/samples.ndjson.gz" --ready "$st_work/sampler.ready" \
+    >"$st_out/logs/sampler.log" 2>&1 &
+  st_sampler_pid=$!
+  local waited=0
+  until [[ -s "$st_work/sampler.ready" ]]; do
+    kill -0 "$st_sampler_pid" 2>/dev/null || st_die "the sampler exited: $(tail -n 5 "$st_out/logs/sampler.log")"
+    [[ "$waited" -lt 300 ]] || st_die "the sampler took no sample within 60 s"
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  st_psql "$stats_conninfo" -tAc 'select pg_stat_statements_reset()' >/dev/null ||
+    st_die "could not reset pg_stat_statements"
+
+  local window_start
+  window_start="$(st_now_us)"
+  st_log "the window starts: the server boots again, starting its recount and object pass (log measured.log)"
+  st_log_names["measured"]=measured.log
+  st_reboot measured
+  if [[ "$load_start" == after-boot-recount ]]; then
+    st_log "idle search waits for the boot's recount to end"
+    waited=0
+    until grep -q -e 'coverage counts recounted' -e 'coverage counts recount failed' "$baseline_work/logs/measured.log"; do
+      kill -0 "$baseline_pid" 2>/dev/null || st_die "the server exited during its recount"
+      [[ "$waited" -lt 900 ]] || st_die "the boot's recount did not end within 900 s"
+      sleep 1
+      waited=$((waited + 1))
+    done
+  fi
+  st_log "the load runs for ${duration_s} s"
+  ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
+    --inputs "$st_out/inputs.json" --fixture "$fixture_json" --out "$st_out/load" ||
+    st_die "the load failed"
+  local load_start_us load_end_us
+  load_start_us="$(bun "$st_ts" get --file "$st_out/load/summary.json" --key load_start_us)" || st_die "could not read the load's summary"
+  load_end_us="$(bun "$st_ts" get --file "$st_out/load/summary.json" --key load_end_us)" || st_die "could not read the load's summary"
+  sleep "$st_tail_s"
+  st_psql "$stats_conninfo" -tA -v name="$database" >"$st_out/statements.json" <<'SQL' ||
+select coalesce(json_agg(json_build_object('queryid', queryid::text, 'calls', calls,
+  'total_exec_time', total_exec_time, 'max_exec_time', max_exec_time,
+  'mean_exec_time', mean_exec_time, 'rows', rows, 'query', query) order by total_exec_time desc), '[]')
+from pg_stat_statements
+where dbid = (select oid from pg_database where datname = :'name');
+SQL
+    st_die "could not read pg_stat_statements"
+  sleep "$st_settle_s"
+  local sampler_status=0
+  kill -TERM "$st_sampler_pid" 2>/dev/null || true
+  wait "$st_sampler_pid" || sampler_status=$?
+  st_sampler_pid=""
+  [[ "$sampler_status" -eq 0 ]] || st_die "the sampler failed: $(tail -n 5 "$st_out/logs/sampler.log")"
+  baseline_stop_server
+  st_copy_server_logs
+  st_stop_pid "$st_stub_pid"
+  st_stub_pid=""
+  cp "$st_work/stub-embed.log" "$st_out/logs/stub-embed.log"
+  local pg_log
+  pg_log="$(st_admin_psql -tAc 'select pg_current_logfile()')" || pg_log=""
+  if [[ -n "$pg_log" && -r "$pg_log" ]]; then
+    cp "$pg_log" "$st_out/logs/postgresql.log"
+  else
+    st_log "the server's own log is not readable here ('$pg_log'): its statement log and plans are not kept"
+  fi
+
+  # R3's reading program over both boots' logs, judging the measured boot from its observer's
+  # start record (the window's start where it wrote none) to the end of the tail: the restart
+  # between the two boots is a stretch no process covers, which the reader never passes. It writes
+  # its verdict as JSON (r3.json) and as text (r3.txt), and exits 0 only on a pass.
+  local r3_status=""
+  if [[ -n "$r3" ]]; then
+    local from to observed
+    observed="$(sed -n '/msg="dispatch: transaction observer started"/{s/^time=\([^ ]*\) .*/\1/p;q;}' "$st_out/logs/measured.log")"
+    from="${observed:-$(date -u -d "@$((window_start / 1000000))" +%Y-%m-%dT%H:%M:%SZ)}"
+    to="$(date -u -d "@$(((load_end_us / 1000000) + st_tail_s + 1))" +%Y-%m-%dT%H:%M:%SZ)"
+    r3_status=0
+    env -i PATH="$PATH" HOME=/nonexistent "$r3" long-transactions --from "$from" --to "$to" --format json \
+      --process "$st_out/logs/measured.log" \
+      "$st_out/logs/boot1.log" "$st_out/logs/measured.log" >"$st_out/r3.json" 2>"$st_out/r3.txt" || r3_status=$?
+    env -i PATH="$PATH" HOME=/nonexistent "$r3" long-transactions --from "$from" --to "$to" \
+      --process "$st_out/logs/measured.log" \
+      "$st_out/logs/boot1.log" "$st_out/logs/measured.log" >>"$st_out/r3.txt" 2>&1 || true
+    printf '%s\n' "$r3_status" >"$st_out/r3.status"
+    st_log "R3's reading program exited $r3_status (r3.json, r3.txt)"
+  fi
+
+  bun "$st_ts" manifest --out "$st_out/run.json" -- \
+    "mode:s=$mode" \
+    "server_commit:s=$commit" \
+    "server_binary_sha256:s=$(st_sha256 "$baseline_binary")" \
+    "recipe_commit:s=$(git -C "$st_root" rev-parse HEAD 2>/dev/null || printf 'none')" \
+    "fixture:s=$fixture" \
+    "fixture_fingerprint:s=$fingerprint" \
+    "database:s=$database" \
+    "app_role:s=$st_app_role" \
+    "app_role_superuser:s=$st_app_super" \
+    "boot1_start_us:n=$boot1_start" \
+    "window_start_us:n=$window_start" \
+    "load_start_us:n=$load_start_us" \
+    "load_end_us:n=$load_end_us" \
+    "tail_s:n=$st_tail_s" \
+    "logs.boot1:s=logs/boot1.log" \
+    "logs.measured:s=logs/measured.log" \
+    "logs.stub:s=logs/stub-embed.log" \
+    "r3_reader:s=$r3" \
+    "r3_reader_sha256:s=$([[ -z "$r3" ]] || st_sha256 "$r3")" \
+    "inputs:json=$st_out/inputs.json" ||
+    st_die "could not write run.json"
+
+  st_log "analysing the run against the $expect expectation"
+  local analysis_status=0
+  bun "$st_ts" analyze --run "$st_out" --expect "$expect" || analysis_status=$?
+  st_log "run $st_out: analysis exited $analysis_status (analysis.md, analysis.json)"
+  return "$analysis_status"
+}
+
+# --- analyze ---------------------------------------------------------------------------------------
+
+st_analyze() {
+  local run="" expect=none
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run) run=${2:-}; st_value "$1" "$run"; shift 2 ;;
+      --expect) expect=${2:-}; st_value "$1" "$expect"; shift 2 ;;
+      *) st_refuse "analyze does not take $1" ;;
+    esac
+  done
+  [[ -n "$run" ]] || st_refuse "analyze needs --run"
+  require_commands bun
+  exec bun "$st_ts" analyze --run "$run" --expect "$expect"
+}
+
+st_command="${1:-}"
+[[ $# -eq 0 ]] || shift
+case "$st_command" in
+  postgres-start) st_postgres_start "$@" ;;
+  postgres-stop) st_postgres_stop "$@" ;;
+  fixture) st_fixture "$@" ;;
+  drive) st_drive "$@" ;;
+  analyze) st_analyze "$@" ;;
+  -h | --help | help)
+    usage
+    exit 0
+    ;;
+  *) st_refuse "unknown command '${st_command}'" ;;
+esac

@@ -1,0 +1,28 @@
+kind: Added
+body: |-
+  `scripts/short-transactions.sh` is the transaction recipe: on a loopback PostgreSQL of its own,
+  which preloads `pg_stat_statements` and `auto_explain` and keeps writes durable, it makes a
+  production-sized fixture database once (the expert-press seed under
+  the named server's schema, its vectors under the stub embedder's identity, and editable
+  documents written through the API), then copies it for each run, starts the named server
+  through the e2e harness `lib-baseline.sh`, restarts it at the window's start so its recount and
+  object pass run inside the window, drives edits, uploads, search, search coverage and Inbox
+  reads at fixed rates and concurrency for at least 10 minutes. It samples transaction backends
+  through `pg_stat_activity` and `pg_locks` at a requested interval of at most 50 ms, refuses
+  coverage gaps above 100 ms, and observes until 6 s after the window ends. The stub answers the
+  fixture's search queries with a vector the seed wrote (`loadgen stub-embed -query-vectors`,
+  which takes any finite vector of 1,536 numbers not all zero), so meaning search runs in the
+  seeded vectors' space, and the fixture and each run's
+  inputs record that file's sha256. `dispatch-seed --embedded-fraction <f>` gives vectors to that
+  share of the issues and of every window row instead of its own rule, and the recipe's `fixture`
+  passes it on. `analyze` bounds each transaction by the sample times at which its backend held
+  its virtual transaction id, never by its reported `xact_start`: it is past 5 s only where one
+  unbroken run of sightings spans more than 5 s, 5 s or less only where its upper bound is, and
+  otherwise indeterminate. It judges a run against the baseline expectation (each
+  long-transaction group past 5 s) or the head expectation (no transaction past 5 s or
+  indeterminate, no R3 line, each path driven), and `--match-run` holds a head run to the
+  baseline run's exact inputs. packages/envoy/loadtest/README.md, "The transaction recipe", is its
+  manual. Invalid numeric seed arguments name their flag without printing the supplied value.
+time: 2026-12-08T22:58:12Z
+custom:
+    Issue: LINUX-2878
