@@ -340,12 +340,7 @@ func sourceDigestsOf(t *testing.T, files []string) []sourceDigest {
 		if err != nil {
 			t.Fatal(err)
 		}
-		content, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sum := sha256.Sum256(content)
-		digests = append(digests, sourceDigest{Path: path, SHA256: hex.EncodeToString(sum[:])})
+		digests = append(digests, sourceDigest{Path: path, SHA256: sha256Of(t, file)})
 	}
 	return digests
 }
@@ -375,11 +370,7 @@ func nativeLinesOf(t *testing.T, lines []string, source string) []nativeLine {
 // sha256Of is the sha256 of a file's bytes, as lower-case hex.
 func sha256Of(t *testing.T, file string) string {
 	t.Helper()
-	content, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256(content)
+	sum := sha256.Sum256(readRawFile(t, file))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -441,11 +432,7 @@ func seedCutWrites(t *testing.T, dir string) {
 // copyInto is a copy of the gathered file in a directory of the test's own.
 func copyInto(t *testing.T, file string) string {
 	t.Helper()
-	content, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return writeInput(t, t.TempDir(), filepath.Base(file), string(content))
+	return writeInput(t, t.TempDir(), filepath.Base(file), string(readRawFile(t, file)))
 }
 
 // A collection whose gathered lines an earlier parser read lacks the lines of the four native
@@ -1127,7 +1114,8 @@ func TestANativeEvidenceMigrationOfALegacyDirectoryRefusesAnUnprovedClosure(t *t
 	})
 }
 
-// readRawFile is the bytes of a gathered file.
+// readRawFile is the bytes of a file a test names by its path alone; readRaw reads one of a raw
+// directory by its name in it.
 func readRawFile(t *testing.T, file string) []byte {
 	t.Helper()
 	content, err := os.ReadFile(file)

@@ -1700,8 +1700,7 @@ func (r *run) rootHandover(iss *issueRun) (window.RootHandover, bool) {
 func (iss *issueRun) recordedHoldOrigin(initial *window.Entry, at time.Time) phase.Phase {
 	var since time.Time
 	for index, entry := range iss.in.Timeline.Entries {
-		if !entry.At.After(at) && (entry.Reopen ||
-			index > 0 && entry.Generation != iss.in.Timeline.Entries[index-1].Generation) {
+		if !entry.At.After(at) && opensGeneration(iss.in.Timeline.Entries, index) {
 			since = maxTime(since, entry.At)
 		}
 	}

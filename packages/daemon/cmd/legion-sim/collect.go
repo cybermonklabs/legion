@@ -318,8 +318,8 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"A refresh replaces no other work line: only --native-evidence-manifest adds lines beside the pod lines")
 	cmd.Flags().StringVar(&flags.nativeManifest, "native-evidence-manifest", "",
 		"with --resume and --refresh-logs, the file of a native-evidence migration's manifest: within the log reach, "+
-			"also restore the original lines of the two queued-decision messages, \"admission hand-over\" and "+
-			"\"admission orphan\", which an earlier parser omitted, keeping their bytes and the refresh's reach, order "+
+			"also restore the original lines of the four native messages an earlier parser omitted: the two queued "+
+			"decisions, \"admission hand-over\" and \"admission orphan\", keeping their bytes and the refresh's reach, order "+
 			"and copy rules; refuse every other line as a refresh does. Admission lines before the reach stay in the "+
 			"carried files, and each change of carried/phases.jsonl is told with what fenced it. The merge queue's "+
 			"settings the directory holds are kept byte for byte, and no settings request is sent. Before any write and any "+
@@ -412,17 +412,9 @@ func printCollected(stdout io.Writer, out string, collected collect.Collected) {
 	fmt.Fprintf(stdout, "repositories: %s\n", strings.Join(collected.Repositories, ", "))
 	if migration := collected.NativeMigration; migration != nil {
 		fmt.Fprintf(stdout, "native evidence restored (%s): %d lines; admissions before the reach, kept in the carried "+
-			"files: %d\n", migration.Mode, migration.Added["total"], migration.PreReach["total"])
-		for _, class := range slices.Sorted(maps.Keys(migration.Added)) {
-			if class != "total" {
-				fmt.Fprintf(stdout, "  restored %q: %d\n", class, migration.Added[class])
-			}
-		}
-		for _, class := range slices.Sorted(maps.Keys(migration.PreReach)) {
-			if class != "total" {
-				fmt.Fprintf(stdout, "  before the reach %q: %d\n", class, migration.PreReach[class])
-			}
-		}
+			"files: %d\n", migration.Mode, migration.Added[collect.NativeTotal], migration.PreReach[collect.NativeTotal])
+		printClassCounts(stdout, "restored", migration.Added)
+		printClassCounts(stdout, "before the reach", migration.PreReach)
 		fmt.Fprintf(stdout, "discovery closure: %d newly named issues (%s) over %d saved issues\n",
 			len(migration.Named), strings.Join(migration.Named, ", "), len(migration.Covered))
 		for _, change := range migration.Phases {
@@ -463,4 +455,14 @@ func printCollected(stdout io.Writer, out string, collected collect.Collected) {
 	fmt.Fprintf(stdout, "inputs the window lacks: %d\n", len(collected.Unread))
 	fmt.Fprintf(stdout, "reads: %d of Dispatch, %d of GitHub; git held at most %d bytes\n",
 		collected.DispatchReads, collected.GitHubReads, collected.PeakMemory)
+}
+
+// printClassCounts tells the count of each class of native lines in counts, by class, under label:
+// every count but the one of all of them (collect.NativeTotal).
+func printClassCounts(stdout io.Writer, label string, counts map[string]int) {
+	for _, class := range slices.Sorted(maps.Keys(counts)) {
+		if class != collect.NativeTotal {
+			fmt.Fprintf(stdout, "  %s %q: %d\n", label, class, counts[class])
+		}
+	}
 }

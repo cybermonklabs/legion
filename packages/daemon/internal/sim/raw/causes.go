@@ -123,6 +123,14 @@ func OutOfWorkflow(status string) bool {
 	return false
 }
 
+// StartsGeneration says whether an issue event that sets status, over the status previous the
+// issue's event before it set ("" where none did), starts a generation of the issue's tree: a
+// todo from no status or from one out of the workflow. A todo over a status in the workflow, the
+// retry of a held root among them, starts none.
+func StartsGeneration(previous, status string) bool {
+	return status == "todo" && (previous == "" || OutOfWorkflow(previous))
+}
+
 // hasLegionLabel says whether labels hold the label that hands an issue to Legion. Dispatch keeps
 // a label's case as it was typed and holds labels differing only in case as one label, so the
 // match ignores case, as the daemon's dispatch.CarriesLegionLabel does.

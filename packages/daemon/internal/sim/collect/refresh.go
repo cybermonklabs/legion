@@ -83,8 +83,9 @@ const refreshCorrects = "collect: --refresh-logs corrects pod starts and ends al
 // nativeRestores opens each such refusal under a native-evidence migration: what it restores
 // beside a refresh's pod lines, and what it leaves to the carried files.
 const nativeRestores = "collect: --native-evidence-manifest restores within the log reach only the original lines of " +
-	"the two queued-decision messages, `admission hand-over` and `admission orphan`, beside the pod starts and ends " +
-	"--refresh-logs corrects. Admissions before the reach stay in the carried files; git wants are collected again."
+	"the four native messages an earlier parser omitted: the two queued decisions, `admission hand-over` and " +
+	"`admission orphan`, beside the pod starts and ends --refresh-logs corrects. Admissions before the reach stay " +
+	"in the carried files; git wants are collected again."
 
 // refreshOpener is what opens each refusal of the lines this refresh is given.
 func (c *collection) refreshOpener() string {

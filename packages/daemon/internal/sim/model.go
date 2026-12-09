@@ -1020,6 +1020,13 @@ func gateRowsEverOpened(rows []gateRow) bool {
 	return !slices.ContainsFunc(rows, func(row gateRow) bool { return !row.registered || !row.everOpened })
 }
 
+// opensGeneration says whether the entry at index of entries opens a generation of its own: a
+// reopening, or an entry of another generation than the one before it.
+func opensGeneration(entries []window.Entry, index int) bool {
+	entry := &entries[index]
+	return entry.Reopen || index > 0 && entry.Generation != entries[index-1].Generation
+}
+
 // gateState is the joint reading of a tree's current gate and its per-step opening history.
 // Every required step must have opened, not necessarily at the same time (TreeGate.EverOpened).
 type gateState struct {

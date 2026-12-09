@@ -133,17 +133,23 @@ func (r *dispatchReader) read(ctx context.Context, target string) ([]byte, error
 // issueFacts is what a collection keeps of one issue: the repository its events name, the
 // issues they name beside it, each parent they show, and the pull requests they move from one
 // issue to another. todos is each moment the issue entered Legion's line at todo from no status
-// or from one out of the workflow (raw.OutOfWorkflow), where a root's tree starts a generation: a
-// todo written over a status in the workflow, the retry of a held root among them, starts none.
-// todoEvents keeps each boundary's exact event beside its time for migration fence evidence.
+// or from one out of the workflow (raw.StartsGeneration), with its event, where a root's tree
+// starts a generation: a todo written over a status in the workflow, the retry of a held root
+// among them, starts none.
 type issueFacts struct {
 	repo         string
 	related      []string
 	parents      []string
 	attributions []raw.DispatchAttribution
-	todos        []time.Time
-	todoEvents   []json.RawMessage
+	todos        []generationTodo
 	lastStatus   string
+}
+
+// generationTodo is one todo that started a generation of an issue's tree: its moment, and its
+// exact event, which a migration's fence evidence names.
+type generationTodo struct {
+	at    time.Time
+	event json.RawMessage
 }
 
 // readDispatch reads, with GET alone, the project's settings events and the events of every
@@ -442,11 +448,7 @@ func (c *collection) gone(key string) {
 func (c *collection) goneKeys() map[string]bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	gone := make(map[string]bool, len(c.missing))
-	for _, key := range c.missing {
-		gone[key] = true
-	}
-	return gone
+	return keySet(c.missing)
 }
 
 // keep adds what one event of the issue names to its facts: the repository, the issues it names
@@ -456,9 +458,8 @@ func (f *issueFacts) keep(event raw.DispatchEvent, element json.RawMessage) {
 		f.attributions = append(f.attributions, *event.Attribution)
 	}
 	if event.Issue != nil {
-		if event.Issue.Status == "todo" && (f.lastStatus == "" || raw.OutOfWorkflow(f.lastStatus)) {
-			f.todos = append(f.todos, event.At)
-			f.todoEvents = append(f.todoEvents, slices.Clone(element))
+		if raw.StartsGeneration(f.lastStatus, event.Issue.Status) {
+			f.todos = append(f.todos, generationTodo{at: event.At, event: slices.Clone(element)})
 		}
 		f.lastStatus = event.Issue.Status
 		f.related = append(f.related, event.Issue.BlockedBy...)
@@ -507,10 +508,7 @@ func (c *collection) readAncestors(ctx context.Context, keys []string) error {
 // raw.AncestorLevels, reading each ancestor w holds no facts of, and answers each ancestor found
 // missing, sorted.
 func (w issueWalk) ancestors(keys []string) ([]string, error) {
-	tried := map[string]bool{}
-	for _, key := range keys {
-		tried[key] = true
-	}
+	tried := keySet(keys)
 	gone := keySet(w.missing())
 	missing := map[string]bool{}
 	level := sortedKeys(tried)

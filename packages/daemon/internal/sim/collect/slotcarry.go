@@ -120,14 +120,5 @@ func (c *collection) writeCarriedSlots() error {
 	for _, record := range records {
 		lines = append(lines, record.Encode())
 	}
-	if len(lines) == 0 && !c.takes(raw.RawCarriedSlotsFile) {
-		return nil
-	}
-	if err := c.putLines(raw.RawCarriedSlotsFile, lines, true); err != nil {
-		return err
-	}
-	if c.out != "" {
-		return c.writeMarker()
-	}
-	return nil
+	return c.putCarried(raw.RawCarriedSlotsFile, lines)
 }

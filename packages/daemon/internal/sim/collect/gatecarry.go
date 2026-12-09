@@ -67,8 +67,8 @@ func (c *collection) writeCarriedGates() error {
 		}
 		var generation time.Time
 		for _, todo := range facts.todos {
-			if !todo.After(c.reach) {
-				generation = todo
+			if !todo.at.After(c.reach) {
+				generation = todo.at
 			}
 		}
 		if g.eventTime.Before(generation) {
@@ -103,13 +103,17 @@ func (c *collection) writeCarriedGates() error {
 		seen[identity] = true
 		lines = append(lines, g.source.Encode())
 	}
-	if len(lines) == 0 {
-		// An existing file still belongs to the directory, even when a later generation cleared it.
-		if !c.takes(raw.RawCarriedGatesFile) {
-			return nil
-		}
+	return c.putCarried(raw.RawCarriedGatesFile, lines)
+}
+
+// putCarried writes the carried file name of the raw directory, one line a fact, and the marker
+// beside it. A carry with no lines writes no file, except where the directory holds the file: it
+// still belongs to the directory, even where a later generation or release cleared it.
+func (c *collection) putCarried(name string, lines []json.RawMessage) error {
+	if len(lines) == 0 && !c.takes(name) {
+		return nil
 	}
-	if err := c.putLines(raw.RawCarriedGatesFile, lines, true); err != nil {
+	if err := c.putLines(name, lines, true); err != nil {
 		return err
 	}
 	if c.out != "" {

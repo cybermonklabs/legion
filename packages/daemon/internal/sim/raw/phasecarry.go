@@ -40,8 +40,8 @@ func (b *traceBuilder) seedCarriedPhases(phases []PhaseChanged) {
 		}
 		fenced := false
 		var generations []DispatchEvent
-		for index, key := range [2]string{phase.Issue, phase.Tree} {
-			if index == 1 && key == phase.Issue {
+		for place, key := range [2]string{phase.Issue, phase.Tree} {
+			if place == 1 && key == phase.Issue {
 				continue
 			}
 			if owner := b.t.issues[key]; owner != nil {
@@ -50,7 +50,7 @@ func (b *traceBuilder) seedCarriedPhases(phases []PhaseChanged) {
 					if ev.Issue == nil {
 						continue
 					}
-					if ev.Issue.Status == "todo" && (status == "" || OutOfWorkflow(status)) {
+					if StartsGeneration(status, ev.Issue.Status) {
 						if ev.At.After(phase.Time) {
 							fenced = true
 						}

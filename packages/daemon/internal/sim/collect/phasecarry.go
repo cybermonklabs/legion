@@ -103,7 +103,7 @@ func (c *collection) writeCarriedPhases() error {
 	for _, issue := range sortedKeys(c.phases) {
 		held := c.phases[issue]
 		var line json.RawMessage
-		if held.source != nil && c.native != nil {
+		if held.source != nil {
 			held.source.SourceSHA256 = *held.digest
 			line = held.source.Encode()
 		}
@@ -119,10 +119,6 @@ func (c *collection) writeCarriedPhases() error {
 			}
 			continue
 		}
-		if line == nil {
-			held.source.SourceSHA256 = *held.digest
-			line = held.source.Encode()
-		}
 		lines = append(lines, line)
 		if carried != nil {
 			carried[issue] = line
@@ -131,16 +127,7 @@ func (c *collection) writeCarriedPhases() error {
 	if c.native != nil {
 		c.native.tellPhases(c.stderr(), carried, dropped)
 	}
-	if len(lines) == 0 && !c.takes(raw.RawCarriedPhasesFile) {
-		return nil
-	}
-	if err := c.putLines(raw.RawCarriedPhasesFile, lines, true); err != nil {
-		return err
-	}
-	if c.out != "" {
-		return c.writeMarker()
-	}
-	return nil
+	return c.putCarried(raw.RawCarriedPhasesFile, lines)
 }
 
 // phaseFence is what fences a physical phase carried to the reach: a later exit of its issue
@@ -165,11 +152,11 @@ func (c *collection) carryFence(issue string, held carriedPhaseMove) (phaseFence
 			return phaseFence{key: key, exit: exit}, true
 		}
 		if facts := c.issues[key]; facts != nil {
-			for index, todo := range facts.todos {
-				if !todo.After(c.reach) && todo.After(held.at) {
-					fence := phaseFence{key: key, todo: todo}
+			for _, todo := range facts.todos {
+				if !todo.at.After(c.reach) && todo.at.After(held.at) {
+					fence := phaseFence{key: key, todo: todo.at}
 					if c.native != nil {
-						fence.event = facts.todoEvents[index]
+						fence.event = todo.event
 						fence.sourceSHA256 = c.finished.Files[rawPath(raw.RawEventsDir, key+".jsonl")]
 					}
 					return fence, true

@@ -75,9 +75,8 @@ func (m measuring) span(from, to time.Time) Scorecard {
 				}
 				// DoneWithoutWork checks whether an issue that reached done in this
 				// card's span stood in flight during that same span.
-				if course := m.tl.Issues[gap.Input.Subject]; course != nil && course.InLine &&
-					!course.Done.IsZero() && !course.Done.Before(from) && course.Done.Before(to) &&
-					!course.inFlightOver(from, to) && !slices.Contains(gap.Measures, "doneWithoutWork") {
+				if course := m.tl.Issues[gap.Input.Subject]; course != nil && course.doneWithoutWorkIn(from, to) &&
+					!slices.Contains(gap.Measures, "doneWithoutWork") {
 					extra = append(extra, "doneWithoutWork")
 				}
 				if len(extra) > 0 {
@@ -169,11 +168,11 @@ func (m measuring) span(from, to time.Time) Scorecard {
 	var firstStarts, returns []float64
 	for _, key := range m.keys {
 		course := m.tl.Issues[key]
-		if course.InLine && !course.Done.IsZero() && !course.Done.Before(from) && course.Done.Before(to) {
+		if course.doneIn(from, to) {
 			card.Done++
-			if !course.inFlightOver(from, to) {
-				card.DoneWithoutWork++
-			}
+		}
+		if course.doneWithoutWorkIn(from, to) {
+			card.DoneWithoutWork++
 		}
 		if course.inFlightAt(to) {
 			card.WorkLeft++
@@ -338,6 +337,17 @@ func (c *Course) inFlightOver(from, to time.Time) bool {
 		}
 	}
 	return false
+}
+
+// doneIn says whether the course reached done in the line within [from, to).
+func (c *Course) doneIn(from, to time.Time) bool {
+	return c.InLine && !c.Done.IsZero() && !c.Done.Before(from) && c.Done.Before(to)
+}
+
+// doneWithoutWorkIn says whether the course reached done in the line within [from, to) and stood
+// in flight at no moment of it.
+func (c *Course) doneWithoutWorkIn(from, to time.Time) bool {
+	return c.doneIn(from, to) && !c.inFlightOver(from, to)
 }
 
 // waitMinutes is the median and the 90th percentile of the minutes, with how many of them are

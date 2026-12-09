@@ -38,8 +38,9 @@ var (
 	admissionClasses = []string{nativeHandOver, nativeOrphan}
 )
 
-// nativeTotal is the key of a manifest's count of the lines of every class at once.
-const nativeTotal = "total"
+// NativeTotal is the key of the count of the lines of every class at once, in a manifest's
+// counts and in NativeMigration's.
+const NativeTotal = "total"
 
 // The discovery modes a native-evidence manifest names: a directory that holds its collection's
 // first-read records (collectIssuesFile), whose closure takes their detail links beside the saved
@@ -259,7 +260,7 @@ type NativeMigration struct {
 	Mode string
 	// Added counts the native lines within the reach the migration restored to log.jsonl, and
 	// PreReach the admission lines before the reach, which stay in the carried files, each by
-	// message and under "total" all of them.
+	// message and under NativeTotal all of them.
 	Added, PreReach map[string]int
 	// Named is each issue the restored lines newly name, whose saved closure the migration
 	// proved, and Covered each issue of that closure.
@@ -382,15 +383,13 @@ func (c *collection) prepareNativeMigration(journal bool) error {
 		if err != nil {
 			return c.nativeRefused("a file the collection is given cannot be listed (%v)", err)
 		}
-		listed := make([]sourceDigest, 0, len(files))
+		listed := &sourceAudit{files: make([]sourceDigest, 0, len(files))}
 		for _, file := range files {
-			path, err := filepath.Abs(file)
-			if err != nil {
-				return fmt.Errorf("collect: read %s: %w", file, err)
+			if err := listed.add(file, ""); err != nil {
+				return err
 			}
-			listed = append(listed, sourceDigest{Path: path})
 		}
-		if differ := inventoryDiffers(given.want, listed, false); differ != "" {
+		if differ := inventoryDiffers(given.want, listed.files, false); differ != "" {
 			return c.nativeRefused("its %s are not the files the collection is given: %s", given.field, differ)
 		}
 	}
@@ -418,9 +417,7 @@ func (c *collection) prepareNativeMigration(journal bool) error {
 		if !line.native {
 			continue
 		}
-		payload := sha256.Sum256(line.raw)
-		added = append(added, nativeLine{Class: nativeClass(line.line), Identity: hex.EncodeToString(line.identity[:]),
-			PayloadSHA256: hex.EncodeToString(payload[:])})
+		added = append(added, nativeLineOf(nativeClass(line.line), line.identity, line.raw))
 		nameIssues(named, line.line)
 	}
 	addedCounts := classCounts(added, nativeClasses)
@@ -521,11 +518,8 @@ type admissionCensus struct {
 
 // keep takes one line before the reach where it is an admission line (sourceAudit.preReach).
 func (a *admissionCensus) keep(line []byte, parsed raw.LogLine, source *string) error {
-	if _, admission := parsed.(raw.RootHandedOver); !admission {
-		return nil
-	}
 	class := nativeClass(parsed)
-	if class == "" {
+	if !slices.Contains(admissionClasses, class) {
 		return nil
 	}
 	identity, err := lineIdentity(line)
@@ -536,11 +530,16 @@ func (a *admissionCensus) keep(line []byte, parsed raw.LogLine, source *string) 
 		return nil
 	}
 	a.seen[identity] = true
-	payload := sha256.Sum256(line)
-	a.lines = append(a.lines, nativeLine{Class: class, Identity: hex.EncodeToString(identity[:]),
-		PayloadSHA256: hex.EncodeToString(payload[:])})
+	a.lines = append(a.lines, nativeLineOf(class, identity, line))
 	a.sources = append(a.sources, source)
 	return nil
+}
+
+// nativeLineOf is the line of class with identity whose payload's bytes are payload, as a
+// migration's manifest binds it, with no source yet.
+func nativeLineOf(class string, identity [sha256.Size]byte, payload []byte) nativeLine {
+	sum := sha256.Sum256(payload)
+	return nativeLine{Class: class, Identity: hex.EncodeToString(identity[:]), PayloadSHA256: hex.EncodeToString(sum[:])}
 }
 
 // resolved is the census once every file is read whole, each line with its source's sha256.
@@ -560,7 +559,7 @@ func classCounts(lines []nativeLine, classes []string) map[string]int {
 	for _, line := range lines {
 		counts[line.Class]++
 	}
-	counts[nativeTotal] = len(lines)
+	counts[NativeTotal] = len(lines)
 	return counts
 }
 
@@ -794,8 +793,8 @@ func (n *nativeMigration) tellRestored(w io.Writer) {
 	fmt.Fprintf(w, "collect: the native-evidence migration (%s) restored %d native lines to %s (%s), proved from the "+
 		"saved directory the discovery closure of %d newly named issues over %d issues, and counted %d admission lines "+
 		"before the reach (%s), which stay in the carried files\n",
-		r.Mode, r.Added[nativeTotal], raw.RawLogFile, countsText(r.Added, nativeClasses), len(r.Named), len(r.Covered),
-		r.PreReach[nativeTotal], countsText(r.PreReach, admissionClasses))
+		r.Mode, r.Added[NativeTotal], raw.RawLogFile, countsText(r.Added, nativeClasses), len(r.Named), len(r.Covered),
+		r.PreReach[NativeTotal], countsText(r.PreReach, admissionClasses))
 	if r.Mode == nativeLegacyMode {
 		fmt.Fprintln(w, "collect: this finished directory of an older collector holds no first-read records, so its "+
 			"closure rests on its saved events alone: detail links newer than the events' cutoff, and the issues "+

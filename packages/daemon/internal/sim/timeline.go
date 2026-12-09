@@ -379,7 +379,7 @@ func recordedSlotReadiness(in *window.Issue, stages []*stage, end time.Time) []s
 	for index, entered := range in.Timeline.Entries {
 		// The first entry can be the reach's synthetic boundary for carried
 		// physical state. Later generations cannot inherit that observation.
-		if entered.Reopen || index > 0 && entered.Generation != in.Timeline.Entries[index-1].Generation {
+		if opensGeneration(in.Timeline.Entries, index) {
 			boundaries = append(boundaries, boundary{at: entered.At, kind: entry})
 		}
 	}

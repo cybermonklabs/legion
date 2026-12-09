@@ -564,12 +564,7 @@ func (iss *issueTrace) openWait(kind string) *window.Wait {
 }
 
 func (iss *issueTrace) entryAt(at time.Time) *window.Entry {
-	for i := len(iss.entries) - 1; i >= 0; i-- {
-		if !iss.entries[i].At.After(at) {
-			return &iss.entries[i]
-		}
-	}
-	return nil
+	return window.EntryAt(iss.entries, at)
 }
 
 func (iss *issueTrace) visitAt(at time.Time) *visit {

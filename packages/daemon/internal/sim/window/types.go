@@ -336,6 +336,17 @@ func PreviousEntry(entries []Entry, at time.Time) *Entry {
 	return previous
 }
 
+// EntryAt is the last entry at or before at, or nil where none is at or before it.
+// Entries follow the recorded generation order.
+func EntryAt(entries []Entry, at time.Time) *Entry {
+	for place := len(entries) - 1; place >= 0; place-- {
+		if !entries[place].At.After(at) {
+			return &entries[place]
+		}
+	}
+	return nil
+}
+
 // OwnershipHandover identifies a possible legacy handover from membership alone.
 // It establishes neither a native mark nor when promotion cleared that mark.
 func OwnershipHandover(subject string, entries []Entry, entry *Entry, until time.Time) RootHandover {
@@ -370,12 +381,8 @@ func HandoverCleared(subject string, handover RootHandover, entries []Entry, slo
 			continue
 		}
 		tree := subject
-		for place := len(entries) - 1; place >= 0; place-- {
-			entry := &entries[place]
-			if !entry.At.After(slot.Start) {
-				tree = entry.TreeAt(slot.Start)
-				break
-			}
+		if entry := EntryAt(entries, slot.Start); entry != nil {
+			tree = entry.TreeAt(slot.Start)
 		}
 		if tree == subject {
 			return true
@@ -824,7 +831,7 @@ type UnreadableInput struct {
 // The input kinds whose missing handover history prevents native promotion.
 const (
 	QueuedRootInput         = "queued-root"
-	UnplacedQueuedRootInput = "unplaced-queued-root"
+	UnplacedQueuedRootInput = "unplaced-" + QueuedRootInput
 )
 
 // UnknownInitialHandover records the interval with no established promotion clear.

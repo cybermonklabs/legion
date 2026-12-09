@@ -196,9 +196,9 @@ body: |-
     Dispatch and report unavailable issue and missing-issue totals on standard output, with known
     missing ancestors listed separately.
     With `--native-evidence-manifest <file>` beside `--resume --refresh-logs`, a refresh of a
-    finished collection also restores the original lines of the two queued-decision messages,
-    `admission hand-over` and `admission orphan` that an earlier parser omitted, under the
-    refresh's byte, reach, order and copy rules, and still refuses every other added work line.
+    finished collection also restores the original lines of the four native messages an earlier
+    parser omitted: the two queued decisions, `admission hand-over` and `admission orphan`, under
+    the refresh's byte, reach, order and copy rules, and still refuses every other added work line.
     The caller's manifest binds the saved `raw.json` digest, the window, the ordered sha256
     inventory of every gathered log, launcher file and log manifest, each restored line and each
     admission before the reach with their class counts, and the discovery closure of the issues the

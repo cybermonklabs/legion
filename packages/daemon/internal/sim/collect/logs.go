@@ -102,6 +102,12 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 				c.lines.keep(parsed)
 			}
 		}
+		// A command that writes no directory (GitWants) replaces no carry, and raw.ReadWork reads
+		// the saved phase carry from disk: with the gate and slot carries held, the pass would
+		// gather nothing it uses.
+		if c.out == "" && c.takes(raw.RawCarriedGatesFile) && c.takes(raw.RawCarriedSlotsFile) {
+			return nil
+		}
 		return c.eachDaemonLine(digests, nil, nil)
 	}
 	type kept struct {
@@ -497,11 +503,11 @@ func readManifests(manifests []string, audit *sourceAudit) (gatheredDigests, err
 		if err != nil {
 			return gatheredDigests{}, fmt.Errorf("collect: read the manifest %s: %w", manifest, err)
 		}
-		gathered.manifests[filepath.Join(dir, filepath.Base(manifest))] = true
+		path := filepath.Join(dir, filepath.Base(manifest))
+		gathered.manifests[path] = true
 		if audit != nil {
 			sum := sha256.Sum256(content)
-			audit.files = append(audit.files, sourceDigest{Path: filepath.Join(dir, filepath.Base(manifest)),
-				SHA256: hex.EncodeToString(sum[:])})
+			audit.files = append(audit.files, sourceDigest{Path: path, SHA256: hex.EncodeToString(sum[:])})
 		}
 		for number, line := range strings.Split(string(content), "\n") {
 			fields := strings.Fields(line)
