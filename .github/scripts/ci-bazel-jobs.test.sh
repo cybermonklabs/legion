@@ -528,6 +528,13 @@ AUDITED_GO_SCRIPTS = {
         "workflow runs that verb (run-step.test.sh runs stack.sh setup with a stand-in go)",
         (("packages/envoy/loadtest/stack.sh",
           "af1e15684c8b095f95ee79481feebd624d2525e511f854533eaf94329465986f"),)),
+    "packages/envoy/infra/scripts/quoted-path-control.sh": AuditedScript(
+        "0238191094175ddb7a1afa2b506d544f10736861df41a591edfa4f3137549ab9",
+        (("packages/envoy/infra", 'go test -c -race -o "$test_bin" ./gcp'),),
+        'module=$(dirname "$here") is packages/envoy/infra, not packages/envoy; build_args has one '
+        'assignment, (-c -race -o "$test_bin" ./gcp), used only by printf and the compile after cd "$module". '
+        "The compile runs once; failure exits before any sample. The three samples run the binary "
+        'through go tool test2json from "$module/gcp" with test_args, with no other Go test, vet or compile'),
     ".github/scripts/check-daemon-api-contract.sh": AuditedScript(
         "429d82170e0d615c348c892b04ce0778360acfeca7e4db21aa33a7b359b57563", (),
         "the matches are its refusal messages, which tell a person to run go test in packages/daemon; "
@@ -2011,12 +2018,12 @@ STEP_TRANSITIVE_READS = [
     (
         "//.github/ci/jobs:lint_boundary_steps",
         "packages/envoy/internal/dispatch/",
-        "lint's boundary step runs golangci-lint over ./internal/dispatch/..., whose files, tests among them, are where a denied import or a raw NATS handle would be written",
+        "lint's boundary step runs golangci-lint over ./internal/dispatch/..., whose non-test files are where a denied import or a raw NATS handle would be written: .golangci-boundaries.yml sets run.tests to false",
     ),
     (
         "//.github/ci/jobs:lint_boundary_steps",
         "packages/envoy/cmd/dispatch/",
-        "lint's boundary step runs golangci-lint over ./cmd/dispatch/..., whose files, tests among them, are where a denied import or a raw NATS handle would be written",
+        "lint's boundary step runs golangci-lint over ./cmd/dispatch/..., whose non-test files are where a denied import or a raw NATS handle would be written: .golangci-boundaries.yml sets run.tests to false",
     ),
     (
         "//.github/ci/jobs:lint_boundary_steps",
