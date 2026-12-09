@@ -4424,8 +4424,9 @@ test.describe("c-picker: New thread's chooser is AgentRecipientList, and the com
   }
 });
 
-// SLOW(>=2s): it seeds three conversations with more than 200 replies and opens each old address
-// through the real page's redirect, then reads one earlier page explicitly.
+// SLOW(>=2s): it seeds three conversations with more than 200 replies, each beside an unrelated
+// conversation, and opens each old address through the real page's redirect, then reads one
+// earlier page explicitly.
 test("focused-old-address: old replies and quoted records keep bounded focus and column placement", async ({
   browser,
 }) => {
@@ -4488,6 +4489,10 @@ test("focused-old-address: old replies and quoted records keep bounded focus and
           choicePart(on, kind === "note" ? "all" : "agents"),
           `${kind}: its conversation's choice`
         ).toHaveAttribute("aria-pressed", "true");
+        expect(
+          (await readEntries(on)).map(({ id }) => id).sort(),
+          `${kind}: exactly the actual root, the target and the newest page, each once`
+        ).toEqual([seed.record, seed.target, ...seed.page].sort());
         await expect(
           recordEntries(on),
           `${kind}: only the page, target and actual root`

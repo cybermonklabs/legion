@@ -4987,24 +4987,38 @@ export async function seedGoneAndChanged(): Promise<{
   return { changed: changed.id, deleted: deleted.id, key, plainKey, requests: requests.count };
 }
 
-/** A message address older than the newest 200 replies. The quoted record has a foreign
- * sibling and three omitted replies of its own, so its membership and count need the already
- * cached conversation rather than the newest page's incomplete parent chain. */
+/** A message address older than the newest 200 replies. The issue also holds an unrelated
+ * conversation of the same kind, so the outline's existing read of the whole conversation caches
+ * both. In the quoted record, the addressed reply answers an omitted parent. That record also has
+ * a foreign sibling and three omitted replies of its own. So its membership and count need the
+ * already cached conversation, not the newest page's incomplete parent chain. `page` holds the
+ * ids of the newest 200 replies, as their writes answered. */
 export async function seedOldMessageAddress(kind: "thread" | "quote" | "note"): Promise<{
   readonly key: string;
   readonly thread: string;
   readonly record: string;
   readonly target: string;
   readonly foreign?: string;
+  readonly page: readonly string[];
   readonly earlier: number;
   readonly replies: number;
 }> {
   const { key } = await seedEmptyIssue();
+  const reply = async (body: string, to: string, author: Actor) =>
+    (await createMessage(key, { body, in_reply_to: to }, as(author))).id;
+  const aside =
+    kind === "note" ? {} : { delivery: "aside" as const, target: `session:${PLANNER.id}` };
+  const unrelated = await createMessage(
+    key,
+    { body: "An unrelated conversation of the same issue.", ...aside },
+    as(REVIEWER)
+  );
+  await reply("An unrelated reply stays in its own conversation.", unrelated.id, PLANNER);
   const root = await createMessage(
     key,
     {
       body: "The old address names this conversation.\n\nThe old quoted record starts here.",
-      ...(kind === "note" ? {} : { delivery: "aside" as const, target: `session:${PLANNER.id}` }),
+      ...aside,
     },
     as(REVIEWER)
   );
@@ -5019,50 +5033,34 @@ export async function seedOldMessageAddress(kind: "thread" | "quote" | "note"): 
           as(PLANNER)
         );
   const record = quoted?.id ?? root.id;
-  const target = await createMessage(
-    key,
-    { body: "The old addressed reply.", in_reply_to: record },
-    as(REVIEWER)
-  );
-  const parent = await createMessage(
-    key,
-    { body: "An omitted parent of the newest replies.", in_reply_to: target.id },
-    as(PLANNER)
-  );
   let foreign: string | undefined;
-  if (quoted !== undefined) {
-    foreign = (
-      await createMessage(
-        key,
-        { body: "A foreign reply belongs to the first record.", in_reply_to: root.id },
-        as(REVIEWER)
-      )
-    ).id;
-    for (const n of [1, 2]) {
-      await createMessage(
-        key,
-        { body: `Another omitted quote reply ${n}.`, in_reply_to: parent.id },
-        as(PLANNER)
-      );
-    }
+  let target: string;
+  // The entry the newest 200 replies answer: the root of a thread or a note, and in the quoted
+  // record the omitted parent of its addressed reply.
+  let answered = root.id;
+  if (quoted === undefined) {
+    target = await reply("The old addressed reply.", record, REVIEWER);
+    await reply("An omitted reply answers the old addressed reply.", target, PLANNER);
+  } else {
+    // The quote-root is the thread's reply 1, and these are its replies 2 to 6. The addressed
+    // reply 5 answers the omitted parent 3. Reply 4 is a foreign sibling under the thread's root.
+    await reply("Another omitted quote reply 1.", record, PLANNER);
+    answered = await reply("An omitted parent of the addressed reply.", record, PLANNER);
+    foreign = await reply("A foreign reply belongs to the first record.", root.id, REVIEWER);
+    target = await reply("The old addressed reply.", answered, REVIEWER);
+    await reply("Another omitted quote reply 2.", answered, PLANNER);
   }
-  await tenAtATime(200, (index) =>
-    createMessage(
-      key,
-      {
-        body: `Bounded reply ${index + 1} of 200.`,
-        in_reply_to: quoted === undefined ? root.id : parent.id,
-      },
-      as(PLANNER)
-    )
+  const page = await tenAtATime(200, (index) =>
+    reply(`Bounded reply ${index + 1} of 200.`, answered, PLANNER)
   );
   return {
     earlier: quoted === undefined ? 1 : 3,
     foreign,
     key,
+    page,
     record,
     replies: quoted === undefined ? 202 : 204,
-    target: target.id,
+    target,
     thread: root.id,
   };
 }
