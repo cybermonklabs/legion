@@ -2,7 +2,14 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_test(
     name = "windowjudge_test",
-    srcs = ["judge_test.go"],
+    srcs = [
+        "judge_test.go",
+        "rules_checks_test.go",
+        "rules_probe_test.go",
+        "rules_rank_test.go",
+        "rules_ready_test.go",
+        "rules_test.go",
+    ],
     data = [
         "//packages/daemon/internal/sim:all_files",  # keep
         "//packages/daemon/internal/sim/windowfeed:all_files",  # keep
@@ -18,7 +25,14 @@ go_test(
 
 go_library(
     name = "windowjudge",
-    srcs = ["judge.go"],
+    srcs = [
+        "judge.go",
+        "rules.go",
+        "rules_checks.go",
+        "rules_probe.go",
+        "rules_rank.go",
+        "rules_ready.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/windowjudge",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
