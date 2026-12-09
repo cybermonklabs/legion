@@ -3022,14 +3022,15 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 	if err != nil {
 		return nil, err
 	}
-	// The root has opened its next generation; its earlier task rows are history. Members keep
-	// their own generation on a tree's return, so only those current task rows count anew.
+	// Converted generations marked as phases-owned keep their reset rule on every tree return.
+	// Native tasks, the root and earlier generations keep their counts.
 	tag, err = tx.Exec(ctx, `update plan_tasks task set rounds = 0, conflict_rounds = 0,
 		backward_moves = '{}'::jsonb, cap_told = 0 from issues member
-		where member.tree = $1 and member.key <> $1 and task.issue = member.key and task.generation = member.generation
+		where task.legacy_phase_counts and member.tree = $1 and member.key <> $1
+		and task.issue = member.key and task.generation = member.generation
 		and (task.rounds <> 0 or task.conflict_rounds <> 0 or task.backward_moves <> '{}'::jsonb or task.cap_told <> 0)`, tree)
 	if err != nil {
-		return nil, fmt.Errorf("%s: reset its returning members' counts: %w", describe, err)
+		return nil, fmt.Errorf("%s: reset its converted members' counts: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
 	return emptied, nil
@@ -3273,9 +3274,10 @@ func runClearStatements(ctx context.Context, tx pgx.Tx, statements []string, key
 // rows of one role among them folded first into its row now (rowNowOrder), each run with the key
 // as $1. The two predicates are the same for
 // a whole generation's clear and differ for the clear a next change makes, which keeps a tree
-// root's architect rows, every one of them, as they stand (ClearChangeGeneration). Task counts
-// belong to their plan generation and stay there; only a tree's returning members reset their
-// current task rows (ClearTreeGeneration). A pull request that is not open is cleared first.
+// root's architect rows, every one of them, as they stand (ClearChangeGeneration). Native task
+// counts belong to their plan generation and stay there. ClearTreeGeneration resets only the
+// converted members whose counts followed the phases-owned rule. A pull request that is not open
+// is cleared first.
 func runStatements(where, phases string) []string {
 	return []string{
 		// An open pull request is kept across a new generation, but the last one's reading of it is
