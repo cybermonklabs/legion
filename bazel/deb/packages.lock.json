@@ -120,7 +120,8 @@
           "name": "liburing2",
           "version": "2.5-1build1",
           "urls": [
-            "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/libu/liburing/liburing2_2.5-1build1_arm64.deb"
+            "https://snapshot.ubuntu.com/ubuntu/20261201T000000Z/pool/main/libu/liburing/liburing2_2.5-1build1_arm64.deb",
+            "https://ports.ubuntu.com/ubuntu-ports/pool/main/libu/liburing/liburing2_2.5-1build1_arm64.deb"
           ],
           "sha256": "eb386221b1c7a1480c0abdbc8ddb989297a362e3768e4fb541df06757b37929d"
         },
