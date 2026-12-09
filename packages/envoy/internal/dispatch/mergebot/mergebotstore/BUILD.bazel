@@ -10,6 +10,7 @@ go_library(
         "run_causes.go",
         "staging.go",
         "store.go",
+        "tells.go",
         "tested_bases.go",
         "tree_checks.go",
     ],
