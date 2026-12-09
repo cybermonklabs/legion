@@ -411,7 +411,7 @@ bin="$(bazel info execution_root)/$(bazel cquery --config=ci --config=testhooks 
 
 class AuditedScript(NamedTuple):
     """A person's reading of one script a graph target or workflow step reaches, pinned by the
-    SHA-256 of its whole text, as .github/scripts/audited_scripts.py pinned its readings: each Go
+    SHA-256 of its whole text: each Go
     test, vet or test compile it runs, as (the module directory it runs in, the command), or none;
     why, the reading's grounds; and callers, for a reading that holds only for the files naming it
     when it was read, each (path, SHA-256), since a stand-in go or the verb that never reaches a

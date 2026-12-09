@@ -2607,8 +2607,9 @@ which `merge-references` does not post.
 
 envoy's Go build, vet, format, generated-code and migration checks: the Go format check, the
 generated-code checks (the Go contracts, and the OpenAPI documents of the production build and of
-dispatchd-test, whose `go run -tags testhooks ./cmd/dispatch openapi --check` holds the test
-hooks' own document too), the pmdoc fixture check and differential, the vet of the module as
+dispatchd-test, whose "Check dispatchd-test's OpenAPI documents are generated from the route table"
+step in `.github/workflows/ci-job-envoy-go-build.yaml` uses the Bazel-built `testhooks` binary
+to check the hooks' own document too), the pmdoc fixture check and differential, the vet of the module as
 darwin compiles it, the untagged vet of the production build (`go vet ./...`, the oracle that
 every file naming a symbol only the `testhooks` build declares carries that tag), the check that
 no migration a database may have run is edited, and the build and pack of the envoy commands. Its
@@ -2745,7 +2746,7 @@ package, and the legs' `natscallout_test` runs the auth service's restart storm 
   xid window test, the xid rig's own tests, the API's 200 ms bound on the issue list, and the auth
   service's restart storm), with the documents package running under Go's cleanup detector.
 
-It also runs `envoy-go/production`, one target (`//packages/envoy:production_tests`) that runs the 14 production test names across six packages with no tag.
+It also runs `envoy-go/production`, whose `//packages/envoy:production_tests` target runs the production test names with no tag.
 Those names cover every `!testhooks` test and the production paths through the twins, including the process test on this job's Postgres.
 The registry's rows use in-process NATS, as the outbox rows above do.
 The following step reads its `test.log` and requires a top-level pass for every name, since a `-run` matching nothing passes.

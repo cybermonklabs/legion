@@ -301,7 +301,7 @@ Every leg's native sizing step also reads the sizing program's objects and modul
 The `forced-order` unit of `envoy-go-race`
 (`forced_order_test`, `forced_order_linked_test`, `forced_order_v2_15_3_test` and
 `forced_order_v2_10_29_test`) reads the race standard library, reusable objects from the fill's
-race build, and their vet facts: forced-order.sh runs `go test -tags odatrace -race` on
+race build, and their vet facts: `packages/envoy/scripts/forced-order.sh` runs Envoy's forced-order tests on
 `./internal/testnats/hooktest/`, `./internal/testnats/hooktest/skiponly/` (in `forced_order_test`),
 `./cmd/listener/` and `./internal/dispatch/legion/`, against a hooked copy of nats-server in a new temporary directory.
 That `go test` is the one host-go race reader of this family, as it is of go-daemon's race build
@@ -332,7 +332,7 @@ the version) and compiles everything; the readers' restore-keys carry no version
 the old Go's entry, whose modules they use and whose objects the new toolchain does not, and they
 compile everything too, as every run did before this family.
 
-The four targets of `envoy-go-race`'s `forced-order` unit compile a hooked copy of nats-server under `-tags odatrace -race`.
+The four targets of `envoy-go-race`'s `forced-order` unit use `packages/envoy/scripts/forced-order.sh` to compile a hooked copy of nats-server for Envoy's race tests.
 This entry gives them the race standard library, modules, and reusable objects and vet facts for unchanged dependencies shared with the fill.
 The linked target also compiles `./internal/dispatch/legion/`; its full closure is not covered by the hooktest and cmd/listener measurement below.
 For hooktest and cmd/listener, `go list -race -tags odatrace -deps -test` found 638 shared packages outside the standard library, 899 with it, excluding test variants and packages belonging to or importing nats-server.
@@ -642,7 +642,7 @@ check-workflow-files.sh rule 14 refuses a save whose restore no job makes.
 
 ## The go-browser-binaries family
 
-What dispatch-browser.yaml's binaries job compiles, and nothing else: the two `CGO_ENABLED=0`
+What dispatch-browser.yaml's binaries job compiles, and nothing else: the `CGO_ENABLED=0`
 builds (five binaries, natsd, the bus of the alone job's `chromium-bus` leg, among them) of its
 "Build the binaries the browser suite runs" step and the `go run` of its connections step. The
 job runs for every caller of that file - ci.yaml's dispatch-browser and

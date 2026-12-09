@@ -99,13 +99,13 @@ Beside the Bazel step, the job holds about 2 minutes for setup, the second Postg
 
 ## The production build's untagged tests
 
-`envoy-go/production` runs `//packages/envoy:production_tests`, one target containing the untagged `go test -json` of the 15 names across six packages.
-Keeping the six packages in one target makes every selected run include every name, even when only one package's source changed.
+`envoy-go/production` runs `//packages/envoy:production_tests`, one target containing the untagged `go test -json` of the production test names.
+Keeping those packages in one target makes every selected run include every name, even when only one package's source changed.
 The names cover setting refusals, the production process's hook-path 404s on this job's Postgres, the hook-free route table and public documents, refusal of the test-model header without calling a model, keyed writes, configured settings, document rollback and compaction, staged-element refusal, the counts loop and the session registry on in-process NATS.
 The ordinary test units compile the packages with `testhooks`, so they cannot exercise those `!testhooks` bodies.
 
 The following step reads this target's `test.log` from the `bazel-test/envoy-go-production-1/testlogs` directory the action keeps beside its BEP file.
-It requires a `pass` event whose `Test` is each of the 14 whole names.
+It requires a `pass` event whose `Test` is each whole name the target runs.
 A subtest's name contains `/` and cannot stand in for its parent's pass.
 A missing file, a renamed test, a test moved under `testhooks` or a `-run` matching nothing therefore fails the check.
 `.github/scripts/ci-bazel-jobs.test.sh#PRODUCTION_UNITS` names this unit and requires it to exist and stay untagged.

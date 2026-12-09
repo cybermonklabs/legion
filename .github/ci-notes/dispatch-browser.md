@@ -228,7 +228,7 @@ its own retry arithmetic rather than its measured maximum.
 ## Binaries cache
 
 go-browser-binaries, restored only: .github/workflows/ci-caches.yaml fills it on every push to
-main with the texts of this job's two steps, the build step's two `CGO_ENABLED=0` builds (five
+main with the texts of this job's two steps, the build step's `CGO_ENABLED=0` builds (five
 binaries) and the connections step's `go run`, each in this job's directory, and saves only what
 those builds used (.github/ci-notes/ci-caches.md#the-go-browser-binaries-family). No job here
 saves it.

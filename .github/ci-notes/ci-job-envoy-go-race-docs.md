@@ -29,7 +29,8 @@ The native groups are `.github/go-legs/packages/envoy/internal/dispatch/docs.yam
 Each of the three static legs asks `.github/scripts/go_legs.py` for its group's test arguments.
 Prepared `test_groups.bzl` and Bazel targets remain available, but do not select or execute this job.
 
-Each leg pipes those arguments through `xargs -r` to `.github/scripts/race_memory.py go test -json -race -count=1 -timeout 60m`.
+The workflow's "Race-test the document service" step pipes each leg's arguments through `xargs -r` to its memory-sampled native race run.
+The step's listing and race run both select `testhooks`.
 `set -o pipefail` preserves a failed listing, `GODEBUG=checkfinalizers=1` enables the cleanup detector,
 and `RACE_MEM_LIMIT_KB=8388608` gives the sampler its 8 GiB bound.
 The native JSON events are uploaded even on failure.
