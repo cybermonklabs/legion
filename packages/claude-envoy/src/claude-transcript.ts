@@ -22,6 +22,19 @@ import { findClaudeTranscript, isNativeClaudeSessionId, readClaudeProject } from
 export const TRANSCRIPT_READ_FAILED =
   "the live view could not read this Claude session's transcript"
 
+/** The clock a read's wait reads: `now` in milliseconds, monotonic, and `sleep`, which resolves
+ * once `ms` of it have passed. */
+export interface TranscriptClock {
+  now(): number
+  sleep(ms: number): Promise<void>
+}
+
+/** Real time, the clock a read's wait reads unless its options name another. */
+const REAL_TIME: TranscriptClock = {
+  now: () => performance.now(),
+  sleep: (ms) => delay(ms),
+}
+
 interface TranscriptOptions {
   readonly configDir: string
   readonly sessionId: string
@@ -29,6 +42,8 @@ interface TranscriptOptions {
   readonly canShowNativeAppend: ClaudeAgentStream["canShowNativeAppend"]
   readonly tagFor?: (uuid: string) => string | undefined
   readonly warn: (text: string) => void
+  /** The clock each read's wait reads; `REAL_TIME` when absent. */
+  readonly clock?: TranscriptClock
 }
 
 type TranscriptRead = AgentStreamHistoryRead<NativeMessage, ClaudeStreamMessage>
@@ -265,24 +280,41 @@ async function refreshIndex<Row>(
  * about 10,000 such windows each had longest windows of 65, 130, 236, 390, 1,002 and 1,231 ms; in
  * the worst run the median window was 0.019 ms, the 99th percentile 45.2 ms and the 99.9th 210 ms.
  * So a read that finds its file changed in place looks again every REREAD_PAUSE_MS until the file
- * grows or proves rewritten, for at most CHANGE_WAIT_MS: three quarters of the 2 s the first
- * replay waits on (AGENT_STREAM_REPLAY_TIMEOUT_MS), which covers the longest window measured and
- * leaves a quarter for the read itself. A longer wait gains nothing: the replay's deadline has
- * passed by then, and a later replay reads again. A change still unsettled past the wait fails the
- * read with its warning. */
+ * grows or proves rewritten, for at most CHANGE_WAIT_MS, measured on the reader's clock
+ * (`TranscriptOptions.clock`): three quarters of the 2 s the first replay waits on
+ * (AGENT_STREAM_REPLAY_TIMEOUT_MS), which covers the longest window measured and leaves a quarter
+ * for the read itself. A longer wait gains nothing: the replay's deadline has passed by then, and a
+ * later replay reads again. A change still unsettled past the wait fails the read with its
+ * warning. */
 const REREAD_PAUSE_MS = 10
-const CHANGE_WAIT_MS = (AGENT_STREAM_REPLAY_TIMEOUT_MS * 3) / 4
+export const CHANGE_WAIT_MS = (AGENT_STREAM_REPLAY_TIMEOUT_MS * 3) / 4
 
-/** `refreshIndex`, read again while it finds the file `changing`, until the read's deadline, where
- * the error names the file by `label`. A failed pass leaves `cached` as it was, so each pass starts
- * from the same index. A proven rewrite, replacement, truncation or short read fails the read at
- * once: no later look clears it, and a pass from that `cached` could join rows of two versions. */
+/** One read's wait on the reader's clock: `expired` once CHANGE_WAIT_MS have passed since the read
+ * began, and `pause` for REREAD_PAUSE_MS between two looks at a changing file. */
+interface ChangeWait {
+  expired(): boolean
+  pause(): Promise<void>
+}
+
+function changeWait(clock: TranscriptClock): ChangeWait {
+  const start = clock.now()
+  return {
+    expired: () => clock.now() >= start + CHANGE_WAIT_MS,
+    pause: () => clock.sleep(REREAD_PAUSE_MS),
+  }
+}
+
+/** `refreshIndex`, read again while it finds the file `changing`, until the read's wait expires,
+ * where the error names the file by `label`. A failed pass leaves `cached` as it was, so each pass
+ * starts from the same index. A proven rewrite, replacement, truncation or short read fails the
+ * read at once: no later look clears it, and a pass from that `cached` could join rows of two
+ * versions. */
 async function refreshIndexAcrossAppends<Row>(
   path: string,
   label: string,
   cached: JsonlIndex<Row> | undefined,
   describe: (data: JsonObject, range: RowRange, body: Buffer) => readonly [string, Row] | undefined,
-  deadline: number,
+  wait: ChangeWait,
 ): Promise<JsonlIndex<Row>> {
   for (;;) {
     try {
@@ -290,31 +322,32 @@ async function refreshIndexAcrossAppends<Row>(
     } catch (error) {
       if (!(error instanceof TranscriptChanged)) throw error
     }
-    if (performance.now() >= deadline) {
+    if (wait.expired()) {
       throw new TranscriptChanged(
         `${label} changed during indexing and stayed changed past the read's ${CHANGE_WAIT_MS} ms wait`,
       )
     }
-    await delay(REREAD_PAUSE_MS)
+    await wait.pause()
   }
 }
 
-/** `versionState` after the read's wait: a file still `changing` at the deadline is `unsettled`. */
+/** `versionState` after the read's wait: a file still `changing` when the wait expires is
+ * `unsettled`. */
 type SettledState = Exclude<VersionState, "changing"> | "unsettled"
 
-/** `versionState`, asked again from a fresh stat while the file is changing, until the read's
- * deadline. A current or stale file answers at once. */
+/** `versionState`, asked again from a fresh stat while the file is changing, until the read's wait
+ * expires. A current or stale file answers at once. */
 async function stateAcrossAppends(
   path: string,
   version: FileVersion,
-  deadline: number,
+  wait: ChangeWait,
   file?: FileHandle,
 ): Promise<SettledState> {
   for (;;) {
     const state = await versionState(path, version, file)
     if (state !== "changing") return state
-    if (performance.now() >= deadline) return "unsettled"
-    await delay(REREAD_PAUSE_MS)
+    if (wait.expired()) return "unsettled"
+    await wait.pause()
   }
 }
 
@@ -830,7 +863,7 @@ export async function pruneClaudeTranscriptAnnotations(configDir: string): Promi
 }
 
 export function createClaudeTranscript(options: TranscriptOptions): ClaudeTranscript {
-  const { configDir, sessionId } = options
+  const { clock = REAL_TIME, configDir, sessionId } = options
   const projects = join(configDir, "projects")
   // No text, provider request IDs, or model inputs are written here. One annotation per native
   // row reconciles the ID sent before Claude Code had assigned the response a transcript UUID.
@@ -907,7 +940,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     // One wait covers this read's two index refreshes and the body reads of the snapshot it
     // returns, which its callers make right after it, so a restore's waits together stay inside
     // the deadline its replay waits on.
-    const deadline = performance.now() + CHANGE_WAIT_MS
+    const wait = changeWait(clock)
     const source = await locateTranscript()
     if (source === undefined) {
       if (seenTranscript) throw new Error("the native transcript is missing")
@@ -926,7 +959,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
       "the transcript",
       native,
       (data, range, body) => describeNativeRow(data, range, body, options),
-      deadline,
+      wait,
     ).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") path = undefined
       native = undefined
@@ -940,7 +973,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
         "the row-identity index",
         identities,
         describeIdentity,
-        deadline,
+        wait,
       )
     } catch (error) {
       // Old transcripts may have no annotations. A failure reading a known file is not that.
@@ -977,17 +1010,17 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
           const file = await open(source, READ_FLAGS)
           try {
             if (!sameFile(await file.stat(), snapshot.stamp)) return rejectSnapshot()
-            const before = await stateAcrossAppends(source, snapshot, deadline, file)
+            const before = await stateAcrossAppends(source, snapshot, wait, file)
             if (before !== "current") return refuseSnapshot(before)
             const result = await use(indexedBodies(file, options))
             if (annotations !== undefined) {
-              const state = await stateAcrossAppends(index, annotations, deadline)
+              const state = await stateAcrossAppends(index, annotations, wait)
               if (state === "stale") return undefined
               if (state === "unsettled") {
                 return warnRead(new TranscriptChanged(unsettledReason("the row-identity index")))
               }
             }
-            const after = await stateAcrossAppends(source, snapshot, deadline, file)
+            const after = await stateAcrossAppends(source, snapshot, wait, file)
             return after === "current" ? result : refuseSnapshot(after)
           } finally {
             await file.close()

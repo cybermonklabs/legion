@@ -14,10 +14,12 @@ import { AGENT_STREAM_LIMITS, AGENT_STREAM_REPLAY_TIMEOUT_MS } from "@legion/con
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { CLAUDE_THINKING_HIDDEN, createClaudeAgentStream } from "./agent-stream-claude"
+import * as transcript from "./claude-transcript"
 import {
   createClaudeTranscript,
   pruneClaudeTranscriptAnnotations,
   TRANSCRIPT_READ_FAILED,
+  type TranscriptClock,
 } from "./claude-transcript"
 
 const { appendFile, mkdir, writeFile } = fs
@@ -292,8 +294,34 @@ function moveTimes(path: string): void {
   utimesSync(path, later, later)
 }
 
-/** A transcript of two rows, and a source whose index passes call `atFirstRow` at the first row. */
-async function twoRowTranscript(atFirstRow: (path: string) => void) {
+/** A clock for a read's wait that moves only when the reader pauses: each pause adds its length,
+ * counts itself, runs the action set for that count, and then yields a turn so file I/O goes on. */
+function steppedClock() {
+  let elapsed = 0
+  let pauses = 0
+  const actions = new Map<number, () => void>()
+  const clock: TranscriptClock = {
+    now: () => elapsed,
+    async sleep(ms) {
+      elapsed += ms
+      pauses += 1
+      actions.get(pauses)?.()
+      await nextTurn()
+    },
+  }
+  return {
+    clock,
+    elapsed: () => elapsed,
+    /** Runs `action` at the `count`th pause from now. */
+    afterPauses(count: number, action: () => void): void {
+      actions.set(pauses + count, action)
+    },
+  }
+}
+
+/** A transcript of two rows, and a source whose index passes call `atFirstRow` at the first row
+ * and whose reads wait on `clock` when one is given. */
+async function twoRowTranscript(atFirstRow: (path: string) => void, clock?: TranscriptClock) {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
   const path = join(project, `${SESSION}.jsonl`)
@@ -309,6 +337,7 @@ async function twoRowTranscript(atFirstRow: (path: string) => void) {
       return stream.appendMessages(...args)
     },
     canShowNativeAppend: stream.canShowNativeAppend,
+    ...(clock === undefined ? {} : { clock }),
     configDir,
     sessionId: SESSION,
     warn: (warning) => warnings.push(warning),
@@ -339,19 +368,19 @@ test("a read whose transcript's times move without growth while it indexes reads
 
 test("a read whose transcript's times keep moving without growth is refused at the bound, with a warning", async () => {
   let passes = 0
+  const time = steppedClock()
   const { source, warnings } = await twoRowTranscript((path) => {
     passes += 1
     moveTimes(path)
-  })
-  const started = performance.now()
+  }, time.clock)
   const read = await source.read()
-  const elapsed = performance.now() - started
   expect(read).toBeUndefined()
   expect(passes).toBeGreaterThan(1)
   expect(warnings).toHaveLength(1)
   expect(warnings[0]).toStartWith(`${TRANSCRIPT_READ_FAILED} — `)
   expect(warnings[0]).toContain("past the read's 1500 ms wait")
-  expect(elapsed).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
+  expect(time.elapsed()).toBeGreaterThanOrEqual(transcript.CHANGE_WAIT_MS)
+  expect(time.elapsed()).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
 })
 
 // An index pass that proves its transcript replaced or truncated fails the read at once with its
@@ -435,25 +464,23 @@ test("a body read whose snapshot's times stay moved without growth through every
 // scheduling slice. On Linux 6.18.55, with one process appending 4096-byte rows 1 ms apart and
 // another seeing each moment through stats at most 5 ms apart, six runs of 20,000 appends each held
 // moments of up to 65, 130, 236, 390, 1,002 and 1,231 ms. A body read across one must answer once
-// the append completes, inside the 2 s a replay waits (AGENT_STREAM_REPLAY_TIMEOUT_MS).
+// the append completes, inside the 2 s a replay waits (AGENT_STREAM_REPLAY_TIMEOUT_MS). The append
+// here completes a second on by the reader's clock, which moves only when the reader pauses between
+// looks, so how busy the machine is does not change what the row sees.
 test("a body read whose snapshot's append stays in progress for a second answers once the append completes", async () => {
-  const { path, source, warnings } = await twoRowTranscript(() => undefined)
+  const time = steppedClock()
+  const { path, source, warnings } = await twoRowTranscript(() => undefined, time.clock)
   const read = await source.read()
   if (read === undefined) throw new Error("Expected the native transcript")
-  let appended: Promise<void> | undefined
-  try {
-    const started = performance.now()
-    const answer = await read.withMessageBodies(async () => {
-      moveTimes(path)
-      appended = delay(1_000).then(() => appendFileSync(path, appendedRow))
-      return "bodies"
-    })
-    expect(answer).toBe("bodies")
-    expect(performance.now() - started).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
-  } finally {
-    await appended
-  }
+  const answer = await read.withMessageBodies(async () => {
+    moveTimes(path)
+    // A hundred of the reader's 10 ms pauses: a second on its clock.
+    time.afterPauses(100, () => appendFileSync(path, appendedRow))
+    return "bodies"
+  })
+  expect(answer).toBe("bodies")
   expect(warnings).toEqual([])
+  expect(time.elapsed()).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
 })
 
 // After its bodies, a body read checks the row-identity index beside the snapshot. An index whose
@@ -477,7 +504,8 @@ test("a body read whose row-identity index's times stay moved without growth is 
 // The row-identity index is read again while it is changing, as the transcript is, and the
 // warning at the read's bound names the file that stayed changed.
 test("a read whose row-identity index's times keep moving without growth while it indexes is refused at the bound, with a warning that names the index", async () => {
-  const { configDir, source, warnings } = await twoRowTranscript(() => undefined)
+  const time = steppedClock()
+  const { configDir, source, warnings } = await twoRowTranscript(() => undefined, time.clock)
   const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
   await writeFile(identities, `${JSON.stringify({ at: AT + 42, uuid: "u1", visible: true })}\n`)
   const realOpen = fs.open
@@ -493,15 +521,14 @@ test("a read whose row-identity index's times keep moving without growth while i
     return opened
   })
   try {
-    const started = performance.now()
     const read = await source.read()
-    const elapsed = performance.now() - started
     expect(read).toBeUndefined()
     expect(warnings).toHaveLength(1)
     expect(warnings[0]).toStartWith(
       `${TRANSCRIPT_READ_FAILED} — the row-identity index changed during indexing`,
     )
-    expect(elapsed).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
+    expect(time.elapsed()).toBeGreaterThanOrEqual(transcript.CHANGE_WAIT_MS)
+    expect(time.elapsed()).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
   } finally {
     opens.mockRestore()
   }
