@@ -327,7 +327,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// claim's at this commit, in verifying of the issue's current generation
 	// (recordedMergerCompletion): its receipt, or its row's completion time after the issue's
 	// newest entry into verifying. It takes that completion's run and entry (recovered), applies
-	// no fact and admits nothing. A retry of a completion the workflow accepted for an earlier
+	// no fact and admits nothing. A retry of a completion whose receipt is of an earlier
 	// generation, which the issue has advanced past, is refused naming both generations
 	// (recordedEarlier). Every other retry keeps the refusal of no run, a completion accepted in
 	// merging before the merge and one the workflow refused among them.
@@ -491,8 +491,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// issue's current generation, so the retry, past the fences above, is answered as already
 	// received and applies no fact. Its event key is not read. A key the route builds now need not
 	// be the accepted send's, and a changed key alone does not show another completion; nor does a
-	// spent key show an acceptance, since the fact's transaction spends a key whatever the
-	// workflow answers, a refusal included (intake.ApplyFact).
+	// spent key show an acceptance: a refusal the workflow commits, HANDOFF_NOT_CURRENT_PHASE
+	// among them, keeps its key spent (intake.ApplyFact marks the key before the handlers run and
+	// takes the mark back only for a refusal the handler leaves unspent).
 	var result intake.Result
 	if recovered {
 		result.Duplicate = true
@@ -766,9 +767,9 @@ func noRunCompletion(issue string, current uint64, p phase.Phase, held string) s
 // recordedMergerCompletion is the generation and the entry of the merger's completion of issue
 // that claim token sent at commit, for a merger's completion claimServes attributes to no run
 // (answerCompletion), read only from what the workflow writes where it accepts that completion in
-// verifying; generation 0 is none. A spent key is no such write: intake.ApplyFact marks a
-// completion's key in the fact's own transaction whatever the workflow answers, a refusal
-// included.
+// verifying; generation 0 is none. A spent key is no such write: a refusal the workflow commits,
+// HANDOFF_NOT_CURRENT_PHASE among them, keeps its key spent, since intake.ApplyFact marks the key
+// before the handlers run and takes the mark back only for a refusal the handler leaves unspent.
 //
 // The receipt answers first (record.ReadMergerCompletion, read in a read-only transaction of its
 // own): the workflow keeps one with each completion it accepts in verifying while the record owes
@@ -784,9 +785,8 @@ func noRunCompletion(issue string, current uint64, p phase.Phase, held string) s
 // only where it accepts a completion (workflow's handoff), a refusal leaving it as it stood, and
 // each merge's entry into verifying stores the moment of the entry (workflow's enterWait). A
 // completion accepted in merging before the merge, by any release, keeps no receipt and a time
-// before the entry, so it keeps the refusal of no run; so does a row whose time is zero or equal
-// to the entry, and a row of an issue that stores no entry. A stored wait that does not decode is
-// an error. This evidence answers before an older receipt of the same claim and commit.
+// before the entry, so it keeps the refusal of no run. This evidence answers before an older
+// receipt of the same claim and commit.
 //
 // Otherwise the receipt answers as read: one of an earlier generation is refused naming both
 // generations (recordedEarlier), and none is 0. A completion accepted before receipts existed

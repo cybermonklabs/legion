@@ -52,8 +52,9 @@ func TestAMergersClearedLegacyRetryKeepsTheNoTaskRefusal(t *testing.T) {
 }
 
 // The same legacy completion, its merging task dropped, while the issue stays in verifying on
-// generation 1: the merger's row still records the completion and its API key is processed, so
-// the retry is answered from that row, HANDOFF_ALREADY_RECORDED, and changes nothing.
+// generation 1: the merger's row still records the completion, with a completion time after the
+// issue's newest entry into verifying (recordedMergerCompletion), so the retry is answered from
+// that row, HANDOFF_ALREADY_RECORDED, and changes nothing.
 func TestAMergersLegacyRetryOnItsRecordedGenerationIsAlreadyRecorded(t *testing.T) {
 	t.Parallel()
 	h, _, merger, legacy := legacyMergerHoldingItsUnreadMergeTask(t, 1)
@@ -76,8 +77,9 @@ func TestAMergersLegacyRetryOnItsRecordedGenerationIsAlreadyRecorded(t *testing.
 // A legacy completion of the issue's current generation, 2, outranks an older receipt of the same
 // claim and commit: a receipt of generation 1, kept as earlier history (record.MarkMergerCompletion).
 // With its merging task dropped and the issue in verifying on generation 2, the merger's row
-// records the completion and its API key is processed, so the retry is answered from that row,
-// HANDOFF_ALREADY_RECORDED, not refused as generation 1's completion, and changes nothing.
+// records the completion with a completion time after the issue's newest entry into verifying
+// (recordedMergerCompletion), so the retry is answered from that row, HANDOFF_ALREADY_RECORDED,
+// not refused as generation 1's completion, and changes nothing.
 func TestAMergersLegacyRetryOnItsRecordedGenerationOutranksAnOlderReceipt(t *testing.T) {
 	t.Parallel()
 	h, _, merger, legacy := legacyMergerHoldingItsUnreadMergeTask(t, 2)

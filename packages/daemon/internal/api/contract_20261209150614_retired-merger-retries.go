@@ -16,8 +16,9 @@ package api
 // into processed_events in the same transaction: that completion's generation and entry, for the
 // exact issue, claim and normalized commit. A completion it accepts in merging gets no mark. The
 // route's own completion keys there are no evidence that a completion was accepted: the intake
-// marks a fact's key processed before the workflow judges the fact, so a refused completion
-// spends its key too, and the mark is a key of its own.
+// marks a fact's key processed before the workflow judges the fact, so a refused completion can
+// spend its key too (the intake unmarks the key only for a refusal the workflow leaves unspent),
+// and the mark is a key of its own.
 //
 // The route answers a retry from a merger claim that serves no run
 // `409 HANDOFF_ALREADY_RECORDED`, as a confirmed merger's retry is, only on positive evidence that

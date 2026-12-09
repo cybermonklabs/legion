@@ -8,7 +8,8 @@ body: |-
     verifying: for a completion this release records, the receipt it keeps with the completion;
     for one an earlier release recorded, the merger's completion time later than the issue's
     newest entry into verifying. A completion key already spent shows nothing, since a refused
-    completion spends its key too. Once the issue is on a later generation, the retry of a
+    completion can spend its key too (the daemon unmarks the key only for a refusal it leaves
+    unspent). Once the issue is on a later generation, the retry of a
     completion this release recorded is refused HANDOFF_NO_RUN with a reason that names the
     generation of the recorded completion and the issue's generation, and nothing is recorded. A
     retry of a completion recorded before this release keeps its earlier answer once its issue has
