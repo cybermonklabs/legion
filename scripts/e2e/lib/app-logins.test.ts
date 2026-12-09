@@ -140,7 +140,7 @@ read_app_logins
 ${then}`;
   const child = Bun.spawn(["bash", "-c", shell], {
     env: {
-      PATH: process.env.PATH ?? "",
+      PATH: childPath,
       HOME: home,
       LIB: join(import.meta.dir, "workflow.sh"),
       work,
@@ -227,7 +227,7 @@ describe("app-logins.ts", () => {
   const behindReader = async (body: string, stall: number) => {
     const shell = `{\n${body}\n} 2>&1 | { sleep ${stall}; cat; }`;
     const child = Bun.spawn(["bash", "-c", shell], {
-      env: { PATH: process.env.PATH ?? "", HOME: home },
+      env: { PATH: childPath, HOME: home },
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -344,7 +344,7 @@ describe("app-logins.ts", () => {
   test("a caller that stopped reading stderr still gets the logins and exit 0", async () => {
     const relayed = `printf 'relayed\\n' >&2; cat ${join(dir, "release-101.json")}`;
     const child = Bun.spawn(["bun", script, config(app("101", relayed), app("202")), standIn], {
-      env: { PATH: process.env.PATH ?? "", HOME: home },
+      env: { PATH: childPath, HOME: home },
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -703,7 +703,7 @@ describe("app-logins.ts", () => {
     const path = join(dir, `legion-${++configs}.yaml`);
     writeFileSync(path, `github_apps:\n  implement:\n${app("101")}\n`);
     const one = Bun.spawn(["bun", script, "--roles", "implement", path, standIn], {
-      env: { PATH: process.env.PATH ?? "", HOME: home },
+      env: { PATH: childPath, HOME: home },
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -717,7 +717,7 @@ describe("app-logins.ts", () => {
     expect(JSON.parse(stdout)).toEqual({ implement: "example-implement[bot]" });
     for (const roles of ["merger", "implement,implement", ""]) {
       const bad = Bun.spawnSync(["bun", script, "--roles", roles, path], {
-        env: { PATH: process.env.PATH ?? "", HOME: home },
+        env: { PATH: childPath, HOME: home },
         stderr: "pipe",
       });
       expect(bad.exitCode).toBe(2);
