@@ -1464,9 +1464,9 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
 }
 
 // searchMeaningDocumentArm is searchQueryMeaningBody's document arm over walk. Over the float graph
-// its candidates join the document's artifact, issue, project and document_search row inside the
-// ordered, limited select, where the scope's project predicate and q's three filters stand: the
-// release before's arm, text for text (searchMeaningWindowCandidates).
+// (meaningWalkFloat) its candidates join the document's artifact, issue, project and
+// document_search row inside the ordered, limited select, where the scope's project predicate and
+// q's three filters stand (searchMeaningDocumentJoinedSource, searchMeaningFloatWindowCandidates).
 //
 // Over the binary graph the walk reads embeddings alone, and the joins stand above the limit, as
 // the comment arm's do (searchMeaningCommentArm). The join on the window's owner (windowOwnerUUID)
@@ -1486,12 +1486,26 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
 // filters, there again, drop nothing the probe kept. The comment arm needs no such probe outside
 // a joined scope: no path deletes a comment row, and a comment's delete drops its windows in its
 // own transaction (searchMeaningCommentArm).
+//
+// A short walk's exact sort (searchMeaningBinaryCandidates) reads the same windows by the float
+// arm's joins under a joined scope (searchMeaningDocumentJoinedSource), and by the walk's own
+// source under the others. Under a joined scope nothing on the window row narrows the kind's
+// windows, and a walk is short exactly when the scope's project or q's filters hold few of them,
+// so the probe there would run once for every window of the kind, where the planner can join the
+// few artifacts those filters keep.
 func searchMeaningDocumentArm(scope meaningProjectScope, window searchWindow, seen int, walk meaningWalk) string {
-	if walk == meaningWalkBinary {
-		return searchMeaningBinaryCandidates("meaning_document", `e.id as window_id, e.covers, `+windowOwnerUUID+` as artifact_id`, `
+	if walk == meaningWalkFloat {
+		return searchMeaningFloatWindowCandidates("meaning_document", `a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
+         coalesce(i.updated_at, ds.created_at) as updated_at`, searchMeaningDocumentJoinedSource(scope, window, seen)) + searchMeaningDocumentProjection
+	}
+	source := `
     from embeddings e
-   where e.kind = 'document_block' and e.embedding is not null and e.model = $11`+searchMeaningWindowDocument(scope, window, seen),
-			store.MeaningGraphPool, searchWindowCandidates, "$9::vector") + `meaning_document as (
+   where e.kind = 'document_block' and e.embedding is not null and e.model = $11` + searchMeaningWindowDocument(scope, window, seen)
+	exact := source
+	if scope.joined() {
+		exact = searchMeaningDocumentJoinedSource(scope, window, seen)
+	}
+	return searchMeaningBinaryWindowCandidates("meaning_document", `e.id as window_id, e.covers, `+windowOwnerUUID+` as artifact_id`, source, exact) + `meaning_document as (
   select distinct on (a.id) 'document' as kind, 'meaning' as list, a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          meaning_document_candidates.window_id, meaning_document_candidates.covers,
          i.title, i.status, p.key, a.slug, a.name, coalesce(i.updated_at, ds.created_at),
@@ -1502,14 +1516,12 @@ func searchMeaningDocumentArm(scope meaningProjectScope, window searchWindow, se
    order by a.id, r desc, meaning_document_candidates.window_id
 ),
 `
-	}
-	return searchMeaningWindowCandidates(walk, "meaning_document", `a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, ds.created_at) as updated_at`, searchMeaningDocumentJoinedSource(scope, window, seen)) + searchMeaningDocumentProjection
 }
 
 // searchMeaningDocumentJoinedSource is a document arm's source with each window's owner joined
 // (searchMeaningDocumentOwnerJoins): the windows of documents the acting person may see under the
-// scope's project predicate and q's three filters, the float walk's source.
+// scope's project predicate and q's three filters, which the float walk reads and a short binary
+// walk's exact sort reads under a joined scope.
 func searchMeaningDocumentJoinedSource(scope meaningProjectScope, window searchWindow, seen int) string {
 	return `
     from embeddings e
@@ -1616,17 +1628,13 @@ func (walk searchMeaningShortWalk) ctes() string {
 `
 }
 
-// searchMeaningWindowCandidates is the candidate CTEs, ending in name_candidates, of a comment or
-// document arm over walk: columns and source are a select over embeddings e without its distance,
-// source holding the arm's kind and every filter that must stand below the arm's limit of
-// searchWindowCandidates windows. Over the float graph it is the release before's one CTE, the
-// nearest windows of embeddings_cosine by `e.embedding <=> $9` with no fallback, which that graph
-// holds every kind's vectors in: text for text the statement of that release. Over the binary
-// graphs it is searchMeaningBinaryCandidates' walk, rescore and fallback.
-func searchMeaningWindowCandidates(walk meaningWalk, name, columns, source string) string {
-	if walk == meaningWalkBinary {
-		return searchMeaningBinaryCandidates(name, columns, source, store.MeaningGraphPool, searchWindowCandidates, "$9::vector")
-	}
+// searchMeaningFloatWindowCandidates is the candidate CTE, name_candidates, of a comment or
+// document arm over the float graph (meaningWalkFloat): columns and source are a select over
+// embeddings e without its distance, source holding the arm's kind and every filter that must
+// stand below the arm's limit of searchWindowCandidates windows, and the CTE is the nearest of
+// them by `e.embedding <=> $9` over embeddings_cosine, which holds every kind's vectors, with no
+// fallback.
+func searchMeaningFloatWindowCandidates(name, columns, source string) string {
 	return name + `_candidates as (
   select ` + columns + `,
          e.embedding <=> $9::vector as distance` + source + `
@@ -1634,6 +1642,15 @@ func searchMeaningWindowCandidates(walk meaningWalk, name, columns, source strin
    ` + searchWindowLimit + `
 ),
 `
+}
+
+// searchMeaningBinaryWindowCandidates is the candidate CTEs, ending in name_candidates, of a
+// comment or document arm over its kind's binary graph (meaningWalkBinary): the walk of source, a
+// pool of store.MeaningGraphPool windows rescored by exact cosine to the arm's
+// searchWindowCandidates, and a short walk's exact sort over exact, which holds the same windows
+// (searchMeaningBinaryCandidates).
+func searchMeaningBinaryWindowCandidates(name, columns, source, exact string) string {
+	return searchMeaningBinaryCandidates(name, columns, source, exact, store.MeaningGraphPool, searchWindowCandidates, "$9::vector")
 }
 
 func joinMeaningSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]string) string {
@@ -1900,15 +1917,26 @@ func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow,
 // test below the walk's limit (searchMeaningWindowComment) and the same joins above it. The binary
 // graph holds the comment windows alone, so the arm's walk spends nothing on another kind's
 // vectors, and a walk the filters cut short takes the exact fallback rather than answering fewer
-// windows. Over the float graph a joined scope takes searchMeaningCommentArmJoined.
+// windows. That fallback reads the same windows by the float arm's joins under a joined scope
+// (searchMeaningCommentJoinedSource), and by the walk's own source under the others, for the
+// reason the document arm's does (searchMeaningDocumentArm). Over the float graph a joined scope
+// takes searchMeaningCommentArmJoined.
 func searchMeaningCommentArm(scope meaningProjectScope, window searchWindow, seen int, walk meaningWalk) string {
 	if scope.joined() && walk == meaningWalkFloat {
 		return searchMeaningCommentArmJoined(scope, window, seen)
 	}
-	return searchMeaningWindowCandidates(walk, "meaning_comment", `e.id as window_id, e.covers, `+windowItemUUID+` as comment_id`, `
+	columns := `e.id as window_id, e.covers, ` + windowItemUUID + ` as comment_id`
+	source := `
     from embeddings e
-   where e.kind = 'comment_block' and e.embedding is not null and e.model = $11`+searchMeaningWindowComment(scope, window, seen)) +
-		searchMeaningCommentProjection(window)
+   where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` + searchMeaningWindowComment(scope, window, seen)
+	if walk == meaningWalkFloat {
+		return searchMeaningFloatWindowCandidates("meaning_comment", columns, source) + searchMeaningCommentProjection(window)
+	}
+	exact := source
+	if scope.joined() {
+		exact = searchMeaningCommentJoinedSource(scope, window, seen)
+	}
+	return searchMeaningBinaryWindowCandidates("meaning_comment", columns, source, exact) + searchMeaningCommentProjection(window)
 }
 
 // searchMeaningWindowComment is the test a comment walk holds each window to below its limit,
@@ -1980,14 +2008,15 @@ const searchMeaningCommentProject = `coalesce(i.project_key, p.key)`
 // project label has not been filled, and prevents windows outside the requested project, status,
 // author, date range, or visibility from consuming the candidate budget.
 func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindow, seen int) string {
-	return searchMeaningWindowCandidates(meaningWalkFloat, "meaning_comment", `c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
+	return searchMeaningFloatWindowCandidates("meaning_comment", `c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, c.created_at) as updated_at`, searchMeaningCommentJoinedSource(scope, window, seen)) +
 		searchMeaningCommentJoinedProjection
 }
 
 // searchMeaningCommentJoinedSource is a comment arm's source with each window's comment and its
 // owner joined (searchMeaningCommentOwnerJoins): the windows of comments the acting person may see
-// under the scope's project predicate and q's three filters.
+// under the scope's project predicate and q's three filters, which the float joined arm reads and a
+// short binary walk's exact sort reads under a joined scope.
 func searchMeaningCommentJoinedSource(scope meaningProjectScope, window searchWindow, seen int) string {
 	return `
     from embeddings e

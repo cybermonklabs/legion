@@ -19,8 +19,8 @@ import (
 // ids in the order the arm reads them. TestMeaningFullBinaryWalkRescoresByExactCosine and
 // TestMeaningRecallOnFixedRealModelVectors both measure it.
 func binaryCandidatesOf(kind, model string, pool, depth int) string {
-	return "with " + searchMeaningBinaryCandidates("measured", "e.id",
-		` from embeddings e where e.kind='`+kind+`' and e.embedding is not null and e.model='`+model+`'`, pool, depth, "$1::vector") +
+	source := ` from embeddings e where e.kind='` + kind + `' and e.embedding is not null and e.model='` + model + `'`
+	return "with " + searchMeaningBinaryCandidates("measured", "e.id", source, source, pool, depth, "$1::vector") +
 		"last as (select 1) select id from measured_candidates order by distance, id"
 }
 

@@ -610,11 +610,13 @@ func seesEveryRow(nodeType string) bool {
 // bitmap heap scan makes, or a filter - and the issue arm's test below asks which, so all three
 // are read, with the join filter a node that names no relation of its own carries. Relation is
 // the table a scan reads, which is how a test asks what stands inside an arm's own limit
-// (TestTheScopedMeaningStatementReadsTheProjectIndex) rather than above it.
+// (TestTheScopedMeaningStatementReadsTheProjectIndex) rather than above it, and CTEName the CTE a
+// CTE Scan reads.
 type planNode struct {
 	NodeType    string     `json:"Node Type"`
 	Alias       string     `json:"Alias,omitempty"`
 	Relation    string     `json:"Relation Name,omitempty"`
+	CTEName     string     `json:"CTE Name,omitempty"`
 	IndexName   string     `json:"Index Name,omitempty"`
 	IndexCond   string     `json:"Index Cond,omitempty"`
 	RecheckCond string     `json:"Recheck Cond,omitempty"`

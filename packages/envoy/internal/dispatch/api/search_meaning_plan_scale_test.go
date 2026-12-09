@@ -101,14 +101,16 @@ func TestTheBinaryWalksAreThePlannersChoiceOnProductionShapedStatistics(t *testi
 	binary := &statements.meaning[meaningWalkBinary]
 	type row struct {
 		name, statement, project, author string
-		related                          bool
+		related, joined                  bool
 	}
 	rows := []row{
 		{name: "every project", statement: binary.meaningEvery},
 		{name: "one project", statement: binary.meaningScoped, project: "PLANBIG"},
-		{name: "one project, by one author", statement: binary.meaningJoined, project: "PLANBIG", author: "alice"},
-		{name: "the related-item check, joined", statement: relatedMeaningStatements[meaningWalkBinary].joined.plain, project: "PLANBIG", related: true},
+		{name: "one project, by one author", statement: binary.meaningJoined, project: "PLANBIG", author: "alice", joined: true},
+		{name: "the related-item check, joined", statement: relatedMeaningStatements[meaningWalkBinary].joined.plain, project: "PLANBIG", related: true, joined: true},
 	}
+	// owners is the table a joined walk's probe reads each window's owner from, for each kind.
+	owners := map[string]string{"comment": "comments", "document": "artifacts"}
 	// The statement's own plan alone, bound as runMeaningSearch binds it (presentMeaningArguments),
 	// or as relatedSearch binds the related-item check's: meaningPlanOf also holds the reads of
 	// search_items to their indexes, which a planner left to its costs does not take on the few
@@ -154,6 +156,28 @@ func TestTheBinaryWalksAreThePlannersChoiceOnProductionShapedStatistics(t *testi
 					}
 				}
 				t.Logf("%s, the %s walk: %s", row.name, kind, strings.Join(nodeTypes(path), " > "))
+				if !row.joined {
+					continue
+				}
+				// Under a joined scope a short walk's exact sort reads the arm's joins, and no probe
+				// of the window's owner, which would run once for each window of the kind
+				// (searchMeaningDocumentArm).
+				exact := exactSortOf(root, kind)
+				if exact == nil {
+					t.Fatalf("the plan has no exact sort beside the %s walk's rescored windows:\n%s", kind, planString(t, planJSON))
+				}
+				probe := exact.find(func(node planNode) bool {
+					return strings.HasPrefix(node.SubplanName, "SubPlan") &&
+						node.find(func(inner planNode) bool { return inner.Relation == owners[kind] }) != nil
+				})
+				joined := exact.find(func(node planNode) bool { return node.Relation == owners[kind] }) != nil
+				if probe != nil || !joined {
+					read := "no read"
+					if probe != nil {
+						read = probe.SubplanName + ", a probe for each window"
+					}
+					t.Errorf("the %s walk's exact sort reads %s by %s; want the arm's joins:\n%s", kind, owners[kind], read, planString(t, planJSON))
+				}
 			}
 		})
 	}
@@ -180,4 +204,26 @@ func nodeTypes(nodes []planNode) []string {
 		types[at] = node.NodeType
 	}
 	return types
+}
+
+// exactSortOf is the exact sort of kind's binary walk in the plan under root
+// (searchMeaningShortWalk): the branch of the Append nearest above the scan of the walk's rescored
+// windows, meaning_<kind>_rescored, that does not read them; nil where the plan holds no such
+// Append.
+func exactSortOf(root planNode, kind string) *planNode {
+	rescored := func(node planNode) bool {
+		return node.NodeType == "CTE Scan" && node.CTEName == "meaning_"+kind+"_rescored"
+	}
+	path := root.pathTo(rescored)
+	for at := len(path) - 2; at >= 0; at-- {
+		if path[at].NodeType != "Append" {
+			continue
+		}
+		for branch := range path[at].Plans {
+			if path[at].Plans[branch].find(rescored) == nil {
+				return &path[at].Plans[branch]
+			}
+		}
+	}
+	return nil
 }

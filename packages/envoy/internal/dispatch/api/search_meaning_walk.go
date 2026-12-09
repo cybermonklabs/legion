@@ -128,11 +128,15 @@ func (s *server) meaningWalkNow(ctx context.Context) meaningWalk {
 // cosine's: store.MeaningGraphPool gives the recall each pool measured, and the fixed real-model
 // recall test holds it (TestMeaningRecallOnFixedRealModelVectors).
 //
-// A walk can stop short of the pool, and then gives its place to an exact sort of the same eligible
-// windows by cosine (searchMeaningShortWalk, which counts the walk once and gates both the rescored
-// windows and the exact sort on that count), so a full walk reads nothing of the exact branch and a
-// short one rescores nothing (TestMeaningFullBinaryWalkRescoresByExactCosine).
-func searchMeaningBinaryCandidates(name, columns, source string, pool, depth int, vector string) string {
+// A walk can stop short of the pool, and then gives its place to an exact sort by cosine of exact,
+// a select of the same eligible windows as source (searchMeaningShortWalk, which counts the walk
+// once and gates both the rescored windows and the exact sort on that count), so a full walk reads
+// nothing of the exact branch and a short one rescores nothing
+// (TestMeaningFullBinaryWalkRescoresByExactCosine). exact is source itself where source's tests on
+// the window row narrow the windows, and the arm's joins where source's tests stand in a probe of
+// the window's owner, which the sort would run once for each window of the kind
+// (searchMeaningDocumentArm).
+func searchMeaningBinaryCandidates(name, columns, source, exact string, pool, depth int, vector string) string {
 	walk, rescored := name+"_walk", name+"_rescored"
 	kept := strconv.Itoa(depth)
 	return walk + ` as materialized (
@@ -150,7 +154,7 @@ func searchMeaningBinaryCandidates(name, columns, source string, pool, depth int
 		name:     name,
 		walked:   strconv.Itoa(pool),
 		full:     rescored,
-		exact:    `select ` + columns + `, e.ctid as embedding_row, e.embedding <=> ` + vector + ` as distance` + source,
+		exact:    `select ` + columns + `, e.ctid as embedding_row, e.embedding <=> ` + vector + ` as distance` + exact,
 		distance: `e.embedding <=> ` + vector,
 		depth:    kept,
 	}.ctes()
