@@ -1,15 +1,15 @@
 // What a test does with a temporary path whose name holds a character some tool cannot take: a
-// space, a `'`, a `?` or a `\` in TMPDIR, as in a TMPDIR under a directory named `tmp with space`,
-// `tmp-sq'x`, `tmp-q?x` or `tmp-back\slash`.
+// space, a `'` or a `?` in TMPDIR, as in a TMPDIR under a directory named `tmp with space`,
+// `tmp-sq'x` or `tmp-q?x`.
 //
 // A shell takes any path as one single-quoted word (`shellQuote`). Three kinds of path cannot be
 // fixed that way, and are made here instead, under a base whose path holds none of the characters:
 //
 //   - a path Bun loads a module from. Bun, which Oh My Pi runs on, loads no module from a path that
-//     holds a '?', in any form (`bun <dir>/tmp-q?x/m.js` answers "Module not found"), and reads a
-//     `\` as a separator. So Oh My Pi's HOME, whose natives it loads, an extension file, a plugin's
-//     dist and a fake whose shebang is bun hold none of MODULE_PATH_REFUSES (`ompScratch`,
-//     `moduleScratch`, `moduleBase`, `moduleDirectory`);
+//     holds a '?', in any form (`bun <dir>/tmp-q?x/m.js` answers "Module not found"), so Oh My Pi's
+//     HOME, whose natives it loads, an extension file, a plugin's dist and a fake whose shebang is
+//     bun hold none of MODULE_PATH_REFUSES (`ompScratch`, `moduleScratch`, `moduleBase`,
+//     `moduleDirectory`);
 //   - a path a test keeps as one unquoted word, where quoting it would change what is tested: a
 //     command line whose form a parser under test reads (AskGate's grammar, score.ts's skill
 //     reads). Those hold none of UNQUOTED_WORD_REFUSES (`wordDirectory`);
@@ -28,12 +28,11 @@ export function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/** What Bun takes in no path it loads a module from: a `?` or a `\`, which it reads as a separator. */
-export const MODULE_PATH_REFUSES = /[?\\]/g;
+/** What Bun takes in no path it loads a module from: a `?`. */
+export const MODULE_PATH_REFUSES = /\?/g;
 
 /** What a path kept as one unquoted word must not hold: a blank, which splits it, a `'`, which
- * opens a quote, and a `?`, which globs. Module paths also refuse a `\` (MODULE_PATH_REFUSES),
- * because Bun reads it as a separator. */
+ * opens a quote, and a `?`, which globs (and is MODULE_PATH_REFUSES, so Bun loads from it too). */
 export const UNQUOTED_WORD_REFUSES = /[ '?]/g;
 
 /** What rig.sh and scripts/e2e/lib's model route installers refuse in a path they are given:
@@ -196,9 +195,8 @@ export function insideCheckout(
   return `it is inside the checkout ${root}, whose node_modules would resolve what the module must carry`;
 }
 
-/** The bases of `outsideModuleDirectory`: os.tmpdir() when it holds no '?' or '\', which Bun reads
- * as a separator, else its closest ancestor that holds neither, else /tmp, each taken only outside
- * `checkout` (`insideCheckout`). */
+/** The bases of `outsideModuleDirectory`: os.tmpdir() when it holds no '?', else its closest
+ * ancestor that holds none, else /tmp, each taken only outside `checkout` (`insideCheckout`). */
 export function outsideModuleBase(checkout: string = REPOSITORY_ROOT): string {
   const bases = [os.tmpdir(), ...cleanAncestor(os.tmpdir(), MODULE_PATH_REFUSES), "/tmp"];
   return baseWithout(MODULE_PATH_REFUSES, bases, (directory) =>
@@ -223,11 +221,11 @@ export function wordDirectory(from: string, prefix: string): string {
 
 /**
  * `scratchWithout` for a root the real Oh My Pi is handed (its HOME, a plugin root, an extension
- * file): os.tmpdir() when it holds no '?' or '\', which Bun reads as a separator, else its closest
- * ancestor that holds neither, which is most often on its filesystem, else this package's
- * `.cache/test-omp`, else /tmp. A root a case binds a unix socket under names that socket's path
- * relative to it (`socket`), and takes /tmp, the shortest base, before the package's `.cache`, and
- * only a base that leaves the socket's path within the bytes Linux takes.
+ * file): os.tmpdir() when it holds no '?', else its closest ancestor that holds none, which is most
+ * often on its filesystem, else this package's `.cache/test-omp`, else /tmp. A root a case binds a
+ * unix socket under names that socket's path relative to it (`socket`), and takes /tmp, the
+ * shortest base, before the package's `.cache`, and only a base that leaves the socket's path
+ * within the bytes Linux takes.
  */
 export function ompScratch(
   prefix: string,
