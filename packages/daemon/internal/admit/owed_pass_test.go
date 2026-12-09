@@ -740,6 +740,65 @@ func TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass(t *testing.T) 
 	}
 }
 
+func TestAParentChangeKeepsItsOwnPassAfterTheWorkflowKeepsStatus(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		parent  string
+		seq     int64
+		ownPass bool
+	}{
+		{name: "changed parent", parent: "LEGION-P2", seq: 2, ownPass: true},
+		{name: "removed parent", seq: 2, ownPass: true},
+		{name: "unchanged parent", parent: "LEGION-P1", seq: 2},
+		{name: "stale changed parent", parent: "LEGION-P2", seq: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission, reads := passCounted(t, 2)
+			timer := timed(admission)
+			const moved = "LEGION-MOVED"
+			seedSlottedInPhase(t, pool, testProject, moved, "0", phase.Planning, func(issue *record.Issue) {
+				issue.Status, issue.DispatchStatus = "in_progress", "todo"
+				issue.Parent, issue.LastDispatchSeq = new("LEGION-P1"), 1
+			})
+			seedRewritten(t, pool)
+			applyUnsettled(t, pool, "github", "ordinary", intake.Push{Repo: "acme/widgets", Branch: "main"},
+				rewriteIssue{rewritten}, admission)
+			seedWaiting(t, pool, inventoryRoot, "A")
+			seedNoRankRoute(t, pool)
+			reads.live = 0
+
+			applyUnsettled(t, pool, "dispatch", "parent", intake.DispatchIssue{
+				Key: moved, ResolvedRepo: "acme/widgets", Seq: tc.seq, Type: "issue.updated", Status: "todo",
+				Title: moved, Parent: tc.parent, Rank: "0", HandedOver: handed,
+			}, Handlers(record.NewStore(), testProject, admission.engine, admission)...)
+
+			if got := issue(t, pool, moved); got.Status != "in_progress" || got.DispatchStatus != "todo" {
+				t.Fatalf("workflow did not keep its status: %+v", got)
+			}
+			if holdsSlot(t, pool, inventoryRoot) != tc.ownPass || (reads.live > 0) != tc.ownPass {
+				t.Errorf("waiting root admitted = %t, project reads = %d; want own pass = %t", holdsSlot(t, pool, inventoryRoot), reads.live, tc.ownPass)
+			}
+			owed, paid := owedCounts(admission)
+			if tc.ownPass {
+				if owed != 1 || paid != 1 {
+					t.Errorf("owed = %d, paid = %d; want 1, 1 at the parent fact's commit", owed, paid)
+				}
+			} else if paid != 0 {
+				t.Errorf("ordinary or stale observation paid %d owes, want none", paid)
+			}
+			if !tc.ownPass && tc.seq > 1 && owed != 2 {
+				t.Errorf("unchanged-parent event left %d owes, want 2: it owes its pass without paying the standing owe", owed)
+			}
+			_, passes := timer.told()
+			if (len(passes) > 0) != tc.ownPass {
+				t.Errorf("committed passes = %+v, want own pass = %t", passes, tc.ownPass)
+			}
+		})
+	}
+}
+
 // A queued root a person moves under a live tree joins that tree in the event that moved it, and
 // the move back a moment later, well within one rest, leaves it a member of the tree it joined, as
 // the per-fact pass decided before passes were owed: the adoption is the move's own transaction's

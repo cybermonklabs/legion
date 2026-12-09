@@ -559,6 +559,19 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if issue.Outdates(record.EventSeq, fact.Seq) {
 		return intake.Result{}, nil
 	}
+	// Keep the parent change before keepStatus or another workflow write records this observation.
+	// Admission runs after the workflow and still owes this fact its synchronous pass.
+	previousParent := ""
+	if issue.Parent != nil {
+		previousParent = *issue.Parent
+	}
+	if fact.Parent != previousParent {
+		runs, err := factRunsOf(ctx)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		runs.parentChanged = true
+	}
 	// The daemon has seen the issue move (record.Issue.MovedAt). This is the first of the eleven
 	// points that write that mark, and the rule every one of them follows is written here.
 	//
@@ -1371,7 +1384,7 @@ func (e *Engine) returnToOf(s TaskScope, fact intake.HandoffComplete, reported p
 	return record.TaskPlace{}, refused("RETURN_REFUSED", why).Refusal
 }
 
-func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) (intake.Result, error) {
+func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) (result intake.Result, err error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
@@ -1564,6 +1577,15 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		}
 		return intake.Result{}, nil
 	}
+	// Only this task's transition can name the completion's next worker. The scope ends before
+	// the fact's settlers run, which may start other work the completion merely made ready.
+	started := completionStart{issue: issue.Key, task: s.walk.Task}
+	ctx = context.WithValue(ctx, completionStartKey{}, &started)
+	defer func() {
+		if err == nil && result.Refusal == nil {
+			result.Started = started.role
+		}
+	}()
 	switch issue.Phase {
 	case phase.Planning:
 		return intake.Result{}, e.transition(ctx, tx, s, TriggerPlannerCompleted, record.TaskPlace{}, row, pr, "")

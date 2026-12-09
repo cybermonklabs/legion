@@ -1,6 +1,13 @@
 package intake
 
-import "testing"
+import (
+	"context"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+)
 
 // Every Legion role appends a footer to a pull-request review it submits, naming the session that
 // wrote it (skills/legion-worker/SKILL.md, prompts/roles/reviewer.md). LegionSession finds the
@@ -193,6 +200,35 @@ func TestCarriedApprovalReadsTheReasonsPrefix(t *testing.T) {
 			review := DispatchArtifact{Kind: DispatchArtifactApproved, Reason: tc.reason}
 			if got := review.CarriedApproval(); got != tc.want {
 				t.Fatalf("CarriedApproval() of %q = %t, want %t", tc.reason, got, tc.want)
+			}
+		})
+	}
+}
+
+type resultHandler struct{ result Result }
+
+func (h resultHandler) Apply(context.Context, pgx.Tx, Fact) (Result, error) {
+	return h.result, nil
+}
+
+func TestApplyHandlersCarriesTheStartedRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		roles []claim.Role
+		want  claim.Role
+	}{
+		{name: "no start", roles: []claim.Role{"", ""}},
+		{name: "the first start survives later handlers", roles: []claim.Role{"", claim.RoleImplementer, "", claim.RoleTester}, want: claim.RoleImplementer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handlers := make([]Handler, len(tc.roles))
+			for i, role := range tc.roles {
+				handlers[i] = resultHandler{Result{Started: role}}
+			}
+			got, err := ApplyHandlers(t.Context(), nil, HandoffComplete{}, handlers)
+			if err != nil || got.Started != tc.want {
+				t.Fatalf("ApplyHandlers = started %q, error %v; want %q and no error", got.Started, err, tc.want)
 			}
 		})
 	}

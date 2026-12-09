@@ -38,10 +38,10 @@
 //
 // The daemon is the whole daemon (run, through startDaemonLogging). What the proof reads is the
 // tool's answer, the daemon's own line for each completion it answers (api's handoffComplete,
-// `api: handoff completion answered`, which names the record and the commit the call carried and
-// the status and code it was answered with), and GET /legion/v1/state. GitHub is the harness's
-// REST stand-in for the one pull request (liveGitHub, in live_issue_proof_test.go), which this
-// driver starts itself (serveGitHub): the pull request at its head, mergeable and clean, with no
+// `api: handoff completion answered`, which names the record and the commit the call carried,
+// the status and code it was answered with, its took and its started role), and GET /legion/v1/state.
+// GitHub is the harness's REST stand-in for the one pull request (liveGitHub, in live_issue_proof_test.go),
+// which this driver starts itself (serveGitHub): the pull request at its head, mergeable and clean, with no
 // reviews, and listed open on the issue's branch, which the implementer's completion reads. The
 // review that moves reviewing on is published as the GitHub envelope Envoy relays, written as the
 // review App submits one: approved, by the App's bot login, with the Legion footer naming the
@@ -107,6 +107,8 @@ const (
 )
 
 // lateCompletionAnswered is the completion route's one line per answer (api's handoffComplete).
+// Its took is integer nanoseconds; started names only the next step's worker this completion
+// queued, never another start such as a child architect's revival.
 const lateCompletionAnswered = "api: handoff completion answered"
 
 // lateWaitingReply is the text a stand-in answers every turn it makes no call in, the tool's
@@ -772,9 +774,9 @@ func (r *lateCompletionLive) settledAnswer(what string, mark time.Time, token cl
 
 // answeredLine is one of the completion route's lines as a step prints it.
 func answeredLine(l loggedRecord) string {
-	return fmt.Sprintf("%s issue=%v role=%v handoffId=%q handoffVersion=%v commit=%q status=%v code=%q",
+	return fmt.Sprintf("%s issue=%v role=%v handoffId=%q handoffVersion=%v commit=%q status=%v code=%q took=%v started=%q",
 		l.Message, l.Attrs["issue"], l.Attrs["role"], l.Attrs["handoffId"], l.Attrs["handoffVersion"], l.Attrs["commit"],
-		l.Attrs["status"], l.Attrs["code"])
+		l.Attrs["status"], l.Attrs["code"], l.Attrs["took"], l.Attrs["started"])
 }
 
 // heldRecord is the handoff record role's phases row holds in issue, as a note prints it.

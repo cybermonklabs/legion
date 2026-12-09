@@ -526,3 +526,96 @@ func TestTheRolesOwnClaimTheRowNamesCompletesItsStep(t *testing.T) {
 		t.Fatalf("the tester's own claim's completion of the step its row names it on = %+v, want it taken", result.Refusal)
 	}
 }
+
+func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		at       phase.Phase
+		role     claim.Role
+		want     claim.Role
+		child    bool
+		approved bool
+		busy     bool
+		held     bool
+		merged   bool
+	}{
+		{name: "the planner queues the implementer", at: phase.Planning, role: claim.RolePlanner, want: claim.RoleImplementer},
+		{name: "the implementer queues the tester", at: phase.Implementing, role: claim.RoleImplementer, want: claim.RoleTester},
+		{name: "the tester queues the reviewer", at: phase.Testing, role: claim.RoleTester, want: claim.RoleReviewer},
+		{name: "a review round still waits", at: phase.Reviewing, role: claim.RoleReviewer},
+		{name: "a child architect revival is not the next worker", at: phase.Reviewing, role: claim.RoleReviewer, child: true, approved: true},
+		{name: "the next step waits for its busy agent", at: phase.Planning, role: claim.RolePlanner, busy: true},
+		{name: "the parent is held before its merge", at: phase.Testing, role: claim.RoleTester, held: true},
+		{name: "a merged pull request skips the merger", at: phase.Retro, role: claim.RoleImplementer, merged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			key := reviveRoot
+			if tc.child {
+				key = reviveChild
+				seedReviveTree(t, pool, phase.Implementing)
+				seedIssuesArchitect(t, pool, key, "failed", "")
+			}
+			seedIssue(t, pool, reviveIssue(key, tc.at, PhaseStatus(tc.at)))
+			pr := record.PullRequest{Issue: key, Repo: "sjawhar/legion", Number: 42, State: record.PullRequestOpen, HeadSHA: headOne}
+			if tc.merged {
+				pr.State, pr.MergeSHA = record.PullRequestMerged, "merged"
+			}
+			seedPR(t, pool, pr)
+			if tc.held {
+				seedIssue(t, pool, reviveIssue(reviveChild, phase.Implementing, "in_progress"))
+			}
+			task := ""
+			if tc.held {
+				seedKeyed(t, pool, key, 1,
+					keyedTask{id: "a", steps: []string{"implementer", "tester"}, state: record.TaskRunning, place: stepPlace(2)})
+				task = "a"
+			}
+			if tc.busy {
+				seedKeyed(t, pool, key, 1,
+					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+					keyedTask{id: "y", steps: []string{"planner", "implementer:k"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+				task = "y"
+			}
+			row := record.PhaseRow{Issue: key, Role: tc.role}
+			if tc.approved {
+				row.Decision = &record.ReviewDecision{State: "approved", Head: headOne}
+			}
+			seedPhase(t, pool, row)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			got := applyFacts(t, pool, engine)("completed", intake.HandoffComplete{
+				Generation: 1, Issue: key, Task: task, Role: tc.role, Commit: headOne, Verdict: "pass", HandoffRecord: "handoff", HandoffVersion: 1,
+			})
+			if got.Refusal != nil {
+				t.Fatalf("completion refused: %+v", got.Refusal)
+			}
+			if got.Started != tc.want {
+				t.Errorf("completion started = %q, want %q", got.Started, tc.want)
+			}
+			starts := superviseRowsOf(t, pool, key, "start")
+			if tc.want != "" {
+				if len(starts) != 1 || starts[0].Role != tc.want || starts[0].Task == "" {
+					t.Fatalf("queued starts = %+v, want the next worker %s's task", starts, tc.want)
+				}
+			} else if tc.child {
+				if len(starts) != 1 || starts[0].Role != claim.RoleArchitect || starts[0].Task != "" {
+					t.Fatalf("queued starts = %+v, want only the child's architect revival", starts)
+				}
+			} else if len(starts) != 0 {
+				t.Fatalf("waiting completion queued starts: %+v", starts)
+			}
+			if tc.busy {
+				if got := tasksOf(t, pool, engine, key)["y"]; got.StepWait != record.StepWaitAgent {
+					t.Fatalf("next step = %+v, want it waiting for its busy agent", got)
+				}
+			}
+			if tc.held && issueAt(t, pool, key) != phase.Held {
+				t.Fatalf("parent stands in %s, want held before its merge", issueAt(t, pool, key))
+			}
+			if tc.merged && issueAt(t, pool, key) != phase.Verifying {
+				t.Fatalf("merged issue stands in %s, want verifying with no merger start", issueAt(t, pool, key))
+			}
+		})
+	}
+}

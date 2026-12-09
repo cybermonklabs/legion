@@ -677,7 +677,7 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	// an owed pass would run. A removal changes no tree (recordObservation takes a root into one
 	// only), and it is kept all the same, as every change of the parent is. An observation the
 	// record has already applied changes nothing of it.
-	reparents := len(observation.Reread) > 0
+	reparents := len(observation.Reread) > 0 || workflow.DispatchParentChangedInFact(ctx)
 	if stored != nil {
 		reparents = reparents || !stored.Outdates(record.EventSeq, observation.Seq) && !sameParent(stored.Parent, record.ParentOf(observation.Parent))
 		if err := a.applyObservation(ctx, tx, *stored, observation); err != nil {
