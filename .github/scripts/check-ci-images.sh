@@ -423,6 +423,12 @@ IMAGE_FROM = {
         ".github/ci-images.yaml by digest; that file is in the reach above, and this check reads "
         "the reference in it"
     ),
+    ("scripts/e2e/automatic-upgrade-kind.sh", "image"): (
+        "the worker image of the checkout under test: LEGION_E2E_IMAGE, else "
+        "kind_sandbox_worker_image of scripts/e2e/lib/kind-sandbox.sh, which resolves "
+        "ghcr.io/cybermonklabs/legion-worker:sha-<head> to its digest; worker-image.yaml builds it "
+        "from that commit, and .github/ci-images.yaml pins no copy of it to compare"
+    ),
     (".github/workflows/ci-job-envoy-smoke.yaml", "steps.base-images.outputs.images"): (
         "the base-images step reads the FROM arguments of packages/envoy/docker/Dockerfile, "
         "which this check reads in that file"
