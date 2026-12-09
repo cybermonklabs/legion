@@ -1859,8 +1859,16 @@ quality-report", so a role sees a tool that could not read the change as it sees
 check. It is neutral when a row is PARTIAL and none is FAILED: the tool ran, and the change holds
 files it did not read (a TypeScript or JavaScript file in no tsc program, a Go file that the
 default build tags leave out); the row keeps the counts of what it read, and the summary names
-each file it did not, so the row is neither clean nor failed. GitHub and the daemon count neutral
-as passed. Otherwise it is success. A new finding never fails it. The report writes the
+each file it did not, so the row is neither clean nor failed. golangci-lint loads packages under
+the default build tags, so the report first asks go list which packages of the change those tags
+load (`tools/quality/internal/tools/golangci.go#golangciInventory`), and runs go list and the
+linter alike with the caller's `GOFLAGS` cleared. The linter exits 7 on a package whose every Go
+file a build constraint leaves out, so the report leaves such a package out of the linter's
+packages and names its changed files with the rest, also where a changed go.mod, go.sum, go.work
+or go.work.sum selects the whole module. A side left with no package to lint while it holds
+changed files is FAILED, and so is one with a package or a dependency that go list cannot load, or
+one the linter cannot type-check. GitHub and the daemon count neutral as passed. Otherwise it is
+success. A new finding never fails it. The report writes the
 conclusion into `conclusion` beside summary.md, and the post step (after the quality pool's wait)
 posts failure when the file is missing, as it is when the 15-minute bound ended the report. A
 fork's read-only token cannot post a check run, so the post step skips a fork's pull request; its

@@ -383,7 +383,6 @@ exports_files(
 exports_files(
     [
         ".dependency-cruiser.json",
-        ".golangci.yml",
         ".markdownlint.jsonc",
         ".ryl.toml",
         ".sqruff",
