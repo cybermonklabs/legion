@@ -21,7 +21,9 @@
 # the `packages/envoy/loadtest/cluster/render-nats.sh#HELM=` line for helm, whose render runs
 # an installed helm only where that helm answers the version the line names,
 # .bun-version for every bun row,
-# and .bazelversion for every bazel row, which .github/actions/setup-bazel hands to bazelisk.
+# and .bazelversion for every bazel row.
+# .github/actions/setup-bazel hands that version to bazelisk on Linux.
+# .github/scripts/bootstrap-bazel-macos.sh checks the Darwin row and sets Bazelisk's version and digest.
 # A row named `<tool>-aarch64` is the Linux arm64 build of `<tool>`.
 # Darwin rows use `<tool>-darwin` and `<tool>-darwin-aarch64`.
 # All platforms of a tool carry the same version.
@@ -91,9 +93,10 @@
 # bazelisk, Bazel and bazel-diff take a copy, as crane does, and their primary is
 # each one's GitHub release asset. Bazel also serves its release at releases.bazel.build, which
 # bazelisk reads by itself, but no source word of .github/scripts/ci-tools.sh reads that
-# host, and a copy needs none: .github/actions/setup-bazel fetches Bazel through the helper and
-# hands bazelisk the verified binary, so bazelisk downloads nothing on a runner. bazel-remote takes
-# a copy too, as crane does, and its primary is its GitHub release asset.
+# host, and a copy needs none: on Linux, .github/actions/setup-bazel fetches Bazel through the helper
+# and hands bazelisk the verified binary, so bazelisk downloads nothing there.
+# The Mac quality proof uses bootstrap-bazel-macos.sh and Bazelisk's own digest enforcement.
+# bazel-remote takes a copy too, as crane does, and its primary is its GitHub release asset.
 #
 # WHY THE BUN AND jj ROWS PIN THE INSTALLED BINARY AND NOT AN ARCHIVE, AND WHY THE
 # golangci-lint, shellcheck, actionlint AND conftest ROWS PIN THE ARCHIVE.
@@ -803,9 +806,9 @@ tools:
     mirror_from: https://get.helm.sh/helm-v3.20.2-linux-arm64.tar.gz
     mirror_member: ""
 
-  # bazelisk, which .github/actions/setup-bazel puts on PATH as `bazel`: it reads .bazelversion
-  # and runs the Bazel the bazel row below pins, which that action places in its cache. The
-  # digest is the one GitHub records for this release asset, and the release's own
+  # bazelisk, which .github/actions/setup-bazel puts on PATH as `bazel` on Linux: it reads
+  # .bazelversion and runs the Bazel the bazel row below pins, which that action places in its cache.
+  # The digest is the one GitHub records for this release asset, and the release's own
   # bazelisk-linux-amd64.sha256 gives the same.
   - name: bazelisk
     version: 1.31.0
@@ -838,6 +841,8 @@ tools:
     mirror_member: ""
 
   # Darwin bootstrap binaries, at the Linux rows' versions.
+  # .github/scripts/bootstrap-bazel-macos.sh reads these rows with the runner's yq.
+  # It checks Bazelisk with shasum and gives Bazelisk the matching Bazel row's digest.
   - name: bazelisk-darwin
     version: 1.31.0
     digest: 27d346ae674aed387a9b6b8f3b6ebd2aca43af9cf0f751b9544def0c95aeda67
@@ -867,9 +872,9 @@ tools:
     mirror_member: ""
 
   # Bazel itself, the version .bazelversion pins, which .github/scripts/check-ci-tools.sh holds
-  # equal to this row. .github/actions/setup-bazel fetches it and places it in bazelisk's cache.
-  # The digest is the one the release's bazel-8.9.0-linux-x86_64.sha256 gives, which is also the
-  # one GitHub records for the asset.
+  # equal to these rows. On Linux, .github/actions/setup-bazel fetches it into bazelisk's cache.
+  # On macOS, bootstrap-bazel-macos.sh sets BAZELISK_VERIFY_SHA256 from the host's row.
+  # The Linux x86_64 digest is the release's bazel-8.9.0-linux-x86_64.sha256 and GitHub asset digest.
   - name: bazel
     version: 8.9.0
     digest: bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8fa

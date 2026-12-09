@@ -1,11 +1,9 @@
 name: Set up Bazel
 description: >-
-  Installs bazelisk as `bazel` on PATH and seeds its cache with the Bazel .bazelversion names.
-  Each binary is the row of .github/ci-tools.yaml for the runner's OS and machine.
-  Linux uses the base or `-aarch64` rows. Darwin uses `-darwin` or `-darwin-aarch64`.
-  bazel-diff remains Linux-only. Every download uses .github/scripts/ci-tools.sh and checks
-  the row's digest, from the release asset or, where that does not serve the bytes,
-  from the copy in ghcr.io/cybermonklabs/legion/ci.
+  Installs bazelisk as `bazel` on PATH on Linux and seeds its cache with the Bazel .bazelversion names.
+  Each binary is the base or `-aarch64` row of .github/ci-tools.yaml for the runner's machine.
+  Every download uses .github/scripts/ci-tools.sh and checks the row's digest, from the release
+  asset or, where that does not serve the bytes, from the copy in ghcr.io/cybermonklabs/legion/ci.
 
   It then writes ~/.bazelrc, which every Bazel command of the job reads (bazel-diff's queries
   among them), with a repository cache at /tmp/legion-bazel/repository-cache and a repository
@@ -158,7 +156,6 @@ runs:
         # here (.github/scripts/tool-fallback-row-call-sites.sh, which fails a row nothing reads).
         system=$(uname -s)
         machine=$(uname -m)
-        bazel_diff_row=
         case "$system/$machine" in
           Linux/x86_64)
             bazelisk_row=bazelisk
@@ -174,27 +171,11 @@ runs:
             bazel_os=linux
             bazel_machine=arm64
             ;;
-          Darwin/x86_64)
-            bazelisk_row=bazelisk-darwin
-            bazel_row=bazel-darwin
-            bazel_os=darwin
-            bazel_machine=x86_64
-            ;;
-          Darwin/aarch64 | Darwin/arm64)
-            bazelisk_row=bazelisk-darwin-aarch64
-            bazel_row=bazel-darwin-aarch64
-            bazel_os=darwin
-            bazel_machine=arm64
-            ;;
           *)
             echo "::error::setup-bazel: no bazelisk or bazel row for $system on $machine" >&2
             exit 1
             ;;
         esac
-        if [ "$WITH_BAZEL_DIFF" = true ] && [ -z "$bazel_diff_row" ]; then
-          echo "::error::setup-bazel: bazel-diff has no row for $system on $machine" >&2
-          exit 1
-        fi
         # The Bazel this job runs is the one .bazelversion names, read where bazelisk reads it:
         # the checkout's root. The row must be that version, or bazelisk would pass the binary
         # below over and download the pinned one with no digest held to it

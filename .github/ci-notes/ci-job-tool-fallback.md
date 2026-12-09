@@ -170,10 +170,12 @@ a row whose second source does not exist yet is a pass for nothing.
 
 ## Why every row is printed beside the two call sites that read its digest
 
-Each row beside the two call sites that read its digest: the line of the manifest that
-holds the literal, and what reads that row in an action or in the rig.
-One literal is what both paths are held to, and this is the evidence of it — there is no
-second digest in an action to read it out of, which is the point.
+The inventory prints each row beside its manifest digest and the consumer that reads that digest.
+Consumers include actions, the proof rig, the Mac bootstrap and `ci_tool` repositories in `MODULE.bazel`.
+`.github/scripts/tool-fallback-row-call-sites.sh` reads their actual row assignments and native row dictionaries.
+The Mac proof calls `.github/scripts/bootstrap-bazel-macos.sh`, whose assignments select the host's Bazelisk and Bazel rows.
+The fallback target holds that script as data so the inventory reads the same consumer that the Mac proof runs.
+The manifest remains the only digest authority.
 
 ## Case 5 of 18, and why it runs before the fault
 

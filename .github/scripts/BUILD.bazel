@@ -1723,6 +1723,7 @@ exports_files(
 # (//tests/models).
 exports_files(
     [
+        "bootstrap-bazel-macos.sh",
         "browser-image.sh",
         "build-envoy-command.sh",
         "bun_test_record.py",

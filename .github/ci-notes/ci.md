@@ -2479,6 +2479,21 @@ Postgres with (`.github/scripts/check-ci-images.sh`'s rule 11 holds each string 
 Bazel runs a test, since the machine watch's test and the daemon launcher's role-namespace tests
 fail under GITHUB_ACTIONS where the kernel refuses one.
 
+The Mac quality proof lanes instead run `.github/scripts/bootstrap-bazel-macos.sh` from the source checkout.
+They use neither `setup-bazel` nor `ci-tools.sh`, because the runner's Bash is 3.2 and its Python lacks PyYAML.
+
+The script reads `.github/ci-tools.yaml` with the runner's `yq`.
+If the host has a Bazelisk row, the script downloads its declared release and checks it with `shasum -a 256`.
+Otherwise it uses the runner's Bazelisk.
+In both cases, `bazel version` records the Bazelisk version.
+
+The script requires the host's Bazel row to match `.bazelversion`.
+It sets `USE_BAZEL_VERSION` to that version and `BAZELISK_VERIFY_SHA256` to the row's digest.
+Bazelisk checks the Bazel download itself, with no manually seeded cache layout.
+The script exports the launcher directory through `GITHUB_PATH` and the Bazelisk and Bun cache settings through `GITHUB_ENV`.
+
+Linux platform and isolation proof jobs keep `setup-bazel` with `restore-cache: "false"`.
+
 The steps that ran a tool a job installed became targets, and stay targets:
 `//.github/actions/architecture-check:action_run` and `//.github/actions/spec-check:action_run`
 (the composite-action runs and their count checks),

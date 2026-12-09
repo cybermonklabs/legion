@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Every row of .github/ci-tools.yaml printed beside the two call sites that read its digest: the
-# line of the manifest that holds the literal, and what reads that row in an action, in the rig or
-# in a ci_tool repository of MODULE.bazel (bazel/tools/repositories.bzl), which fetches the row's
-# bytes held to that digest for the targets that run the tool. A row nothing reads fails the job,
-# since its digest is then pinned and read by no install.
+# line of the manifest that holds the literal, and what reads that row in an action, in the rig,
+# in the Mac bootstrap or in a ci_tool repository of MODULE.bazel (bazel/tools/repositories.bzl).
+# Each consumer checks the installed tool against the row's digest.
+# A row nothing reads fails the job, since its digest is then pinned and read by no install.
 #
 # Who runs it: the x86_64 tool fallback proof, .github/ci/jobs/tool-fallback.test.sh, second of
 # its steps;
 # .github/ci-notes/ci-job-tool-fallback.md#why-every-row-is-printed-beside-the-two-call-sites-that-read-its-digest
 # says why one literal is the evidence. It takes no argument, and runs from the root of the copy
-# of that target's files, which holds every file under .github/actions and MODULE.bazel for it.
+# of that target's files, which holds .github/actions, the Mac bootstrap and MODULE.bazel.
 #
 # Run from the repository root: .github/scripts/tool-fallback-row-call-sites.sh
 # CI runs it in //.github/ci/jobs:tool_fallback_test.
@@ -48,19 +48,19 @@ for row in $rows; do
   echo "$row: sha256 $digest, of $(ci_tools_field "$row" digest_of)"
   pinned=$(grep -n "digest: $digest" .github/ci-tools.yaml || true)
   # The lines that read the row rather than every line that says its name: a
-  # ci_tools_* call that names it, the `row=` an action assigns it to where the
-  # call site names the row through a variable (.github/actions/setup-bun does), and the
-  # ci_tool's actual `rows` dictionary. Match each row's whole name, so jj-aarch64
-  # cannot count as a reader of jj.
+  # ci_tools_* call that names it, the `row=` an action or the Mac bootstrap assigns where the
+  # call site names the row through a variable, and the ci_tool's actual `rows` dictionary.
+  # Match each row's whole name, so jj-aarch64 cannot count as a reader of jj.
   readers=$( {
-    grep -rn -- "$row" .github/actions .github/scripts/ci-tools-proof.sh | grep -E 'ci_tools_|row=' || true
+    grep -rn -- "$row" .github/actions .github/scripts/ci-tools-proof.sh \
+      .github/scripts/bootstrap-bazel-macos.sh | grep -E 'ci_tools_|row=' || true
     while IFS=$'\t' read -r name site; do
       if [ "$name" = "$row" ]; then printf '%s\n' "$site"; fi
     done <<<"$native_readers"
   } )
   echo "  the manifest's own line:"
   printf '%s\n' "$pinned" | sed 's|^|    .github/ci-tools.yaml:|'
-  echo "  what reads that row, in the action, the rig or a ci_tool repository:"
+  echo "  what reads that row, in an action, the rig, the Mac bootstrap or a ci_tool repository:"
   printf '%s\n' "$readers" | sed 's|^|    |'
   { [ -n "$pinned" ] && [ -n "$readers" ]; } || unread="$unread $row"
 done
