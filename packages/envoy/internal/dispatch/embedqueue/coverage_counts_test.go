@@ -767,10 +767,10 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		t.Fatalf("EVRY-2's row is dead %t (%v) after retryRows' death, want dead", dead, err)
 	}
 
-	// embeddings: the coverage pass's steps, each its own statement.
+	// embeddings: the coverage pass's steps, each walked over its kind's keys in the transaction.
 	for _, step := range []struct {
 		name      string
-		statement string
+		statement coverStatement
 		kinds     []string
 		identity  bool
 	}{
@@ -786,7 +786,8 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 				if step.identity {
 					args = []any{kind, configuredIdentity, coverageStatementRows}
 				}
-				if _, err := tx.Exec(ctx, step.statement, args...); err != nil {
+				var changed int64
+				if err := (coverStep{&changed, step.statement, args}).walk(ctx, tx, func() {}, kind); err != nil {
 					t.Fatalf("%s of %s: %v", step.name, kind, err)
 				}
 			}

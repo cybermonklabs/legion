@@ -54,6 +54,7 @@ go_test(
         "coverage_sources_test.go",
         "coverage_test.go",
         "coverage_visibility_test.go",
+        "coverage_window_walk_test.go",
         "limits_test.go",
         "nothingtoembed_test.go",
         "pace_claim_test.go",

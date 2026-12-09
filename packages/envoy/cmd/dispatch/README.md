@@ -3072,6 +3072,9 @@ A process that finds it held tries again
   A drain that fails is logged and the boot goes on, since the hub and the Legion facts passes drain again.
 
 - The embedding coverage pass (`embedqueue.Cover`, Search below) runs at start, with no lease, on a process with an embedder.
+  Each step reads its table in primary-key order, at most 500 keys per statement, and changes the rows that need work in separate statements.
+  A clean or locked window does not stop the walk or hide later work.
+  Changes that keep vectors limit HNSW inserts using the rows locked for that change, so a concurrent embed cannot exceed the statement's insert budget.
   A coverage pass that fails runs again whole every `identityRecheckInterval`, plus up to a tenth again, until it succeeds.
   After a coverage pass that succeeds, only its identity steps and the step that records issues' inputs (`recordIssueSources`) run again:
   at once when this process's queue first embeds successfully after the pass skipped the identity steps for a canary the embedder did not answer, and every `identityRecheckInterval` (10 minutes, plus up to a tenth again) for as long as the process runs, so a vector an old-configuration process commits during a roll is dropped, and the inputs of an issue edited since the run before are recorded, so the refresh of its state row stops building and hashing its text.
