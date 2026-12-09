@@ -287,7 +287,8 @@ func (s *server) reconcileWriteReceipt(ctx context.Context, row dueWriteReceipt)
 	}
 	defer tx.Rollback(ctx)
 	var pending bool
-	attempt, err := scanMessageDelivery(tx.QueryRow(ctx, `select `+messageDeliveryColumns+`,
+	// The locked read gives only the row lock and whether the receipt is still pending.
+	_, err = scanMessageDelivery(tx.QueryRow(ctx, `select `+messageDeliveryColumns+`,
 		coalesce(`+pendingWriteReceiptSQL+`, false)
 		from message_deliveries where message_id = $1 and attempt = $2
 		and write_receipt_due_at = $3 for update`,
@@ -311,7 +312,7 @@ func (s *server) reconcileWriteReceipt(ctx context.Context, row dueWriteReceipt)
 	if err != nil {
 		return err
 	}
-	attempt, err = scanMessageDelivery(tx.QueryRow(ctx, `update message_deliveries
+	attempt, err := scanMessageDelivery(tx.QueryRow(ctx, `update message_deliveries
 		set write_receipt = 'unconfirmed', write_receipt_due_at = null, write_receipt_expired_at = now(),
 			state = 'failed', error = $3
 		where message_id = $1 and attempt = $2 returning `+messageDeliveryColumns,
