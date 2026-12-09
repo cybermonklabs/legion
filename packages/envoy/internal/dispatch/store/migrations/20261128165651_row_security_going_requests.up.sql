@@ -25,10 +25,10 @@
 -- cycle with it. No row is read, rewritten or refused, and the census answers 0. Rollback is an
 -- image rollback: the release before this one runs as the owner and meets no policy.
 
--- going_requests' predicate is dispatch_going_request_visible: a question about a project by the
--- project rule, and a question about every project ('') or about a key no project holds by its own
--- author alone, the viewer's caller (dispatch.viewer_credential) compared as
--- model.Actor.SameCredential compares it.
+-- going_requests' predicate is dispatch_going_request_visible: every non-empty project key
+-- passes the project rule, so a missing key and a hidden project both fail. Only a question
+-- about every project ('') passes by its own author, the viewer's caller
+-- (dispatch.viewer_credential) compared as model.Actor.SameCredential compares it.
 alter table public.going_requests enable row level security;
 create policy viewer on public.going_requests for all to public
 	using ((select not dispatch_request_role())

@@ -21,10 +21,10 @@ type appending struct {
 	// itself, which it does not state twice.
 	tuples int
 	tuple  func(index int) Tuple
-	// nodes are the nodes the write wrote under the request role and actors those it wrote as the
-	// owner, the node of the party the write is made in the name of (actorNodes), whose base
-	// attributes and move the owner's statements carry; mark is what its node write left on the
-	// rows it made or moved (nodeMarks), 0 for none.
+	// nodes are the nodes whose base attributes and move the write's own statements carry, and
+	// actors those the owner's statements carry: the node of the party the write is made in the
+	// name of (actorNodes), none on a batch that parts none; mark is what its node write left on
+	// the rows it made or moved (nodeMarks), 0 for none.
 	nodes  []Node
 	actors []Node
 	mark   int64
@@ -43,7 +43,8 @@ type appending struct {
 	changes []Tuple
 	// owned, where it is set, says which of tuples the append appends as the owner, in statements
 	// of their own after the others: the cited ones (UncausedTuple.Cited) and those to the party
-	// the write is made in the name of (UncausedTuple.ToActor); nil for a write that holds none.
+	// the write is made in the name of (UncausedTuple.ToActor); nil for a write that holds none
+	// and on a batch that parts none (QueueCaused).
 	owned func(index int) bool
 	// unheld is the links the write retracts without reading them (UnheldLinks), nil for none.
 	unheld *UnheldLinks

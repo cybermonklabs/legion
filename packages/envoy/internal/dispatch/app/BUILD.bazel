@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "app",
+    srcs = ["invitations.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/app",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "app_test",
+    srcs = [
+        "invitations_bucket_test.go",
+        "invitations_commit_test.go",
+        "invitations_test.go",
+    ],
+    embed = [":app"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/privatebucket",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

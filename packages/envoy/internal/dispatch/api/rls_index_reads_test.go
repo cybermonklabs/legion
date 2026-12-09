@@ -440,6 +440,35 @@ func groupDOwnWords(statement string, arguments []any, candidates string, candid
 	return explain
 }
 
+// groupDReceipts is how many message deliveries each fixture session reports in
+// groupDFailedReceiptsFixture: the first failed, each other sent.
+const groupDReceipts = 6
+
+// groupDFailedReceiptsFixture is groupDFixture's rows and the message deliveries each fixture
+// session reported on REFX-1: groupDReceipts message.delivery events that the session of its
+// number wrote, the first with the state failed. So the failed deliveries of groupDSession are a
+// rare match among those of groupCRows sessions. events_session_actor_created_at_idx keys every
+// event a session wrote as events_session_failed_message_deliveries keys its failed deliveries,
+// and holds several times the entries for each session.
+var groupDFailedReceiptsFixture = append(slices.Clone(groupDFixture[:len(groupDFixture)-1]),
+	fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)
+		select '%[1]s', 100000 + (n - 1) * %[3]d + s, 'message.delivery', jsonb_build_object('kind', 'session', 'id', 'agent-' || n),
+		       jsonb_build_object('message_id', '00000000-0000-4000-e000-' || lpad(n::text, 12, '0'), 'attempt', s, 'delivery', 'steer',
+		                          'session_id', 'agent-' || n, 'state', case when s = 1 then 'failed' else 'sent' end), false
+		from generate_series(1, %[2]d) n cross join generate_series(1, %[3]d) s`, groupCIssue, groupCRows, groupDReceipts),
+	groupDFixture[len(groupDFixture)-1])
+
+// groupDFailedReceipts is the EXPLAIN of a read of a session's failed deliveries (F3) over
+// groupDFailedReceiptsFixture: statement bound to arguments, the session, the window's start and,
+// at a cut, the cut. The read binds its candidate function candidates to the same values, the
+// window's start an hour earlier.
+func groupDFailedReceipts(statement, candidates string, arguments ...any) *indexExplain {
+	candidateArguments := slices.Clone(arguments)
+	candidateArguments[1] = arguments[1].(time.Time).Add(-time.Hour)
+	return &indexExplain{fixture: groupDFailedReceiptsFixture, viewer: groupCViewer, statement: statement, arguments: arguments,
+		candidates: candidates, candidateArguments: candidateArguments}
+}
+
 // groupDAskList is the EXPLAIN of GET /api/v2/asks' count of the open asks of groupDSession.
 func groupDAskList() *indexExplain {
 	read := askV2Read{}
@@ -699,8 +728,27 @@ var indexDisposition = map[string]indexUse{
 					return err
 				},
 				candidates: "dispatch_ask_opened_event_ids", candidateArguments: []any{[]string{groupCAsk}}}},
+		// main's read of one ask resolves its opening event beside the ask's row (loadAsk), and a
+		// transition checks that its ask has one before it locks the ask's owner
+		// (loadAskOwnerForTransition): each gives the same lookup the id of the ask row it read
+		// under row security.
+		{at: "events/identity.go AskOpenedEventIDSQL (api/asks.go loadAsk)", form: indexFormOwnerLookup,
+			explain: &indexExplain{fixture: groupDFixture, viewer: groupCViewer, holding: "dispatch_ask_opened_event_ids",
+				record: func(ctx context.Context, q refs.Queryer) error {
+					_, err := (&server{}).loadAsk(ctx, q.(queryer), groupCAsk)
+					return err
+				},
+				candidates: "dispatch_ask_opened_event_ids", candidateArguments: []any{[]string{groupCAsk}}}},
+		{at: "events/identity.go const AskOpenedEventExistsSQL (api/ask_transitions.go const askOwnerForTransitionQuery, loadAskOwnerForTransition)", form: indexFormOwnerLookup,
+			explain: withLookup(groupDStatement(askOwnerForTransitionQuery, groupCAsk), "dispatch_ask_opened_event_ids", []string{groupCAsk})},
 		{at: "api/inbox_queries.go const askEditsStatement (loadAskEditsByAsk)", form: indexFormOwnerLookup,
 			explain: withLookup(groupDStatement(askEditsStatement, []string{groupCAsk}), "dispatch_ask_edit_events", groupCAsk)},
+		// An ask's rewrite reads its newest ask.edited beside its ask_rewrites row: the asks read
+		// under row security give the lookup their ids, and each event it answers is read by key.
+		{at: "api/text_rewrites.go const askRewritesStatement (queueAskRewrites, readAskRewrites)", form: indexFormOwnerLookup,
+			explain: withLookup(groupDStatement(askRewritesStatement, []string{groupCAsk}, intervalOf(askRewriteBound())), "dispatch_ask_edit_events", groupCAsk)},
+		{at: "api/text_rewrites.go const askEditsAndRewriteStatement (loadAskEditsAndRewrite)", form: indexFormOwnerLookup,
+			explain: withLookup(groupDStatement(askEditsAndRewriteStatement, groupCAsk, intervalOf(askRewriteBound())), "dispatch_ask_edit_events", groupCAsk)},
 		{at: "api/asks.go var askAnswersStatement (loadAskAnswersByAsk)", form: indexFormOwnerLookup,
 			explain: withLookup(groupDStatement(askAnswersStatement, []string{groupCAsk}), "dispatch_ask_answered_events", []string{groupCAsk})},
 		// The session answers read of group A's step: answer_events reads the ask.answered events
@@ -798,12 +846,22 @@ var indexDisposition = map[string]indexUse{
 		{at: "api/agents_known.go const knownSessionsStatement", form: indexFormOwnerCandidates,
 			explain: groupDOwnWords(knownSessionsStatement, []any{[]string{groupDSession}}, "dispatch_session_last_event", groupDSession)},
 	}},
+	// main's index of the failed message deliveries a session reported (20261203222218): the
+	// session answers read that lists command outcomes reads them by the session, a key no row
+	// gives, through an owner-run function that applies events' policy to each (F3,
+	// 20261207104620), and reads each event it answers by its id under row security.
+	"events_session_failed_message_deliveries": {group: "D", readers: []indexReader{
+		{at: "sessionanswers/sessionanswers.go failedReceiptEvents (commandQuery's failed_receipt_ids)", form: indexFormOwnerCandidates,
+			explain: groupDFailedReceipts(sessionAnswersFailedReceipts, "dispatch_session_failed_deliveries", groupDSession, groupASince)},
+		{at: "sessionanswers/sessionanswers.go failedReceiptEvents, at a cut (commandCutQuery's failed_receipt_ids)", form: indexFormOwnerCandidates,
+			explain: groupDFailedReceipts(sessionAnswersFailedReceiptsAtCut, "dispatch_session_failed_deliveries_at_cut", groupDSession, groupASince, groupACut)},
+	}},
 	"events_backlog_moves": {group: "D", readers: []indexReader{
 		{at: "api/priority_queries.go backlogMoveLateral", form: indexFormOwnerLookup,
 			explain: withLookup(groupDStatement(`select i.key, moved.created_at, moved.actor from issues i `+backlogMoveLateral("i", "")+` where i.key = $1`, groupCTextEnd),
 				"dispatch_issue_backlog_move", groupCTextEnd)},
 		{at: "api/issue_queries.go var issueMovedJoin (?moved=true)", form: indexFormOwnerLookup,
-			explain: withLookup(groupDStatement(listIssuesQuery, projectListingArguments(groupCProject, true)...), "dispatch_issue_backlog_move", groupCTextEnd)},
+			explain: withLookup(groupDStatement(listingTextsV1.walk.unpaged, projectListingArguments(groupCProject, true)...), "dispatch_issue_backlog_move", groupCTextEnd)},
 	}},
 	// sessionanswers' destination arm over a window that holds few of a person's events, which its
 	// candidate function reads through either index of a person's words under the read's keys
@@ -998,6 +1056,9 @@ var indexDisposition = map[string]indexUse{
 	"pull_request_reads_owed_repo_number":  {group: "H", systemOnly: "no request read keys it: no statement of the request packages reads pull_request_reads_owed, whose rows the triggers of pull_request_heads write by its primary key; the boot's repository-rename pass (store/repo_rename_pass.go) reads the table by lower(repo) on the system store"},
 	"pull_request_texts_keys":              {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
 	"pull_request_texts_messages_not_read": {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
+	// The writing check's partial index of the outcomes it does not count (migration
+	// 20261119050001): its predicate calls cardinality, which is not leakproof.
+	"writing_check_events_uncounted_idx": {group: "H", systemOnly: "no request read keys it: writing_check_events is of class X (store.RowSecurityClasses), on which the role migration 20261208180235_dispatch_app_role revokes every privilege of dispatch_app, and no statement of this release reads it; its one writer, store.InsertWritingCheckEvent (api's recordWritingCheck, for a Rewrite request's rewrite_requested row), inserts in a transaction of its own under the server's lifetime context, which the request store runs on the system pool (store.WithSystemWork)"},
 }
 
 // The fixture of group G: groupCRows stored pull request heads, each of a repository of its own
@@ -1202,6 +1263,22 @@ var sessionAnswersDestinationArmAtCut = inventoryAtCut(`select e.type, e.payload
 const sessionAnswersAnswerEvents = `select e.payload->>'id' as id, e.actor, e.payload->'answer' as answer
 		from events e
 		where e.id in (select found.id from dispatch_ask_answered_events($1::text[]) found)`
+
+// sessionAnswersFailedReceipts is sessionanswers' failed_receipt_ids as its command-capable query
+// writes it (failedReceiptEvents, which this package cannot reach), $1 the session and $2 the
+// window's start: the events of the candidate function read by id under row security. That
+// package's own plan test explains the read's whole text
+// (TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex).
+const sessionAnswersFailedReceipts = `select distinct e.payload->>'message_id' as id
+		from events e
+		where e.id in (select found.id from dispatch_session_failed_deliveries($1::text, $2::timestamptz - interval '1 hour') found)`
+
+// sessionAnswersFailedReceiptsAtCut is that arm as the command-capable cutQuery writes it, $3 the
+// cut, as the store sends it at groupACut: the events of the cut's candidate function, bounded by
+// the cut too, read by id under row security in the events shadow.
+var sessionAnswersFailedReceiptsAtCut = inventoryAtCut(`select distinct e.payload->>'message_id' as id
+		from events e
+		where e.id in (select found.id from dispatch_session_failed_deliveries_at_cut($1::text, $2::timestamptz - interval '1 hour', $3::timestamptz) found)`, groupACut)
 
 // keywordCandidateReaders are the readers of one kind's GIN index that search's keyword arms
 // build (legs, searchKeywordLegs or searchDocumentKeywordLeg): search's keyword statement, the
@@ -1485,6 +1562,11 @@ var groupIYourOpenAsks = &indexExplain{viewer: groupCViewer, statement: yourOpen
 			select '%[1]s-' || n, jsonb_build_object('kind', 'session', 'id', 'agent-' || n), 'Question ' || n from generate_series(1, %[2]d) n`, groupCProject, groupCRows),
 		`analyze issues, asks`)}
 
+// groupIAskRewrites is the EXPLAIN of the read of the rewrites of asks (askRewritesStatement,
+// through queueAskRewrites and readAskRewrites) for the ask of groupCRead's number, over
+// groupDFixture, which holds an ask.edited of each fixture ask.
+var groupIAskRewrites = groupDStatement(askRewritesStatement, []string{groupCAsk}, intervalOf(askRewriteBound()))
+
 // groupISearchAtACut is the EXPLAIN of search's meaning statement at groupACut as the store sends
 // it (searchAsOfMeaningQuery, bound by asof.Bind) for groupAWord over every project, reading each
 // post kind whole, over groupISearchAtACutFixture. Its window tests (searchAsOfMeaningBody)
@@ -1599,6 +1681,8 @@ var plainIndexConditions = map[string]plainIndexCondition{
 		why: "id::text = any($5) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
 	"api/write_advice.go var yourOpenAsksStatement #2": {form: indexFormKept, explain: groupIYourOpenAsks,
 		why: "id::text <> all($3) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
+	"api/text_rewrites.go const askRewritesStatement #1": {form: indexFormKept, explain: groupIAskRewrites,
+		why: "e.ask_id = k.id::text joins each ask to newest, its newest ask.edited read from the statement's materialized edits, which no index keys; the asks are read by asks_pkey through id = any($1::uuid[]), a leakproof uuid_eq, and their edits through dispatch_ask_edit_events and events_pkey (events_ask_payload_id, group D)"},
 	"refs/documents.go DocumentIsCited #1":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/documents.go DocumentIsCited #2":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/documents.go DocumentIsCited #3":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
@@ -1639,10 +1723,10 @@ func requirePriorityFieldsReadsKeepTheirIndexes(t *testing.T, database *store.St
 	}{
 		{"priority_members_pkey", "priority_members", "api/priority_queries.go var priorityReadQuery", priorityReadQuery, fast},
 		{"priority_members_pkey", "priority_members", "api/priority_queries.go var prioritySummaryQuery", prioritySummaryQuery, fast},
-		{"issues_in_flight", "issues", "api/priority_queries.go var priorityReadQuery", priorityReadQuery, fast},
-		{"issues_in_flight", "issues", "api/priority_queries.go var prioritySummaryQuery", prioritySummaryQuery, fast},
-		{"issues_in_flight", "issues", "api/priority_queries.go var priorityReadWalkQuery", priorityReadWalkQuery, groupCViewer},
-		{"issues_in_flight", "issues", "api/priority_queries.go var prioritySummaryWalkQuery", prioritySummaryWalkQuery, groupCViewer},
+		{"issues_in_flight_projects", "issues", "api/priority_queries.go var priorityReadQuery", priorityReadQuery, fast},
+		{"issues_in_flight_projects", "issues", "api/priority_queries.go var prioritySummaryQuery", prioritySummaryQuery, fast},
+		{"issues_in_flight_projects", "issues", "api/priority_queries.go var priorityReadWalkQuery", priorityReadWalkQuery, groupCViewer},
+		{"issues_in_flight_projects", "issues", "api/priority_queries.go var prioritySummaryWalkQuery", prioritySummaryWalkQuery, groupCViewer},
 	} {
 		t.Run(read.index+"/"+read.at, func(t *testing.T) {
 			requireIndexKept(t, database, read.index, sensitiveIndex{table: read.table}, read.at, indexFormKept,

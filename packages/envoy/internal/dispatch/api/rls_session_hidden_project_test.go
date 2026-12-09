@@ -340,7 +340,7 @@ func TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing(t *testing.T) {
 			runStart := time.Now()
 			// File alice's fixture issues on HIDA while every project is still public and settle
 			// their specs together; each caller's own writes then run after HIDE is made private.
-			sweep.preseedIssues(t, 198)
+			sweep.preseedIssues(t, 202)
 
 			if side.private {
 				makeRLSPrivate(t, database, sweep.served.deps.Events, private)

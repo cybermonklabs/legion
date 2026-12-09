@@ -2466,9 +2466,9 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		// Every author and caller of every credential kind, logins in another case or with white
 		// space around them, a sign that Postgres's lower() would fold and model.CanonicalLogin does
 		// not, and session ids and workloads that differ in one byte: under dispatch_app the rule's
-		// answer for a run about every project, or about a key no project holds, is
-		// goingRunIsTheCallers' for each pair; with the caller's credential '' or never set, no
-		// author passes, the viewer's person and session notwithstanding.
+		// answer for a run about every project is goingRunIsTheCallers' for each pair.
+		// A missing project fails for every pair (plan v159); with the caller's credential ''
+		// or never set, no author passes, the viewer's person and session notwithstanding.
 		actors := []model.Actor{
 			{Kind: "user", ID: "bob"}, {Kind: "user", ID: " Bob\t"}, {Kind: "user", ID: "\u00a0BOB\u3000"},
 			{Kind: "user", ID: "kate"}, {Kind: "user", ID: "\u212aate"}, {Kind: "user", ID: "bob", Owner: new("bob")},
@@ -2497,7 +2497,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 					t.Fatalf("ask the going rule as %+v: %v", caller, err)
 				}
 				for index, author := range actors {
-					if want := goingRunIsTheCallers(author, caller); answers[index] != want {
+					if want := project == "" && goingRunIsTheCallers(author, caller); answers[index] != want {
 						t.Errorf("the going rule answers %t for a run about %q of %s read by %+v, want %t as goingRunIsTheCallers answers",
 							answers[index], project, authors[index], *model.CallerCredentialOf(caller), want)
 					}

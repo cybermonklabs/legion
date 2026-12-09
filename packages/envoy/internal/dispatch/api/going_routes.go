@@ -151,8 +151,9 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	// asks of every project that access.CredentialCovers covers, and of all projects at once,
 	// which the empty project names. The one exception is a private project it does not name.
 	// Such a caller is answered 404 PROJECT_NOT_FOUND for that project, and for a project that
-	// does not exist, with one body for both, so it cannot tell the two apart. A credential that
-	// names no project is answered as before: its question of a project no row holds is recorded.
+	// does not exist, with one body for both, so it cannot tell the two apart. For an unscoped
+	// caller, row security refuses both a missing key and a hidden project with 404 NOT_FOUND
+	// while any project is private. With every project public, a missing key is recorded as before.
 	if covers, scoped := s.callerProject(r); scoped && project != "" {
 		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, project)
 		if err != nil {
@@ -183,6 +184,11 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	// its refusal (comment_create.go): a run that cannot be detached is a run nothing would
 	// answer, so recording the question first would leave the caller a 201 and a stream that
 	// only runs out its deadline.
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
 	answering, err := store.ForConcurrentRead(detachedFrom(r.Context()))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -197,7 +203,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.detached.goDetached(func() { s.startGoingRun(answering, origin, request) })
+	s.detached.goDetached(func() { s.startGoingRun(answering, origin, caller, request) })
 	WriteJSON(w, http.StatusCreated, request)
 }
 
@@ -207,25 +213,33 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 // a run reaching its deadline is stored at the moment the deadline passes and a context that
 // ended with the run could not store it. origin is the run's searches' (goingSearch): the
 // answerer, for the request that asked the question.
-func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, request goingRequest) {
+func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, caller model.Actor, request goingRequest) {
 	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
+	emit := func(event going.Event) error {
+		// The POST's viewer may predate a private turn. Resolve its original caller again
+		// before each frame, so the request role judges this write under the caller's current
+		// sight rather than the all-public fast path the detached context may still carry.
+		viewer, err := s.resolveViewer(storing, caller)
+		if err != nil {
+			return fmt.Errorf("resolve the answer run's viewer: %w", err)
+		}
+		current := store.WithViewer(storing, viewer)
+		if event.Terminal() {
+			_, err := endGoingRun(current, s.deps.Store.Pool, request.ID, event)
+			return err
+		}
+		_, err = appendGoingEvent(current, s.deps.Store.Pool, request.ID, event)
+		return err
+	}
 	if s.deps.Answerer == nil {
-		if _, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, going.Fault(contracts.GoingErrorNoModelConfigured)); err != nil {
+		if err := emit(going.Fault(contracts.GoingErrorNoModelConfigured)); err != nil {
 			slog.Warn("dispatch going: store the no-model-configured frame", "request", request.ID, "error", err)
 		}
 		return
 	}
 	answering, endAnswering := s.clock().WithDeadline(storing, request.EndsAt)
 	defer endAnswering()
-	emit := func(event going.Event) error {
-		if event.Terminal() {
-			_, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, event)
-			return err
-		}
-		_, err := appendGoingEvent(storing, s.deps.Store.Pool, request.ID, event)
-		return err
-	}
 	err := s.deps.Answerer.Run(answering, going.Request{
 		Words:  request.Words,
 		Search: s.goingSearch(origin, request.Project, request.Author),

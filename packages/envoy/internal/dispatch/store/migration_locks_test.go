@@ -30,13 +30,13 @@ import (
 // admission is one exact pair, a migration and the one held table it locks (admittedHeldLocks),
 // with the reason a sample of the production database's locks measured for that table
 // (heldTableWaits), and the pair must be in the migration's exact list; a later migration that
-// locks an admitted table is still refused. Each of main's eleven migrations, each of the branch's
-// row-security migrations of one table and each other migration of an admitted pair has an exact
-// list of locks above ACCESS SHARE; a later migration added to migrations/ enters the selected set
-// without an edit to this test and is held to the held-list check. The two restatements take
-// ACCESS EXCLUSIVE on graph_edges, which the held list leaves out, because a sample of the
-// production database's locks found graph_edges with no holder in 66.5% of samples, with gaps up
-// to 9.2 s.
+// locks an admitted table is still refused. Each of main's migrations that wantAboveAccessRead
+// names, each of the branch's row-security migrations of one table and each other migration of an
+// admitted pair has an exact list of locks above ACCESS SHARE; a later migration added to
+// migrations/ enters the selected set without an edit to this test and is held to the held-list
+// check. The two restatements take ACCESS EXCLUSIVE on graph_edges, which the held list leaves
+// out, because a sample of the production database's locks found graph_edges with no holder in
+// 66.5% of samples, with gaps up to 9.2 s.
 //
 // Apart from that check, it logs each migration's all-table inventory (lockInventory): every
 // relation lock of the migration's connection, each relation named by its OID through the
@@ -90,9 +90,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	}
 
 	// wantAboveAccessRead is the exact locks above ACCESS SHARE, on relations that existed before
-	// this change, of main's eleven migrations, of this branch's row-security migrations of one
-	// table each and of the five migrations of one table that lock issues or projects, keyed by
-	// migration stem, with each relation's lock modes in ascending alphabetical order.
+	// this change, of main's migrations that it names, of this branch's row-security migrations of
+	// one table each and of the five migrations of one table that lock issues or projects, keyed by
+	// migration stem, with each relation's lock modes in ascending alphabetical order. Three of
+	// main's hold issues to SHARE UPDATE EXCLUSIVE, which no read or write of an issue waits on:
+	// the fillfactor change, the concurrent build of issues_in_flight_projects, and the concurrent
+	// drop of issues_in_flight.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
@@ -284,6 +287,15 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261206140100_refs_forms_store_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
 		},
+		"20261205093459_issues_fillfactor": {
+			"issues": {"ShareUpdateExclusiveLock"},
+		},
+		"20261207080200_issues_in_flight_projects": {
+			"issues": {"ShareUpdateExclusiveLock"},
+		},
+		"20261207080201_drop_issues_in_flight": {
+			"issues": {"ShareUpdateExclusiveLock"},
+		},
 		// 20261129152640_graph_edges_leakproof_arms, a migration of this change, creates
 		// graph_edge_links, so the view did not exist before this change's migrations, and the check
 		// of those relations reads no lock of the migration that restates it; the inventory counts
@@ -292,6 +304,18 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261207104632_graph_edges_store_class_under_row_security": {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
+		// Their creation migrations (20261119050006, 20261119050003 and 20261207134734)
+		// are absent from older_migrations.txt, so these four tables are absent from
+		// existingRelations. Each exists in relationsBefore its policy migration runs; the
+		// inventory below therefore counts its one AccessExclusiveLock mode on that table.
+		// ENABLE RLS and CREATE POLICY acquire that same mode on the same relation, not two
+		// distinct relation/mode pairs. No policy migration creates its table.
+		"20261208164629_row_security_ask_rewrites":    {},
+		"20261208164630_row_security_definitions":     {},
+		"20261208164631_row_security_word_questions":  {},
+		"20261208164632_row_security_event_write_ids": {},
+		"20261208164633_message_source_project":       {"messages": {"AccessExclusiveLock"}},
+		"20261208173638_message_source_rules":         {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
@@ -410,6 +434,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261202191819_projects_closing_seen_at":             "projects",
 		"20261202191856_projects_private_since":               "projects",
 		"20261202234015_limited_member_own_writes":            "projects",
+		"20261208164633_message_source_project":               "messages",
 	}
 	// No admission stands without its exact lock: each admitted migration is pending, lists
 	// ACCESS EXCLUSIVE on its table in wantAboveAccessRead, and sets the lock_timeout its table's
@@ -653,12 +678,20 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			continue
 		}
 
-		// A non-transactional migration builds its index concurrently. A third connection holds
-		// ROW EXCLUSIVE on every table pgmigrate.TouchedTables names for the migration, so the
-		// build waits on that transaction after it takes its own lock. The test reads pg_locks
-		// from db.Pool while the build waits, then releases the holder and waits for the
-		// migration to finish.
-		tables := pgmigrate.TouchedTables(m.SQL)
+		// A non-transactional migration builds or drops an index concurrently. A third connection
+		// holds ROW EXCLUSIVE on every table the census reads for the migration
+		// (pgmigrate.CensusTables), the table of an index a drop drops among them, so the statement
+		// waits on that transaction after it takes its own lock. The test reads pg_locks from
+		// db.Pool while the statement waits, then releases the holder and waits for the migration
+		// to finish.
+		reading, err := pgmigrate.CensusTables(ctx, db.Pool, m.SQL)
+		if err != nil {
+			t.Fatalf("read the tables %s locks: %v", m.Name, err)
+		}
+		tables := make([]string, 0, len(reading))
+		for _, table := range reading {
+			tables = append(tables, table.Name)
+		}
 		if len(tables) == 0 {
 			t.Fatalf("non-transactional migration %s names no table to lock", m.Name)
 		}

@@ -154,15 +154,16 @@ func gateEvent(n int) string {
 //     stream stores it in neither form, and no person's limitation can be told; once the bucket is
 //     created again with PRIV's key, naming gateMember and gateOutsider, the view takes that value
 //     and is current, and a publish of PRIV is 200 and stored in PRIV's form;
-//   - empty_bucket_lost_reads_missing: a bucket the view holds no key of that the hub loses reads
-//     as one that does not exist: the view is current, and a publish of PUB is 200 and stored
-//     in the public form;
+//   - empty_bucket_lost_reads_missing: a bucket the view holds no key of, which holds the empty key
+//     list alone, that the hub loses reads as one that does not exist: the view is current, and a
+//     publish of PUB is 200 and stored in the public form;
 //   - recreated_empty_keeps_the_lost_keys: the hub loses the bucket while the view holds PRIV's
-//     key, and the bucket is created again empty, as Dispatch's reconcile creates it before it puts
-//     each key: once the view has read the new bucket whole it is current again, and PRIV, whose
-//     key it carries from the lost bucket, answers unknown, so a publish of PRIV is 503 and stored
-//     in neither form; one privatebucket.ReconcileEvery later on the view's clock, with still no
-//     key of PRIV, it answers PRIV public.
+//     key, and the bucket is created again holding the empty key list alone, as Dispatch's
+//     reconcile creates it once PRIV is public: once the view has read the new bucket whole it is
+//     current again, and PRIV, whose key it carries from the lost bucket, answers unknown, so a
+//     publish of PRIV is 503 and stored in neither form; one privatebucket.ReconcileEvery later on
+//     the view's clock, with still no key of PRIV and a key list that leaves it out, it answers
+//     PRIV public.
 //
 // The messages of PRIV the sessions follow are issue events, which Dispatch's outbox, not a
 // listener route, stores (storeEvent); the publish route's answers are read on a Legion notice of
@@ -640,11 +641,13 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 			t.Fatalf("list the bucket's keys: %v", err)
 		}
 		for _, key := range keys {
-			rig.deleteKey(t, key)
+			if key != privatebucket.KeyListKey {
+				rig.deleteKey(t, key)
+			}
 		}
 		// The key of PRIV that bucket_lost_fails_closed's lost bucket held is carried for one
 		// privatebucket.ReconcileEvery after the view found the new bucket: the view's clock moves
-		// past it, so the view holds no key.
+		// past it, so the view holds no key, and its copy the empty key list alone.
 		rig.clock.advance(privatebucket.ReconcileEvery + time.Second)
 		testwait.Eventually(t, "the view to watch the bucket, current and holding no key", func() bool {
 			if anyPrivate, anyUnknown := rig.view.answers(); anyPrivate || anyUnknown {
@@ -652,7 +655,8 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 			}
 			rig.view.mu.Lock()
 			defer rig.view.mu.Unlock()
-			return rig.view.watcher != nil && rig.view.values.Len() == 0 && rig.view.currentLocked()
+			list, listed := rig.view.listLocked()
+			return rig.view.watcher != nil && listed && len(list.Keys()) == 0 && rig.view.values.Len() == 1 && rig.view.currentLocked()
 		})
 		if err := rig.adminJS.DeleteKeyValue(privatebucket.Bucket); err != nil {
 			t.Fatalf("delete the bucket: %v", err)
@@ -680,8 +684,10 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		}
 		testwait.Eventually(t, "the view to lose the deleted bucket", func() bool { return rig.viewState() == privateProjectsLost })
 
-		// The bucket is created again with no key, as the reconcile creates it before its puts.
+		// The bucket is created again with its empty key list and no key, as the reconcile creates
+		// it once PRIV is public.
 		rig.createBucket(t)
+		rig.listKeys(t)
 		testwait.Eventually(t, "the view to read the recreated bucket whole and serve again", func() bool {
 			return rig.viewState() == privateProjectsWatched && rig.viewCurrent()
 		})

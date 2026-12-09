@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "deliverymask",
+    srcs = [
+        "actors.go",
+        "deliverymask.go",
+        "readers.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/deliverymask",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "deliverymask_test",
+    srcs = ["actors_test.go"],
+    embed = [":deliverymask"],
+    deps = ["//packages/envoy/internal/dispatch/model"],
+)

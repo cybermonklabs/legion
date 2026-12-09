@@ -88,36 +88,42 @@ func TestTheReferencesListReadRunsWithJITOff(t *testing.T) {
 	}
 }
 
-// jitOnRoutes serves deps's routes on a store of one connection whose sessions start at jit = on,
-// so a read the routes serve and a statement on the store after it run in the one session, and a
-// tracer on that store records each statement the connection sends, in order. It answers the
-// routes, the store and the tracer.
+// jitOnRoutes serves deps's routes on a request store of one connection whose sessions start at
+// jit = on, so a read the routes serve under its caller's viewer and a statement on the store after
+// it run in the one session, and a tracer on that store records each statement the connection
+// sends, in order. The request store is opened beside a system store reopened from database with
+// that one connection, jit = on and the tracer (storetest.Request copies all three), as
+// Deps.Store is a request store beside its system store in production; deps.System stays the
+// server's system store, which resolves each request's viewer. It answers the routes, the request
+// store and the tracer.
 func jitOnRoutes(t *testing.T, database *store.Store, deps Deps) (http.Handler, *store.Store, *jitStatements) {
 	t.Helper()
 	sent := &jitStatements{}
-	jitOn := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+	jitOnSystem := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns = 1
 		config.MinConns = 0
 		config.MinIdleConns = 0
 		config.ConnConfig.RuntimeParams["jit"] = "on"
 		config.ConnConfig.Tracer = sent
 	})
+	jitOn := storetest.Request(t, jitOnSystem)
 	deps.Store = jitOn
 	routes := http.NewServeMux()
-	// Registered after the one-connection store, so this server's wait runs before that store
-	// closes.
+	// Registered after the one-connection stores, so this server's wait runs before those stores
+	// close.
 	t.Cleanup(Register(routes, t.Context(), deps).Wait)
 	return routes, jitOn, sent
 }
 
 // requireSessionJITOn requires that the session of jitOn's one connection after a read is the
 // read's own, backend readBackend, and that it reads jit on, the value its sessions start with, so
-// that the read's setting was its transaction's alone.
+// that the read's setting was its transaction's alone. jitOn is a request store, so the read runs
+// under a viewer that sees no project; the viewer's settings set no jit.
 func requireSessionJITOn(t *testing.T, jitOn *store.Store, readBackend uint32) {
 	t.Helper()
 	var jit string
 	var backend int32
-	if err := jitOn.Pool.QueryRow(context.Background(), "select current_setting('jit'), pg_backend_pid()").Scan(&jit, &backend); err != nil {
+	if err := jitOn.Pool.QueryRow(store.WithViewer(context.Background(), model.Viewer{}), "select current_setting('jit'), pg_backend_pid()").Scan(&jit, &backend); err != nil {
 		t.Fatalf("read jit on the pool after the read: %v", err)
 	}
 	if uint32(backend) != readBackend {

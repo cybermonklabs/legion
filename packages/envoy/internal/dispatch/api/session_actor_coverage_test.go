@@ -1,10 +1,5 @@
 package api
 
-//ci:reads packages/contracts/schemas/dispatch-openapi.json TestEverySessionActorAnswerIsCovered lists each site a /api/v1 answer holds an actor at (sessionActorSites, through committedOpenAPIOf)
-//ci:reads packages/contracts/schemas/dispatch-openapi-v2.json TestEverySessionActorAnswerIsCovered lists each site a /api/v2 answer holds an actor at (sessionActorSites, through committedOpenAPIOf)
-//ci:reads packages/contracts/schemas/dispatch-frame.schema.json TestEverySessionActorAnswerIsCovered's every_frame_session_title_has_a_row reads each session title a frame holds (requireActorFrameCoverage, runtime-relative ../../../../contracts/schemas)
-//ci:reads packages/contracts/fixtures/dispatch-event-actors.json TestEverySessionActorAnswerIsCovered's every_event_payload_site_has_a_row reads each event payload site that holds an actor (actorPayloadSites, runtime-relative ../../../../contracts/fixtures)
-
 import (
 	"bufio"
 	"encoding/json"

@@ -416,6 +416,8 @@ var DispatchEventTypes = []string{
 	"ask.handed_back",
 	"ask.opened",
 	"ask.resolved",
+	"ask.rewrite_failed",
+	"ask.rewriting",
 	"block.invalid",
 	"block.repaired",
 	"child.added",

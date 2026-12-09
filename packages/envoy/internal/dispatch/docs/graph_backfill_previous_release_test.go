@@ -403,13 +403,38 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // rows (graphcensus' TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot walks a
 // seed with the word and without it, under both plan-cache modes, and holds the two to the same
 // rows). The documents a pass of rule 1 marks are the same, so a build of either text beside the
-// other reads rule 1's cursors, horizons and marks as its own rightly. The digest below holds the
-// word and the supertag read together: the statements are the ones of the digest above with the
-// word added, which are #4173's branch's with the word,
+// other reads rule 1's cursors, horizons and marks as its own rightly. The digest recorded then,
+// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700, holds the word and the
+// supertag read together: the statements are the ones of the digest above with the word added,
+// which are #4173's branch's with the word,
 // c5a0294efa51da0e1fa6da286c3ec33c8020b2a7e807acd39bdb064022f72af3, with the supertag read added,
 // and nothing else.
+//
+// It moved once more when the backfill came to write nothing of a retired document:
+// its block selection (graphcensus.BlockRowsStatement), its read of a batch's rows again under the
+// owner locks (graphcensus.HeldBlockRowsStatement) and its stale mark's selection
+// (graphcensus.StaleDocumentsStatement) leave out every row of a document artifact_retirements
+// holds (RetireDocument). The filter moves only retired documents, which take no new version
+// (retiredWriteRefusal), in or out of what the three statements answer, so the documents a pass of
+// rule 1 marks that are not retired stay the same, and a mark either build writes is one the other
+// build drains the same way: a build of either text beside the other reads rule 1's cursors,
+// horizons and marks rightly. The digest moved from
+// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 to the one below,
+// 6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a: the statements of the digest
+// before with the filter (refs.DocumentRetired) added to those three, and nothing else.
+//
+// Rule 2 versions the row-name update of refs.CommentWrite.Queue: its unnest casts the batch's
+// ids to uuid inside an OFFSET 0 fence before matching comments, so the request role compares
+// bare uuid keys rather than an unfenced cast of text. The new rule isolates its cursors, horizons
+// and marks from builds of rule 1. Its statements also hold the retirement filter above: rule 2's
+// digest was 0f5134e2910dd003ac4dd61e124747b6f2e184dc19547d7a118b0a4962329cfe while its statements
+// were those of 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 with the fenced
+// update, and it is the one below now that the same statements also carry the filter
+// (refs.DocumentRetired) of the three rule 1's last move names. Rule 2 already keeps its own
+// cursors, horizons and marks, so the filter raises no rule of its own.
 var markingStatementDigests = map[int]string{
-	1: "2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700",
+	1: "6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a",
+	2: "d4589a4847b1edb8f0d6f0df808cea9b867e27b7b69b23d613c6551f81389699",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks

@@ -1,10 +1,5 @@
 package api
 
-//ci:reads packages/envoy/internal/dispatch/legion/*.go !**/*_test.go TestNoCodeOnTheBoardsReadPathComputesAFact lists the Legion package.
-//ci:reads packages/envoy/internal/dispatch/legionfacts/*.go !**/*_test.go TestNoCodeOnTheBoardsReadPathComputesAFact scans the stored facts reads and the computation used as a control.
-//ci:reads packages/envoy/internal/dispatch/legion/metrics/grow.go TestNoCodeOnTheBoardsReadPathComputesAFact scans the stored row's growth rule.
-//ci:reads packages/envoy/internal/dispatch/legion/legiontest/legiontest.go TestNoCodeOnTheBoardsReadPathComputesAFact scans the fixture's elapsed-time calculation as a control.
-
 import (
 	"context"
 	"encoding/json"
@@ -496,10 +491,12 @@ func TestTwoLegionBoardReadsThirtySecondsApartGrowEachOpenIssueByTheClock(t *tes
 	}
 	countBefore, newestBefore := written()
 
-	served := directServer(Deps{Store: database})
+	stores := testDeps(t, database)
+	served := directServer(Deps{Store: stores.Store, System: stores.System})
+	ctx := asPerson(t, served, "alice")
 	read := func(at time.Time) legionBoardResponse {
 		t.Helper()
-		population, err := served.readLegionBoard(t.Context(), fixture.Project, at)
+		population, err := served.readLegionBoard(ctx, fixture.Project, at)
 		if err != nil {
 			t.Fatalf("read the board at %s: %v", at, err)
 		}

@@ -125,6 +125,9 @@ var ownerReadRules = []ownerReadRule{
 	{"a stop's record of the stopped session's withdrawal of a message the stopper does not read (server.recordWithdrawals): the session is the authority on its own queue, so its withdrawal is stored as it made it - the owner locks of the issues of every message it named that has an attempt to the session and the locks of those messages' rows, then, for each named message the stopper does not read, the latest attempt to the session read and marked withdrawn, and that message's message.withdrawn appended in its own project with the stop's actor naming no session, so it records no session of the stopper's as one that acted there - since the policies hide those rows from the stopper's own transaction and his stop would leave the attempt delivered; every statement is keyed only by the ids the session named and the session the caller may stop, which a session the caller does not see never reaches (createAgentInterrupt answers it 409 first, hiddenDeliverySessions); the stop's answer names and counts none of those messages, and the events policy judges every read of their receipts", []string{
 		"internal/dispatch/api server.recordWithdrawals",
 	}},
+	{"the keyed definition side-question reply: read one definition as owner to find its source, intended writer and deadline; judge that source under the caller's own viewer (definitionSourceSeen), and write only that writer's first answer with source admission repeated in the owner update; keyed replay checks the source and reauthorizes the intended writer through requireActor, since request keys can be shared by sessions of one person, while person-owned definition reads stay under the request role", []string{
+		"internal/dispatch/api server.answerDefinitionFrame", "internal/dispatch/api server.replayDefinitionAnswer",
+	}},
 }
 
 // TestOwnerReadsAreTheListedRules (plan D5, R3): every call of store.AsOwner, store.AsOwnerIn or

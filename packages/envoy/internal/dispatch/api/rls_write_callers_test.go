@@ -457,6 +457,10 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 	v1(http.MethodPut, "/asks/{id}/asked-of", personScope(onSetup(func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
 		return actorRequest{path: map[string]string{"id": sweep.aliceAsk(t, sweep.issue(t))}, body: map[string]any{"asked_of": "alice"}}
 	})))
+	// Rewrite and Define use the tour's model-backed ask fixtures; the shared token lacks their
+	// person scope, while either person caller makes the real write.
+	both(http.MethodPost, "/asks/{id}/rewrites", personScope(fromTour("POST /api/v2/asks/{id}/rewrites")))
+	both(http.MethodPost, "/definitions", personScope(fromTour("POST /api/v2/definitions")))
 
 	// The caller's own tokens, marks, reads, snoozes and Inbox, and its own conversation's
 	// message, stop and broadcast.
