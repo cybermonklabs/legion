@@ -323,28 +323,6 @@ const EXTENSION_MODULE = /\.(?:ts|js|mjs|cjs)$/;
 const EXTENSION_INDEXES = ["index.ts", "index.js", "index.mjs", "index.cjs"];
 const SKILL_DIRECTORIES = [path.join(".omp", "skills"), path.join(".claude", "skills")];
 
-/** The production host's `namesIn`: the names `readdir` gives for `directory`, or none where there
- * is no such directory. */
-async function namesIn(directory: string): Promise<readonly string[]> {
-  try {
-    return await readdir(directory);
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) return [];
-    throw error;
-  }
-}
-
-/** The production host's `kindOf`: what `stat` (following a link) says `file` is. */
-async function kindOf(file: string): Promise<"file" | "directory" | undefined> {
-  try {
-    const stats = await stat(file);
-    return stats.isFile() ? "file" : stats.isDirectory() ? "directory" : undefined;
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) return undefined;
-    throw error;
-  }
-}
-
 interface RepositoryEntry {
   /** Absolute. */
   readonly path: string;
@@ -1164,8 +1142,23 @@ export function ompCapabilityHost(): CapabilityHost {
         disabledExtensions: cfgDisabledExtensions.get(settings),
       });
     },
-    namesIn,
-    kindOf,
+    namesIn: async (directory) => {
+      try {
+        return await readdir(directory);
+      } catch (error) {
+        if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) return [];
+        throw error;
+      }
+    },
+    kindOf: async (file) => {
+      try {
+        const stats = await stat(file);
+        return stats.isFile() ? "file" : stats.isDirectory() ? "directory" : undefined;
+      } catch (error) {
+        if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) return undefined;
+        throw error;
+      }
+    },
     run: runCommand,
   };
 }
