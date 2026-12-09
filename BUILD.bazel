@@ -1103,6 +1103,7 @@ filegroup(
         "//packages/envoy/testnatsinprocess:all_files",
         "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
+        "//packages/envoy/testwait:all_files",
         "//packages/envoy/tlstimeout:all_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:all_files",
         "//packages/pi-envoy:all_files",
