@@ -450,19 +450,23 @@ export class ReadPurposes {
         intervalStarts?.set(event.query, this);
       }
       if (event.action.type === "pause") {
-        // The retryer exists by its pause notice. An explicitly requested fetch joins now,
-        // before the scope can close while the network holds its first query-function call.
+        // The retryer exists by its pause notice. Join a requested first fetch without deciding
+        // its read; a later pause of an already-decided automatic fetch must not join the scope.
         const fetch = fetchOut(event.query);
+        if (fetch === undefined || read?.fetch === fetch) return;
         const meta = undecidedMeta(event.query, read);
+        const declared = this.#declaredRead();
         const scope = this.#scope();
-        if (fetch !== undefined && (meta?.read === "initial" || meta?.read === "interactive")) {
+        const purpose =
+          meta?.read ??
+          declared?.purpose ??
+          (meta?.fetchMore === undefined ? scope?.purpose : "interactive");
+        if (purpose === "initial" || purpose === "interactive") {
           scope?.join(fetch);
         } else if (
-          fetch !== undefined &&
-          read?.fetch !== fetch &&
           meta?.read === undefined &&
           meta?.fetchMore === undefined &&
-          this.#declaredRead() === undefined &&
+          declared === undefined &&
           scope === undefined
         ) {
           // Keep only the absence of a scope at this unnamed fetch's pause. Deciding every paused
