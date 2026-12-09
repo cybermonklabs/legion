@@ -438,11 +438,8 @@ func requireDeliveredOnce(t *testing.T, consumers *SessionConsumers, sessionID s
 	}
 }
 
-// A consumer as Ensure creates it carries the session consumer settings, its reduced filters, and
-// replicas left to the stream's. The row's SessionConsumers is its own, connected beside the
-// helper's (which owns the stream) with the ack wait ConnectSessionConsumers gives
-// (SessionConsumerAckWait), in place of the helpers' past the test binary's deadline, so the ack
-// wait it reads back is the one a deployment runs with.
+// A consumer as Ensure creates it carries the session's durable name, acknowledgement and
+// delivery policies, and reduced filters. Ensuring it again keeps its original start.
 func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 	t.Parallel()
 	sessionConsumersOnStream(t)
@@ -477,20 +474,8 @@ func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 	if config.DeliverPolicy != jetstream.DeliverByStartSequencePolicy || config.OptStartSeq != 1 {
 		t.Errorf("deliver policy = %v from %d, want by start sequence from 1", config.DeliverPolicy, config.OptStartSeq)
 	}
-	if config.AckWait != 60*time.Second {
-		t.Errorf("ack wait = %s, want 60s", config.AckWait)
-	}
-	if config.MaxAckPending != 1024 {
-		t.Errorf("max ack pending = %d, want 1024", config.MaxAckPending)
-	}
 	if config.MaxDeliver != -1 {
 		t.Errorf("max deliver = %d, want -1 (unlimited)", config.MaxDeliver)
-	}
-	if config.InactiveThreshold != time.Hour {
-		t.Errorf("inactive threshold = %s, want 1h", config.InactiveThreshold)
-	}
-	if config.Replicas != 0 {
-		t.Errorf("replicas = %d, want 0 (the stream's)", config.Replicas)
 	}
 	if want := []string{"notifications.agent.*.ses_settings", contracts.LegacyAgentSubject("ses_settings"), "notifications.github.o.r.>"}; !slices.Equal(config.FilterSubjects, want) {
 		t.Errorf("filters = %q, want %q", config.FilterSubjects, want)

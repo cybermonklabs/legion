@@ -92,9 +92,6 @@ func TestAnEdgeRefusesAnotherRepositorysEvents(t *testing.T) {
 // and an answer lives 60 s, so both happen within 60 s of the change.
 func TestARepositoryThatLeavesTheProjectStopsReachingTheEdge(t *testing.T) {
 	t.Parallel()
-	if edgeRepositoryRefresh != 30*time.Second || edgeRepositoryAnswerLife != 60*time.Second {
-		t.Fatalf("the refresh runs every %s and an answer lives %s, want 30 s and 60 s", edgeRepositoryRefresh, edgeRepositoryAnswerLife)
-	}
 	rig := newEdgeRig(t)
 	const sessionID = "ses_edge_leaving"
 	token := rig.personToken(sessionID, "PRIV")

@@ -2644,15 +2644,6 @@ func TestArtifactUploadSummaryCreatesNamedVersions(t *testing.T) {
 	}
 }
 
-func TestQuiesceDocumentsHookIsGatedByTestHooksEnabled(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
-	if response.Code != http.StatusNotFound {
-		t.Fatalf("quiesce hook without TestHooksEnabled: status=%d, want %d", response.Code, http.StatusNotFound)
-	}
-}
-
 func TestJSONMutationsRequireApplicationJSON(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

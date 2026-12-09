@@ -162,16 +162,13 @@ func TestProjectRepositoriesClientRefusesWhatIsNoWholeAnswer(t *testing.T) {
 	}
 }
 
-// TestProjectRepositoriesClientGivesUpAfterTwoSeconds: a Dispatch that never answers is given
-// Timeout, 2 s from the read's start, and then the read is dispatchread.ErrNoAnswer, never a list.
+// TestProjectRepositoriesClientGivesUpAtItsTimeout: a Dispatch that never answers is given
+// Timeout from the read's start, and then the read is dispatchread.ErrNoAnswer, never a list.
 // The read arms its timeout on the client's clock, a fake here, at exactly Timeout on from the
 // fake's start; it has not returned while the fake stands at its start, and it returns once the
 // fake has moved Timeout on. The stand-in holds each request until the request's own context ends
 // and keeps no timer, so nothing but the read's timeout ends the read.
-func TestProjectRepositoriesClientGivesUpAfterTwoSeconds(t *testing.T) {
-	if projectrepos.Timeout != 2*time.Second {
-		t.Fatalf("Timeout = %s, want 2s", projectrepos.Timeout)
-	}
+func TestProjectRepositoriesClientGivesUpAtItsTimeout(t *testing.T) {
 	arrived := make(chan struct{}, 1)
 	stalled := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		select {

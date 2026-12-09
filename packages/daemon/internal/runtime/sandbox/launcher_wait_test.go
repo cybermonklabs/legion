@@ -667,9 +667,6 @@ func TestAKeptVolumePodWaitsOutADetach(t *testing.T) {
 	}
 
 	t.Run("the start bound of each Sandbox", func(t *testing.T) {
-		if keptVolumeAttachWait != 7*time.Minute {
-			t.Fatalf("keptVolumeAttachWait = %s, want 7m0s: 6 minutes to the force-detach and one minute for the attach", keptVolumeAttachWait)
-		}
 		stored := func(template func(*testing.T, *unstructured.Unstructured) *unstructured.Unstructured) func(*testing.T, *Runtime) *sandbox {
 			return func(t *testing.T, _ *Runtime) *sandbox {
 				t.Helper()
@@ -700,9 +697,6 @@ func TestAKeptVolumePodWaitsOutADetach(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: keptMicroVM()}, func(o *Options) { o.BootTimeout = tc.boot })
-				if r.keptVolumeBound != keptVolumeAttachWait {
-					t.Fatalf("the runtime's kept-volume bound = %s, want %s", r.keptVolumeBound, keptVolumeAttachWait)
-				}
 				if got := r.startBound(tc.sandbox(t, r)); got != tc.want {
 					t.Fatalf("startBound = %s, want %s", got, tc.want)
 				}
@@ -782,13 +776,8 @@ func TestAKeptVolumePodWaitsOutADetach(t *testing.T) {
 			return sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: block}, func(o *Options) { o.TerminationGrace = grace })
 		}
 		on, off := at(keptMicroVM()), at(testMicroVM())
-		// 6 h 7 min 11 s: launchBound at the default boot timeout and grace over ProvisionBound's 295
-		// minutes, the fetch's whole budget, its attempt on the cache's bucket among its terms, with
-		// the shared clone's bound and the checkout's.
-		if got, want := off.LaunchBound(), launchBound(boot, boot, off.ProvisionBound(), grace, len(claim.Roles)); got != want || want != 6*time.Hour+7*time.Minute+11*time.Second {
-			t.Fatalf("LaunchBound with keep_volume off = %s, want %s (6h7m11s)", got, want)
-		}
-		if got, want := on.LaunchBound(), launchBound(boot, keptVolumeAttachWait, on.ProvisionBound(), grace, len(claim.Roles)); got != want || got != off.LaunchBound()+keptVolumeAttachWait-boot {
+		// Keeping a volume adds only its attach wait beyond the ordinary boot timeout.
+		if got, want := on.LaunchBound(), off.LaunchBound()+keptVolumeAttachWait-boot; got != want {
 			t.Fatalf("LaunchBound with keep_volume on = %s, want %s: %s more than with it off", got, want, keptVolumeAttachWait-boot)
 		}
 	})

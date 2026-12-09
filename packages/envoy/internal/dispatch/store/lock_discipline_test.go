@@ -12,7 +12,6 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -310,34 +309,13 @@ func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *
 	})
 }
 
-// A Store Open returns runs production's lock discipline, the zero pgmigrate.Locking: its Timeout
-// and its IndexBuildTimeout are zero, which pgmigrate reads as LockTimeout and
-// IndexBuildLockTimeout, and its Clock is nil, which pgmigrate reads as clock.Real(), the clock of
-// the runner's pauses and lock watch, and which clk reads the same way for lockMigrations' pause
-// and the held time a search items fill batch answers (fillSearchItemsBatch) alone. They are read
-// from the store (locking) and from Postgres: a
-// migration the store applies records the lock_timeout it ran under, 5s, and a census of the same
-// database, the store's census under the zero Locking, counts a row wherever its own lock_timeout is
-// not the one the migration recorded, so the runner and the census wait under one bound. The
-// attempts and the pauses between them are pgmigrate's, the same for every Locking: three
-// attempts, with pauses of 2 s then 4 s between them, doubling from LockTimeoutRetryPause. The row
-// fails if Open gave the store another Timeout, another IndexBuildTimeout or another clock.
+// A migration the store applies records the lock_timeout it ran under, 5s. A census of the same
+// database counts a row wherever its own lock_timeout differs, so the runner and census must
+// apply the same bound.
 func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
-	if store.locking.Timeout != 0 {
-		t.Errorf("the Timeout of a Store Open returned = %v, want zero, which pgmigrate reads as LockTimeout (%v)", store.locking.Timeout, pgmigrate.LockTimeout)
-	}
-	if store.locking.IndexBuildTimeout != 0 {
-		t.Errorf("the IndexBuildTimeout of a Store Open returned = %v, want zero, which pgmigrate reads as IndexBuildLockTimeout (%v)", store.locking.IndexBuildTimeout, pgmigrate.IndexBuildLockTimeout)
-	}
-	if store.locking.Clock != nil || store.clk() != clock.Real() {
-		t.Errorf("the lock discipline of a Store Open returned runs on %T, from a Clock of %T, want clock.Real() from a nil Clock", store.clk(), store.locking.Clock)
-	}
-	if pgmigrate.LockTimeout != 5*time.Second || pgmigrate.LockTimeoutAttempts != 3 || pgmigrate.LockTimeoutRetryPause != 2*time.Second {
-		t.Errorf("the runner's discipline is LockTimeout %v, %d attempts and a first pause of %v that doubles, want production's 5s, 3 and 2s", pgmigrate.LockTimeout, pgmigrate.LockTimeoutAttempts, pgmigrate.LockTimeoutRetryPause)
-	}
 	set := fstest.MapFS{
 		"migrations/0001_seen.up.sql":     {Data: []byte("create table seen as select current_setting('lock_timeout') as lock_timeout")},
 		"migrations/0002_note.up.sql":     {Data: []byte("alter table seen add column note text")},

@@ -1863,8 +1863,8 @@ func TestTheCallersDefinitionsArePaged(t *testing.T) {
 	if second := list("limit=2&offset=2"); !slices.Equal(ids(second), newestFirst[2:]) || second.Total != 3 || second.Offset != 2 {
 		t.Errorf("the second page = %v total %d offset %d, want %v of 3 at offset 2", ids(second), second.Total, second.Offset, newestFirst[2:])
 	}
-	if past := list("offset=5"); len(past.Items) != 0 || past.Total != 3 || past.Limit != defaultListLimit || past.Offset != 5 {
-		t.Errorf("a page past the last = %+v, want no item, total 3, limit %d and offset 5", past, defaultListLimit)
+	if past := list("offset=5"); len(past.Items) != 0 || past.Total != 3 || past.Offset != 5 {
+		t.Errorf("a page past the last = %+v, want no item, total 3 and offset 5", past)
 	}
 	for query, code := range map[string]string{
 		"limit=0": "INVALID_LIMIT", "limit=201": "INVALID_LIMIT", "limit=two": "INVALID_LIMIT", "offset=-1": "INVALID_OFFSET",

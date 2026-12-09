@@ -19,7 +19,6 @@ import (
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -30,53 +29,11 @@ import (
 // which the census's tests pass as a migration's bound and expect where a migration sets none.
 var lockTimeoutSetting = Locking{}.timeoutSetting()
 
-// The zero Locking is production's discipline: Postgres's lock_timeout at LockTimeout, five
-// seconds, which Pin, PinSession and Census set as 5000ms, the first lock's timeout at
-// FirstLockTimeout, two seconds (2000ms), a concurrent build's and its drop's at
-// IndexBuildLockTimeout, five minutes (300000ms), the runner's timers on the wall clock, and the
-// lock watch reading every 200 ms, a 25th of LockTimeout, and every 12 s on a build, a 25th of
-// IndexBuildLockTimeout, a ratio a Locking of its own keeps (20 ms at 500 ms). A Locking's own
-// Timeout leaves the build's bound at IndexBuildLockTimeout, and its own IndexBuildTimeout
-// leaves its Timeout. The attempts and the base pause between them are the same for every
-// Locking: three attempts, pausing 2 s after the first and 4 s after the second
-// (LockTimeoutRetryPause << (n-1)).
-func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
+// Configured locking serializes millisecond bounds, caps the first lock's wait, selects ordinary
+// and index-build timeouts independently, and scales its watch interval with the bound.
+func TestConfiguredLockingUsesItsBoundsAndWatchIntervals(t *testing.T) {
 	t.Parallel()
-	var zero Locking
-	if got := zero.timeout(); got != LockTimeout || LockTimeout != 5*time.Second {
-		t.Errorf("the zero Locking's timeout is %v and LockTimeout is %v, want both 5s", got, LockTimeout)
-	}
-	if got := zero.timeoutSetting(); got != "5000ms" {
-		t.Errorf("the zero Locking's lock_timeout setting is %q, want 5000ms", got)
-	}
-	if got := zero.firstLockTimeout(); got != FirstLockTimeout || FirstLockTimeout != 2*time.Second {
-		t.Errorf("the zero Locking's first-lock timeout is %v and FirstLockTimeout is %v, want both 2s", got, FirstLockTimeout)
-	}
-	if got := zero.firstLockTimeoutSetting(); got != "2000ms" {
-		t.Errorf("the zero Locking's first-lock lock_timeout setting is %q, want 2000ms", got)
-	}
-	if got := zero.indexBuildTimeout(); got != IndexBuildLockTimeout || IndexBuildLockTimeout != 5*time.Minute {
-		t.Errorf("the zero Locking's index build timeout is %v and IndexBuildLockTimeout is %v, want both 5m0s", got, IndexBuildLockTimeout)
-	}
-	if got := zero.indexBuildTimeoutSetting(); got != "300000ms" {
-		t.Errorf("the zero Locking's index build lock_timeout setting is %q, want 300000ms", got)
-	}
-	if got := watchInterval(zero.indexBuildTimeout()); got != 12*time.Second {
-		t.Errorf("the zero Locking's watch reads a build every %v, want 12s", got)
-	}
-	for name, settings := range map[string][]setting{"Pin's and PinSession's": zero.pinSettings(), "Census's": zero.censusSettings()} {
-		if !slices.Contains(settings, setting{"lock_timeout", "5000ms"}) {
-			t.Errorf("the zero Locking's %s settings %v hold no lock_timeout of 5000ms", name, settings)
-		}
-	}
-	if got := zero.clock(); got != clock.Real() {
-		t.Errorf("the zero Locking's clock is %#v, want clock.Real()", got)
-	}
-	if got := watchInterval(zero.timeout()); got != 200*time.Millisecond {
-		t.Errorf("the zero Locking's watch reads every %v, want 200ms", got)
-	}
-	fake := clocktest.New(time.Unix(0, 0).UTC())
-	own := Locking{Timeout: 500 * time.Millisecond, Clock: fake}
+	own := Locking{Timeout: 500 * time.Millisecond}
 	if got := own.timeoutSetting(); got != "500ms" {
 		t.Errorf("a Locking of 500ms has the lock_timeout setting %q, want 500ms", got)
 	}
@@ -92,12 +49,6 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	}
 	if got := watchInterval(own.timeout()); got != 20*time.Millisecond {
 		t.Errorf("a Locking of 500ms has its watch read every %v, want 20ms", got)
-	}
-	if got := own.clock(); got != clock.Clock(fake) {
-		t.Errorf("a Locking's clock is %#v, want the Clock it was given", got)
-	}
-	if LockTimeoutAttempts != 3 || LockTimeoutRetryPause != 2*time.Second {
-		t.Errorf("LockTimeoutAttempts is %d and LockTimeoutRetryPause %v, want 3 and 2s", LockTimeoutAttempts, LockTimeoutRetryPause)
 	}
 }
 

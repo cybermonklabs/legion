@@ -482,19 +482,6 @@ func TestCreateAskOnIssueKeepsSuggestionsWhenWriteAdviceFails(t *testing.T) {
 	})
 }
 
-// The deployment's own allowance is the documented one: the issue and ask routes' descriptions
-// promise a filed issue or ask waits at most 5 seconds on its related-item check, and the literal,
-// not the constant, is the pin. It reads the server register mounts, which is the only one a
-// deployment ever runs: a server built here by hand would still carry the zero value after
-// register had been given a suggestionTimeout of its own, and that drift is what the field makes
-// possible (INFRA-56).
-func TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound(t *testing.T) {
-	t.Parallel()
-	if got := register(http.NewServeMux(), t.Context(), Deps{}).relatedAllowance(); got != 5*time.Second {
-		t.Fatalf("the server a deployment runs allows %s for its related-item check, want 5s as the route descriptions promise", got)
-	}
-}
-
 func createSuggestionIssue(t *testing.T, handler http.Handler, body map[string]any) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")

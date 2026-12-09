@@ -2287,33 +2287,6 @@ func movedComment(key, from, to, named string) string {
 	return optionComment(key, fmt.Sprintf("Dispatch moved this issue from `%s` to `%s` with %s, because alice's status change of %s passed `include_children`.", from, to, named, named))
 }
 
-// TestEachFieldOfAStatusChangesRecoveryPointIsTaggedWithItsMember: each field of
-// statusChangeRecovery has as its json tag the constant that names its member in every statement
-// that writes or reads the point (pointChanged and the others), and each constant tags one field,
-// so every json.Unmarshal of the point (resumedStatusChange, refuseStatusChangeKey,
-// replayRecovered) names each member as those statements do.
-func TestEachFieldOfAStatusChangesRecoveryPointIsTaggedWithItsMember(t *testing.T) {
-	t.Parallel()
-	members := map[string]string{
-		"Changed": pointChanged, "Events": pointEvents, "Withdrawn": pointWithdrawn, "Moved": pointMoved, "Finished": pointFinished,
-		"Issue": pointIssue,
-	}
-	fields := reflect.VisibleFields(reflect.TypeFor[statusChangeRecovery]())
-	if len(fields) != len(members) {
-		t.Errorf("statusChangeRecovery has %d fields, want one for each of the %d members", len(fields), len(members))
-	}
-	for _, field := range fields {
-		member, named := members[field.Name]
-		if !named {
-			t.Errorf("statusChangeRecovery.%s is the field of no member: name its member's constant here", field.Name)
-			continue
-		}
-		if tag, _, _ := strings.Cut(field.Tag.Get("json"), ","); tag != member {
-			t.Errorf("statusChangeRecovery.%s has the json tag %q, want %q, its member's constant", field.Name, tag, member)
-		}
-	}
-}
-
 // TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest: the comment on the issue a
 // call names lists the moves, in their order, while one block holds them, and its last line then
 // counts the moves it leaves out. So the comment of a call whose options changed thousands of

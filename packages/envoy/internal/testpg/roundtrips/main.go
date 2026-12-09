@@ -36,9 +36,6 @@ type probe struct {
 
 	idleTrips  int // Divisible by concurrentWorkers for the concurrent pattern.
 	mixedTrips int
-
-	// Notifies a test just before and just after the mixed pattern's SQL loop.
-	mixedProgress func(ctx context.Context, trips int)
 }
 
 func main() {
@@ -311,17 +308,10 @@ func (p probe) mixed(ctx context.Context, url string) idleResult {
 	trips := make(chan failures, 1)
 	go func() {
 		var errs failures
-		if p.mixedProgress != nil {
-			p.mixedProgress(ctx, 0)
-		}
-		completed := 0
-		for ; completed < p.mixedTrips; completed++ {
+		for completed := 0; completed < p.mixedTrips; completed++ {
 			if cause := checkOne(conn.QueryRow(ctx, query)); cause != "" {
 				errs.add(1, cause)
 			}
-		}
-		if p.mixedProgress != nil {
-			p.mixedProgress(ctx, completed)
 		}
 		trips <- errs
 	}()

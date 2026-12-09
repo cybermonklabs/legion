@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"maps"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -219,4 +221,182 @@ func entriesNaming(rules map[string]rule, entry string) []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+// removeFiles deletes each file of the fixture, and each directory that it leaves empty: git keeps
+// no empty directory, so a checkout of the head holds none.
+func removeFiles(t *testing.T, root string, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if err := os.Remove(filepath.Join(root, filepath.FromSlash(name))); err != nil {
+			t.Fatal(err)
+		}
+		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+			full := filepath.Join(root, filepath.FromSlash(dir))
+			if entries, err := os.ReadDir(full); err != nil || len(entries) > 0 {
+				break
+			}
+			if err := os.Remove(full); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// gitIn runs git in dir, a directory of the test's, with none of the process's GIT_ variables, no
+// configuration but the repository's own, and an identity of the test's, and returns its output.
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") }),
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
+		"GIT_AUTHOR_NAME=Moves test", "GIT_AUTHOR_EMAIL=moves@example.com",
+		"GIT_COMMITTER_NAME=Moves test", "GIT_COMMITTER_EMAIL=moves@example.com")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+// claimPath is a path under internal/dispatch, from the repository's root, as a note claims it.
+func claimPath(rel string) string { return dispatchDir + "/" + rel }
+
+// carryModules are the module notes of the prepared carry fixture: projects holds one package,
+// graph claims its wire family, deploys claims a file of a shared directory outside the walk's
+// roots and one of internal/cistore, and model and api take the legacy order.
+func carryModules() map[string]*moduleSpec {
+	return map[string]*moduleSpec{
+		"lib":      {nil, []string{claimPath("text"), tables.EnvoyTree + "/cmd/dispatch"}},
+		"platform": {[]string{"dispatch-lib"}, []string{claimPath("outbox")}},
+		"projects": {[]string{"dispatch-lib", "dispatch-platform"}, []string{claimPath("access")}},
+		"identity": {[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects"}, []string{claimPath("identity")}},
+		"graph":    {[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects"}, []string{claimPath("graphstore"), tables.WireRoot + "/graph"}},
+		"asks":     {[]string{"dispatch-lib", "dispatch-platform", "dispatch-graph"}, []string{claimPath("asks")}},
+		"deploys": {[]string{"dispatch-lib", "dispatch-platform"},
+			[]string{claimPath("delivery"), tables.EnvoyTree + "/internal/cistore/reader.go", tables.EnvoyTree + "/internal/sharedpiece/part.go"}},
+		"model": {[]string{"dispatch-lib"}, []string{claimPath("model")}},
+		"api": {[]string{"dispatch-model", "dispatch-lib", "dispatch-platform", "dispatch-projects", "dispatch-identity", "dispatch-graph", "dispatch-asks", "dispatch-deploys"},
+			[]string{claimPath("api")}},
+	}
+}
+
+// carryFiles are the Go files of that fixture, with the shared packages internal/cistore and
+// internal/sharedpiece beside their claimed files, and internal/pglisten, which no note claims.
+func carryFiles() map[string]string {
+	return map[string]string{
+		claimPath("text/text.go"):                            "package text\n",
+		tables.EnvoyTree + "/cmd/dispatch/main.go":           "package main\n",
+		claimPath("outbox/outbox.go"):                        "package outbox\n",
+		claimPath("access/access.go"):                        "package access\n",
+		claimPath("identity/identity.go"):                    "package identity\n",
+		claimPath("graphstore/graphstore.go"):                "package graphstore\n",
+		claimPath("asks/asks.go"):                            "package asks\n",
+		claimPath("delivery/delivery.go"):                    "package delivery\n",
+		tables.EnvoyTree + "/internal/cistore/reader.go":     "package cistore\n",
+		tables.EnvoyTree + "/internal/cistore/cistore.go":    "package cistore\n",
+		tables.EnvoyTree + "/internal/sharedpiece/part.go":   "package sharedpiece\n",
+		tables.EnvoyTree + "/internal/sharedpiece/shared.go": "package sharedpiece\n",
+		tables.EnvoyTree + "/internal/pglisten/pglisten.go":  "package pglisten\n",
+		claimPath("model/model.go"):                          "package model\n",
+		claimPath("api/api.go"):                              "package api\n",
+	}
+}
+
+// carryBase writes the carry fixture with files added or replaced and the modules edited, runs
+// write, and holds that the base passes check --exact with no warning.
+func carryBase(t *testing.T, files map[string]string, edit func(map[string]*moduleSpec)) string {
+	t.Helper()
+	modules, all := carryModules(), carryFiles()
+	if edit != nil {
+		edit(modules)
+	}
+	for name, data := range files {
+		all[name] = data
+	}
+	root := writeRepo(t, moduleRepo(modules, all))
+	mustWrite(t, root)
+	_, exact := checkBoth(t, root)
+	requirePasses(t, exact)
+	return root
+}
+
+// prepare is a carry's preparation pull request, which is not a move: it makes the destination
+// package with one file that holds its package clause, adds the baseline's lines that the carry's
+// imports will need, and runs write.
+func prepare(t *testing.T, root, destination string, lines ...string) {
+	t.Helper()
+	putFiles(t, root, map[string]string{destination + "/doc.go": "package " + path.Base(destination) + "\n"})
+	if len(lines) > 0 {
+		editText(t, root, fixtureBase, func(text string) string { return text + strings.Join(lines, "\n") + "\n" })
+	}
+	mustWrite(t, root)
+}
+
+// carry is the tree that legion-carry makes from a go_decl_extract map: the files it writes, the
+// destination's file with the moved declarations among them, and the files that the extraction
+// empties, which it deletes. It runs no write.
+func carry(t *testing.T, root string, put map[string]string, emptied ...string) {
+	t.Helper()
+	putFiles(t, root, put)
+	removeFiles(t, root, emptied...)
+}
+
+// sharedPieceCarryHead is the head of a prepared carry, with aliases off, that empties deploys'
+// file claim internal/sharedpiece/part.go, the only claimed file of a shared directory outside the
+// walk's roots, into deploys' new package delivery/zzpart, so that internal/sharedpiece keeps only
+// the unclaimed shared.go.
+func sharedPieceCarryHead(t *testing.T) string {
+	t.Helper()
+	root := carryBase(t, nil, nil)
+	prepare(t, root, claimPath("delivery/zzpart"))
+	carry(t, root, map[string]string{claimPath("delivery/zzpart/part.go"): "package zzpart\n\nfunc Part() {}\n"},
+		tables.EnvoyTree+"/internal/sharedpiece/part.go")
+	return root
+}
+
+// proofRepo writes a fixture repository for the proof, with git's repository in its root so that
+// prove lists the tracked files, and returns its root.
+func proofRepo(t *testing.T, modules map[string]*moduleSpec, files map[string]string) string {
+	t.Helper()
+	root := writeRepo(t, moduleRepo(modules, files))
+	gitIn(t, root, "init", "-q")
+	return root
+}
+
+// holding gives the lines of lines that hold each of parts.
+func holding(lines []string, parts ...string) []string {
+	return slices.DeleteFunc(slices.Clone(lines), func(line string) bool {
+		return slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(line, part) })
+	})
+}
+
+// proofModules are the module notes of the proof's fixtures: an order with lib, a platform, a
+// domain module with its family and events file, a module that owns a file of a shared directory,
+// and app and loadtest.
+func proofModules() map[string]*moduleSpec {
+	return map[string]*moduleSpec{
+		"lib":      {nil, []string{claimPath("text"), tables.WireRoot, tables.WireRoot + "/events"}},
+		"platform": {[]string{"dispatch-lib"}, []string{claimPath("outbox")}},
+		"projects": {[]string{"dispatch-lib", "dispatch-platform"}, []string{claimPath("access"), tables.WireRoot + "/projects", tables.WireRoot + "/events/projects.go"}},
+		"asks":     {[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects"}, []string{claimPath("asks"), tables.WireRoot + "/asks", tables.WireRoot + "/events/asks.go"}},
+		"deploys":  {[]string{"dispatch-lib"}, []string{tables.EnvoyTree + "/internal/cistore/reader.go"}},
+		"app":      {[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects", "dispatch-asks", "dispatch-deploys"}, []string{claimPath("app"), tables.EnvoyTree + "/cmd/dispatch"}},
+		"loadtest": {[]string{"dispatch-lib"}, []string{tables.EnvoyTree + "/loadtest"}},
+	}
+}
+
+func proofFiles() map[string]string {
+	return map[string]string{
+		claimPath("text/text.go"):                         "package text\n",
+		claimPath("outbox/outbox.go"):                     "package outbox\n",
+		claimPath("access/access.go"):                     "package access\n",
+		claimPath("asks/asks.go"):                         "package asks\n",
+		claimPath("app/app.go"):                           "package app\n",
+		tables.EnvoyTree + "/cmd/dispatch/main.go":        "package main\n",
+		tables.EnvoyTree + "/loadtest/loadtest.go":        "package loadtest\n",
+		tables.EnvoyTree + "/internal/cistore/reader.go":  "package cistore\n",
+		tables.EnvoyTree + "/internal/cistore/cistore.go": "package cistore\n",
+	}
 }

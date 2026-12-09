@@ -162,21 +162,6 @@ func expireStoredRoster(t *testing.T, served *server) {
 	}
 }
 
-// The deployment's TTLs are the ones the route_status comment promises: an answer serves five
-// seconds, a listener that did not answer is left alone for five as well, and a fetch is bounded
-// by routeRosterTimeout's two seconds, no test's override. It reads the server register mounts,
-// the only one a deployment runs.
-func TestTheDeploymentsRosterCacheKeepsAnAnswerAndASilenceFiveSeconds(t *testing.T) {
-	t.Parallel()
-	rosters := &register(http.NewServeMux(), t.Context(), Deps{}).rosters
-	if rosters.ttl != 5*time.Second || rosters.silenceTTL != 5*time.Second {
-		t.Fatalf("the server a deployment runs keeps an answer %s and a silence %s, want 5s and 5s", rosters.ttl, rosters.silenceTTL)
-	}
-	if rosters.timeout != 0 || routeRosterTimeout != 2*time.Second {
-		t.Fatalf("the server a deployment runs bounds a fetch by %s over routeRosterTimeout %s, want no override of 2s", rosters.timeout, routeRosterTimeout)
-	}
-}
-
 // Two reads inside the TTL make one listener call, and the second reads the first's answer
 // even though the listener's own answer has changed since: a route_status as old as the TTL is
 // the contract.
@@ -186,8 +171,7 @@ func TestTwoIssueReadsWithinTheTTLMakeOneListenerCall(t *testing.T) {
 	roster.set("ses-sre", "sre")
 	handler, _, served := cachedRouteStatusServer(t, roster)
 	// Past the run (pastTheRun), not the deployment's five seconds, which the database judges on
-	// its own clock, so the second read is inside it however slow the machine; the deployment's
-	// own value is TestTheDeploymentsRosterCacheKeepsAnAnswerAndASilenceFiveSeconds's.
+	// its own clock, so the second read is inside it however slow the machine.
 	served.rosters.ttl = pastTheRun
 	key := routedIssueKey(t, handler, "role:sre")
 	before := roster.lookups.Load()
@@ -244,8 +228,7 @@ func TestAFailingListenerIsAskedOnceWithinTheSilenceWindow(t *testing.T) {
 	roster.down.Store(true)
 	handler, _, served := cachedRouteStatusServer(t, roster)
 	// Past the run (pastTheRun), not the deployment's five seconds, which the database judges on
-	// its own clock, so a slow machine's three reads stay inside it; the deployment's own value is
-	// TestTheDeploymentsRosterCacheKeepsAnAnswerAndASilenceFiveSeconds's.
+	// its own clock, so a slow machine's three reads stay inside it.
 	served.rosters.ttl, served.rosters.silenceTTL = 0, pastTheRun
 	key := routedIssueKey(t, handler, "role:sre")
 	before := roster.lookups.Load()

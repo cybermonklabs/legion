@@ -1161,60 +1161,6 @@ func TestEachSocketsAgeFallsInItsWindow(t *testing.T) {
 	}
 }
 
-// A test hook closes every open socket, a person's and a bearer's, with its code, and the page's
-// reconnect is served.
-func requireTheHookClosesEverySocket(t *testing.T, hook string, code int, reason string) {
-	t.Helper()
-	rig := newLiveSocketRig(t, testServerOptions{testHooks: true}, nil)
-	person := rig.dial(t, asUser("alice"))
-	agent := rig.dial(t, withBearer("agent-token"))
-	rig.sockets(t, 2)
-
-	if response := dispatchRequest(t, rig.handler, http.MethodPost, hook, nil, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("POST %s: status=%d body=%s", hook, response.Code, response.Body.String())
-	}
-	for name, client := range map[string]*socketClient{"the person's": person, "the agent's": agent} {
-		if closed := client.closeError(t); closed.Code != code || closed.Text != reason {
-			t.Errorf("%s socket closed with %d %q, want %d %q", name, closed.Code, closed.Text, code, reason)
-		}
-	}
-
-	again := rig.dial(t, asUser("alice"))
-	again.send(t, LiveUnsubscribe{Type: "unsubscribe"})
-	again.refusal(t, "", "INVALID_FRAME")
-}
-
-func TestTheRotateHookClosesEverySocketWithMaxAge(t *testing.T) {
-	t.Parallel()
-	requireTheHookClosesEverySocket(t, "/api/v1/live/_test/rotate", contracts.LiveSocketMaxAgeClose, "max age")
-}
-
-func TestTheDisconnectHookClosesEverySocketWithServiceRestart(t *testing.T) {
-	t.Parallel()
-	requireTheHookClosesEverySocket(t, "/api/v1/live/_test/disconnect", gws.CloseServiceRestart, "")
-}
-
-func TestTheLiveTestHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
-	t.Parallel()
-	t.Run("without test hooks", func(t *testing.T) {
-		rig := newLiveSocketRig(t, testServerOptions{}, nil)
-		client := rig.dial(t, asUser("alice"))
-		for _, hook := range []string{"/api/v1/live/_test/disconnect", "/api/v1/live/_test/rotate"} {
-			if response := dispatchRequest(t, rig.handler, http.MethodPost, hook, nil, "alice"); response.Code != http.StatusNotFound {
-				t.Fatalf("POST %s without DISPATCH_TEST_HOOKS: status=%d, want 404", hook, response.Code)
-			}
-		}
-		client.send(t, LiveUnsubscribe{Type: "unsubscribe"})
-		client.refusal(t, "", "INVALID_FRAME")
-	})
-	t.Run("the delivery socket's hook is gone", func(t *testing.T) {
-		rig := newLiveSocketRig(t, testServerOptions{testHooks: true}, nil)
-		if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/delivery/_test/disconnect", nil, "alice"); response.Code != http.StatusNotFound {
-			t.Fatalf("POST /api/v1/delivery/_test/disconnect: status=%d, want 404", response.Code)
-		}
-	})
-}
-
 // An events subscription that keeps the stream queue full while its writer is held neither holds
 // back the hub's frames nor overflows the hub's queue: the hub's queue fills beside it, and once
 // the writer writes again every hub frame is written ahead of the stream frames still queued.

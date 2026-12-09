@@ -1004,38 +1004,12 @@ func TestAnAgentViewWhoseRelayFailsEndsAsDropped(t *testing.T) {
 	}
 }
 
-// GET /api/v1/agents/{session_id}/stream is gone; the test hook that feeds the in-memory relay
-// stays, since the browser suite's agent views read from it.
+// GET /api/v1/agents/{session_id}/stream is gone.
 func TestTheAgentStreamRouteIsGone(t *testing.T) {
 	t.Parallel()
 	source := agentstream.NewMemory()
 	rig := newLiveSocketRig(t, testServerOptions{testHooks: true, agentStream: source}, nil)
 	if response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/agents/"+plannerSessionID+"/stream", nil, "alice"); response.Code != http.StatusNotFound {
 		t.Errorf("GET the agent stream: status=%d, want 404", response.Code)
-	}
-	if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/agents/"+plannerSessionID+"/stream/_test/publish?as=replay", map[string]any{"v": 1}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("the publish hook: status=%d body=%s, want 200", response.Code, response.Body.String())
-	}
-	if replay, err := source.Replay(t.Context(), plannerSessionID); err != nil || string(replay) != `{"v":1}` {
-		t.Fatalf("the hook set the replay %s (%v), want the body it was sent", replay, err)
-	}
-}
-
-// The responder test hook refuses a member it does not declare, as every test hook does
-// (decodeJSONTestHook): a browser row that misspells `responding` would otherwise be answered 200
-// with the session's verdict left as it was.
-func TestTheResponderTestHookRefusesAMemberItDoesNotDeclare(t *testing.T) {
-	t.Parallel()
-	rig := newLiveSocketRig(t, testServerOptions{testHooks: true, agentStream: agentstream.NewMemory()}, nil)
-	hook := "/api/v1/agents/" + plannerSessionID + "/stream/_test/publish?as=responder"
-	refused := dispatchRequest(t, rig.handler, http.MethodPost, hook, map[string]any{"responding": true, "respondng": true}, "alice")
-	if refused.Code != http.StatusBadRequest {
-		t.Fatalf("the responder hook sent a member it does not declare: status=%d body=%s, want 400", refused.Code, refused.Body.String())
-	}
-	if !strings.Contains(refused.Body.String(), "respondng") {
-		t.Fatalf("the refusal is %s, want it naming the member respondng", refused.Body.String())
-	}
-	if taken := dispatchRequest(t, rig.handler, http.MethodPost, hook, map[string]any{"responding": true}, "alice"); taken.Code != http.StatusOK {
-		t.Fatalf("the responder hook sent only the member it declares: status=%d body=%s, want 200", taken.Code, taken.Body.String())
 	}
 }

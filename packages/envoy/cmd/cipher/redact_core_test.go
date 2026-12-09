@@ -93,8 +93,7 @@ func TestMachineLoginPrintsTheBrokersPageOnlyAsRedactPrintsIt(t *testing.T) {
 // TestEnrollHelpPrintsNoKeyDirectory: enroll's help, and the usage a flag it does not take
 // prints, never print the directory AGENT_SECRETS_KEY_DIR names as --out's default: a person's
 // key dir is where key.pem is, and a help text is pasted wherever a person asks for help. The
-// help still says AGENT_SECRETS_KEY_DIR is --out's default, and still prints the default of
-// --pod-token-file, which is this program's own constant.
+// help still says AGENT_SECRETS_KEY_DIR is --out's default.
 func TestEnrollHelpPrintsNoKeyDirectory(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at redact_core_test.go:101).
 	const secret = "hunter2pw-keydir-6e2f18"
@@ -112,7 +111,7 @@ func TestEnrollHelpPrintsNoKeyDirectory(t *testing.T) {
 		}
 		enroll := "enroll " + strings.Join(row.args, " ")
 		wantNamedNotPrinted(t, enroll+"'s stdout and stderr", stdout.String()+stderr.String(), nil, secret)
-		wantNamedNotPrinted(t, enroll+"'s stderr", stderr.String(), []string{"AGENT_SECRETS_KEY_DIR when not given", `(default "` + defaultPodTokenFile + `")`})
+		wantNamedNotPrinted(t, enroll+"'s stderr", stderr.String(), []string{"AGENT_SECRETS_KEY_DIR when not given"})
 	}
 }
 
