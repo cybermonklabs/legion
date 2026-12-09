@@ -36,8 +36,8 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
  * page's opening view, which draws no signal (dispatch://INFRA-5702/spec#b-r-new-page) - and
  * Conversation - the page with no view on - then Spec, Verification, Plan, Decisions and Threads;
  * the four filters draw signals, Threads draws its count where it has one
- * (dispatch://INFRA-5704/spec#b-r-control), and Dashboard and Conversation draw none. Keys sits at
- * the right end.
+ * (dispatch://INFRA-5704/spec#b-r-control), and Dashboard and Conversation draw none. The Outline
+ * control follows them wherever the caller draws it (`outline`), and Keys sits at the right end.
  *
  * The row is one line at every width (the architect's ruling 5, the 1440 and 390 px pictures).
  * At 760 px and below the row is the one control and Outline,
@@ -64,9 +64,10 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
  * five, before Dashboard, and the small controls measured up to 47 px wider than the row at
  * 1025 px with a view on - it is one control naming the one on, with its signal if drawn, which
  * opens the shared display menu of the seven (`DisplayMenu`), one radio each, the one on
- * checked; below 1024 px the Outline control stands beside it (R2, R14). One query and its
- * negation decide the two (`ONE_CONTROL_QUERY`), so no width answers both shapes or neither, and
- * the row is one line at every width. The menu is placed, named and dismissed by the rules every
+ * checked. One query and its negation decide the two (`ONE_CONTROL_QUERY`), so no width answers
+ * both shapes or neither, and the row is one line at every width. In either shape the Outline
+ * control stands after the views wherever the caller draws it: beside the one control, or after
+ * the row of seven (R2, R14). The menu is placed, named and dismissed by the rules every
  * panel of Dispatch follows (`PanelTrigger`). Enter, Space, Down and Up open it with the focus on
  * the view that is on. A view chosen in it - by a press, or by Up and Down, which choose the
  * previous or the next view as a radio group does - closes it and gives the focus back to the
@@ -83,8 +84,10 @@ export function IssuePresets({
 }: {
   active: Preset;
   issueKey: string;
-  /** The Outline control, beside the one control below 1024 px where the Contents pane is not
-   *  drawn (R14), and undefined wherever no Outline control is drawn. */
+  /** The Outline control, drawn after the views in either shape of the row. The caller draws it
+   *  where the outline is drawn and the Contents pane does not fit the body frame B
+   *  (`slots/view-row.tsx`, `useContentsPaneFit`), so exactly one of the two stands (R14); it is
+   *  undefined wherever no Outline control is drawn. */
   outline?: ReactNode;
   /** What each filter control draws after its name (`presets.ts`'s `filterSignals`). Dashboard
    *  draws no signal, since what waits on the reader is counted in the header
@@ -323,6 +326,9 @@ export function IssuePresets({
           );
         })}
       </div>
+      {/* After the seven, as after the one control. Unlike Keys it takes no margin: its 34 px box
+          is the toggles' own height above the rule, so the row grows no taller where it stands. */}
+      {outline}
       <span className="flex-1" />
       <div className="mb-[7px]">{atTheEnd}</div>
     </div>
