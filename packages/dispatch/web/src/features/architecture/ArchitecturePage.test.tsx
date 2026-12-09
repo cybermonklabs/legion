@@ -1024,6 +1024,7 @@ async function attachmentRangePage({
         await afterFrameAndTasks();
       },
       sizes,
+      unmount: () => pane.view.unmount(),
     };
   } catch (error) {
     close();
@@ -1037,30 +1038,28 @@ test.each(["scroll", "growth", "page growth", "resize"] as const)(
     const page = await attachmentRangePage();
     try {
       await page.settle();
-      expect(page.box.style.minHeight).toBe("278px");
       expect(page.offset()).toEqual({ ancestor: 0, window: 574 });
       expect(document.activeElement).toBe(document.body);
       expect(within(page.list).queryByRole("status")).toBeNull();
       if (release === "scroll") {
         page.move(500);
         await afterFrameAndTasks();
-        expect(page.box.style.minHeight).toBe("278px");
+        expect(page.offset().window).toBe(500);
         page.move(400);
         page.move(574);
         await afterFrameAndTasks();
-        expect(page.box.style.minHeight).toBe("278px");
+        expect(page.offset().window).toBe(574);
         page.move(400);
       } else if (release === "growth" || release === "page growth") {
         page.grow(94, release === "page growth");
       } else {
         page.resize(630);
         await afterFrameAndTasks();
-        expect(page.box.style.minHeight).toBe("278px");
         expect(page.offset().window).toBe(574);
         page.resize(500);
       }
       await afterFrameAndTasks();
-      expect(page.box.style.minHeight).toBe("");
+      expect(page.box.getBoundingClientRect()).toEqual(page.list.getBoundingClientRect());
       expect(page.offset().window).toBe(release === "scroll" ? 400 : 574);
       expect(page.sizes.live()).toBe(0);
     } finally {
@@ -1073,11 +1072,10 @@ test("a completed row keeps an ancestor's range even when the window needs no ro
   const page = await attachmentRangePage({ ancestor: true });
   try {
     await page.settle();
-    expect(page.box.style.minHeight).toBe("278px");
     expect(page.offset()).toEqual({ ancestor: 78, window: 574 });
     page.move(0, true);
     await afterFrameAndTasks();
-    expect(page.box.style.minHeight).toBe("");
+    expect(page.box.getBoundingClientRect()).toEqual(page.list.getBoundingClientRect());
     expect(page.offset()).toEqual({ ancestor: 0, window: 574 });
     expect(page.sizes.live()).toBe(0);
   } finally {
@@ -1091,11 +1089,11 @@ test.each(["navigation", "unmount"] as const)(
     const page = await attachmentRangePage();
     try {
       await page.settle();
-      expect(page.box.style.minHeight).toBe("278px");
+      expect(page.offset()).toEqual({ ancestor: 0, window: 574 });
       if (release === "navigation") await page.navigate();
-      else page.close();
+      else page.unmount();
       await afterFrameAndTasks();
-      expect(page.box.style.minHeight).toBe("");
+      expect(page.box.getBoundingClientRect()).toEqual(page.list.getBoundingClientRect());
       expect(page.sizes.live()).toBe(0);
     } finally {
       page.close();
@@ -1106,16 +1104,17 @@ test.each(["navigation", "unmount"] as const)(
 test("two completed writes share measured local room without accumulating floors", async () => {
   const page = await attachmentRangePage({ writes: 2 });
   try {
+    const before = page.list.getBoundingClientRect();
     await page.settle();
-    expect(page.box.style.minHeight).toBe("372px");
     expect(page.offset().window).toBe(668);
+    expect(page.box.getBoundingClientRect()).toEqual(before);
     await page.settle(1);
-    expect(page.box.style.minHeight).toBe("372px");
     expect(page.offset().window).toBe(668);
+    expect(page.box.getBoundingClientRect()).toEqual(before);
     expect(within(page.list).getAllByRole("listitem")).toHaveLength(1);
     page.move(400);
     await afterFrameAndTasks();
-    expect(page.box.style.minHeight).toBe("");
+    expect(page.box.getBoundingClientRect()).toEqual(page.list.getBoundingClientRect());
     expect(page.offset().window).toBe(400);
     expect(page.sizes.live()).toBe(0);
   } finally {
@@ -1127,7 +1126,7 @@ test("an unmeasurable local box retains no speculative document floor", async ()
   const page = await attachmentRangePage({ width: 0 });
   try {
     await page.settle();
-    expect(page.box.style.minHeight).toBe("");
+    expect(page.box.getBoundingClientRect().height).toBe(page.list.getBoundingClientRect().height);
     expect(page.offset().window).toBe(480);
     expect(page.sizes.live()).toBe(0);
   } finally {
@@ -1139,7 +1138,7 @@ test("a completed row whose natural range covers the offset keeps no unnecessary
   const page = await attachmentRangePage({ offset: 400 });
   try {
     await page.settle();
-    expect(page.box.style.minHeight).toBe("");
+    expect(page.box.getBoundingClientRect()).toEqual(page.list.getBoundingClientRect());
     expect(page.offset().window).toBe(400);
     expect(page.sizes.live()).toBe(0);
   } finally {

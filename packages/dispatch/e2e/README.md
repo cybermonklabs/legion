@@ -419,7 +419,16 @@ that loses its tag drops out of them with no failure: read a project's rows with
 `bunx playwright test --config e2e/playwright.config.ts --project=<name> --list`. And
 `e2e/__tests__/row-configurations.test.ts` refuses a row that runs twice in one
 engine, viewport, origin and server-process count. The iPhone project uses Chromium with iPhone
-13 viewport, touch, and user-agent emulation. A deployed run (`bun run e2e:deployed`) uses the
+13 viewport, touch, and user-agent emulation.
+
+The components-write row in `architecture.e2e.ts` carries `@phone` because removing its saved
+row can shorten the page below the reader's current offset.
+The two live-loss send rows in `keyboard-agents.e2e.ts` carry it because conversation growth
+above the composer can trigger native scroll anchoring at the narrow layout.
+Both send timings run: after the sending state renders, and before that render.
+These rows require unchanged window and box offsets, not only an absence of focus or scroll calls.
+
+A deployed run (`bun run e2e:deployed`) uses the
 same projects but the two stubbed ones, the three `-alone` ones and `chromium-bus`, so its
 `iphone` project also runs only the `@phone` tests, and it holds no wall-clock row: that command
 names no project, and the three wall-clock projects are out of the default selection. A deployed

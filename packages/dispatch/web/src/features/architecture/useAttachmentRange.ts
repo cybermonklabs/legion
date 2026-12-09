@@ -9,6 +9,12 @@ interface AttachmentRange {
   readonly retain: () => void;
 }
 
+function isMeasurable(rect: DOMRectReadOnly): boolean {
+  return (
+    Number.isFinite(rect.height) && Number.isFinite(rect.width) && rect.height > 0 && rect.width > 0
+  );
+}
+
 /**
  * Keeps room below a side list when a completed write no longer owes a focus landing. The outer
  * box holds a measured height; its one child, the section, always draws at its natural height,
@@ -19,8 +25,8 @@ interface AttachmentRange {
  * The release rule is useFootInset's standsInRoom arithmetic, applied to the window and the
  * list's scrolling ancestors: losing the room must leave every current offset in range. Scroll,
  * resize and content growth check it again; none blindly drops room from under the reader. The
- * watches exist only while room is held. A navigation, a change of side list or unmount restores
- * the local style and stops every watch. A second write measures the same box, not another copy
+ * watches exist only while room is held. A navigation, a change of side list or unmount clears
+ * the local floor and stops every watch. A second write measures the same box, not another copy
  * of its room.
  */
 export function useAttachmentRange(list: string) {
@@ -36,8 +42,6 @@ export function useAttachmentRange(list: string) {
       let sizes: ResizeObserver | undefined;
       let mutations: MutationObserver | undefined;
       const watched = new Set<Element>();
-      const value = box.style.getPropertyValue("min-height");
-      const priority = box.style.getPropertyPriority("min-height");
       const release = () => {
         cancelAnimationFrame(frame);
         frame = 0;
@@ -50,8 +54,7 @@ export function useAttachmentRange(list: string) {
         window.removeEventListener("resize", checkNextFrame);
         if (height === 0) return;
         height = 0;
-        if (value === "") box.style.removeProperty("min-height");
-        else box.style.setProperty("min-height", value, priority);
+        box.style.removeProperty("min-height");
       };
       const scrollers = () => {
         const scrolls: HTMLElement[] = [];
@@ -72,14 +75,7 @@ export function useAttachmentRange(list: string) {
           return;
         }
         const drawn = content.getBoundingClientRect();
-        if (
-          !Number.isFinite(drawn.height) ||
-          !Number.isFinite(drawn.width) ||
-          drawn.height <= 0 ||
-          drawn.width <= 0
-        ) {
-          return;
-        }
+        if (!isMeasurable(drawn)) return;
         const room = Math.max(0, Math.ceil(height - drawn.height));
         if (room === 0) {
           release();
@@ -129,20 +125,25 @@ export function useAttachmentRange(list: string) {
             return;
           }
           const measured = box.getBoundingClientRect();
-          if (
-            !Number.isFinite(measured.height) ||
-            !Number.isFinite(measured.width) ||
-            measured.height <= 0 ||
-            measured.width <= 0
-          ) {
-            return;
-          }
+          if (!isMeasurable(measured)) return;
           pending = true;
           height = measured.height;
           box.style.setProperty("min-height", `${height}px`);
           if (sizes !== undefined) return;
           sizes = new ResizeObserver(checkNextFrame);
-          mutations = new MutationObserver(followContent);
+          mutations = new MutationObserver((records) => {
+            const changed = records.some((record) => {
+              if (record.type !== "childList" || !(record.target instanceof Element)) return false;
+              if (record.target !== box && record.target.contains(box)) return true;
+              // A former parent no longer contains a removed or reparented box.
+              for (const removed of record.removedNodes) {
+                if (removed.contains(box)) return true;
+              }
+              return false;
+            });
+            if (changed) followContent();
+            else checkNextFrame();
+          });
           mutations.observe(document.body, { characterData: true, childList: true, subtree: true });
           followContent();
           window.addEventListener("scroll", checkNextFrame, { capture: true, passive: true });
