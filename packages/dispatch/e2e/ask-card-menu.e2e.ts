@@ -610,8 +610,8 @@ test("a question handed on names who handed it on and when, and whose turn it is
   }
 });
 
-// SLOW(>=2s): two removals confirmed and read back, from the popover the asker's chevron opens.
-test("the chevron beside the asking agent's name opens the Reaches list, whose Unfollow and Unsubscribe take a session off", async ({
+// SLOW(>=2s): two removals confirmed and read back, in the recipients the card's Reaches discloses.
+test("the card's Reaches disclosure opens its recipients in place, whose Unfollow and Unsubscribe take a session off", async ({
   browser,
 }) => {
   await seedProject();

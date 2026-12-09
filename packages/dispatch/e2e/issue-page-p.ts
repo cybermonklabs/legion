@@ -877,12 +877,11 @@ function readLabelsAgainstTheCount(box: Element): LabelsAgainstTheCount {
     }
   }
   const count = group.querySelector("[data-layout-more]");
+  // This runs in the page, so the count's state is read in the frame its chips are measured in.
+  const expanded = count?.getAttribute("aria-expanded") === "true";
   return {
     cut,
-    left:
-      count?.getAttribute("aria-expanded") === "true"
-        ? 0
-        : Number(/\d+/.exec(count?.textContent ?? "")?.[0] ?? "0"),
+    left: expanded ? 0 : Number(/\d+/.exec(count?.textContent ?? "")?.[0] ?? "0"),
     whole,
   };
 }

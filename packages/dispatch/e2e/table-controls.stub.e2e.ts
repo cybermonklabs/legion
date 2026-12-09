@@ -380,6 +380,7 @@ test("each page draws every shared control its design gives it, and no other @pr
       // are newer than its thread, so its second row is another ask; keep the first row closed
       // for `surface.select`, since an open card draws no mark checkbox.
       const question = surface.root.locator("[data-inbox-row]").nth(1);
+      // The asks come in one answer and sort above the older thread, so this read names that ask.
       const id = await question.getAttribute("data-inbox-row");
       if (id === null) throw new Error("the drawer's second question has no row id");
       await openDrawerRow(page, id);

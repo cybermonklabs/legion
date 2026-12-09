@@ -6216,8 +6216,8 @@ test("the project List's header filters draw no count while the closed issues th
 // the subscriber read's rows as none while it has no answer
 // (`subscribersQuery.data ?? EMPTY_SUBSCRIBERS`, features/inbox/AskRecipients.tsx:276) and holds
 // the count back only on a failure (`const counted = !subscribersQuery.isError`, :288), so the
-// heading draws `reachLabel` over the followers alone. The Recipients list stands in the popover
-// the card's asker chevron opens (`openAskRecipients`), under that `Reaches N` heading.
+// heading draws `reachLabel` over the followers alone. The Recipients list stands in the card's
+// Reaches disclosure (`openAskRecipients`), under that `Reaches N` heading.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
 test("an Inbox card's Reaches draws no count while the subscribers it counts are out @firefox @webkit", async ({

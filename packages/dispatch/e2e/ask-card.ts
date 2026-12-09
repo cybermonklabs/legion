@@ -24,9 +24,10 @@ import { itemOf, waitingOf } from "./dashboard-support";
 import { blockId, indexedBlockAsk } from "./editor";
 import type { FakeModelRule } from "./fake-model";
 import { modelRequests } from "./fake-model-helpers";
-import { drawer, peekTrigger } from "./inbox-drawer";
+import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxPane, inboxRow } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
+import { expandedState } from "./settled";
 
 /** The deployment Rewrite and Define's model group names in the harness (`e2e/run-server.sh`),
  *  which every one of their calls to the stand-in carries as its model. */
@@ -84,9 +85,10 @@ function blockSpec(question: string): string {
   return `${SPEC}\n:::ask{#${BLOCK} urgency="high" multiple="false"}\n${fixtureQuestion(question)}\n\n- Run it first: Audit before the move.\n${MARKUP_OPTION_LINE}\n:::\n`;
 }
 
-/** The surfaces an open question is answered on: the six card surfaces, and the two views
- *  main added to an issue's page since, which draw the ask by its body with no card around it -
- *  the Dashboard tab's waiting list, and the new issue page's opened thread record. */
+/** The surfaces an open question is answered on: the six card surfaces, and the two views of an
+ *  issue's page that host the same framed card - the Dashboard tab's waiting list
+ *  (`issue-page/AskRowCard.tsx`), and the new issue page's opened thread record
+ *  (`issue-page/threads/ThreadRecord.tsx`). */
 export type Surface =
   | "inbox row"
   | "reading pane"
@@ -107,8 +109,8 @@ export const SURFACES: readonly Surface[] = [
   "decision block",
 ];
 
-/** The two views of an issue's page whose ask body draws the same split button and keys
- *  (`dashboard/DashboardAskBody.tsx`), and keeps the urgency word beside the kind. */
+/** The two views of an issue's page, which host the same framed card, with its split button and
+ *  keys. */
 export const ISSUE_PAGE_SURFACES: readonly Surface[] = ["dashboard tab", "thread record"];
 
 /** One question, seeded for one surface. */
@@ -190,8 +192,7 @@ export async function seedSurface(
 
 /** The card of one question where a surface draws it, and how a reader takes it in hand. */
 export interface Hand {
-  /** The card: its `data-ask-card` article, or on the issue page's two views the ask body
-   *  (`data-ask-body`), which no card stands around. */
+  /** The card: its `data-ask-card` article. */
   readonly card: Locator;
   /** What draws the card and its badge: the card itself, or on a decision block the block's
    *  frame, whose header carries the badge. */
@@ -204,11 +205,11 @@ export interface Hand {
   readonly grab: () => Promise<void>;
 }
 
-/** Opens `surface` on `seeded`'s question at 1440 px and waits for its card. An Inbox row is a
- *  row of the Inbox's drawer, the one Inbox that draws each row as its own card: below 1280 px
- *  the Inbox page's row names the ask alone, and the reading view it opens draws the card as the
- *  reading pane does. The thread record is the new issue page's, which this turns on
- *  for alice in the page's context before it loads. */
+/** Opens `surface` on `seeded`'s question at 1440 px and waits for its card. An Inbox row is the
+ *  Inbox drawer's row, opened as its card (`openDrawerRow`): the drawer is the one Inbox that
+ *  draws a row as its own card, since below 1280 px the Inbox page's row names the ask alone and
+ *  the reading view it opens draws the card as the reading pane does. The thread record is the
+ *  new issue page's, which this turns on for alice in the page's context before it loads. */
 export async function openSurface(page: Page, surface: Surface, seeded: Seeded): Promise<Hand> {
   const { askId, issueKey } = seeded;
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -228,6 +229,7 @@ export async function openSurface(page: Page, surface: Surface, seeded: Seeded):
     case "inbox row": {
       await page.goto("/agents");
       await peekTrigger(page).click();
+      await openDrawerRow(page, askId);
       const card = drawer(page).locator(`[data-inbox-row="${askId}"] ${cardSelector}`);
       await expect(card).toBeVisible();
       return ownHand(card);
@@ -282,16 +284,14 @@ export async function openSurface(page: Page, surface: Surface, seeded: Seeded):
         id: askId,
         kind: "question",
       });
-      const card = item.locator("[data-ask-body]");
+      const card = item.locator(cardSelector);
       await expect(card).toBeVisible();
       return ownHand(card);
     }
     case "thread record": {
       await withIssuePage(page.context(), "alice");
       await page.goto(`/issues/${issueKey}/threads/${askId}`);
-      const card = page.locator(
-        `[data-thread-record="${askId}"] [data-thread-entry="${askId}"] [data-ask-body]`
-      );
+      const card = page.locator(`[data-thread-record="${askId}"] ${cardSelector}`);
       await expect(card).toBeVisible();
       return ownHand(card);
     }
@@ -551,16 +551,15 @@ export async function askBack(card: Locator, text: string): Promise<void> {
   await card.locator("[data-ask-action]").click();
 }
 
-/** Opens Reaches on a framed card, or the asker's recipient popover on a direct-body host. */
+/** Opens the Reaches disclosure in `card` - an ask card's `data-ask-card` article, or a decision
+ *  block's frame around one - unless it stands open, and hands back its Recipients region. Every
+ *  host draws the ask in that card (`inbox/AskCard.tsx`, the ask body's one host), whose Reaches
+ *  stands at the left of its answer's line of controls. */
 export async function openAskRecipients(card: Locator): Promise<Locator> {
   await expect(card).toBeVisible();
-  if ((await card.locator("[data-ask-byline]").count()) > 0) {
-    const recipients = card.getByRole("region", { name: "Recipients" });
-    const reaches = recipients.getByRole("button", { name: /^Reaches/ });
-    await expect(reaches).toBeVisible();
-    if ((await reaches.getAttribute("aria-expanded")) !== "true") await reaches.click();
-    return recipients;
-  }
-  await card.locator('[data-control="panel-trigger"]').click();
-  return card.page().getByRole("dialog").getByRole("region", { name: "Recipients" });
+  const recipients = card.getByRole("region", { name: "Recipients" });
+  const reaches = recipients.getByRole("button", { name: /^Reaches/ });
+  await expect(reaches).toBeVisible();
+  if ((await expandedState("the card's Reaches", reaches)) === "shut") await reaches.click();
+  return recipients;
 }

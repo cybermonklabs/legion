@@ -448,9 +448,13 @@ export function AskCard({
         className="relative mt-3"
         data-ask-card={displayedAsk.id}
         data-testid={`ask-${displayedAsk.id}`}
+        // The card in hand, as the framed card's article below is: a press on its own text, not
+        // on a control, gives the card itself the focus, so its Enter puts the cursor in the
+        // answer box (`askCardLeadKeys`). Out of the Tab order: its controls are the stops.
+        ref={setArticle}
+        tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
       >
         {content}
-        {readNotice}
       </article>
     );
   }

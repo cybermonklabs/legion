@@ -4886,8 +4886,8 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
       await page.goto("/");
       await expect(inboxRow(page, ask.id)).toBeVisible();
       const card = await askCard(page, ask.id);
-      // The card, and the popover its asker's chevron opens, which holds the Recipients list
-      // under its `Reaches N` heading: each control a removal can hand the focus to is in one.
+      // The card, whose Reaches disclosure holds the Recipients list under its `Reaches N`
+      // heading: each control a removal can hand the focus to is in it.
       const inCard = `[data-testid="ask-${ask.id}"]`;
       const recipients = await openAskRecipients(card);
       await expect(recipients.getByRole("button", { name: /^Reaches/ })).toHaveText(/^Reaches 3/);

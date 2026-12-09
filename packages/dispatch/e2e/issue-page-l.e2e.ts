@@ -94,6 +94,7 @@ import { focusedNodeFacts, historyItem, historyPanel, whollyInHistoryView } from
 import { withIssuePage } from "./issue-page-option";
 import { runClockUntil, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
+import { settledValue } from "./settled";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -783,10 +784,13 @@ async function replyToMessage(key: string, turn: string, words: string): Promise
  *  a reply sent from it in that box (`history-landing.ts`), so the reply is read there as the
  *  history's own parts are (`whollyInHistoryView`), and not by `onScreen`, whose bounds are the
  *  outline's: the box at the foot of the outline's column stands beside the sidebar, not over
- *  it. That reading is the vertical one; the reply also stands inside the window, and across
- *  inside what that box shows, the box found as that reading finds it, each to a pixel. */
+ *  it. That reading is the vertical one, read until two reads agree (`settledValue`); the reply
+ *  also stands inside the window, and across inside what that box shows, the box found as that
+ *  reading finds it, each to a pixel. */
 async function replyOffScreen(reply: Locator): Promise<string[]> {
-  const inView = await whollyInHistoryView(reply);
+  const inView = await settledValue("whether the reply stands wholly in the history's view", () =>
+    whollyInHistoryView(reply)
+  );
   return await reply.evaluate((element, inView) => {
     let box: HTMLElement | null = element.parentElement;
     while (box !== null && !["auto", "scroll"].includes(getComputedStyle(box).overflowY)) {

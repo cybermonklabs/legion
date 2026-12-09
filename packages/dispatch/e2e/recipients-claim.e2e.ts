@@ -56,8 +56,8 @@ test("the ask card lists the issue's claimant and route, and drops the claimant 
   try {
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    // The routing list is in the popover the chevron beside the asker's name opens; the card
-    // itself carries no line of it.
+    // The routing list is in the card's Reaches disclosure, which stands closed until the reader
+    // opens it.
     const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 3");
     await expect(
@@ -339,8 +339,8 @@ test("a route change in a status write moves the open card's route row without a
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
     // From 1280 px this card is the reading column's: the question the Inbox selected when the
-    // page opened, with the list's short rows beside it. The list is in the popover the chevron
-    // beside the asker's name opens, in the column, so the reader's hand is on no row at all.
+    // page opened, with the list's short rows beside it. The list is in the card's Reaches
+    // disclosure, in the column, so the reader's hand is on no row at all.
     const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 2");
     const viaIssue = recipients.getByRole("list", { name: "Via claim or route" });
