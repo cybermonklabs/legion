@@ -472,8 +472,8 @@ filegroup(
         ],
     ) + [
         "package.json",
-        # The harness quotes each value it prints with the scripts' shellQuote.
-        "scripts/shell-quote.ts",
+        # The harness quotes each value it prints with @legion/envoy-client/shell-quote.
+        "//packages/envoy-client:srcs",
         "tsconfig.json",
         "//packages/proof-editor:srcs",
     ],

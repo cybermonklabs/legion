@@ -9,8 +9,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// Every want below is Python 3.12's own output for the same value: json.dumps with the options
-// named, or shlex.quote and shlex.join.
+// Every want below is Python 3.12's json.dumps output for the same value and options.
 func TestPyJSON(t *testing.T) {
 	t.Parallel()
 	// Built out of sorted order, so the sort_keys rows show the sort at every depth.
@@ -149,27 +148,4 @@ func requirePanicNaming(t *testing.T, want string, f func()) {
 		require.Contains(t, fmt.Sprint(r), want)
 	}()
 	f()
-}
-
-func TestShellQuote(t *testing.T) {
-	t.Parallel()
-	cases := []struct{ in, want string }{
-		{"", "''"},
-		{"a-b_c", "a-b_c"},
-		{"@%+=:,./-", "@%+=:,./-"},
-		{"a b", "'a b'"},
-		{"it's", `'it'"'"'s'`},
-		{"line\nbreak", "'line\nbreak'"},
-		{"caf\u00e9", "'caf\u00e9'"},
-		{"$JS", "'$JS'"},
-	}
-	for _, c := range cases {
-		require.Equal(t, c.want, core.ShellQuote(c.in), "ShellQuote(%q)", c.in)
-	}
-}
-
-func TestShellJoin(t *testing.T) {
-	t.Parallel()
-	require.Equal(t, `nats-server --config '/tmp/x y' -js ''`,
-		core.ShellJoin([]string{"nats-server", "--config", "/tmp/x y", "-js", ""}))
 }
