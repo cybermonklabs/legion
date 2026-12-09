@@ -479,13 +479,34 @@ func TestAPriorityPageRefusesAnAfterItCannotAnswer(t *testing.T) {
 		refusals = append(refusals, struct{ name, target, message string }{"a cursor with " + name,
 			"/api/v1/issues?advances=ref-p&limit=50&after=" + url.QueryEscape(value), priorityPageAfterUndecoded})
 	}
-	for _, refusal := range refusals {
+	refuse := func(on http.Handler, refusal struct{ name, target, message string }) {
 		t.Run(strings.ReplaceAll(refusal.name, " ", "_"), func(t *testing.T) {
-			response := dispatchRequest(t, handler, http.MethodGet, refusal.target, nil, "alice")
+			response := dispatchRequest(t, on, http.MethodGet, refusal.target, nil, "alice")
 			body := decodeBody[refusalAnswer](t, response)
 			if response.Code != http.StatusBadRequest || body.Code != "INVALID_QUERY" || !strings.Contains(body.Error, refusal.message) {
 				t.Fatalf("%s: status=%d body=%.400s, want 400 INVALID_QUERY saying %q", refusal.target, response.Code, response.Body.String(), refusal.message)
 			}
 		})
+	}
+	for _, refusal := range refusals {
+		refuse(handler, refusal)
+	}
+
+	// A filled store makes the valid cursor reach the page's own statement (priorityPageQuery), not
+	// the unfilled server's refusal (priorityPageAfterUnserved).
+	fillPriorityMembers(t, database)
+	trace := &speedTrace{}
+	paging, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace})
+	target := "/api/v1/issues?advances=ref-p&limit=50&after=" + cursor
+	if _, sent := listingRequest(t, paging, trace, target); sent.sql != priorityPageTexts.stored.after && sent.sql != priorityPageTexts.resolved.after {
+		t.Fatalf("%s on the filled store sent a statement that is not a page of one priority's issues after a cursor (priorityPageQuery)", target)
+	}
+	unrepresentable := map[string]string{
+		"a NUL in its rank": base64.RawURLEncoding.EncodeToString([]byte(`{"s":4,"r":"U\u0000","c":"2026-12-06T00:00:00Z","k":"REF-1"}`)),
+		"a NUL in its key":  base64.RawURLEncoding.EncodeToString([]byte(`{"s":4,"r":"U","c":"2026-12-06T00:00:00Z","k":"REF-\u00001"}`)),
+	}
+	for name, value := range unrepresentable {
+		refuse(paging, struct{ name, target, message string }{"a cursor with " + name,
+			"/api/v1/issues?advances=ref-p&limit=50&after=" + url.QueryEscape(value), priorityPageAfterUndecoded})
 	}
 }

@@ -110,7 +110,8 @@ func priorityPageCursorOf(issue model.IssueSummary) string {
 }
 
 // parsePriorityPageCursor reads `after`, one value that priorityPageCursorOf wrote: a status place
-// from 1 to issueStatusOutsidePlace, a rank, a creation time and a key. Anything else is refused.
+// from 1 to issueStatusOutsidePlace, a rank, a creation time and a key, the rank and the key
+// without NUL, which PostgreSQL's text cannot hold. Anything else is refused.
 func parsePriorityPageCursor(values []string) (*priorityPageCursor, error) {
 	refusal := errorf(apicode.InvalidQuery, priorityPageAfterUndecoded)
 	if len(values) != 1 {
@@ -130,6 +131,9 @@ func parsePriorityPageCursor(values []string) (*priorityPageCursor, error) {
 		return nil, refusal
 	}
 	if *read.Status < 1 || *read.Status > issueStatusOutsidePlace {
+		return nil, refusal
+	}
+	if strings.ContainsRune(*read.Rank, '\x00') || strings.ContainsRune(*read.Key, '\x00') {
 		return nil, refusal
 	}
 	return &priorityPageCursor{Status: *read.Status, Rank: *read.Rank, CreatedAt: *read.CreatedAt, Key: *read.Key}, nil
