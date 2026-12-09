@@ -23,8 +23,9 @@ const codeLineReadBytes = 1
 
 // codeLineWritingBudget bounds the writings of runs again across the render, with the decision
 // pass after each, in units: each costs 1+floor(runBytes/Cw), with Cw=codeLineWritingBytes and
-// runBytes the bytes of the run's writing before it. Reads are charged separately. The final safe
-// writing is outside this count and happens at most once for each run.
+// runBytes the bytes of the run's writing before it. A try of a line ending as it is again
+// (codeLineRun.restore) is such a writing. Reads are charged separately. The final safe writing is
+// outside this count and happens at most once for each run.
 //
 // Calibration in a 2-CPU gVisor pod at GOMAXPROCS=2 timed each writing of a run with the decision
 // pass after it, less the time inside Go's reader there, which the read budget counts: 529,652

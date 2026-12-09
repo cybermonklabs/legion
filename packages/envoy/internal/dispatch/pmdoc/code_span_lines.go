@@ -33,13 +33,20 @@ import (
 // before it on that line, or one after a hard break or a line ending of text - with a fence of
 // three backticks or more opens a fenced code block there unless the line holds a backtick after
 // the fence, so each line ending of its code before its first backtick is written as a space, and
-// the line holds it.
+// the line holds it. Where the line above leaves the paragraph itself after a line ending of code,
+// the line is read after the real line before that one too: as the third line after the two where
+// they continue the paragraph together, and otherwise under the two run into one line, as the line
+// ending between them then has to be a space.
 //
 // A line ending is decided once the run holding it is written, against the markdown written
 // (codeLinesWritten), so the line above it holds the escapes and the markers written there and the
-// line after it the closing fence and the text after the span. Text holding a blank line - two
-// line endings with only spaces and tabs between - is written as it is: the blank line ends the
-// paragraph before any reader reads the span.
+// line after it the closing fence and the text after the span. The run's line endings are decided
+// from the last back, and the run is written again until none is to be a space; each one then
+// written as a space is tried as it is again, in a writing of the whole run, and stays a line
+// ending where that writing has none to be a space. So each space the run keeps is one its final
+// bytes need: written as the line ending it was, it leaves a line ending of the run changing the
+// paragraph. Text holding a blank line - two line endings with only spaces and tabs between - is
+// written as it is: the blank line ends the paragraph before any reader reads the span.
 //
 // Joined continuations are kept as bounded stand-ins. They preserve block starts, whole-line
 // delimiters, directive and fence characters, line endings and table cell counts even when another
@@ -48,12 +55,13 @@ import (
 // preserve equality with its other line.
 //
 // A rendering spends bounded budgets deciding line endings so: one of reads (codeLineReadBudget)
-// and one of writings again (codeLineWritingBudget). Past either, each later line ending is a
-// space unless the next line begins with an ASCII letter and stands behind the whole prefix of the
-// typed block around the paragraph, and a line-start span's fence still has its code's line
-// endings before its first backtick written as spaces (codeLinesSafeJoined): a line feed before a
-// line that changes nothing can then be a space, as the browser editor's writer writes it before
-// such a line, and both readers read the paragraph back whole.
+// and one of writings again (codeLineWritingBudget), which a try of a line ending as it is again
+// spends as well. Past either, each later line ending is a space unless the next line begins with
+// an ASCII letter and stands behind the whole prefix of the typed block around the paragraph, and
+// a line-start span's fence still has its code's line endings before its first backtick written as
+// spaces (codeLinesSafeJoined): a line feed before a line that changes nothing can then be a
+// space, as the browser editor's writer writes it before such a line, and both readers read the
+// paragraph back whole.
 //
 // The browser editor's writer keeps its own rule, a space before each line one of its `atBreak`
 // patterns matches and before a line opening a directive Go's reader refuses
@@ -128,69 +136,200 @@ func (r *renderer) writeCodeSpanText(text string, index, offset int, crlf, recor
 // ending of its code is then decided against the markdown written (codeLinesJoined). Where one is
 // to be a space, the run is written again from the start with those line endings spaces in its
 // code's text, so it is read back (inlineWithEscapes) as the text it writes, and the line endings
-// left are decided again against that writing, until none is to be a space. The render records
-// each code span's text it wrote so (codeJoins), from which writtenTree gives the tree it wrote.
+// left are decided again against that writing, until none is to be a space (decide). A line
+// ending is decided from the line after it, run on through the line endings after it that are
+// spaces, and the line above it as the writing holds it, so a space decided later can leave one
+// decided earlier needless: the line under that one changed the paragraph only until the later
+// space ran it on. So each line ending written as a space is then tried as it is again, from the
+// first, in a writing of the whole run that changes nothing else, and is kept so where no line
+// ending of that writing is to be a space; the tries start again from the first while one is kept
+// (restore). Every writing is built from nodes and the line endings of the run's first writing,
+// so a code span all of whose line endings are written as they are is written as given. The
+// render records each code span's text it wrote otherwise (codeJoins), from which writtenTree
+// gives the tree it wrote.
 //
-// Each nonfinal pass replaces at least one code line ending with a space and introduces none.
-// With k line endings there are at most k+1 writings. Each writing after a run's first, with the
-// decision pass after it, spends 1+floor(runBytes/Cw) units of the rendering's budget of writings
-// (codeLineWritingBudget, codeLineWritingBytes), charged before it is written, and each read its
-// units of the budget of reads (codeLineReadBudget). Where either would pass its budget, the
-// rendering reads no more lines back: the run's current writing is decided whole by the safe
-// rule (codeLinesSafeJoined), its decisions so far included, since a join the safe rule makes
-// can change the line above one the probe kept, and the run is written once more and is final.
-// Probes read adjacent lines, not the document; joined continuations have bounded stand-ins.
-// joinOnward resolves an opening fence's chain of line endings in one pass rather than writing
-// the whole run again for each line. A renderer with no budget (codeWork nil) refuses to decide
-// any.
+// Each pass of decide replaces at least one code line ending with a space and introduces none, and
+// each try restore keeps takes one back, so with k line endings, j of them spaces once decide
+// ends, there are at most k+1 writings before restore and j(j+1)/2 tries in it. Each writing after
+// a run's first, a try among them, with the decision pass after it, spends 1+floor(runBytes/Cw)
+// units of the rendering's budget of writings (codeLineWritingBudget, codeLineWritingBytes),
+// charged before it is written, and each read its units of the budget of reads
+// (codeLineReadBudget). Where either would pass its budget, the rendering reads no more lines
+// back: the run's current writing - in restore the last writing it kept, its bytes put back as
+// they were - is decided whole by the safe rule (codeLinesSafeJoined), its decisions so far
+// included, since a join the safe rule makes can change the line above one the probe kept, and
+// the run is written once more and is final. restore runs only where decide ended within both
+// budgets. Probes read adjacent lines, not the document; joined continuations have bounded
+// stand-ins. joinOnward resolves an opening fence's chain of line endings in one pass rather than
+// writing the whole run again for each line. A renderer with no budget (codeWork nil) refuses to
+// decide any.
 func (r *renderer) codeLinesWritten(nodes []*Node, prefix string) {
 	if r.codeWork == nil {
 		panic("pmdoc: a renderer with no code line budget writes a code span's line endings")
 	}
-	run := r.codeRuns
+	number := r.codeRuns
 	r.codeRuns++
 	r.codeWork.runs++
-	from := r.b.Len()
-	written := nodes
 	// The probe reads the containers and prefix alone, which no writing of the run changes.
-	probe := r.newCodeLineProbe(prefix)
-	for {
-		r.inlineWithEscapes(written, prefix, inlineContext{startsLine: true})
-		if r.err != nil {
-			return
-		}
-		safe := r.codeWork.spent
-		joined := r.codeLinesJoined(written, from, probe)
-		if joined != nil && !r.codeWork.spent {
-			r.spendCodeLineWriting(r.b.Len() - from)
-		}
-		if !safe && r.codeWork.spent {
-			joined = r.codeLinesJoined(written, from, probe)
-		}
-		if joined == nil {
-			break
-		}
-		r.b.Truncate(from)
-		written = joined
-		if r.codeWork.spent {
-			r.inlineWithEscapes(written, prefix, inlineContext{startsLine: true})
-			if r.err != nil {
-				return
-			}
-			break
-		}
+	run := &codeLineRun{r: r, nodes: nodes, written: nodes, prefix: prefix, from: r.b.Len(), probe: r.newCodeLineProbe(prefix)}
+	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true})
+	if r.err != nil {
+		return
 	}
-	for index, node := range written {
+	run.breaks = slices.Clone(r.codeBreaks)
+	run.joined = make([]bool, len(run.breaks))
+	if !run.decide() {
+		return
+	}
+	if !r.codeWork.spent && !run.restore() {
+		return
+	}
+	for index, node := range run.written {
 		if node != nodes[index] {
-			r.codeJoins = append(r.codeJoins, codeJoin{run: run, child: index, node: nodes[index], joined: node})
+			r.codeJoins = append(r.codeJoins, codeJoin{run: number, child: index, node: nodes[index], joined: node})
 		}
 	}
 }
 
-// codeLinesJoined returns nodes with the code line endings that change the paragraph replaced by
-// spaces, or nil if none change. It decides from the last line ending back, using already-decided
-// joins to construct each following line. Held stand-ins retain the facts a later probe reads,
-// including a counted placeholder for table columns. Only the probe's copy is materialized.
+// codeLineRun is a run codeLinesWritten writes: its nodes as given and its prefix, where its
+// writing starts in the markdown (from), the probe its line endings are judged with, each code line
+// ending its first writing wrote (breaks), which of those its writing now writes as spaces
+// (joined), and the nodes that writing wrote (written). The writing writes the others as line
+// endings, in order, as r.codeBreaks records them.
+type codeLineRun struct {
+	r       *renderer
+	nodes   []*Node
+	written []*Node
+	prefix  string
+	from    int
+	probe   *codeLineProbe
+	breaks  []codeBreak
+	joined  []bool
+}
+
+// decide writes the run again with each line ending codeLinesJoined finds changing the paragraph
+// as a space, until it finds none, or, once a budget is spent, writes the run once more as the
+// safe rule decides it. It reports false where a writing fails (r.err).
+func (run *codeLineRun) decide() bool {
+	r := run.r
+	for {
+		safe := r.codeWork.spent
+		joins := r.codeLinesJoined(run.written, run.from, run.probe)
+		if joins != nil && !r.codeWork.spent {
+			r.spendCodeLineWriting(r.b.Len() - run.from)
+		}
+		if !safe && r.codeWork.spent {
+			joins = r.codeLinesJoined(run.written, run.from, run.probe)
+		}
+		if joins == nil {
+			return true
+		}
+		run.join(joins)
+		if !run.write() {
+			return false
+		}
+		if r.codeWork.spent {
+			return true
+		}
+	}
+}
+
+// restore tries each line ending the run writes as a space as it is again, from the first, each
+// try a writing of the whole run charged as decide charges one, and keeps a try where no line
+// ending of its writing changes the paragraph (codeLinesJoined finds none) within the budgets. A
+// try it does not keep has its bytes and line endings replaced by the writing kept before it, which
+// is not written again. The tries start again from the first after any is kept, and end after a
+// round that keeps none. Once a budget is spent, the writing kept is decided by the safe rule
+// (safe). It reports false where a writing fails (r.err).
+func (run *codeLineRun) restore() bool {
+	r := run.r
+	var kept []byte
+	var keptBreaks []codeBreak
+	for again := true; again; {
+		again = false
+		for index, joined := range run.joined {
+			if !joined {
+				continue
+			}
+			r.spendCodeLineWriting(r.b.Len() - run.from)
+			if r.codeWork.spent {
+				return run.safe()
+			}
+			kept = append(kept[:0], r.b.Bytes()[run.from:]...)
+			keptBreaks = append(keptBreaks[:0], r.codeBreaks...)
+			keptNodes := run.written
+			run.joined[index] = false
+			if !run.write() {
+				return false
+			}
+			if r.codeLinesJoined(run.written, run.from, run.probe) == nil && !r.codeWork.spent {
+				again = true
+				continue
+			}
+			run.joined[index] = true
+			run.written = keptNodes
+			r.b.Truncate(run.from)
+			r.b.Write(kept)
+			r.codeBreaks = append(r.codeBreaks[:0], keptBreaks...)
+			if r.codeWork.spent {
+				return run.safe()
+			}
+		}
+	}
+	return true
+}
+
+// safe decides the run's writing by the safe rule (codeLinesSafeJoined), once a budget is spent,
+// and writes the run once more where that rule writes a line ending of it as a space. It reports
+// false where that writing fails (r.err).
+func (run *codeLineRun) safe() bool {
+	joins := run.r.codeLinesSafeJoined(run.written, run.from, run.probe)
+	if joins == nil {
+		return true
+	}
+	run.join(joins)
+	return run.write()
+}
+
+// join marks as a space each line ending joins says is to be one: joins holds a decision for each
+// line ending the run's writing writes as one, in order, which are the breaks joined does not mark.
+func (run *codeLineRun) join(joins []bool) {
+	next := 0
+	for index, joined := range run.joined {
+		if !joined {
+			run.joined[index] = joins[next]
+			next++
+		}
+	}
+}
+
+// write writes the run again from its start, with the line endings joined marks written as spaces
+// (withCodeLinesJoined), from its nodes as given. It reports false where the writing fails (r.err).
+func (run *codeLineRun) write() bool {
+	r := run.r
+	run.written = withCodeLinesJoined(run.nodes, run.breaks, run.joined)
+	r.b.Truncate(run.from)
+	r.inlineWithEscapes(run.written, run.prefix, inlineContext{startsLine: true})
+	if r.err != nil {
+		return false
+	}
+	kept := 0
+	for _, joined := range run.joined {
+		if !joined {
+			kept++
+		}
+	}
+	if len(r.codeBreaks) != kept {
+		panic("pmdoc: a writing of a run wrote other code line endings than it keeps")
+	}
+	return true
+}
+
+// codeLinesJoined reports, for each code line ending the run's current writing writes as one
+// (codeBreaks), in order, whether it changes the paragraph and is to be a space, or nil if none
+// does. It decides from the last line ending back, using already-decided joins to construct each
+// following line. Held stand-ins retain the facts a later probe reads, including a counted
+// placeholder for table columns. Only the probe's copy is materialized.
 //
 // The line after a line ending, run on into the line after it where that line ending is joined, is
 // built in tail, right to left: a joined line ending puts its fragment and a space in front of the
@@ -212,7 +351,7 @@ func (r *renderer) codeLinesWritten(nodes []*Node, prefix string) {
 // the next ordinary line feed, so boundary joins cannot walk the same chain twice. codeLineAbove
 // scans backward only to the preceding line feed; where several code breaks share that line, its
 // first branch reads only the preceding fragment.
-func (r *renderer) codeLinesJoined(nodes []*Node, from int, probe *codeLineProbe) []*Node {
+func (r *renderer) codeLinesJoined(nodes []*Node, from int, probe *codeLineProbe) []bool {
 	breaks := r.codeBreaks
 	if len(breaks) == 0 {
 		return nil
@@ -222,6 +361,7 @@ func (r *renderer) codeLinesJoined(nodes []*Node, from int, probe *codeLineProbe
 	}
 	written := r.b.Bytes()
 	prefix := probe.prefix
+	probe.breaks, probe.from = breaks, from
 	joins := make([]bool, len(breaks))
 	reads := make([]codeLineRead, len(breaks))
 	joined := false
@@ -269,6 +409,7 @@ func (r *renderer) codeLinesJoined(nodes []*Node, from int, probe *codeLineProbe
 			joins[index] = true
 		} else {
 			probe.position = codeLinePosition{run: r.codeWork.runs - 1, lineBreak: index, offset: at.at}
+			probe.index, probe.rawLine, probe.lineUnits = index, line, units
 			probeAbove, probeLine := probe.materialize(above, 0, line, units)
 			joins[index] = probe.changes(probeAbove, text, afterBreak, written[at.at+at.width:at.end()], probeLine, last)
 			if r.codeWork.spent {
@@ -297,7 +438,7 @@ func (r *renderer) codeLinesJoined(nodes []*Node, from int, probe *codeLineProbe
 	if !joined {
 		return nil
 	}
-	return withCodeLinesJoined(nodes, breaks, joins)
+	return joins
 }
 
 // codeLineTail is a line built right to left, its bytes buf[start:], so that a fragment is put in
@@ -339,13 +480,14 @@ func (t *codeLineTail) set(line []byte, cr bool) {
 	}
 }
 
-// codeLinesSafeJoined decides the whole run without probes or held continuations. A nonblank
-// code value has text before its next code break, or its closing fence before the next span's
-// break, so joining onward cannot change that text's first non-space/tab byte. Blank code values
-// stay excluded. An opening fence is the only state carried forward: each of its breaks joins
-// until a fragment holding a backtick reaches its opening line. Ordinary line feeds reset it.
-// Every fragment is scanned once and no joined prefix is copied or re-walked.
-func (r *renderer) codeLinesSafeJoined(nodes []*Node, from int, p *codeLineProbe) []*Node {
+// codeLinesSafeJoined decides the whole run without probes or held continuations, and reports its
+// line endings as codeLinesJoined does. A nonblank code value has text before its next code break,
+// or its closing fence before the next span's break, so joining onward cannot change that text's
+// first non-space/tab byte. Blank code values stay excluded. An opening fence is the only state
+// carried forward: each of its breaks joins until a fragment holding a backtick reaches its opening
+// line. Ordinary line feeds reset it. Every fragment is scanned once and no joined prefix is copied
+// or re-walked.
+func (r *renderer) codeLinesSafeJoined(nodes []*Node, from int, p *codeLineProbe) []bool {
 	written, breaks := r.b.Bytes(), r.codeBreaks
 	joins := make([]bool, len(breaks))
 	joined, fence := false, false
@@ -383,7 +525,7 @@ func (r *renderer) codeLinesSafeJoined(nodes []*Node, from int, p *codeLineProbe
 	if !joined {
 		return nil
 	}
-	return withCodeLinesJoined(nodes, breaks, joins)
+	return joins
 }
 
 // codeLineRead records the following line that a probe judged. For a line ending kept, from:to
@@ -513,6 +655,17 @@ type codeLineProbe struct {
 	body, source []byte
 	// merged and standin hold joinOnward's raw line. Probe buffers hold materialized copies.
 	merged, standin, probeAbove, probeLine []byte
+	// breaks, index and from place the line ending codeLinesJoined has the probe judge in the
+	// writing it reads, and rawLine is the line after it as tail holds it, before materialize
+	// expands its lineUnits copies of -|: readChanges reads the line before above as it is written
+	// (codeLineAbove) and that line under it.
+	breaks    []codeBreak
+	index     int
+	from      int
+	rawLine   []byte
+	lineUnits int
+	// prev, joined and probeUnder are readChanges's buffers.
+	prev, joined, probeUnder []byte
 	// render is the rendering whose reads the probe spends (codeLineReadBudget). kinds is read
 	// with the probe's first read, so a run past the budget reads not even the head.
 	render    *renderer
@@ -598,8 +751,12 @@ func (p *codeLineProbe) changes(above []byte, text int, afterBreak bool, form, l
 }
 
 // readChanges checks one reader's interpretation. If above itself leaves the paragraph and a code
-// break precedes it, that earlier break will be joined too. A backslash at above's text offset
-// models the paragraph text after that join.
+// break precedes it, that break is judged too, from the line before above as it is written
+// (codeLineAbove), cells and all. Where that line and above continue the paragraph together, line
+// is read as the third line after them. Where they do not, the break before above is to be a space,
+// which codeLinesJoined decides next, so line is read under the line that space writes: the line
+// before above, a space and above's text, with line's placeholder expanded for that line
+// (materializeUnder).
 //
 // At a paragraph boundary or after an ordinary soft/hard break, no earlier code break can absorb
 // above. It must be judged as emitted. In particular, a line-start span's fence of three or more
@@ -612,9 +769,27 @@ func (p *codeLineProbe) readChanges(above []byte, text int, afterBreak bool, for
 	if !afterBreak || p.continues(above, 1, above[text:], false, reading) {
 		return true
 	}
-	p.body = append(append(append(p.body[:0], above[:text]...), '\\'), above[text:]...)
-	p.body = append(append(append(p.body, '\n'), form...), line...)
-	return !p.continues(p.body, 2, line, last, reading)
+	prev, _, _ := p.render.codeLineAbove(p.prev[:0], p.breaks, p.index-1, p.from, p.prefix)
+	p.prev = prev
+	if reading == browserReading {
+		prev = bytes.TrimSuffix(prev, []byte{'\r'})
+	}
+	p.body = append(append(append(p.body[:0], prev...), '\n'), above...)
+	if p.continues(p.body, 2, above[text:], false, reading) {
+		p.body = append(append(append(p.body, '\n'), form...), line...)
+		return !p.continues(p.body, 3, line, last, reading)
+	}
+	// A CRLF before above is written as one space.
+	p.joined = append(append(append(p.joined[:0], bytes.TrimSuffix(prev, []byte{'\r'})...), ' '), above[text:]...)
+	under := line
+	if p.lineUnits > 0 {
+		under = p.materializeUnder(p.joined, p.rawLine, p.lineUnits)
+		if reading == browserReading {
+			under = bytes.TrimSuffix(under, []byte{'\r'})
+		}
+	}
+	p.body = append(append(append(append(p.body[:0], p.joined...), '\n'), form...), under...)
+	return !p.continues(p.body, 2, under, last, reading)
 }
 
 // codeLineFiller is a line read after a probe's line that another line follows, which continues

@@ -371,6 +371,22 @@ func (p *codeLineProbe) materialize(above []byte, aboveUnits int, line []byte, l
 	return above, line
 }
 
+// materializeUnder is line, which holds units copies of -| at its placeholder, expanded for a
+// probe that reads it under header, a line as written, which holds none: as materialize expands
+// it under the line above it, its surplus of pipes over header's capped at three. It writes into a
+// buffer of its own, so the lines materialize gave a caller stay as they are.
+func (p *codeLineProbe) materializeUnder(header, line []byte, units int) []byte {
+	at := bytes.IndexByte(line, 0)
+	if units == 0 || at < 0 {
+		return line
+	}
+	if pipes, most := codeLinePipes(line)+units, codeLinePipes(header)+3; pipes > most {
+		units -= min(units, pipes-most)
+	}
+	p.probeUnder = codeLineMaterialized(p.probeUnder[:0], line, at, units)
+	return p.probeUnder
+}
+
 func codeLineMaterialized(dst, line []byte, at, units int) []byte {
 	dst = append(dst, line[:at]...)
 	for range units {

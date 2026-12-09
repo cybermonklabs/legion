@@ -220,13 +220,16 @@ func TestCodeSpanBudgetBoundariesAreDeterministic(t *testing.T) {
 	}
 }
 
+// Each paragraph's reading writes `# c`'s line ending as a space (1 unit), then tries it as it is
+// again (1 unit more), which its reading refuses, so a budget of 2 units covers the first
+// paragraph and the second paragraph's writing again reaches the limit, which they share.
 func TestCodeSpanBudgetWritingLimitIsShared(t *testing.T) {
 	// Not parallel: changes the work budgets and the default logger.
-	logs := codeBudgetLimits(t, 100000, 1)
+	logs := codeBudgetLimits(t, 100000, 2)
 	template := strings.Repeat("a `probe`\n\n", 8) + "next\n\n# after\n"
 	doc := codeBudgetDocument(t, template, "b\n# c")
 	r := codeBudgetRender(t, doc)
-	if r.codeWork.writings != 1 || r.codeWork.writingUnits != 1 || r.codeWork.limit.kind != "writings" || r.codeWork.limit.at.run != 1 || r.codeWork.limit.at.lineBreak != -1 {
+	if r.codeWork.writings != 2 || r.codeWork.writingUnits != 2 || r.codeWork.limit.kind != "writings" || r.codeWork.limit.at.run != 1 || r.codeWork.limit.at.lineBreak != -1 {
 		t.Fatalf("unexpected writing bound %+v", r.codeWork)
 	}
 	if n := strings.Count(logs.String(), "code span decision budget reached"); n != 1 {
@@ -239,14 +242,16 @@ func TestCodeSpanBudgetWritingLimitIsShared(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if writer.codeWork.writings != 1 || !writer.codeWork.spent || writer.codeWork.limit.at.run != 1 {
+	if writer.codeWork.writings != 2 || !writer.codeWork.spent || writer.codeWork.limit.at.run != 1 {
 		t.Fatalf("exchange did not share the limit: %+v", writer.codeWork)
 	}
 }
 
 // A writing again of a run costs 1 unit and 1 more for each Cw bytes of the run's writing before
-// it, charged before it is written: a run of 2 Cw bytes costs 3 units, so a budget of 2 writes it
-// once, by the safe rule, and a budget of 3 writes it again and decides it by reading.
+// it, charged before it is written: a run of 2 Cw bytes costs 3 units. Its reading writes `# c`'s
+// line ending as a space, one writing again, and then tries that line ending as it is again,
+// another, which its reading refuses, so a budget of 2 writes it once, by the safe rule, and a
+// budget of 6 writes it again twice and decides it by reading.
 func TestCodeSpanBudgetChargesAWritingForItsRunsBytes(t *testing.T) {
 	// Not parallel: changes the work budgets and the default logger.
 	padding := strings.Repeat("p", 2*codeLineWritingBytes)
@@ -258,10 +263,10 @@ func TestCodeSpanBudgetChargesAWritingForItsRunsBytes(t *testing.T) {
 	if units != 3 {
 		t.Fatalf("control: the run of %d bytes costs %d units", runBytes, units)
 	}
-	codeBudgetLimits(t, 100000, units)
+	codeBudgetLimits(t, 100000, 2*units)
 	r := codeBudgetRender(t, doc)
-	if r.codeWork.spent || r.codeWork.writings != 1 || r.codeWork.writingUnits != units {
-		t.Fatalf("a budget of %d units did not write the run again once: %+v", units, r.codeWork)
+	if r.codeWork.spent || r.codeWork.writings != 2 || r.codeWork.writingUnits != 2*units {
+		t.Fatalf("a budget of %d units did not write the run again twice: %+v", 2*units, r.codeWork)
 	}
 	if want := padding + " `b # c\n(d)`\n"; r.b.String() != want {
 		t.Fatalf("got %q, want %q", r.b.String(), want)
