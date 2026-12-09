@@ -43,7 +43,8 @@ export interface InboxThreadRows {
    *  page is in, and a count counts those pages while **Show more** has more to read. A list
    *  narrowed to asks lists no thread whatever the read says, so its none is the answer. */
   readonly answered: boolean;
-  /** Whether the adopted read failed, so the list says so, with `retry`. */
+  /** Whether the adopted completed read was refused, so the list says so with `retry`, staying
+   *  true while a retry is in flight until a new outcome is adopted. */
   readonly failed: boolean;
   /** Whether the list draws the completed outcome of its thread read: its rows or refusal have
    *  passed the list holds. A list that reads none - asks only, or a principal that is no person -
@@ -67,7 +68,6 @@ export interface InboxThreadRows {
  *  not an answer of no threads. */
 interface ThreadOutcome {
   readonly rows: readonly MyReplyRow[] | undefined;
-  readonly failed: boolean;
   readonly ready: boolean;
   readonly refused: boolean;
 }
@@ -235,14 +235,13 @@ export function useInboxThreadRows({
   const reads = human && !asksOnly;
   const shownRead = show !== "inbox" ? dismissed : threads;
   const readRefused = reads && (show !== "inbox" ? dismissedRefused : threadsRefused);
-  const readFailed = reads && shownRead.isError;
   const fetched = shownRead.isFetched;
   const outcome = useMemo<ThreadOutcome | undefined>(
     () =>
       read === undefined && !fetched && !readRefused
         ? undefined
-        : { rows: read, failed: readFailed, ready: fetched, refused: readRefused },
-    [read, fetched, readFailed, readRefused]
+        : { rows: read, ready: fetched, refused: readRefused },
+    [read, fetched, readRefused]
   );
   // The row hold stays armed for first rows even after a refusal. Metadata must not overtake
   // those rows: offer only the last drawn outcome until the row hold has adopted them.
@@ -267,7 +266,7 @@ export function useInboxThreadRows({
   return {
     adopting: read !== adoptedRows || outcome !== shownOutcome,
     answered: asksOnly || shownRows !== undefined,
-    failed: reads && shownOutcome?.failed === true,
+    failed: reads && shownOutcome?.refused === true,
     // The mark of the read these rows came from: the Dismissed view's is its first page's, the
     // one snapshot its cursor walks on from.
     asOf: show !== "inbox" ? pages?.[0]?.as_of : threads.data?.as_of,
