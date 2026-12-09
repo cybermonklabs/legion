@@ -130,6 +130,7 @@ func TestEveryWriteOfAnUpkeepInputHasASource(t *testing.T) {
 	check("check result", []string{"result"}, func() {
 		f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", map[string]string{
 			"check": "audit", "verdict": "pass", "commit": strings.Repeat("a", 40), "surface": "cli",
+			"negative_control": "Deleted the inventory's route list and saw the run fail.",
 		}, http.StatusCreated)
 	})
 	check("handoff", []string{"handoff"}, func() {
@@ -266,6 +267,7 @@ func TestEveryWriteOfAnUpkeepInputHasASource(t *testing.T) {
 	check("v2 check result", []string{"result"}, func() {
 		f.request(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results", map[string]string{
 			"check": "audit", "verdict": "pass", "commit": strings.Repeat("b", 40), "surface": "cli",
+			"negative_control": "Deleted the inventory's route list and saw the run fail.",
 		}, http.StatusCreated)
 	})
 	check("v2 handoff", []string{"handoff"}, func() {
@@ -492,7 +494,8 @@ PUT /asks/{id}/state # document_version, issue_text if it settles a primary docu
 // These routes leave no change to the columns and row counts that search upkeep
 // reads. Some still update unrelated columns (for example, the event sequence).
 var noUpkeepInputWrites = map[int]string{
-	1: `POST /agents/{session_id}/messages
+	1: `POST /agents/{session_id}/interrupts
+POST /agents/{session_id}/messages
 PATCH /artifacts/{id}
 POST /artifacts/{id}/approval-requests
 POST /artifacts/{id}/blocks/{block_id}/keep
@@ -504,6 +507,7 @@ PUT /asks/{id}/asked-of
 PUT /asks/{id}/followers/{session_id}
 DELETE /asks/{id}/followers/{session_id}
 PATCH /asks/{id}
+POST /asks/{id}/rewrites
 POST /broadcasts
 POST /comments/{id}/deliveries
 PUT /comments/{id}/followers/{session_id}
@@ -518,19 +522,29 @@ POST /credential-requests/machine-lookup
 POST /credential-requests/{id}/approve
 POST /credential-requests/{id}/deny
 POST /credential-requests/{id}/dismiss
+POST /definitions
 POST /delivery/session-groups
 DELETE /delivery/session-groups/{id}
 PATCH /delivery/session-groups/{id}
 POST /deploys
 POST /going/requests
+POST /issues/{key}/artifacts/{slug}/premortem-convert
 POST /issues/{key}/claim
 DELETE /issues/{key}/claim
+POST /issues/{key}/constraints
 PUT /issues/{key}/design-gates
+POST /issues/{key}/lenses
 POST /issues/{key}/messages
+POST /issues/{key}/nodes/{id}/findings
+POST /issues/{key}/nodes/{id}/pointers
+POST /issues/{key}/nodes/{id}/settle
+POST /issues/{key}/nodes/{id}/state
 PUT /issues/{key}/plans/{id}
 POST /issues/{key}/results/dry-run
+POST /issues/{key}/risks
 PUT /issues/{key}/role-holders
 POST /issues/{key}/status-change
+POST /issues/{key}/status-writes
 PUT /issues/{key}/steps/{id}
 PUT /issues/{key}/steps/{id}/commit-set
 PUT /issues/{key}/steps/{id}/experiment
@@ -561,6 +575,7 @@ POST /projects
 PUT /projects/{key}/architecture-sources/{owner}/{repo}
 PUT /projects/{key}/default-assignee
 PUT /projects/{key}/default-repository
+POST /projects/{key}/delivery-rank
 PUT /projects/{key}/gated-steps
 PUT /projects/{key}/proven-sessions
 DELETE /projects/{key}/proven-sessions
@@ -575,7 +590,8 @@ POST /results/{id}/retract
 POST /search-records/{id}/opened-hits
 PUT /settings/delivery
 POST /signins/{id}/revoke`,
-	2: `POST /agents/{session_id}/messages
+	2: `POST /agents/{session_id}/interrupts
+POST /agents/{session_id}/messages
 PATCH /artifacts/{id}
 POST /artifacts/{id}/approval-requests
 POST /artifacts/{id}/plan-reviews
@@ -584,12 +600,15 @@ DELETE /artifacts/{id}/subscribers/{session_id}
 PUT /asks/{id}/followers/{session_id}
 DELETE /asks/{id}/followers/{session_id}
 PATCH /asks/{id}
+POST /asks/{id}/rewrites
 POST /broadcasts
+PUT /comments/{id}/body
 POST /comments/{id}/deliveries
 PATCH /comments/{id}
 POST /comments/{id}/replies
 DELETE /credential-grants/{id}
 PUT /credential-requests/{id}/state
+POST /definitions
 POST /deploys
 POST /going-requests
 PUT /issues/{key}/claim
@@ -598,7 +617,9 @@ PUT /issues/{key}/decisions/{block_id}/state
 POST /issues/{key}/messages
 PUT /issues/{key}/plans/{id}
 POST /issues/{key}/results/dry-run
+PUT /issues/{key}/role-holder-session-set
 PUT /issues/{key}/role-holder-set
+POST /issues/{key}/status-writes
 PUT /issues/{key}/steps/{id}
 PUT /issues/{key}/steps/{id}/commit-set
 PUT /issues/{key}/steps/{id}/experiment
@@ -625,6 +646,7 @@ POST /projects
 PATCH /projects/{key}
 PUT /projects/{key}/architecture-sources/{owner}/{repo}
 PUT /projects/{key}/controller
+POST /projects/{key}/delivery-rank
 PUT /projects/{key}/legion/daemon
 DELETE /projects/{key}/legion/daemon
 POST /projects/{key}/related-searches

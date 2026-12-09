@@ -182,6 +182,7 @@ func (f *fixture) countedWrites(t *testing.T, reimport func()) model.Issue {
 	f.request(t, http.MethodDelete, "/api/v1/artifacts/"+upload.Artifact.ID, nil, http.StatusNoContent)
 	f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", map[string]any{
 		"check": "k1", "verdict": "pass", "commit": strings.Repeat("1", 40), "surface": "cli",
+		"negative_control": "Dropped the counted write and saw the run fail.",
 	}, http.StatusCreated)
 	f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/handoffs/implement", map[string]any{
 		"actor": map[string]string{"kind": "session", "id": "fixture-worker"}, "body": `{"what":"A complete handoff"}`,

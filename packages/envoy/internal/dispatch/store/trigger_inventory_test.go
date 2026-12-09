@@ -87,6 +87,29 @@ func dispatchTriggers() []triggerListing {
 		{"github_read_attempts", "github_read_attempts_notify", "github_read_attempts_notify", "GitHub"},
 		{"pull_request_heads", "pull_request_heads_unread_write", "pull_request_heads_unread_write", "GitHub"},
 		{"pull_request_heads", "pull_request_heads_older_read", "pull_request_heads_older_read", "GitHub"},
+		{"artifact_reviews", "artifact_reviews_carries_version", "artifact_reviews_carries_version", "document versions"},
+		{"events", "events_issue_sessions_truncated", "events_issue_sessions_truncated", "events"},
+		{"issue_role_holders", "role_holders_mirror", "role_holders_mirror", "delivery"},
+		{"issues", "issues_priority_members_delete", "issues_priority_members_delete", "priorities"},
+		{"issues", "issues_priority_members_fields", "issues_priority_members_fields", "priorities"},
+		{"issues", "issues_priority_members_insert", "issues_priority_members_recompute", "priorities"},
+		{"issues", "issues_priority_members_insert_exclusive", "priority_members_mark_exclusive", "priorities"},
+		{"issues", "issues_priority_members_pair", "issues_priority_members_pair", "priorities"},
+		{"issues", "issues_priority_members_parent", "issues_priority_members_recompute", "priorities"},
+		{"issues", "issues_priority_members_parent_exclusive", "priority_members_mark_exclusive", "priorities"},
+		{"priority_tuples", "priority_tuples_priority_members", "priority_tuples_priority_members_recompute", "priorities"},
+		{"priority_tuples", "priority_tuples_priority_members_exclusive", "priority_members_mark_exclusive", "priorities"},
+		{"issues", "issues_issue_resolved_insert", "issues_issue_resolved", "priorities"},
+		{"issues", "issues_issue_resolved_insert_exclusive", "priority_members_mark_exclusive", "priorities"},
+		{"issues", "issues_issue_resolved_update", "issues_issue_resolved", "priorities"},
+		{"issues", "issues_issue_resolved_update_exclusive", "priority_members_mark_exclusive", "priorities"},
+		{"issue_components", "issue_components_issue_resolved", "issue_components_issue_resolved", "priorities"},
+		{"issue_components", "issue_components_issue_resolved_exclusive", "priority_members_mark_exclusive", "priorities"},
+		{"issue_components", "issue_components_issue_resolved_moved", "issue_components_issue_resolved", "priorities"},
+		{"issue_components", "issue_components_issue_resolved_moved_exclusive", "priority_members_mark_exclusive", "priorities"},
+		{"refs_forms_owed", "refs_forms_owed_decisions_relay", "refs_decisions_forms_relay", "references"},
+		{"refs_forms_owed", "refs_forms_owed_store_relay", "refs_store_forms_relay", "references"},
+		{"projects", "projects_question_revisions_changed", "projects_question_revisions", "question map"},
 	}
 	add := func(table, name, function, class string) {
 		list = append(list, triggerListing{table, name, function, class})
@@ -104,6 +127,27 @@ func dispatchTriggers() []triggerListing {
 		}
 		for _, table := range []string{"components", "check_results", "handoffs"} {
 			add(table, "search_upkeep_"+table+"_"+event, "search_upkeep_count_rows", "mark")
+		}
+	}
+	for _, table := range []string{"ask_block_refs", "block_refs", "comment_block_refs", "message_block_refs"} {
+		add(table, table+"_decisions_forms_owed_insert", "refs_decisions_forms_owe_inserted_"+table, "references")
+	}
+	for _, event := range []string{"inserted", "updated", "deleted"} {
+		add("events", "events_issue_sessions_"+event, "events_issue_sessions_"+event, "events")
+	}
+	// The question map's revisions: each table's triggers, by the events it writes on.
+	for table, events := range map[string][]string{
+		"artifact_versions": {"changed", "written"},
+		"artifacts":         {"changed", "deleted", "inserted"},
+		"asks":              {"changed", "written"},
+		"comments":          {"changed", "deleted"},
+		"document_blocks":   {"changed", "deleted", "inserted"},
+		"graph_nodes":       {"changed", "deleted", "inserted"},
+		"graph_tuples":      {"changed", "deleted", "inserted"},
+		"project_access":    {"changed", "written"},
+	} {
+		for _, event := range events {
+			add(table, table+"_question_revisions_"+event, table+"_question_revisions", "question map")
 		}
 	}
 	for _, table := range []string{"asks", "comments"} {
@@ -196,6 +240,7 @@ var droppedObjects = []string{
 	"relation embeddings_pending",
 	"relation embeddings_window_unembedded_since",
 	"relation embeddings_window_embedded_since",
+	"relation embeddings_dead_model",
 }
 
 const contractCatalog = `

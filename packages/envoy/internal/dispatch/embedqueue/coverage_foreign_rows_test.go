@@ -11,21 +11,27 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// foreignRowsMainStatement is main's foreignRows at 6fe28d84be, frozen verbatim as the oracle for
-// foreignRows' answers and as the control its plan check must reject. It takes the covered kinds
-// ($1, coverageKinds, as main's foreignRowsExist passed them) and the identity ($2).
-const foreignRowsMainStatement = `
+// foreignRowsOracle is main's foreignRows at 6fe28d84be, frozen verbatim but for its dead arm,
+// which reads embedding_queue, where this build keeps a dead item (dead, dead_model): the
+// statement this build's foreignRows was before its probes, the oracle for foreignRows' answers
+// and the control its plan check must reject. It takes the covered kinds ($1, coverageKinds, as
+// that foreignRowsExist passed them) and the identity ($2).
+const foreignRowsOracle = `
 	select exists (
 		select 1 from embeddings where kind = any($1) and embedding is not null and model is distinct from $2
 	) or exists (
-		select 1 from embeddings where kind = any($1) and dead and dead_model is distinct from $2
+		select 1 from embedding_queue where kind = any($1) and dead and dead_model is distinct from $2
 	)`
 
-// The two indexes foreignRows' probes read (migrations 20261204071104 and 20261204071105).
+// The two indexes foreignRows' probes read: the vector arm's on embeddings (migration
+// 20261204071104) and the dead arm's on embedding_queue (migration 20261202065012).
 const (
 	vectorModelIndex = "embeddings_vector_model"
-	deadModelIndex   = "embeddings_dead_model"
+	deadModelIndex   = "embedding_queue_dead_model"
 )
+
+// probedIndexes is the index each arm's probes read, by the table the arm reads.
+var probedIndexes = map[string]string{"embeddings": vectorModelIndex, "embedding_queue": deadModelIndex}
 
 // The identities the foreign rows tests compare beside configuredIdentity: one that sorts before
 // it, one that sorts after it (foreignIdentity), and one that sorts after every model the tests
@@ -53,13 +59,13 @@ func requireForeignRowsIdentitiesSort(t *testing.T, q querier) {
 }
 
 // zeroVector is a vector of embed.Dimension zeros, as the vector column takes it. foreignRows and
-// main's statement read only whether a row holds a vector, and a column stored EXTENDED
-// compresses this one to under 100 bytes (coverage_corpus.sql's "Disk").
+// the oracle read only whether a row holds a vector, and a column stored EXTENDED compresses this
+// one to under 100 bytes (coverage_corpus.sql's "Disk").
 var zeroVector = embed.Literal(make([]float32, embed.Dimension))
 
-// foreignRowsRow is one row of embeddings as the foreign rows tests stage it: its kind and id,
-// whether it holds a vector and the identity that made it (nil for a null model), and whether it
-// is dead and the identity it died under (nil for a null dead_model).
+// foreignRowsRow is one item as the foreign rows tests stage it: its kind and id, whether it holds
+// a vector and the identity that made it (nil for a null model), and whether it is dead and the
+// identity it died under (nil for a null dead_model).
 type foreignRowsRow struct {
 	kind, id  string
 	vector    bool
@@ -68,20 +74,29 @@ type foreignRowsRow struct {
 	deadModel *string
 }
 
-// stageForeignRowsRow inserts row into embeddings through q, with a text of its own. A row with a
-// vector holds it at that text, or, where it is dead, at an older one; a dead row carries the
-// confirmed failures seedRowsCorpus gives one.
+// stageForeignRowsRow writes row through q as this build keeps an item, with a text of its own: a
+// vector in a row of embeddings, at that text or, where the item is dead, at an older one; a dead
+// item in a row of embedding_queue, with the confirmed failures seedRowsCorpus gives one; and an
+// item with neither, waiting for its first vector, in a row of embedding_queue that is not dead.
 func stageForeignRowsRow(t *testing.T, q querier, row foreignRowsRow) {
 	t.Helper()
-	mustExec(t, q, `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding,
-		                        embedded_at, dead, dead_model, confirmed_failures)
-		select $1, $2, s.text, s.hash, case when $3 then case when $6 then 'the hash of an older text' else s.hash end end,
-		       $4::text, case when $3 then $5::vector end, case when $3 then now() end,
-		       $6, $7::text, case when $6 then 10 else 0 end
-		from (select 'A text of ' || $2 as text) t,
-		     lateral (select t.text, `+contentHash("t.text")+` as hash) s`,
-		row.kind, row.id, row.vector, row.model, zeroVector, row.dead, row.deadModel)
+	if row.vector {
+		mustExec(t, q, `
+			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+			select $1, $2, s.text, s.hash, case when $4 then 'the hash of an older text' else s.hash end,
+			       $3::text, $5::vector, now()
+			from (select 'A text of ' || $2 as text) t,
+			     lateral (select t.text, `+contentHash("t.text")+` as hash) s`,
+			row.kind, row.id, row.model, row.dead, zeroVector)
+	}
+	if row.dead || !row.vector {
+		mustExec(t, q, `
+			insert into embedding_queue (kind, id, text_snapshot, content_hash, dead, dead_model, confirmed_failures)
+			select $1, $2, s.text, s.hash, $3, $4::text, case when $3 then 10 else 0 end
+			from (select 'A text of ' || $2 as text) t,
+			     lateral (select t.text, `+contentHash("t.text")+` as hash) s`,
+			row.kind, row.id, row.dead, row.deadModel)
+	}
 }
 
 // noForeignRows is, for each covered kind, a row in every state that holds no identity other than
@@ -103,7 +118,7 @@ func noForeignRows() []foreignRowsRow {
 	return rows
 }
 
-// readForeignRows answers statement, foreignRows or main's statement, with arguments, through q.
+// readForeignRows answers statement, foreignRows or the oracle, with arguments, through q.
 func readForeignRows(t *testing.T, q querier, statement string, arguments ...any) bool {
 	t.Helper()
 	var foreign bool
@@ -113,19 +128,20 @@ func readForeignRows(t *testing.T, q querier, statement string, arguments ...any
 	return foreign
 }
 
-// foreignRows answers what main's statement at 6fe28d84be (foreignRowsMainStatement) answered,
-// given the covered kinds and the identity as main's foreignRowsExist gave them, where foreignRows
-// takes the identity alone, in every state of embeddings the check tells apart, each staged in a
-// transaction of its own that is rolled back: an empty table; one holding no row of another
-// identity (noForeignRows); one holding only rows waiting for their first vector; and one holding
-// no row of another identity beside one row of each shape that does or does not count: a vector of
-// a model that sorts before the identity, and one of a model that sorts after it; a vector with a
-// null model; a row dead under an identity that sorts before it, and one dead under an identity
-// that sorts after it; a dead row with a null dead_model; and a vector of another model, and a row
-// dead under another identity, on an uncovered kind (a retired whole-text kind) alone. Each state
-// is read for configuredIdentity, for the empty identity and for an identity that sorts after
-// every model, and main's answer is held to the one each case expects too, so the comparison
-// cannot pass on two wrong answers alike.
+// foreignRows answers what main's statement at 6fe28d84be, its dead arm on embedding_queue
+// (foreignRowsOracle), answers, given the covered kinds and the identity as that statement's
+// foreignRowsExist gave them, where foreignRows takes the identity alone, in every state of
+// embeddings and embedding_queue the check tells apart, each staged in a transaction of its own
+// that is rolled back: empty tables; ones holding no row of another identity (noForeignRows); ones
+// holding only items waiting for their first vector; and ones holding no row of another identity
+// beside one row of each shape that does or does not count: a vector of a model that sorts before
+// the identity, and one of a model that sorts after it; a vector with a null model; an item dead
+// under an identity that sorts before it, and one dead under an identity that sorts after it; a
+// dead item with a null dead_model; and a vector of another model, and an item dead under another
+// identity, on an uncovered kind (a retired whole-text kind) alone. Each state is read for
+// configuredIdentity, for the empty identity and for an identity that sorts after every model,
+// and the oracle's answer is held to the one each case expects too, so the comparison cannot pass
+// on two wrong answers alike.
 func TestForeignRowsAnswersWhatMainsStatementAnswers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -133,11 +149,11 @@ func TestForeignRowsAnswersWhatMainsStatementAnswers(t *testing.T) {
 	requireForeignRowsIdentitiesSort(t, database.Pool)
 
 	var held int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings`).Scan(&held); err != nil {
-		t.Fatalf("count the rows of a migrated database's embeddings: %v", err)
+	if err := database.Pool.QueryRow(ctx, `select (select count(*) from embeddings) + (select count(*) from embedding_queue)`).Scan(&held); err != nil {
+		t.Fatalf("count the rows of a migrated database's embeddings and embedding_queue: %v", err)
 	}
 	if held != 0 {
-		t.Fatalf("a migrated database holds %d embeddings rows, want none for the empty table's case", held)
+		t.Fatalf("a migrated database holds %d rows of embeddings and embedding_queue, want none for the empty tables' case", held)
 	}
 
 	// anyRow is the answers of a state holding a vector or a dead row of a covered kind, given its
@@ -155,7 +171,7 @@ func TestForeignRowsAnswersWhatMainsStatementAnswers(t *testing.T) {
 		rows []foreignRowsRow
 		want answers
 	}{
-		{"an empty table", nil, answers{}},
+		{"empty tables", nil, answers{}},
 		{"no row of another identity", noForeignRows(), anyRow(false)},
 		{"only rows waiting for their first vector", waiting, answers{}},
 		{"a vector of a model sorting before the identity",
@@ -193,65 +209,70 @@ func TestForeignRowsAnswersWhatMainsStatementAnswers(t *testing.T) {
 				{"the empty identity", "", state.want.empty},
 				{"an identity sorting after every model", identityAfterEveryModel, state.want.afterEvery},
 			} {
-				mains := readForeignRows(t, tx, foreignRowsMainStatement, coverageKinds, identity.identity)
+				oracle := readForeignRows(t, tx, foreignRowsOracle, coverageKinds, identity.identity)
 				got := readForeignRows(t, tx, foreignRows, identity.identity)
-				if mains != identity.want {
-					t.Errorf("%s, for %s (%q): main's statement answers %v, want %v", state.name, identity.name, identity.identity, mains, identity.want)
+				if oracle != identity.want {
+					t.Errorf("%s, for %s (%q): the oracle answers %v, want %v", state.name, identity.name, identity.identity, oracle, identity.want)
 				}
-				if got != mains {
-					t.Errorf("%s, for %s (%q): foreignRows answers %v, and main's statement %v", state.name, identity.name, identity.identity, got, mains)
+				if got != oracle {
+					t.Errorf("%s, for %s (%q): foreignRows answers %v, and the oracle %v", state.name, identity.name, identity.identity, got, oracle)
 				}
 			}
 		}()
 	}
 }
 
-// foreignRowsPlanRowsPerKind is how many rows of each covered kind the plan test's fixture holds:
-// enough that main's statement reads embeddings by a Seq Scan under both plans, which the test
-// holds its fixture to, and few enough to keep the table under 20 MB.
+// foreignRowsPlanRowsPerKind is how many items of each covered kind the plan test's fixture holds:
+// enough that the oracle reads embeddings by a Seq Scan under both plans, which the test holds its
+// fixture to, and few enough to keep the table under 20 MB.
 const foreignRowsPlanRowsPerKind = 8000
 
 // TestForeignRowsReadsEmbeddingsThroughTheModelIndexes pins foreignRows' plan on an analyzed
 // fixture holding no row of another identity, the state the coverage pass finds on every run but
-// those after an embedder change: 8,000 rows of each covered kind, of every hundred 98 embedded by
-// configuredIdentity, one waiting for its first vector and one dead under configuredIdentity. The
-// statement is explained with its value under the planner's own settings and under the generic
-// plan pgx's cached statement settles on, and each plan is held to reading embeddings by no Seq
-// Scan and by no scan without an index condition, and only by ordered reads of
-// embeddings_vector_model and embeddings_dead_model under a condition on each index's key, three
-// of each, each of which ran and answered at most one row (requireForeignRowsProbed). Main's
-// statement at 6fe28d84be is explained on main's schema, in a transaction that drops the two
-// indexes and is rolled back: there it reads embeddings by a Seq Scan under both plans, as the
-// test holds its fixture to, and it must fail the same check under each. With the two indexes in
-// place the planner may read main's vector arm by a whole scan of embeddings_vector_model
-// instead, which reads as many rows and is no plan main ever ran. Both statements' plans are logged
-// with the shared buffers they touched.
+// those after an embedder change: 8,000 items of each covered kind, of every hundred 98 embedded
+// by configuredIdentity in embeddings, and one waiting for its first vector and one dead under
+// configuredIdentity in embedding_queue. The statement is explained with its value under the
+// planner's own settings and under the generic plan pgx's cached statement settles on, and each
+// plan is held to reading embeddings and embedding_queue by no Seq Scan and by no scan without an
+// index condition, and only by ordered reads of embeddings_vector_model and
+// embedding_queue_dead_model under a condition on each index's key, three of each, each of which
+// ran and answered at most one row (requireForeignRowsProbed). The oracle, main's statement at
+// 6fe28d84be with its dead arm on embedding_queue, is explained without the two indexes, in a
+// transaction that drops them and is rolled back: there it reads embeddings by a Seq Scan under
+// both plans, as the test holds its fixture to, and it must fail the same check under each. With
+// the two indexes in place the planner may read the oracle's vector arm by a whole scan of
+// embeddings_vector_model instead, which reads as many rows and is no plan main ever ran. Both
+// statements' plans are logged with the shared buffers they touched.
 //
 // The vector column is stored EXTENDED in this test's database, as coverage_corpus.sql stores it,
 // so each row's zero vector compresses to under 100 bytes rather than 6 KB out of line: nothing
 // foreignRows reads looks at a vector, and the table's heap stays near 2,100 pages, under 20 MB
-// (half the blocks main's statement logs, since it reads the table by two Seq Scans).
+// (half the blocks the oracle logs, since it reads the table by two Seq Scans).
 func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	mustExec(t, database.Pool, `alter table embeddings alter column embedding set storage extended`)
-	mustExec(t, database.Pool, `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding,
-		                        embedded_at, dead, dead_model, confirmed_failures)
-		select k.kind, k.kind || '-' || g, s.text, s.hash,
-		       case when g % 100 >= 2 then s.hash end, case when g % 100 >= 2 then $2::text end,
-		       case when g % 100 >= 2 then $3::vector end, case when g % 100 >= 2 then now() end,
-		       g % 100 = 1, case when g % 100 = 1 then $2::text end, case when g % 100 = 1 then 10 else 0 end
-		from unnest($1::text[]) k(kind), generate_series(1, $4::int) g,
+	items := `
+		from unnest($1::text[]) k(kind), generate_series(1, $3::int) g,
 		     lateral (select 'A text of the plan fixture ' || k.kind || ' ' || g as text) t,
-		     lateral (select t.text, `+contentHash("t.text")+` as hash) s`,
-		coverageKinds, configuredIdentity, zeroVector, foreignRowsPlanRowsPerKind)
-	// A plan is chosen on the table's statistics, which a table just filled has none of until it
-	// is analyzed; the vacuum marks its pages all-visible, as autovacuum has production's.
-	mustExec(t, database.Pool, `vacuum analyze embeddings`)
+		     lateral (select t.text, ` + contentHash("t.text") + ` as hash) s`
+	mustExec(t, database.Pool, `
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+		select k.kind, k.kind || '-' || g, s.text, s.hash, s.hash, $2::text, $4::vector, now()`+items+`
+		where g % 100 >= 2`,
+		coverageKinds, configuredIdentity, foreignRowsPlanRowsPerKind, zeroVector)
+	mustExec(t, database.Pool, `
+		insert into embedding_queue (kind, id, text_snapshot, content_hash, dead, dead_model, confirmed_failures)
+		select k.kind, k.kind || '-' || g, s.text, s.hash,
+		       g % 100 = 1, case when g % 100 = 1 then $2::text end, case when g % 100 = 1 then 10 else 0 end`+items+`
+		where g % 100 < 2`,
+		coverageKinds, configuredIdentity, foreignRowsPlanRowsPerKind)
+	// A plan is chosen on the tables' statistics, which a table just filled has none of until it
+	// is analyzed; the vacuum marks their pages all-visible, as autovacuum has production's.
+	mustExec(t, database.Pool, `vacuum analyze embeddings, embedding_queue`)
 
-	if readForeignRows(t, database.Pool, foreignRowsMainStatement, coverageKinds, configuredIdentity) ||
+	if readForeignRows(t, database.Pool, foreignRowsOracle, coverageKinds, configuredIdentity) ||
 		readForeignRows(t, database.Pool, foreignRows, configuredIdentity) {
 		t.Fatalf("the plan fixture holds a row of another identity than %s, so its plans are not those of the state under test", configuredIdentity)
 	}
@@ -262,34 +283,35 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 	}
 	defer connection.Release()
 
+	const oracle = "the oracle, main's statement at 6fe28d84be with its dead arm on embedding_queue,"
 	newValued := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, foreignRows, nil, configuredIdentity)
 	parameters, literals := benchtime.PreparedArguments(t, "foreignRows", configuredIdentity)
 	newGeneric := explaintest.AnalyzedGenericPlan(t, ctx, connection, "foreign_rows", foreignRows, parameters, literals)
-	mainSchema, err := database.Pool.Begin(ctx)
+	withoutIndexes, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the transaction main's statement is explained in: %v", err)
+		t.Fatalf("begin the transaction the oracle is explained in: %v", err)
 	}
-	defer func() { _ = mainSchema.Rollback(ctx) }()
-	mustExec(t, mainSchema, `drop index `+vectorModelIndex+`, `+deadModelIndex)
-	mainValued := explaintest.AnalyzedPlanUnder(t, ctx, mainSchema, foreignRowsMainStatement, nil, coverageKinds, configuredIdentity)
-	mainParameters, mainLiterals := benchtime.PreparedArguments(t, "main's statement at 6fe28d84be", coverageKinds, configuredIdentity)
-	mainGeneric := explaintest.AnalyzedGenericPlan(t, ctx, mainSchema, "foreign_rows_main", foreignRowsMainStatement,
-		mainParameters, mainLiterals)
-	if err := mainSchema.Rollback(ctx); err != nil {
+	defer func() { _ = withoutIndexes.Rollback(ctx) }()
+	mustExec(t, withoutIndexes, `drop index `+vectorModelIndex+`, `+deadModelIndex)
+	oracleValued := explaintest.AnalyzedPlanUnder(t, ctx, withoutIndexes, foreignRowsOracle, nil, coverageKinds, configuredIdentity)
+	oracleParameters, oracleLiterals := benchtime.PreparedArguments(t, oracle, coverageKinds, configuredIdentity)
+	oracleGeneric := explaintest.AnalyzedGenericPlan(t, ctx, withoutIndexes, "foreign_rows_oracle", foreignRowsOracle,
+		oracleParameters, oracleLiterals)
+	if err := withoutIndexes.Rollback(ctx); err != nil {
 		t.Fatalf("roll back the drop of %s and %s: %v", vectorModelIndex, deadModelIndex, err)
 	}
 
 	explaintest.LogPlan(t, "foreignRows with its value", newValued)
 	explaintest.LogPlan(t, "foreignRows under the generic plan", newGeneric)
-	explaintest.LogPlan(t, "main's statement at 6fe28d84be with its values", mainValued)
-	explaintest.LogPlan(t, "main's statement at 6fe28d84be under the generic plan", mainGeneric)
+	explaintest.LogPlan(t, oracle+" with its values", oracleValued)
+	explaintest.LogPlan(t, oracle+" under the generic plan", oracleGeneric)
 
 	for _, control := range []struct {
 		subject string
 		plan    json.RawMessage
 	}{
-		{"main's statement at 6fe28d84be with its values", mainValued},
-		{"main's statement at 6fe28d84be under the generic plan", mainGeneric},
+		{oracle + " with its values", oracleValued},
+		{oracle + " under the generic plan", oracleGeneric},
 	} {
 		if !explaintest.SeqScansRelation(t, control.plan, "embeddings") {
 			t.Errorf("%s reads embeddings by no Seq Scan, so the fixture is not the state measured:\n%s",
@@ -300,46 +322,49 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 	keys := explaintest.NewIndexKeys(database.Pool)
 	requireForeignRowsProbed(t, keys, newValued, "foreignRows with its value")
 	requireForeignRowsProbed(t, keys, newGeneric, "foreignRows under the generic plan")
-	explaintest.RequireControlFails(t, "main's statement at 6fe28d84be with its values", "the control",
-		"a read of every covered row from ordered probes of the two model indexes", mainValued,
+	explaintest.RequireControlFails(t, oracle+" with its values", "the control",
+		"a read of every covered row from ordered probes of the two model indexes", oracleValued,
 		func(tb testing.TB) {
-			requireForeignRowsProbed(tb, keys, mainValued, "main's statement at 6fe28d84be with its values")
+			requireForeignRowsProbed(tb, keys, oracleValued, oracle+" with its values")
 		})
-	explaintest.RequireControlFails(t, "main's statement at 6fe28d84be under the generic plan", "the control",
-		"a read of every covered row from ordered probes of the two model indexes", mainGeneric,
+	explaintest.RequireControlFails(t, oracle+" under the generic plan", "the control",
+		"a read of every covered row from ordered probes of the two model indexes", oracleGeneric,
 		func(tb testing.TB) {
-			requireForeignRowsProbed(tb, keys, mainGeneric, "main's statement at 6fe28d84be under the generic plan")
+			requireForeignRowsProbed(tb, keys, oracleGeneric, oracle+" under the generic plan")
 		})
 }
 
-// requireForeignRowsProbed holds plan, an analyzed plan of foreignRows or of main's statement over
-// a table holding no row of another identity, to foreignRows' six probes: no Seq Scan of
-// embeddings and no scan of any relation without an index condition
-// (explaintest.ScansWithoutIndexCond); every read of embeddings an Index Scan or an Index Only
-// Scan of embeddings_vector_model or embeddings_dead_model under a condition on that index's key,
-// which ran, since no probe finds a row there to stop the statement before it, and read and
-// answered at most one row; and three such reads of each index, one for each side of the identity
-// and one for the nulls. A bitmap scan is no probe: it reads every entry its condition matches,
-// and the statement would sort them for the first. Every failure is reported through t.Errorf, so
-// explaintest.RequireControlFails can run the same check over main's statement.
+// requireForeignRowsProbed holds plan, an analyzed plan of foreignRows or of the oracle over
+// tables holding no row of another identity, to foreignRows' six probes: no Seq Scan of embeddings
+// or embedding_queue and no scan of any relation without an index condition
+// (explaintest.ScansWithoutIndexCond); every read of each arm's table an Index Scan or an Index
+// Only Scan of that arm's index (probedIndexes: embeddings_vector_model for embeddings,
+// embedding_queue_dead_model for embedding_queue) under a condition on that index's key, which
+// ran, since no probe finds a row there to stop the statement before it, and read and answered at
+// most one row; and three such reads of each index, one for each side of the identity and one for
+// the nulls. A bitmap scan is no probe: it reads every entry its condition matches, and the
+// statement would sort them for the first. Every failure is reported through t.Errorf, so
+// explaintest.RequireControlFails can run the same check over the oracle.
 func requireForeignRowsProbed(t testing.TB, keys *explaintest.IndexKeys, plan json.RawMessage, subject string) {
 	t.Helper()
 	outline := explaintest.Outline(t, plan)
-	if explaintest.SeqScansRelation(t, plan, "embeddings") {
-		t.Errorf("%s reads embeddings by a Seq Scan:\n%s", subject, outline)
+	for _, table := range []string{"embeddings", "embedding_queue"} {
+		if explaintest.SeqScansRelation(t, plan, table) {
+			t.Errorf("%s reads %s by a Seq Scan:\n%s", subject, table, outline)
+		}
 	}
 	for _, scan := range explaintest.ScansWithoutIndexCond(t, plan) {
 		t.Errorf("%s reads %s with no index condition:\n%s", subject, scan, outline)
 	}
 	probes := map[string]int{}
 	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Relation != "embeddings" {
+		index, probed := probedIndexes[node.Relation]
+		if !probed {
 			continue
 		}
-		if node.Index != vectorModelIndex && node.Index != deadModelIndex ||
-			node.Type != "Index Scan" && node.Type != "Index Only Scan" {
-			t.Errorf("%s reads embeddings by %s, not by an ordered read of %s or %s:\n%s",
-				subject, node, vectorModelIndex, deadModelIndex, outline)
+		if node.Index != index || node.Type != "Index Scan" && node.Type != "Index Only Scan" {
+			t.Errorf("%s reads %s by %s, not by an ordered read of %s:\n%s",
+				subject, node.Relation, node, index, outline)
 			continue
 		}
 		probes[node.Index]++

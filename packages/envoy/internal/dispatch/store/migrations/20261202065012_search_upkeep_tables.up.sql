@@ -21,6 +21,21 @@ create index embedding_queue_waiting on public.embedding_queue (kind, dead, pend
   where text_snapshot ~ '[^[:space:]]';
 create index embedding_queue_owner on public.embedding_queue (kind, split_part(id, '#', 1));
 
+-- embedding_queue_dead_model is the index of the covered kinds' dead items, keyed by the identity
+-- each was confirmed dead under, so the coverage pass finds an item dead under another identity
+-- from the first entry on either side of its own. The dead arm of embedqueue's foreignRows asks
+-- three probes of it, its first entry below the identity, its first above it and its first with no
+-- dead_model, each one descent of the index, as the vector arm asks of
+-- 20261204071104_embeddings_vector_model on embeddings. The key is dead_model alone, so one descent
+-- answers a side for every covered kind. The predicate is foreignRows' dead arm word for word: its
+-- kinds (embedqueue's coverageKindsIn) and `dead`. The planner reads a partial index only where it
+-- proves the predicate from the statement's own conditions, so a change to the covered kinds owes a
+-- migration that builds the index again with them. An item is dead only once its text failed its
+-- confirmed attempts, so the index holds those items alone. The table is new and empty when the
+-- index is made, so the build needs no concurrent form and takes no lock on an existing table.
+create index embedding_queue_dead_model on public.embedding_queue (dead_model)
+  where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part') and dead;
+
 -- Marks describe a committed source change until the worker folds it into the base. Keep the
 -- shared shape and source index for the separate keyword worker. Live rows stay near zero;
 -- vacuum after 10,000 dead rows regardless of the size of the table.
