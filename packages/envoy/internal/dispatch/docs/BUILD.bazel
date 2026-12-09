@@ -18,6 +18,7 @@ go_library(
         "ask_block_text.go",
         "ask_blocks.go",
         "ask_lifecycle.go",
+        "ask_option_keep.go",
         "ask_option_merge.go",
         "ask_readings.go",
         "ask_repair_plan.go",
@@ -41,6 +42,7 @@ go_library(
         "decision_convert.go",
         "decision_cuts.go",
         "decision_heading.go",
+        "decision_rebuild.go",
         "decision_restore.go",
         "decision_restore_plan.go",
         "decision_sections.go",
@@ -72,6 +74,7 @@ go_library(
         "removed_by.go",
         "render_stamp.go",
         "replica.go",
+        "resident_read.go",
         "resume.go",
         "retire.go",
         "room_appends.go",
@@ -171,6 +174,7 @@ go_test(
         "artifact_no_project_test.go",
         "ask_authors_durable_test.go",
         "ask_block_node_test.go",
+        "ask_block_text_test.go",
         "ask_follows_test.go",
         "ask_invalid_node_test.go",
         "ask_lifecycle_retry_test.go",
@@ -198,6 +202,7 @@ go_test(
         "block_index_roll_owner_lock_test.go",
         "block_index_test.go",
         "block_index_writers_test.go",
+        "block_path_visits_test.go",
         "block_pointer_links_test.go",
         "ci_check_test.go",
         "clock_seams_test.go",
@@ -225,6 +230,7 @@ go_test(
         "decided_wording_test.go",
         "decision_blocks_test.go",
         "decision_carry_test.go",
+        "decision_rebuild_plain_test.go",
         "decision_restore_test.go",
         "decision_retirement_probe_test.go",
         "decision_rollback_updates_test.go",
@@ -308,6 +314,7 @@ go_test(
         "precondition_race_test.go",
         "precondition_token_test.go",
         "process_pair_test.go",
+        "prose_fixture_test.go",
         "proven_authors_test.go",
         "quote_spans_not_counted_test.go",
         "race_disabled_test.go",
@@ -336,12 +343,19 @@ go_test(
         "replace_span_matrix_test.go",
         "replica_read_start_test.go",
         "require_document_test.go",
+        "resident_render_drain_test.go",
+        "resident_render_overtaken_test.go",
+        "resident_render_test.go",
         "resume_lease_test.go",
         "retire_preventions_test.go",
         "retire_settlement_test.go",
         "retire_socket_test.go",
         "retire_versions_test.go",
+        "retired_backfill_test.go",
         "retired_node_test.go",
+        "retired_readers_test.go",
+        "retired_restore_test.go",
+        "retired_writers_test.go",
         "review_order_plan_test.go",
         "room_appends_test.go",
         "room_behind_head_test.go",
@@ -434,6 +448,11 @@ go_test(
     embed = [":docs"],
     # Go's cleanup detector, for the one package that registers a cleanup, in every run of it.
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
+    # Its tests run the host Go in the checkout, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -458,6 +477,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/processes/processestest",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/startup",
@@ -538,10 +558,8 @@ go_test_part(
     tags = ["exclusive"],
 )
 
-# The room-memory bounds and render-reuse storms the race build cannot run at full size, and the
-# upload past the decode cap and the settlement past ygo's default queue, which it does not compile
-# (upload_rebuild_plain_test.go and document_copy_plain_test.go, //go:build !race): at full size,
-# for envoy-go's race-impossible unit.
+# The full-size memory, render-reuse, decisions rebuild, upload and settlement tests that cannot
+# run under the race detector, for envoy-go's race-impossible unit.
 # keep
 go_test_part(
     name = "docs_norace_test",
@@ -555,6 +573,7 @@ go_test_part(
             "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
             "TestRenderReuseARandomisedEditStorm",
             "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
+            "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
             "TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound",
             "TestUploadsToARoomInUseKeepMemoryWithinTheBound",
         ]),
