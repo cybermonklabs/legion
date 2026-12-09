@@ -3,6 +3,7 @@ package docs
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"runtime"
 	"slices"
@@ -78,6 +79,9 @@ type NewerContentError struct {
 	// whatever the chain that answered the request wrapped it in, the caller's own identity
 	// among it. newerContent fills it wherever this error is made.
 	Elements []string
+	// Version is the stored version holding Elements, or 0 for the document's own tree
+	// (skipUnreadableVersion).
+	Version int
 }
 
 // newerContent is cause, a refusal of an element this build does not know, as the error every
@@ -123,6 +127,31 @@ func producedSchemaError(err error) error {
 		return fmt.Errorf("%w: the write left it outside: %v", ErrDocSchema, outside.Cause)
 	}
 	return err
+}
+
+// refusalClasses name document refusals by fixed words rather than the text their messages quote.
+// Ask and check types precede schema wrappers because their refusals can wrap a schema error.
+var refusalClasses = []pmdoc.Refusal{
+	pmdoc.TypeRefusal[*ErrInvalidAskBlock]("the write would leave an ask block unreadable"),
+	pmdoc.TypeRefusal[*ErrAskBlockUnrepresentable]("the ask block cannot carry the text unchanged"),
+	pmdoc.TypeRefusal[*ErrInvalidCICheck]("the write leaves a check block whose ci_check breaks a rule"),
+	pmdoc.SentinelRefusal(ErrDocSchema),
+	pmdoc.SentinelRefusal(ErrInvalidMarkdown),
+	pmdoc.SentinelRefusal(ErrDocNewerContent),
+}
+
+// LoggedError logs a document refusal by its fixed class and other errors unchanged.
+// The error returned to the writer keeps its full message.
+func LoggedError(err error) slog.Value {
+	if class := RefusalClass(err); class != "" {
+		return slog.StringValue(class)
+	}
+	return slog.AnyValue(err)
+}
+
+// RefusalClass returns the fixed class of a document refusal, or an empty string for other errors.
+func RefusalClass(err error) string {
+	return pmdoc.RefusalClass(err, refusalClasses...)
 }
 
 // ErrDocumentTooLarge is the refusal of a write that would leave a document larger than the server
