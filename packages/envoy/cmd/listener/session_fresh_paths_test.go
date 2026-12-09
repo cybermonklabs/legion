@@ -82,7 +82,7 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 	if err := msg.Ack(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pull.Release(); err != nil {
+	if _, err := pull.Release(pullCtx); err != nil {
 		t.Fatal(err)
 	}
 	var start bus.SessionConsumerStart
