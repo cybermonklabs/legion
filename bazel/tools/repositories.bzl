@@ -69,7 +69,7 @@ def _ghcr_blob(rctx, registry, digest):
     )
 
 def _download(rctx, url, output, digest = "", executable = False, headers = {}):
-    """Download one source; only transport failure returns False, never a digest mismatch."""
+    """Fetch one source; a refused transfer returns False, but a transferred digest mismatch fails."""
     if digest:
         cached = rctx.download(
             url = "file:///nonexistent/ci-tool-%s" % digest,
@@ -83,7 +83,7 @@ def _download(rctx, url, output, digest = "", executable = False, headers = {}):
 
     # With sha256 and allow_fail together, Bazel reports both transport and digest failures as
     # success = False. Transfer one source without an expected hash, then compare its computed
-    # sha256 before admitting bytes to the repository or trying another source.
+    # sha256 before publishing the output or trying another source.
     staged = "ci-tool-download"
     fetched = rctx.download(url = url, output = staged, headers = headers, allow_fail = True)
     if not fetched.success:
