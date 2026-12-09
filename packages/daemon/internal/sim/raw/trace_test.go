@@ -223,6 +223,82 @@ func TestAWorkerTurnOfALaterLaunchOfItsClaimShowsTheSlotAtTheStart(t *testing.T)
 	}
 }
 
+// Under a rule that gives the slot back at the merger's ready mark (legion-v19.57.3), an issue
+// that stands in merging at the window's start, holds a slot there by no line, and whose merger
+// marks it ready after the start gives its slot back at that mark: the slot the reader infers at
+// the start ends there. A mark that falls under a part whose rule does not read it, here
+// legion-v20.42.5 from a boot after the start, leaves the slot the end its run of phases gives
+// it, here none before the window's end.
+func TestASlotInferredAtTheStartEndsAtALaterReadyMarkItsRuleReads(t *testing.T) {
+	t.Parallel()
+	lines := []string{
+		bootLine,
+		`{"time":"2001-03-05T09:12:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"admitted","to":"planning","trigger":"gate_opened","status":"in_progress"}`,
+		`{"time":"2001-03-05T09:15:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"planning","to":"implementing","trigger":"planner_completed","status":"in_progress"}`,
+		`{"time":"2001-03-05T09:20:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"implementing","to":"testing","trigger":"implementation_ready","status":"in_progress"}`,
+		`{"time":"2001-03-05T09:25:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"testing","to":"reviewing","trigger":"tester_passed","status":"in_progress"}`,
+		`{"time":"2001-03-05T09:30:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"reviewing","to":"accepting","trigger":"review_approved","status":"in_progress"}`,
+		`{"time":"2001-03-05T09:35:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"accepting","to":"retro","trigger":"sign_off","status":"in_progress"}`,
+		`{"time":"2001-03-05T09:40:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"retro","to":"merging","trigger":"retro_completed","status":"in_progress"}`,
+		`{"time":"2001-03-05T09:45:00Z","level":"INFO","msg":"supervise: a turn started","claim":"legion-acme-acme-1-merger","generation":1}`,
+		`{"time":"2001-03-05T09:55:00Z","level":"INFO","msg":"supervise: a turn ended","claim":"legion-acme-acme-1-merger","generation":1}`,
+	}
+	ready := `{"time":"2001-03-05T10:30:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"merging","to":"awaiting_merge","trigger":"ready","status":"in_progress"}`
+	mark := mustAt(t, "2001-03-05T10:30:00Z")
+	for _, row := range []struct {
+		name string
+		// restart boots a part under legion-v20.42.5 at 10:20, after the start and before the mark.
+		restart bool
+		rule    string
+		end     time.Time
+	}{
+		{name: "the rule reads the mark", rule: "legion-v19.57.3", end: mark},
+		{name: "the rule does not read the mark", restart: true, rule: "legion-v20.42.5"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			manifest := shortWindow(t)
+			manifest.Parts[0].Release, manifest.Parts[0].Rule = "legion-v19.57.3", "legion-v19.57.3"
+			log := append([]string{}, lines...)
+			if row.restart {
+				manifest.Parts = append(manifest.Parts, RawPart{
+					Start: mustAt(t, "2001-03-05T10:20:00Z"), Release: "legion-v20.42.5",
+					Commit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Rule: "legion-v20.42.5",
+				})
+				log = append(log,
+					`{"time":"2001-03-05T10:20:00Z","level":"INFO","msg":"legion workflow boot stage","stage":"prompts"}`,
+					`{"time":"2001-03-05T10:20:05Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}`,
+				)
+			}
+			dir := writeRawDir(t, manifest, map[string]string{
+				RawLogFile: jsonLines(append(log, ready)...),
+				RawEventsDir + "/ACME-1.jsonl": jsonLines(
+					`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:05:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`,
+				),
+			})
+
+			w, err := Build(dir, BuildOptions{})
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			in := w.Issues["ACME-1"].Timeline
+			var rule string
+			for _, part := range w.Parts {
+				if !mark.Before(part.From) && mark.Before(part.To) {
+					rule = part.Rule
+				}
+			}
+			if !reflect.DeepEqual(in.Ready, []time.Time{mark}) || rule != row.rule {
+				t.Fatalf("the fixture lost its ready mark at %s under %s: ready marks %v, rule %q", mark, row.rule, in.Ready, rule)
+			}
+			want := []window.SlotSpan{{Start: mustAt(t, "2001-03-05T09:12:00Z"), End: row.end, Inferred: true}}
+			if !reflect.DeepEqual(in.Slots, want) {
+				t.Errorf("Slots =\n  %+v\nwant\n  %+v", in.Slots, want)
+			}
+		})
+	}
+}
+
 // A visit that a pass move ends — here the design gate opening on an issue at admitted — ends its
 // work segment at that move where no turn of its worker ended inside it: the segment of a visit
 // the record shows leaving its phase is no segment the window's end cut, which a run would read
