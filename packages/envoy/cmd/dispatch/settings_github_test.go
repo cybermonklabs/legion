@@ -262,9 +262,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		})
 	},
-	// The link's two settings reach the router's link start through the boot (readGitHubLink,
-	// appContextOptions): a value given is the one the router holds, unset is GitHub's own origin
-	// and no callback, and a value of the wrong shape refuses the start naming the setting alone.
+	// The link's settings reach the router through the boot (readGitHubLink, appContextOptions):
+	// values given are trimmed, unset is GitHub's own origin and no callback or client secret,
+	// and a URL of the wrong shape refuses the start naming the setting alone.
 	"DISPATCH_GITHUB_WEB_ORIGIN": func(t *testing.T) {
 		if link := appContextOptions(resolveWith(t, map[string]string{"DISPATCH_GITHUB_WEB_ORIGIN": " http://127.0.0.1:9023 "}), routes.AppContextOptions{}).GitHubLink; link.WebOrigin != "http://127.0.0.1:9023" {
 			t.Errorf("set: the router's GitHub web origin is %q, want http://127.0.0.1:9023", link.WebOrigin)
@@ -286,6 +286,18 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		for _, refused := range []string{"dispatch.example/auth/github/callback", "https://user:secret@dispatch.example/auth/github/callback", callback + "?next=/", callback + "#x"} {
 			refusedWith(t, map[string]string{"DISPATCH_GITHUB_LINK_CALLBACK_URL": refused}, "DISPATCH_GITHUB_LINK_CALLBACK_URL")
+		}
+	},
+	"DISPATCH_GITHUB_LINK_CLIENT_SECRET": func(t *testing.T) {
+		const setting = "DISPATCH_GITHUB_LINK_CLIENT_SECRET"
+		const secret = "github-link-not-a-secret"
+		if link := appContextOptions(resolveWith(t, map[string]string{setting: " \t" + secret + "\n "}), routes.AppContextOptions{}).GitHubLink; link.ClientSecret != secret {
+			t.Error("set: the router's link client secret does not match the trimmed setting")
+		}
+		for _, values := range []map[string]string{nil, {setting: ""}, {setting: " \t\n "}} {
+			if link := appContextOptions(resolveWith(t, values), routes.AppContextOptions{}).GitHubLink; link.ClientSecret != "" {
+				t.Error("unset or blank: the router holds a link client secret")
+			}
 		}
 	},
 })

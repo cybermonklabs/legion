@@ -2283,7 +2283,9 @@ export class DispatchApiClient {
       {},
       undefined,
       async (response) => {
-        const answer = await response.json() as Json200<Op<"/api/v1/repositories/{owner}/{repo}/snippet", "get">>;
+        const answer = (await response.json()) as Json200<
+          Op<"/api/v1/repositories/{owner}/{repo}/snippet", "get">
+        >;
         return { ...answer, metadata: readGitHubSnippetMetadata(response.headers, startedAt) };
       }
     );

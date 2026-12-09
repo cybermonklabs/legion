@@ -195,6 +195,9 @@ type DispatchSettings struct {
 	OutsideOrigin          string
 	SignInDomain           string
 	SignInWorkspaceDomains []string
+
+	GitHubLinkClientSecretName string
+	GitHubLinkClientSecretKey  string
 }
 
 // ResolveDispatch resolves Dispatch's plain inputs for the external refusal and default tests.
@@ -225,6 +228,9 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		OutsideOrigin:          s.outsideOrigin,
 		SignInDomain:           s.signIn.domain,
 		SignInWorkspaceDomains: s.signInWorkspaceDomains,
+
+		GitHubLinkClientSecretName: s.githubLinkClientSecretName,
+		GitHubLinkClientSecretKey:  s.githubLinkClientSecretKey,
 	}
 	if rolling := strategy.rollingUpdate; rolling != nil {
 		settings.RollingUpdate = &DispatchRollingUpdate{MaxUnavailable: rolling.maxUnavailable, MaxSurge: rolling.maxSurge}

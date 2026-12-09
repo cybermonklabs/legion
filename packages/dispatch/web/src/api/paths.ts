@@ -11,7 +11,8 @@ import type { paths as PathsV1 } from "@legion/contracts";
 import type { paths as PathsV2 } from "@legion/contracts/dispatch-api-v2";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 
-type paths = PathsV1 & PathsV2;
+/** The route patterns of both documents, which `e2e/api.ts` types its own calls by. */
+export type paths = PathsV1 & PathsV2;
 
 /** Every route pattern the document holds an `M` operation for ("get", "post", …). A pattern the
  *  document does not hold, or holds no `M` for, is no member, so naming one is an error. */

@@ -2002,6 +2002,16 @@ Setting the App also starts Dispatch's webhook redelivery sweep, which needs the
 bucket the hub's Dispatch user is granted (`DispatchPermissions`): a pod whose NATS user lacks it
 exits at boot. With either group unset, nothing renders and the app's pod template is unchanged.
 
+`githubLinkClientSecretName` and `githubLinkClientSecretKey` (plain, optional, set together with the App configured) name an existing Kubernetes Secret and its key in the component's namespace.
+The key holds the GitHub App's existing OAuth client secret, which the account link's code exchange and refresh send to GitHub.
+An external sync such as GKE SecretSync creates that Secret; the component never reads the value, creates the Secret or copies it into Pulumi config, outputs or state.
+The app's container receives `DISPATCH_GITHUB_LINK_CLIENT_SECRET` as a `secretKeyRef` and `DISPATCH_GITHUB_LINK_CALLBACK_URL` as `<DISPATCH_SERVER_URL>/auth/github/callback`, using the same canonical origin as the `url` output.
+Register that one callback in the GitHub App, even when Dispatch serves several origins.
+The consumer orders the component after its SecretSync with `DependsOn`; the pod starts once the Secret exists.
+Unset, neither variable renders and existing pod templates stay unchanged.
+There is no `githubWebOrigin` input: Dispatch uses GitHub's own web origin by default.
+Without the client secret, Dispatch refuses a link start with `503 GITHUB_LINK_UNCONFIGURED` rather than sending a browser to GitHub.
+
 `verdictAppId` (plain, optional, with the App) is the id of the App that writes `legion-verdict`,
 rendered as `DISPATCH_VERDICT_APP_ID` after the App's three variables and only when given: Dispatch's
 CI reconcile pass, which the App's key runs, records a `tester` or `architect` check run only from
@@ -2142,7 +2152,10 @@ inputs or with an entry Dispatch would refuse, an
 others (each missing input named), an `appId` that is not digits or is outside 1 to
 9223372036854775807 (Dispatch reads it as an int64), an
 `appPrivateKeySecretName` that is not a DNS subdomain, an `appPrivateKeySecretKey` that is no
-Secret's key (as `seedSecretKey`'s rule above), a `verdictAppId` without the App, blank, or not a
+Secret's key (as `seedSecretKey`'s rule above), a `githubLinkClientSecretName` or
+`githubLinkClientSecretKey` set without the other or without `appClientId`, a
+`githubLinkClientSecretName` that is not a DNS subdomain, a `githubLinkClientSecretKey` that is no
+Secret's key, a `verdictAppId` without the App, blank, or not a
 GitHub App id (a whole number above 0 with no leading zero),
 a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<owner>/<repo>/<workflow file>`, whose repository `mergeWindowRepos` would refuse, or whose workflow is no file name ending in `.yaml` or `.yml` (letters, digits, `_`, `.` and `-`, starting with neither `.` nor `-`, with at most 251 characters before that ending), each checked with the whitespace around it trimmed,
 a `mergeGroupCancels` without the cancel App, a cancel App set in part (each missing input named, a blank value counting as unset), a `cancelAppId` that Dispatch does not read as a decimal number from 1 to 9223372036854775807 (a signed 64-bit integer), a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,

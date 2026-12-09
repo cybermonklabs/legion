@@ -465,6 +465,13 @@ type DispatchArgs struct {
 	AppId                   string `pulumi:"appId,optional"`
 	AppPrivateKeySecretName string `pulumi:"appPrivateKeySecretName,optional"`
 	AppPrivateKeySecretKey  string `pulumi:"appPrivateKeySecretKey,optional"`
+	// GitHubLinkClientSecretName and GitHubLinkClientSecretKey name the existing Kubernetes Secret
+	// and key holding the GitHub App's OAuth client secret. An external sync creates the Secret
+	// in the component's namespace; the value never enters the component or Pulumi state. Set
+	// both or neither, and only with AppClientId. When set, the app also receives the one callback
+	// at its canonical origin, /auth/github/callback.
+	GitHubLinkClientSecretName string `pulumi:"githubLinkClientSecretName,optional"`
+	GitHubLinkClientSecretKey  string `pulumi:"githubLinkClientSecretKey,optional"`
 	// VerdictAppId is the id of the GitHub App that writes `legion-verdict`, which Dispatch reads
 	// as DISPATCH_VERDICT_APP_ID: its CI reconcile pass records a `tester` or `architect` check
 	// run only from that App and no `legion-verdict` run from any App, and leaves that App's check
@@ -870,6 +877,8 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"appId", args.AppId},
 		{"appPrivateKeySecretName", args.AppPrivateKeySecretName},
 		{"appPrivateKeySecretKey", args.AppPrivateKeySecretKey},
+		{"githubLinkClientSecretName", args.GitHubLinkClientSecretName},
+		{"githubLinkClientSecretKey", args.GitHubLinkClientSecretKey},
 		{"cancelAppClientId", args.CancelAppClientId},
 		{"cancelAppId", args.CancelAppId},
 		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName},
@@ -1126,6 +1135,8 @@ type dispatchSettings struct {
 	projectOwnerFallback                        string
 	appClientID, appID, verdictAppID            string
 	appKeySecretName, appKeySecretKey           string
+	githubLinkClientSecretName                  string
+	githubLinkClientSecretKey                   string
 	mergeGroupCancel                            dispatchMergeGroupCancel
 	deletionProtection, existingNamespace       bool
 	replicas                                    int
@@ -1513,6 +1524,8 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"appId", args.AppId != ""},
 		{"appPrivateKeySecretName", args.AppPrivateKeySecretName != ""},
 		{"appPrivateKeySecretKey", args.AppPrivateKeySecretKey != ""},
+		{"githubLinkClientSecretName", args.GitHubLinkClientSecretName != ""},
+		{"githubLinkClientSecretKey", args.GitHubLinkClientSecretKey != ""},
 		{"verdictAppId", args.VerdictAppId != nil},
 		{"mergeGroupCancels", len(args.MergeGroupCancels) > 0},
 		{"cancelAppClientId", args.CancelAppClientId != ""},
@@ -2536,6 +2549,23 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, core.InputErrorf("appPrivateKeySecretKey", "appPrivateKeySecretKey %q must match %s", args.AppPrivateKeySecretKey, secretKeyRule)
 		}
 	}
+	if args.GitHubLinkClientSecretName != "" || args.GitHubLinkClientSecretKey != "" {
+		if args.GitHubLinkClientSecretName == "" {
+			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName required when githubLinkClientSecretKey is set: githubLinkClientSecretName and githubLinkClientSecretKey are set together or not at all")
+		}
+		if args.GitHubLinkClientSecretKey == "" {
+			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretKey", "githubLinkClientSecretKey required when githubLinkClientSecretName is set: githubLinkClientSecretName and githubLinkClientSecretKey are set together or not at all")
+		}
+		if args.AppClientId == "" {
+			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName and githubLinkClientSecretKey need appClientId: the GitHub link uses the App's client ID")
+		}
+		if !dnsSubdomain(args.GitHubLinkClientSecretName) {
+			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName %q must be a DNS subdomain", args.GitHubLinkClientSecretName)
+		}
+		if !isSecretKey(args.GitHubLinkClientSecretKey) {
+			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretKey", "githubLinkClientSecretKey %q must match %s", args.GitHubLinkClientSecretKey, secretKeyRule)
+		}
+	}
 	// The verdict App's id is read by Dispatch's CI reconcile pass alone, which the App's key
 	// runs, so without the App it would do nothing and is refused rather than dropped; given, it
 	// is held to the rule the listener holds ENVOY_VERDICT_APP_ID to, so the two can match.
@@ -2617,6 +2647,8 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.appID = args.AppId
 	s.appKeySecretName = args.AppPrivateKeySecretName
 	s.appKeySecretKey = args.AppPrivateKeySecretKey
+	s.githubLinkClientSecretName = args.GitHubLinkClientSecretName
+	s.githubLinkClientSecretKey = args.GitHubLinkClientSecretKey
 	if args.VerdictAppId != nil {
 		s.verdictAppID = *args.VerdictAppId
 	}

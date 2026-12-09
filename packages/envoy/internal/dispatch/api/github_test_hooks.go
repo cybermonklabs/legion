@@ -40,11 +40,6 @@ func (s *server) ageGitHubState(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	pool, err := s.readyPool()
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	var statement string
 	var args []any
 	id, idErr := strconv.ParseInt(input.GitHubUserID, 10, 64)
@@ -107,7 +102,18 @@ func (s *server) ageGitHubState(w http.ResponseWriter, r *http.Request) {
 		invalid()
 		return
 	}
-	tag, err := pool.Exec(r.Context(), statement, args...)
+	// In a transaction of the shared pool, as every write a keyed request makes is, so the
+	// request's commit mark hooks it (markRequestKeyCommitted).
+	tx, err := s.begin(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+	tag, err := tx.Exec(r.Context(), statement, args...)
+	if err == nil {
+		err = tx.Commit(r.Context())
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -136,7 +136,7 @@ type gitHubSnippetLines struct {
 // getGitHubSnippet answers GET /api/v2/repositories/{owner}/{repo}/snippet (the file's comment).
 func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	caller, _, err := s.optionalActor(r)
+	caller, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -175,7 +175,7 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	owner, name, _ = strings.Cut(repository, "/")
-	reader, as, err := s.snippetReader(r)
+	reader, as, err := s.snippetReader(r, caller, human)
 	if err != nil {
 		WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 		return

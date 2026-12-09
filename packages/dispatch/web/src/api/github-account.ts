@@ -27,8 +27,14 @@ export function useGitHubAccountSharing(
     const messages = new BroadcastChannel("dispatch-github-account");
     channel.current = messages;
     messages.onmessage = ({ data }: MessageEvent<unknown>) => {
-      if (typeof data !== "object" || data === null || !("principalKey" in data) ||
-          data.principalKey !== principalKey || !("partition" in data)) return;
+      if (
+        typeof data !== "object" ||
+        data === null ||
+        !("principalKey" in data) ||
+        data.principalKey !== principalKey ||
+        !("partition" in data)
+      )
+        return;
       const known = current.current;
       if (known === undefined || data.partition === accountPartition(known)) return;
       invalidateGitHubSnippets();

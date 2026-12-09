@@ -149,8 +149,8 @@ type AppContextOptions struct {
 	SignIn      *oidc.CodeFlow
 	SignInRule  identity.SignInRule
 	// GitHubLink is how a person's browser links their GitHub account (cmd/dispatch:
-	// DISPATCH_APP_CLIENT_ID, DISPATCH_GITHUB_WEB_ORIGIN, DISPATCH_GITHUB_LINK_CALLBACK_URL); the
-	// zero value starts no link (authGitHubStart).
+	// DISPATCH_APP_CLIENT_ID, DISPATCH_GITHUB_LINK_CLIENT_SECRET, DISPATCH_GITHUB_WEB_ORIGIN and
+	// DISPATCH_GITHUB_LINK_CALLBACK_URL); the zero value starts no link (authGitHubStart).
 	GitHubLink  GitHubLink
 	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens

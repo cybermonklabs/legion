@@ -46,6 +46,7 @@ const (
 	linkGitHubOrigin  = "http://127.0.0.1:9"
 	linkCallback      = linkOrigin + "/auth/github/callback"
 	linkClientID      = "Iv1.link-rows"
+	linkClientSecret  = "github-link-not-a-secret"
 	linkStartTarget   = linkOrigin + githubLinkStartPath
 	linkFlowLifetimes = githubLinkMaxAge
 )
@@ -113,7 +114,7 @@ func flowCookieOf(response *httptest.ResponseRecorder) *http.Cookie {
 	return nil
 }
 
-var linkSettings = GitHubLink{ClientID: linkClientID, WebOrigin: linkGitHubOrigin, CallbackURL: linkCallback}
+var linkSettings = GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSecret, WebOrigin: linkGitHubOrigin, CallbackURL: linkCallback}
 
 // A verified browser principal's same-origin link start goes to GitHub's authorization with the
 // App's client id, the one callback, a state and the S256 challenge of the verifier its flow
@@ -232,7 +233,7 @@ func TestBrowserPrincipalTheLinkStartStartsNothingWithoutAVerifiedBrowserPrincip
 		}
 	}
 
-	unconfigured, cookies := linkRouter(t, GitHubLink{ClientID: linkClientID, WebOrigin: linkGitHubOrigin})
+	unconfigured, cookies := linkRouter(t, GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSecret, WebOrigin: linkGitHubOrigin})
 	response := startLink(unconfigured, http.MethodPost, linkOrigin, cookies, nil)
 	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != codeGitHubLinkUnconfigured || flowCookieOf(response) != nil {
 		t.Errorf("a start on a server with no link callback: %d %s, want 503 %s and no flow cookie", response.Code, response.Body.String(), codeGitHubLinkUnconfigured)
@@ -247,12 +248,12 @@ func TestWhoamiPrincipalKeyBelongsToVerifiedPrincipal(t *testing.T) {
 		sessions := &memorySessionStore{generations: map[string]int64{linkEmail: linkGeneration}}
 		ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
 			SigningKey: testSigningKey,
-			People: newMemoryPeople(),
-			Sessions: sessions,
+			People:     newMemoryPeople(),
+			Sessions:   sessions,
 			Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions,
 				Principals: linkPrincipals{email: linkEmail, run: linkRun, principal: principal}},
 			ServerURL: linkOrigin,
-			Lifetime: t.Context(),
+			Lifetime:  t.Context(),
 		}))
 		if err != nil {
 			t.Fatal(err)
@@ -299,5 +300,21 @@ func TestWhoamiPrincipalKeyBelongsToVerifiedPrincipal(t *testing.T) {
 	}
 	if read(linkPrincipal, false) != "" {
 		t.Fatal("a session without a verified principal received a principal key")
+	}
+}
+
+// Without the App's OAuth client secret, a configured client id and callback cannot complete a
+// link, so the start refuses before sending the browser to GitHub or setting a flow cookie.
+func TestBrowserPrincipalTheLinkStartNeedsTheClientSecret(t *testing.T) {
+	t.Parallel()
+	link := linkSettings
+	link.ClientSecret = ""
+	handler, cookies := linkRouter(t, link)
+	response := startLink(handler, http.MethodPost, linkOrigin, cookies, nil)
+	if response.Code != http.StatusServiceUnavailable || errorCodeOf(t, response) != codeGitHubLinkUnconfigured {
+		t.Errorf("a start without the client secret: %d %s, want 503 %s", response.Code, response.Body.String(), codeGitHubLinkUnconfigured)
+	}
+	if response.Header().Get("Location") != "" || flowCookieOf(response) != nil {
+		t.Errorf("a start without the client secret started a link: Location %q, flow cookie %v", response.Header().Get("Location"), flowCookieOf(response))
 	}
 }

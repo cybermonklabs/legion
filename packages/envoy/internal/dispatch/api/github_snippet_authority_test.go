@@ -26,9 +26,8 @@ import (
 type snippetPrincipalIdentity struct{ header identity.HeaderIdentity }
 
 func (i *snippetPrincipalIdentity) Login(r *http.Request) (string, error) { return i.header.Login(r) }
-func (i *snippetPrincipalIdentity) Principal(r *http.Request) (string, auth.Principal, bool, error) {
-	person, err := i.Login(r)
-	return person, auth.Principal{Issuer: "https://issuer.example", Subject: person}, person == "alice" || person == "bob", err
+func (i *snippetPrincipalIdentity) Principal(_ *http.Request, person string) (auth.Principal, bool, error) {
+	return auth.Principal{Issuer: "https://issuer.example", Subject: person}, person == "alice" || person == "bob", nil
 }
 
 type snippetAuthorityArrival struct {

@@ -41,9 +41,15 @@ export function GitHubAccountSection(): ReactNode {
         GitHub account
       </h2>
       {user.isPending ? null : principalKey === undefined ? (
-        <a className="font-medium underline" href="/auth/start?next=%2Fsettings">Sign in again</a>
+        <a className="font-medium underline" href="/auth/start?next=%2Fsettings">
+          Sign in again
+        </a>
       ) : account.isError ? (
-        <QueryError message={apiErrorMessage(account.error)} onRetry={() => void account.refetch()} retrying={account.isFetching} />
+        <QueryError
+          message={apiErrorMessage(account.error, "Couldn't read the GitHub account.")}
+          onRetry={() => void account.refetch()}
+          retrying={account.isFetching}
+        />
       ) : status === undefined ? null : (
         <div className="mt-3 space-y-3">
           {status.github_login === null ? null : (
@@ -58,13 +64,20 @@ export function GitHubAccountSection(): ReactNode {
               </form>
             )}
             {status.state === "unlinked" ? null : (
-              <button className={settingsSubmitButton} type="button"
-                {...heldPress(disconnect.isPending, () => disconnect.mutate())}>
+              <button
+                className={settingsSubmitButton}
+                type="button"
+                {...heldPress(disconnect.isPending, () => disconnect.mutate())}
+              >
                 Disconnect GitHub
               </button>
             )}
           </div>
-          {disconnect.isError ? <QueryError message={apiErrorMessage(disconnect.error)} /> : null}
+          {disconnect.isError ? (
+            <QueryError
+              message={apiErrorMessage(disconnect.error, "Couldn't disconnect GitHub.")}
+            />
+          ) : null}
         </div>
       )}
     </section>

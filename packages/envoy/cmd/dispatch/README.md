@@ -671,6 +671,14 @@ Each item below names a variable, then its purpose.
   When it is empty, a link start answers `503 GITHUB_LINK_UNCONFIGURED` and links nothing; the other routes serve as before.
   The link uses the App's client ID: `DISPATCH_APP_CLIENT_ID`, or the `clientId` of `app.json` when that setting is empty.
 
+- `DISPATCH_GITHUB_LINK_CLIENT_SECRET`
+
+  The GitHub App's existing OAuth client secret, sent with the code exchange and refresh when a person links their GitHub account.
+  Whitespace at either end is trimmed.
+  When it is empty, a link start answers `503 GITHUB_LINK_UNCONFIGURED` and sends no browser to GitHub; the other routes serve as before.
+  Its value is never returned to a browser or logged.
+  This is not `DISPATCH_APP_CLIENT_SECRET`, which is a removed setting and refuses startup.
+
 When no GitHub App credentials are configured, the server still starts, but the GitHub proxy answers `503 GITHUB_TOKEN_UNAVAILABLE`, and saving a project's architecture source answers `409 SOURCE_ACCESS` naming the missing key.
 
 For a Google Cloud deployment, use `envoy-infra:gcp:Dispatch` from `packages/envoy/infra`.
@@ -3421,12 +3429,16 @@ The intake applies each delivery in one transaction:
 
 1. Insert its `applied_deliveries` record with effect `github_authority`.
    A recorded delivery changes nothing again.
+
 2. Advance the matching `github_repository_generations` rows.
    Numeric ids also match former repository names.
    The current name matches a read whose id is not known yet.
    Other cold rows with no numeric id are also invalidated because their repository identity is not known yet.
+
 3. Append `github_repository.invalidated` to `events`.
+
 4. Notify `dispatch_github_authority` when a generation moved.
+
 5. Commit before acknowledging the JetStream message.
 
 A failed transaction records none of these effects and returns the message for another delivery.
@@ -3458,6 +3470,30 @@ Every request checks durable authority before returning source, even if a notifi
 No migration or new table is required.
 This path reuses `applied_deliveries`, `github_repository_generations`, `github_connections`, `github_reader_proofs` and `events`.
 The existing harness reset already includes them.
+
+### GitHub snippet caches and authority
+
+The snippet route (`GET /api/v1/repositories/{owner}/{repo}/snippet` and its `/api/v2` path) keeps source and authority apart.
+PostgreSQL shares immutable bytes by repository, commit and path, independently of authority.
+Each process also keeps bounded hot copies.
+Both file caches have a 32 MiB budget.
+Branch resolutions stay fresh for fifteen seconds, with at most 4,096 entries.
+Durable claims coalesce cold reads across processes.
+A commit resolved by a branch reuses the retained bytes without another file read.
+
+Visibility lasts 24 hours at most.
+Private proofs last one hour at most and never past access-token expiry.
+Repository and connection generations end older evidence.
+Each request checks durable authority before it returns retained source.
+Signed repository events end authority earlier and prompt targeted hot-cache eviction on every process ([GitHub authority events](#github-authority-events)).
+Missed notification hints cannot bypass the durable generation check.
+Concurrent expiry checks share one recheck per repository and reader, as applicable.
+A cache hit never extends a validation time.
+Null visibility and definitive reader denials retry after one minute.
+
+User REST and GraphQL scopes use the numeric GitHub identity: `user:<id>` and `graphql:user:<id>`.
+A user's exhausted quota holds neither the App nor another user.
+Successor tokens keep the same user's rate history.
 
 ### The Legion state intake
 
@@ -3559,17 +3595,24 @@ Its pre-deploy census returns zero.
   Access and refresh tokens use the GitHub token seal under `DISPATCH_SIGNING_KEY`.
   The seal binds the principal, GitHub user id and token kind.
   An ended row retains its generation.
+
 - `github_pending_links` stores a pending flow's nonce, person, principal, connection generation and creation time.
   The signed browser cookie holds the PKCE verifier.
   The OAuth completion implementation owns creation and consumption of these records.
+
 - `github_repository_generations` stores each repository's invalidation counter and numeric GitHub id.
   A repository with no invalidation starts at generation zero.
+
 - `github_repository_visibility` stores visibility, numeric repository id, validation time and the generation at validation.
+
 - `github_reader_proofs` stores allowed and denied reader decisions.
   Its key includes the principal, GitHub user id, connection generation, token generation, repository and repository generation.
+
 - `github_snippet_files` stores immutable bytes and confirmed missing-file facts.
   Cache publication enforces a 32 MiB file budget and a separate 256 KiB negative-entry budget.
+
 - `github_snippet_refs` stores branch and tag resolutions for fifteen seconds, with at most 4,096 entries.
+
 - `github_read_claims` stores finite leases for cold file reads and authority rechecks.
   A claim lasts 35 seconds.
   Shared reads end after 30 seconds.
@@ -3579,7 +3622,7 @@ Claims and publication use short transactions.
 No transaction or database connection stays open during GitHub HTTP.
 The harness reset clears all eight tables.
 The account status route reads connection metadata without opening tokens.
-No OAuth exchange or refresh writes a connection in this slice.
+No OAuth exchange or refresh writes a connection yet.
 
 Boot applies `internal/dispatch/store/migrations/*.up.sql` in version order and records each version in `schema_migrations`, which it creates under the runner's advisory lock, so processes booting together against an empty database migrate one after the other.
 Version 8 is an empty file: that version was recorded from Go by the one-time conversion of pre-Proof `Y.Text` rooms and offset anchors into Proof trees and mark anchors, which every deployed database has already run.
@@ -8160,7 +8203,7 @@ Each item below names a path with its method and identity, then its purpose.
   `401 NO_IDENTITY` for a caller who is not signed in (under IAP, the refusal of the assertion);
   `403 BROWSER_SIGN_IN_REQUIRED` for a request that carries an `Authorization` header, with or without a cookie;
   for a person whose request holds no verified principal, `303` to `/auth/start?next=/settings` where this server runs a sign-in, and `403 BROWSER_SIGN_IN_REQUIRED` where it runs none (IAP, dev sign-in, header identity);
-  `503 GITHUB_LINK_UNCONFIGURED` when the App's client ID, `DISPATCH_GITHUB_WEB_ORIGIN` or `DISPATCH_GITHUB_LINK_CALLBACK_URL` is empty;
+  `503 GITHUB_LINK_UNCONFIGURED` when the App's client ID, `DISPATCH_GITHUB_LINK_CLIENT_SECRET`, `DISPATCH_GITHUB_WEB_ORIGIN` or `DISPATCH_GITHUB_LINK_CALLBACK_URL` is empty;
   `500 GITHUB_LINK_START_FAILED` when the random values cannot be drawn or the state or the flow cannot be signed.
 
 - `/auth/whoami` (GET; cookie or trusted header)
@@ -8783,24 +8826,7 @@ Each item below names a path with its method and identity, then its purpose.
   Machine credentials, header identities and sessions without a principal stay public-only.
   Missing visibility grants no lines.
   Unreadable, oversized, nontext and out-of-range files all receive `snippet: null`.
-  PostgreSQL shares immutable bytes by repository, commit and path, independently of authority.
-  Each process also keeps bounded hot copies.
-  Both file caches have a 32 MiB budget.
-  Branch resolutions stay fresh for fifteen seconds, with at most 4,096 entries.
-  Durable claims coalesce cold reads across processes.
-  A commit resolved by a branch reuses the retained bytes without another file read.
-  Visibility lasts 24 hours at most.
-  Private proofs last one hour at most and never past access-token expiry.
-  Repository and connection generations end older evidence.
-  Each request checks durable authority before it returns retained source.
-  Signed repository events end authority earlier and prompt targeted hot-cache eviction on every process.
-  Missed notification hints cannot bypass the durable generation check.
-  Concurrent expiry checks share one recheck per repository and reader, as applicable.
-  A cache hit never extends a validation time.
-  Null visibility and definitive reader denials retry after one minute.
-  User REST and GraphQL scopes use the numeric GitHub identity: `user:<id>` and `graphql:user:<id>`.
-  A user's exhausted quota holds neither the App nor another user.
-  Successor tokens keep the same user's rate history.
+  Its caches, authority lifetimes and user quotas are under [GitHub snippet caches and authority](#github-snippet-caches-and-authority).
   Both API versions send `Cache-Control: private, no-store`.
   Answers containing lines also send `X-Dispatch-Snippet-Repository-ID` as a decimal string.
   `X-Dispatch-Snippet-Validity-Ms` gives remaining authority in milliseconds, rounded down.
@@ -8907,6 +8933,7 @@ Each item below names a path with its method and identity, then its purpose.
   Another principal's connection and proofs remain unchanged, even for the same GitHub user id.
   The v2 path uses the existing keyed-write layer.
   Its transaction commits the request-key mark with the disconnect.
+  The keyed-write layer signs the caller in before it claims the key, and the route then reads that caller's verified principal without signing anyone in again, so no sign-in's bookkeeping commits under the key.
   The v1 DELETE remains idempotent without a request key, as other v1 DELETE routes do.
   The GET route's identity refusals also apply here.
   The browser's unsafe request passes the router's same-origin guard.

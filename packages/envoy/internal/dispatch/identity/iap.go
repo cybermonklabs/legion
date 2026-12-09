@@ -55,13 +55,20 @@ type IAPIdentity struct {
 // Dispatch around IAP would choose that text on every request. The person refusals log the email
 // and hd of a verified assertion, which IAP wrote.
 func (i IAPIdentity) Login(r *http.Request) (string, error) {
-	email, _, err := i.login(r)
-	return email, err
+	email, _, err := i.verify(r)
+	if err != nil {
+		return "", err
+	}
+	if err := i.People.Record(r.Context(), email); err != nil {
+		return "", err
+	}
+	return email, nil
 }
 
-// login is Login with the claims the verification answered for the person it admits, which
-// Principal reads the request's principal from.
-func (i IAPIdentity) login(r *http.Request) (string, oidc.Claims, error) {
+// verify is Login's verdict on the request's assertion without Login's record of its person: the
+// person Rule admits and the claims the verification answered, which Principal reads the
+// request's principal from, or Login's refusal.
+func (i IAPIdentity) verify(r *http.Request) (string, oidc.Claims, error) {
 	raw := r.Header.Get(IAPAssertionHeader)
 	if raw == "" {
 		return "", oidc.Claims{}, ErrNoIdentity
@@ -85,9 +92,6 @@ func (i IAPIdentity) login(r *http.Request) (string, oidc.Claims, error) {
 	if expired != nil {
 		slog.Debug("dispatch: IAP assertion expired", "error", err)
 		return "", oidc.Claims{}, ErrCredentialExpired
-	}
-	if err := i.People.Record(r.Context(), email); err != nil {
-		return "", oidc.Claims{}, err
 	}
 	return email, claims, nil
 }

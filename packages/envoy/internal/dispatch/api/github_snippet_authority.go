@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -19,14 +20,18 @@ func gitHubReaderReadKey(key githubauthority.ReaderKey) string {
 	return store.GitHubCacheKey(string(encoded))
 }
 
-// snippetReader never derives a principal from an email, an actor's owner or a bearer token.
-func (s *server) snippetReader(r *http.Request) (githubauthority.Reader, githubapp.Credential, error) {
+// snippetReader is the linked reader of caller, as optionalActor resolved the request's caller,
+// where it is a person at a browser (human): the connection of the verified principal that
+// browser's own credential names for that person (identity.PrincipalIdentity's Principal), read
+// without signing the person in again. It never derives a principal from an email, an actor's
+// owner or a bearer token.
+func (s *server) snippetReader(r *http.Request, caller model.Actor, human bool) (githubauthority.Reader, githubapp.Credential, error) {
 	var reader githubauthority.Reader
 	principals, ok := s.deps.Identity.(identity.PrincipalIdentity)
-	if kind, _ := s.credentialOf(r); kind != credentialSignIn || !ok || s.deps.GitHubConnections == nil {
+	if !human || !ok || s.deps.GitHubConnections == nil {
 		return reader, githubapp.Credential{}, nil
 	}
-	_, principal, found, err := principals.Principal(r)
+	principal, found, err := principals.Principal(r, caller.ID)
 	if err != nil || !found {
 		return reader, githubapp.Credential{}, err
 	}

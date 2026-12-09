@@ -5,6 +5,7 @@ body: |-
   `GitHubSnippetRead` pairs the unchanged snippet JSON with client-only repository and deadline metadata.
   `readGitHubSnippetMetadata` rejects missing, non-decimal, unsafe and spent header values.
   Both API versions add `DELETE /me/github-account`, with the existing account-status answer and browser-principal refusals.
+  `build:dispatch` also builds `dispatch-api-v2`, whose paths type the dashboard's keyed disconnect.
 time: 2026-12-09T04:47:34Z
 custom:
     Issue: github-browser-authority

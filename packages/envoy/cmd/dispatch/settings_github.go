@@ -29,5 +29,7 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "GitHub web origin whose `/login/oauth/authorize` a GitHub account link start (`POST /auth/github/start`) sends a browser to; tests point it at a fake. An absolute http(s) origin, with no path, user, query or fragment: any other value refuses startup, naming the setting alone."},
 		{Name: "DISPATCH_GITHUB_LINK_CALLBACK_URL", Required: "when people link their GitHub accounts; unset, a link start answers `503 GITHUB_LINK_UNCONFIGURED`",
 			Description: "The one callback URL the GitHub App registers, which every GitHub account link names as its `redirect_uri` from whichever origin it starts at: `<DISPATCH_SERVER_URL>/auth/github/callback`. An absolute http(s) URL with no user, query or fragment: any other value refuses startup, naming the setting alone. Unset, a link start answers `503 GITHUB_LINK_UNCONFIGURED` and links nothing; the rest of Dispatch serves as before."},
+		{Name: "DISPATCH_GITHUB_LINK_CLIENT_SECRET", Required: "when people link their GitHub accounts; unset, a link start answers `503 GITHUB_LINK_UNCONFIGURED`",
+			Description: "The GitHub App's existing OAuth client secret, sent with the link's code exchange and refresh. Whitespace at either end is trimmed. Unset or blank, a link start answers `503 GITHUB_LINK_UNCONFIGURED` and sends no browser to GitHub; the rest of Dispatch serves as before. Never returned to a browser or logged."},
 	},
 })

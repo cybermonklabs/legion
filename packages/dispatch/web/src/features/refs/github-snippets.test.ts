@@ -277,10 +277,11 @@ function routeAnswering(...answers: GitHubSnippetAnswer[]): Mock<typeof api.getG
   const route = spyOn(api, "getGitHubSnippet").mockRejectedValue(
     new Error("the route was read more often than the row answers")
   );
-  for (const answer of answers) route.mockResolvedValueOnce({
-    ...answer,
-    metadata: { repositoryId: "3130", deadline: Date.now() + 86_400_000 },
-  });
+  for (const answer of answers)
+    route.mockResolvedValueOnce({
+      ...answer,
+      metadata: { repositoryId: "3130", deadline: Date.now() + 86_400_000 },
+    });
   snippetRoute = route;
   return route;
 }

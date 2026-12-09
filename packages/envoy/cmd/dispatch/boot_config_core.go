@@ -187,18 +187,19 @@ func gitHubAPIBaseRefusal(raw string) error {
 const defaultGitHubWebOrigin = "https://github.com"
 
 // readGitHubLink is how the boot takes the GitHub account link's settings (routes.GitHubLink): the
-// App's client id, DISPATCH_APP_CLIENT_ID trimmed, the one the App's JWT names; the GitHub web
-// origin, DISPATCH_GITHUB_WEB_ORIGIN as weborigin.Parse writes it, GitHub's own when unset or
-// blank; and the one callback the App registers, DISPATCH_GITHUB_LINK_CALLBACK_URL trimmed, empty
-// when unset. A web origin that is no origin, and a callback that is no absolute http(s) URL or
-// that holds a user, a query or a fragment, refuse the start, naming the setting and never quoting
-// a credential the value could hold. Neither the client secret nor anything else the link's
-// completion needs is read here.
+// App's client id, DISPATCH_APP_CLIENT_ID trimmed, the one the App's JWT names; its OAuth client
+// secret, DISPATCH_GITHUB_LINK_CLIENT_SECRET trimmed; the GitHub web origin,
+// DISPATCH_GITHUB_WEB_ORIGIN as weborigin.Parse writes it, GitHub's own when unset or blank; and
+// the one callback the App registers, DISPATCH_GITHUB_LINK_CALLBACK_URL trimmed, empty when
+// unset. A web origin that is no origin, and a callback that is no absolute http(s) URL or that
+// holds a user, a query or a fragment, refuse the start, naming the setting and never quoting a
+// credential the value could hold. The client secret is never quoted.
 func readGitHubLink(env settingValues) (routes.GitHubLink, error) {
 	link := routes.GitHubLink{
-		ClientID:    strings.TrimSpace(env.get("DISPATCH_APP_CLIENT_ID")),
-		WebOrigin:   defaultGitHubWebOrigin,
-		CallbackURL: strings.TrimSpace(env.get("DISPATCH_GITHUB_LINK_CALLBACK_URL")),
+		ClientID:     strings.TrimSpace(env.get("DISPATCH_APP_CLIENT_ID")),
+		ClientSecret: strings.TrimSpace(env.get("DISPATCH_GITHUB_LINK_CLIENT_SECRET")),
+		WebOrigin:    defaultGitHubWebOrigin,
+		CallbackURL:  strings.TrimSpace(env.get("DISPATCH_GITHUB_LINK_CALLBACK_URL")),
 	}
 	if raw := strings.TrimSpace(env.get("DISPATCH_GITHUB_WEB_ORIGIN")); raw != "" {
 		origin, err := weborigin.Parse(raw)

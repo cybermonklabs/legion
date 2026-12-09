@@ -78,6 +78,19 @@ func setApp(a *gcp.DispatchArgs) {
 	a.AppPrivateKeySecretKey = "private-key.b64"
 }
 
+const (
+	dispatchGitHubLinkSecretName = "example-github-link-oauth"
+	dispatchGitHubLinkSecretKey  = "link-key-not-a-secret"
+	dispatchGitHubLinkGolden     = "dispatch-pod-with-github-link.golden"
+)
+
+// setGitHubLink sets the App and the reference to its existing OAuth client secret.
+func setGitHubLink(a *gcp.DispatchArgs) {
+	setApp(a)
+	a.GitHubLinkClientSecretName = dispatchGitHubLinkSecretName
+	a.GitHubLinkClientSecretKey = dispatchGitHubLinkSecretKey
+}
+
 // dispatchOidcAudience is the audience a caller's projected ServiceAccount token must carry for
 // Dispatch to verify it, and dispatchOidcIssuer another cluster's issuer, the value oidcIssuer
 // renders in place of this component's own.
@@ -547,6 +560,46 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "an app ID past the largest int64", input: "appId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.AppId = "9223372036854775808" }, err: []string{"appId", "from 1 to 9223372036854775807", "(not echoed)"}},
 		{name: "an invalid app private key secret name", input: "appPrivateKeySecretName", edit: func(a *gcp.DispatchArgs) { setApp(a); a.AppPrivateKeySecretName = "Example_Key" }, err: []string{"appPrivateKeySecretName", "DNS subdomain"}},
 		{name: "an invalid app private key secret key", input: "appPrivateKeySecretKey", edit: func(a *gcp.DispatchArgs) { setApp(a); a.AppPrivateKeySecretKey = "bad/key" }, err: []string{"appPrivateKeySecretKey", "must match"}},
+		{name: "a link client secret name alone", input: "githubLinkClientSecretKey", edit: func(a *gcp.DispatchArgs) {
+			setGitHubLink(a)
+			a.GitHubLinkClientSecretKey = ""
+		}, err: []string{"githubLinkClientSecretKey required when githubLinkClientSecretName is set", "set together or not at all"}},
+		{name: "a link client secret key alone", input: "githubLinkClientSecretName", edit: func(a *gcp.DispatchArgs) {
+			setGitHubLink(a)
+			a.GitHubLinkClientSecretName = ""
+		}, err: []string{"githubLinkClientSecretName required when githubLinkClientSecretKey is set", "set together or not at all"}},
+		{name: "a link client secret without the App", input: "githubLinkClientSecretName", edit: func(a *gcp.DispatchArgs) {
+			a.GitHubLinkClientSecretName = dispatchGitHubLinkSecretName
+			a.GitHubLinkClientSecretKey = dispatchGitHubLinkSecretKey
+		}, err: []string{"githubLinkClientSecretName and githubLinkClientSecretKey need appClientId"}},
+		{name: "an invalid link client secret name", input: "githubLinkClientSecretName", edit: func(a *gcp.DispatchArgs) {
+			setGitHubLink(a)
+			a.GitHubLinkClientSecretName = "Example_Secret"
+		}, err: []string{"githubLinkClientSecretName", "DNS subdomain"}},
+		{name: "a blank link client secret name", input: "githubLinkClientSecretName", edit: func(a *gcp.DispatchArgs) {
+			setGitHubLink(a)
+			a.GitHubLinkClientSecretName = " "
+		}, err: []string{"githubLinkClientSecretName", "DNS subdomain"}},
+		{name: "a link client secret name with a label past 63 characters", input: "githubLinkClientSecretName", edit: func(a *gcp.DispatchArgs) {
+			setGitHubLink(a)
+			a.GitHubLinkClientSecretName = strings.Repeat("a", 64)
+		}, err: []string{"githubLinkClientSecretName", "DNS subdomain"}},
+		{name: "an invalid link client secret key", input: "githubLinkClientSecretKey", edit: func(a *gcp.DispatchArgs) {
+			setGitHubLink(a)
+			a.GitHubLinkClientSecretKey = "bad/key"
+		}, err: []string{"githubLinkClientSecretKey", "must match"}},
+		{name: "a dot as the link client secret key", input: "githubLinkClientSecretKey", edit: func(a *gcp.DispatchArgs) {
+			setGitHubLink(a)
+			a.GitHubLinkClientSecretKey = "."
+		}, err: []string{"githubLinkClientSecretKey", "must match"}},
+		{name: "a link client secret key starting with two dots", input: "githubLinkClientSecretKey", edit: func(a *gcp.DispatchArgs) {
+			setGitHubLink(a)
+			a.GitHubLinkClientSecretKey = "..link-key-not-a-secret"
+		}, err: []string{"githubLinkClientSecretKey", "must match"}},
+		{name: "a link client secret key past 253 characters", input: "githubLinkClientSecretKey", edit: func(a *gcp.DispatchArgs) {
+			setGitHubLink(a)
+			a.GitHubLinkClientSecretKey = strings.Repeat("a", 254)
+		}, err: []string{"githubLinkClientSecretKey", "must match"}},
 		{name: "a verdict App id without the App", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { a.VerdictAppId = pulumi.StringRef("5341240") }, err: []string{"verdictAppId is given without the GitHub App", "appClientId"}},
 		{name: "a blank verdict App id", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef(" ") }, err: []string{"verdictAppId is blank: give the verdict App's id, or leave it out"}},
 		{name: "a non-numeric verdict App id", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef("not-a-number") }, err: []string{`verdictAppId "not-a-number" is not a GitHub App id: a whole number above 0, with no leading zero`}},
@@ -938,6 +991,8 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the app ID", "appId", func(a *gcp.DispatchArgs) { a.AppId = seed }},
 		{"a seed as the app private key secret name", "appPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretName = lower }},
 		{"a seed as the app private key secret key", "appPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretKey = seed }},
+		{"a seed as the link client secret name", "githubLinkClientSecretName", func(a *gcp.DispatchArgs) { a.GitHubLinkClientSecretName = lower }},
+		{"a seed as the link client secret key", "githubLinkClientSecretKey", func(a *gcp.DispatchArgs) { a.GitHubLinkClientSecretKey = seed }},
 		{"a lowercase seed inside apiV1End", "apiV1End", func(a *gcp.DispatchArgs) { a.ApiV1End = "2027-01-01T00:00:00Z" + lower }},
 		{"a seed as the verdict App id", "verdictAppId", func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef(seed) }},
 		{"a seed as the cancel app client ID", "cancelAppClientId", func(a *gcp.DispatchArgs) { a.CancelAppClientId = seed }},
@@ -2874,6 +2929,59 @@ func TestDispatchPodWithBrokerAndAppMatchesGolden(t *testing.T) {
 	m, err := runDispatch(t, dispatchBrokerAndAppArgs(t), true)
 	require.NoError(t, err)
 	requirePodGolden(t, m, "example-dispatch", "dispatch-pod-with-broker-and-app.golden")
+}
+
+// The app reads the existing client secret by reference and derives the one registered callback
+// from its canonical origin. Neither setting belongs in a component Secret or another workload.
+func TestDispatchGitHubLinkUsesTheExistingSecretAndCanonicalOrigin(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		args   func() *gcp.DispatchArgs
+		origin string
+	}{
+		{"tailnet", dispatchArgs, "https://example-dispatch.example-tailnet.ts.net"},
+		{"public origin", dispatchPublicOriginArgs, dispatchPublicOrigin},
+		{"in cluster", dispatchSandboxArgs, dispatchSandboxURL},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := row.args()
+			setApp(args)
+			unset, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			require.NotContains(t, appEnv(t, unset), "DISPATCH_GITHUB_LINK_CLIENT_SECRET")
+			require.NotContains(t, appEnv(t, unset), "DISPATCH_GITHUB_LINK_CALLBACK_URL")
+
+			setGitHubLink(args)
+			settings, err := gcp.ResolveDispatch(args)
+			require.NoError(t, err)
+			require.Equal(t, dispatchGitHubLinkSecretName, settings.GitHubLinkClientSecretName)
+			require.Equal(t, dispatchGitHubLinkSecretKey, settings.GitHubLinkClientSecretKey)
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			require.Equal(t, map[string]any{"name": dispatchGitHubLinkSecretName, "key": dispatchGitHubLinkSecretKey}, env["DISPATCH_GITHUB_LINK_CLIENT_SECRET"])
+			require.Equal(t, row.origin+"/auth/github/callback", env["DISPATCH_GITHUB_LINK_CALLBACK_URL"])
+			require.NotContains(t, env, "DISPATCH_GITHUB_WEB_ORIGIN")
+			require.Equal(t, dispatchSecretData(t, unset), dispatchSecretData(t, m), "the component stores no copy of the link secret")
+			require.Equal(t, dispatchRegistrations(unset), dispatchRegistrations(m), "the link creates no Secret, grant or sync")
+			require.Equal(t, deploymentPodTemplate(t, unset, "example-dispatch-listener"), deploymentPodTemplate(t, m, "example-dispatch-listener"))
+			if row.name == "tailnet" {
+				require.Equal(t, deploymentPodTemplate(t, unset, "example-dispatch-tailnet"), deploymentPodTemplate(t, m, "example-dispatch-tailnet"))
+			}
+		})
+	}
+}
+
+// The app pod with the App and its link configured holds the client secret as a reference to the
+// existing Secret and the one callback at the canonical origin, beside every other env entry.
+func TestDispatchPodWithGitHubLinkMatchesGolden(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	setGitHubLink(args)
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	requirePodGolden(t, m, "example-dispatch", dispatchGitHubLinkGolden)
 }
 
 // verdictAppId gives Dispatch the verdict App's id as DISPATCH_VERDICT_APP_ID, right after the App's

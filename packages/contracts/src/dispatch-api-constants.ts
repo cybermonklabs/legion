@@ -59,13 +59,24 @@ export function readGitHubSnippetMetadata(
 ): GitHubSnippetMetadata | null {
   const repositoryId = headers.get(GITHUB_SNIPPET_REPOSITORY_ID_HEADER);
   const validity = headers.get(GITHUB_SNIPPET_VALIDITY_MS_HEADER);
-  if (repositoryId === null || !/^[1-9][0-9]*$/.test(repositoryId) ||
-      validity === null || !/^[0-9]+$/.test(validity)) return null;
+  if (
+    repositoryId === null ||
+    !/^[1-9][0-9]*$/.test(repositoryId) ||
+    validity === null ||
+    !/^[0-9]+$/.test(validity)
+  )
+    return null;
   const milliseconds = Number(validity);
   const deadline = startedAt + milliseconds;
-  if (!Number.isSafeInteger(milliseconds) || milliseconds <= 0 ||
-      !Number.isSafeInteger(startedAt) || !Number.isSafeInteger(deadline) ||
-      !Number.isFinite(now) || now >= deadline) return null;
+  if (
+    !Number.isSafeInteger(milliseconds) ||
+    milliseconds <= 0 ||
+    !Number.isSafeInteger(startedAt) ||
+    !Number.isSafeInteger(deadline) ||
+    !Number.isFinite(now) ||
+    now >= deadline
+  )
+    return null;
   return { repositoryId, deadline };
 }
 

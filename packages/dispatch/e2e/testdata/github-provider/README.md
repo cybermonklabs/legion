@@ -11,5 +11,13 @@ The last part of each file name before `.json` says what the file is; each direc
 | `events/` | Webhook bodies for repository, installation and authorization events, byte-for-byte octokit payload examples (and one mutated `repository.deleted`), and delivery headers signed with a throwaway secret. No body is a live delivery. |
 | `tools/` | The scripts that made the captures and the signed headers, kept so a capture can be repeated. |
 
+Each tool runs from `packages/dispatch`, and its header says what each argument means:
+
+- `bash e2e/testdata/github-provider/tools/gql.sh MODE NAME OWNER REPO EXPR PATH` makes one GraphQL capture of `graphql/` (`graphql/README.md` gives each file's arguments).
+
+- `bash e2e/testdata/github-provider/tools/mkevents.sh` copies the event bodies of `events/` and signs their delivery headers (`events/README.md`).
+
+- `sh e2e/testdata/github-provider/tools/mkfix.sh RAW OUT HEADER...` writes one file of `oauth/` from the headers and body of one `curl -D` and `-o` capture, keeping only the named headers.
+
 A live OAuth exchange, refresh, `GET /user` and user-token GraphQL success still need the existing App's client-secret reference, its one registered callback and a real test user's authorization.
 Until those are captured, a row here proves Dispatch against GitHub's documented shapes, not against a measured success.

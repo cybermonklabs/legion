@@ -336,11 +336,14 @@ type SnippetDraw = {
 
 let reader = "";
 let ready = true;
-const answers = new Map<string, {
-  readonly snippet: GitHubSnippet;
-  readonly deadline: number;
-  readonly repositoryId: string | null;
-}>();
+const answers = new Map<
+  string,
+  {
+    readonly snippet: GitHubSnippet;
+    readonly deadline: number;
+    readonly repositoryId: string | null;
+  }
+>();
 const reading = new Map<string, { readonly waiting: Set<SnippetDraw>; readonly serial: number }>();
 const drawings = new Set<SnippetDraw>();
 let serial = 0;
@@ -351,7 +354,8 @@ const repositoryInvalidatedAt = new Map<string, number>();
  * whose repository id is not known yet checks the invalidation serial when its headers arrive. */
 export function invalidateGitHubSnippets(repositoryIds?: readonly string[]): void {
   serial += 1;
-  const ids = repositoryIds === undefined || repositoryIds.length === 0 ? null : new Set(repositoryIds);
+  const ids =
+    repositoryIds === undefined || repositoryIds.length === 0 ? null : new Set(repositoryIds);
   if (ids === null) {
     allInvalidatedAt = serial;
     repositoryInvalidatedAt.clear();
@@ -359,11 +363,13 @@ export function invalidateGitHubSnippets(repositoryIds?: readonly string[]): voi
     for (const id of ids) repositoryInvalidatedAt.set(id, serial);
   }
   for (const [key, answer] of answers) {
-    if (ids === null || answer.repositoryId === null || ids.has(answer.repositoryId)) answers.delete(key);
+    if (ids === null || answer.repositoryId === null || ids.has(answer.repositoryId))
+      answers.delete(key);
   }
   if (ids === null) reading.clear();
   for (const drawing of drawings) {
-    if (ids === null || (drawing.repositoryId !== null && ids.has(drawing.repositoryId))) drawing.draw(null);
+    if (ids === null || (drawing.repositoryId !== null && ids.has(drawing.repositoryId)))
+      drawing.draw(null);
   }
 }
 
@@ -376,9 +382,12 @@ export function setGitHubSnippetReader(
   principalKey = "",
   account: GitHubAccountStatus | null | "pending" = null
 ): void {
-  const next = JSON.stringify([login, principalKey,
+  const next = JSON.stringify([
+    login,
+    principalKey,
     account === "pending" ? "pending" : account?.github_user_id,
-    account === "pending" ? "pending" : account?.connection_generation]);
+    account === "pending" ? "pending" : account?.connection_generation,
+  ]);
   const wasReady = ready;
   if (next !== reader) {
     reader = next;
@@ -406,34 +415,54 @@ function startSnippet(drawing: SnippetDraw): void {
     reading.set(key, pending);
     const started = pending;
     const requestStart = Date.now();
-    api.getGitHubSnippet(link.owner, link.repo, {
-      blob: link.blob, from: link.from, ...(link.to === link.from ? {} : { to: link.to }),
-    }).then((answer) => {
-      if (reading.get(key) !== started) return;
-      reading.delete(key);
-      const snippet = drawableGitHubSnippet(answer.snippet);
-      const metadata = answer.metadata;
-      const repositoryId = metadata?.repositoryId ?? null;
-      const invalidated = started.serial < allInvalidatedAt ||
-        (repositoryId !== null && started.serial < (repositoryInvalidatedAt.get(repositoryId) ?? 0));
-      if (reading.size === 0) repositoryInvalidatedAt.clear();
-      const valid = metadata !== null && metadata !== undefined && Date.now() < metadata.deadline && !invalidated;
-      const atACommit = COMMIT.test(link.blob.slice(0, link.blob.indexOf("/")));
-      const deadline = snippet === null ? requestStart + BRANCH_ANSWER_MS :
-        valid ? Math.min(metadata.deadline, atACommit ? Infinity : requestStart + BRANCH_ANSWER_MS) : 0;
-      const drawn = snippet !== null && !valid ? null : snippet;
-      if (!invalidated && deadline > Date.now())
-        rememberUpTo(answers, ANSWERS_LIMIT, key, { snippet: drawn, deadline, repositoryId });
-      for (const waiter of started.waiting) {
-        waiter.repositoryId = repositoryId;
-        waiter.draw(invalidated ? null : drawn);
-      }
-    }, () => {
-      if (reading.get(key) !== started) return;
-      reading.delete(key);
-      if (reading.size === 0) repositoryInvalidatedAt.clear();
-      for (const waiter of started.waiting) waiter.draw(null);
-    });
+    api
+      .getGitHubSnippet(link.owner, link.repo, {
+        blob: link.blob,
+        from: link.from,
+        ...(link.to === link.from ? {} : { to: link.to }),
+      })
+      .then(
+        (answer) => {
+          if (reading.get(key) !== started) return;
+          reading.delete(key);
+          const snippet = drawableGitHubSnippet(answer.snippet);
+          const metadata = answer.metadata;
+          const repositoryId = metadata?.repositoryId ?? null;
+          const invalidated =
+            started.serial < allInvalidatedAt ||
+            (repositoryId !== null &&
+              started.serial < (repositoryInvalidatedAt.get(repositoryId) ?? 0));
+          if (reading.size === 0) repositoryInvalidatedAt.clear();
+          const valid =
+            metadata !== null &&
+            metadata !== undefined &&
+            Date.now() < metadata.deadline &&
+            !invalidated;
+          const atACommit = COMMIT.test(link.blob.slice(0, link.blob.indexOf("/")));
+          const deadline =
+            snippet === null
+              ? requestStart + BRANCH_ANSWER_MS
+              : valid
+                ? Math.min(
+                    metadata.deadline,
+                    atACommit ? Infinity : requestStart + BRANCH_ANSWER_MS
+                  )
+                : 0;
+          const drawn = snippet !== null && !valid ? null : snippet;
+          if (!invalidated && deadline > Date.now())
+            rememberUpTo(answers, ANSWERS_LIMIT, key, { snippet: drawn, deadline, repositoryId });
+          for (const waiter of started.waiting) {
+            waiter.repositoryId = repositoryId;
+            waiter.draw(invalidated ? null : drawn);
+          }
+        },
+        () => {
+          if (reading.get(key) !== started) return;
+          reading.delete(key);
+          if (reading.size === 0) repositoryInvalidatedAt.clear();
+          for (const waiter of started.waiting) waiter.draw(null);
+        }
+      );
   }
   pending.waiting.add(drawing);
 }

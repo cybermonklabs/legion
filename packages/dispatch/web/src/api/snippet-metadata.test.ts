@@ -22,7 +22,10 @@ test("snippet authority expires from request start rather than response arrival"
     return Response.json({ snippet }, { headers });
   });
   const answer = await api.getGitHubSnippet("acme", "widgets", { blob: "main/main.go", from: 1 });
-  expect(answer).toEqual({ snippet, metadata: { repositoryId: "3130", deadline: startedAt + 1000 } });
+  expect(answer).toEqual({
+    snippet,
+    metadata: { repositoryId: "3130", deadline: startedAt + 1000 },
+  });
   expect(readGitHubSnippetMetadata(headers, startedAt, startedAt + 999)).not.toBeNull();
   expect(readGitHubSnippetMetadata(headers, startedAt, startedAt + 1000)).toBeNull();
   expect(readGitHubSnippetMetadata(headers, startedAt, startedAt + 1001)).toBeNull();
@@ -31,9 +34,14 @@ test("snippet authority expires from request start rather than response arrival"
     setSystemTime(startedAt + 1001);
     return Response.json({ snippet }, { headers });
   });
-  expect((await late.getGitHubSnippet("acme", "widgets", {
-    blob: "main/main.go", from: 1,
-  })).metadata).toBeNull();
+  expect(
+    (
+      await late.getGitHubSnippet("acme", "widgets", {
+        blob: "main/main.go",
+        from: 1,
+      })
+    ).metadata
+  ).toBeNull();
 });
 
 test("missing, non-decimal, unsafe and spent snippet headers grant no reusable authority", () => {

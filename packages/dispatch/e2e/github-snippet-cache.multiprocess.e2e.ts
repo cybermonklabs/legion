@@ -438,6 +438,8 @@ async function validityAcrossHits(
 ) {
   const query = { blob: blobOf(source.commit, source.paths[0]), from: 10, to: 12 };
   const first = await readThroughBoth(context, source.repo, query, version);
+  // The second read comes `apart` ms after the first, so a hit that counts the remaining validity
+  // down answers that much less, and a hit that renewed it would answer the same or more.
   await sleep(apart);
   const second = await readThroughBoth(context, source.repo, query, version);
   return {
@@ -818,6 +820,8 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
       const response = await route.fetch();
       const validity = response.headers()["x-dispatch-snippet-validity-ms"] ?? "";
       interval = /^\d+$/.test(validity) ? Number(validity) : null;
+      // Hold the answer 1.5 s past the interval it carries, beyond any transit or timer skew, so
+      // the page receives an answer whose remaining authority already ran out on its way.
       await sleep((interval ?? 0) + 1_500);
       await route.fulfill({ response });
     });

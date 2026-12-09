@@ -20,16 +20,18 @@ import (
 
 // GitHubLink is how a person's browser links their GitHub account to their verified principal
 // through GitHub's web application flow: ClientID is the GitHub App's client id
-// (DISPATCH_APP_CLIENT_ID), WebOrigin the GitHub web origin whose /login/oauth/authorize a link
-// start sends the browser to (DISPATCH_GITHUB_WEB_ORIGIN, https://github.com unless a deployment
-// names a fake), and CallbackURL the one callback the App registers
-// (DISPATCH_GITHUB_LINK_CALLBACK_URL), which every link names as its redirect_uri from whichever
-// origin it starts at. Each is the deployment's, never a request's. A link start answers 503
-// GITHUB_LINK_UNCONFIGURED while ClientID, WebOrigin or CallbackURL is empty.
+// (DISPATCH_APP_CLIENT_ID), ClientSecret its existing OAuth client secret for the code exchange
+// and refresh (DISPATCH_GITHUB_LINK_CLIENT_SECRET), WebOrigin the GitHub web origin whose
+// /login/oauth/authorize a link start sends the browser to (DISPATCH_GITHUB_WEB_ORIGIN,
+// https://github.com unless a deployment names a fake), and CallbackURL the one callback the App
+// registers (DISPATCH_GITHUB_LINK_CALLBACK_URL), which every link names as its redirect_uri from
+// whichever origin it starts at. Each is the deployment's, never a request's. A link start
+// answers 503 GITHUB_LINK_UNCONFIGURED while any is empty. ClientSecret never goes to a browser.
 type GitHubLink struct {
-	ClientID    string
-	WebOrigin   string
-	CallbackURL string
+	ClientID     string
+	ClientSecret string
+	WebOrigin    string
+	CallbackURL  string
 }
 
 const (
@@ -55,7 +57,7 @@ const (
 	githubLinkStatePurpose = "dispatch github link state v1"
 	githubLinkFlowPurpose  = "dispatch github link flow v1"
 	// codeGitHubLinkUnconfigured is a link start on a server whose GitHubLink names no client id,
-	// web origin or callback.
+	// client secret, web origin or callback.
 	codeGitHubLinkUnconfigured = "GITHUB_LINK_UNCONFIGURED"
 	// codeGitHubLinkStartFailed is a link start that could not draw its random values or sign its
 	// state or flow.
@@ -139,8 +141,8 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, email)
 	link := r.ctx.GitHubLink
-	if link.ClientID == "" || link.WebOrigin == "" || link.CallbackURL == "" {
-		writeCodeError(w, http.StatusServiceUnavailable, "GitHub account linking is not configured on this server (DISPATCH_APP_CLIENT_ID, DISPATCH_GITHUB_WEB_ORIGIN, DISPATCH_GITHUB_LINK_CALLBACK_URL)", codeGitHubLinkUnconfigured)
+	if link.ClientID == "" || link.ClientSecret == "" || link.WebOrigin == "" || link.CallbackURL == "" {
+		writeCodeError(w, http.StatusServiceUnavailable, "GitHub account linking is not configured on this server (DISPATCH_APP_CLIENT_ID, DISPATCH_GITHUB_LINK_CLIENT_SECRET, DISPATCH_GITHUB_WEB_ORIGIN, DISPATCH_GITHUB_LINK_CALLBACK_URL)", codeGitHubLinkUnconfigured)
 		return
 	}
 	if !verified {
@@ -193,15 +195,25 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	http.Redirect(w, req, link.WebOrigin+"/login/oauth/authorize?"+authorize.Encode(), http.StatusSeeOther)
 }
 
-// browserPrincipal is the request's person and verified browser principal, as the deployment's
-// identity names them (identity.PrincipalIdentity); an identity that names no principal (a header
-// identity, a server nobody signs in to) answers its person, or its refusal, and none.
+// browserPrincipal is the request's person, as the deployment's identity signs them in (Login),
+// and the verified browser principal the request's own credential names for that person
+// (identity.PrincipalIdentity's Principal, which signs nobody in again); an identity that names no
+// principal (a header identity, a server nobody signs in to) answers its person, or its refusal,
+// and none.
 func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bool, error) {
-	if principals, ok := r.ctx.Identity.(identity.PrincipalIdentity); ok {
-		return principals.Principal(req)
-	}
 	email, err := r.ctx.Identity.Login(req)
-	return email, auth.Principal{}, false, err
+	if err != nil {
+		return "", auth.Principal{}, false, err
+	}
+	principals, ok := r.ctx.Identity.(identity.PrincipalIdentity)
+	if !ok {
+		return email, auth.Principal{}, false, nil
+	}
+	principal, found, err := principals.Principal(req, email)
+	if err != nil {
+		return "", auth.Principal{}, false, err
+	}
+	return email, principal, found, nil
 }
 
 // sourceGeneration is the session generation of req's session cookie, which a cookie identity has

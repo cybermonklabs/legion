@@ -24,9 +24,9 @@ import {
 
 import { api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
+import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
-import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
@@ -1285,8 +1285,13 @@ function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
   // read where a verified principal exists, rather than drawing under an unknown generation. A
   // failed account read partitions as unlinked, so public snippets still draw; the server bounds
   // each answer's authority, and the next account read that succeeds moves the partition.
-  setGitHubSnippetReader(login, user.principal_key ?? "",
-    user.principal_key === undefined || githubAccount.isError ? null : githubAccount.data ?? "pending");
+  setGitHubSnippetReader(
+    login,
+    user.principal_key ?? "",
+    user.principal_key === undefined || githubAccount.isError
+      ? null
+      : (githubAccount.data ?? "pending")
+  );
   useEventFeed();
   // Every Markdown body the shell renders - routes, the margin, the inbox drawer, previews and
   // dialogs - draws a decision block in its text as the read-only card (`TextAskCard`).

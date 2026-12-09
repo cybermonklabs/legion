@@ -31,12 +31,11 @@ func (i *tourIdentity) Login(r *http.Request) (string, error) {
 	return i.header.Login(r)
 }
 
-func (i *tourIdentity) Principal(r *http.Request) (string, auth.Principal, bool, error) {
-	email, err := i.header.Login(r)
-	if err != nil || email != tourPrincipalLogin {
-		return email, auth.Principal{}, false, err
+func (i *tourIdentity) Principal(_ *http.Request, email string) (auth.Principal, bool, error) {
+	if email != tourPrincipalLogin {
+		return auth.Principal{}, false, nil
 	}
-	return email, tourPrincipal, true, nil
+	return tourPrincipal, true, nil
 }
 
 var _ identity.PrincipalIdentity = (*tourIdentity)(nil)

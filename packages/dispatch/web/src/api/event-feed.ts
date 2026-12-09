@@ -268,7 +268,9 @@ export function useEventFeed({
         // payload, which the route table carries as `unknown`.
         const event = raw as DispatchEvent;
         if (event.type === "github_repository.invalidated") {
-          invalidateGitHubSnippets(event.payload.every_repository ? undefined : event.payload.repository_ids);
+          invalidateGitHubSnippets(
+            event.payload.every_repository ? undefined : event.payload.repository_ids
+          );
         }
         const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
         let targets: RefreshTarget[];

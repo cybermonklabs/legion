@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,41 +29,48 @@ type gitHubAccountStatus struct {
 }
 
 // getGitHubAccount answers GET /api/v1/me/github-account and GET /api/v2/me/github-account: the
-// link of the caller's verified browser principal (identity.PrincipalIdentity), which a verified
-// sign-in or a verified Identity-Aware Proxy assertion names, and never an email, a header or a
-// bearer token's owner. A request that proves no person is refused as every route refuses one (401
-// NO_IDENTITY). A credential that is no browser's (a personal or broker-issued token, the shared
-// token, a service-account token, beside a cookie or not) and a person whose request carries no
-// verified principal (a header identity, a session cookie no verified sign-in bound one to, or one
-// whose binding a later sign-in replaced) are refused 403 BROWSER_SIGN_IN_REQUIRED, which tells the
-// page to ask for a verified sign-in. A principal that linked no account is answered unlinked.
+// link of the caller's verified browser principal, which a verified sign-in or a verified
+// Identity-Aware Proxy assertion names, and never an email, a header or a bearer token's owner. A
+// request that proves no person is refused as every route refuses one (401 NO_IDENTITY). A
+// credential that is no browser's (a personal or broker-issued token, the shared token, a
+// service-account token, beside a cookie or not) and a person whose request carries no verified
+// principal (a header identity, a session cookie no verified sign-in bound one to, or one whose
+// binding a later sign-in replaced) are refused 403 BROWSER_SIGN_IN_REQUIRED, which tells the page
+// to ask for a verified sign-in. A principal that linked no account is answered unlinked.
 func (s *server) getGitHubAccount(w http.ResponseWriter, r *http.Request) {
 	s.githubAccount(w, r, false)
 }
 
 // disconnectGitHubAccount ends only the caller's connection. The shared pool transaction joins
-// the keyed-write commit mark. Cookie writes pass the router's same-origin guard.
+// the keyed-write commit mark: under an Idempotency-Key the caller was signed in before the key was
+// claimed (keyedWrites), and the principal read writes nothing, so the disconnect is the one write
+// the key marks. Cookie writes pass the router's same-origin guard.
 func (s *server) disconnectGitHubAccount(w http.ResponseWriter, r *http.Request) {
 	s.githubAccount(w, r, true)
 }
 
+// githubAccount reads, or with disconnect ends, the connection of the request's verified browser
+// principal. The caller is the one the request's own resolution signed in (optionalActor: once a
+// request, and a keyed write's before its key is claimed, resolvedCallerKey), and the principal is
+// what that browser's own credential verifies for that person (identity.PrincipalIdentity's
+// Principal), which signs nobody in again.
 func (s *server) githubAccount(w http.ResponseWriter, r *http.Request, disconnect bool) {
-	principals, browser := s.deps.Identity.(identity.PrincipalIdentity)
-	if presented, _ := s.credentialOf(r); presented != credentialSignIn || !browser {
-		if _, _, err := s.optionalActor(r); err != nil {
-			s.writeAuthenticationError(w, r, err)
-			return
-		}
-		writeError(w, r, apicode.BrowserSignInRequired,
-			"a GitHub account is linked to a person's verified browser sign-in, and this request's credential is no verified browser sign-in")
-		return
-	}
-	email, principal, verified, err := principals.Principal(r)
+	caller, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	accesslog.Note(r.Context(), accesslog.KindUser, email)
+	principals, browser := s.deps.Identity.(identity.PrincipalIdentity)
+	if !human || !browser {
+		writeError(w, r, apicode.BrowserSignInRequired,
+			"a GitHub account is linked to a person's verified browser sign-in, and this request's credential is no verified browser sign-in")
+		return
+	}
+	principal, verified, err := principals.Principal(r, caller.ID)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
 	if !verified {
 		writeError(w, r, apicode.BrowserSignInRequired,
 			"this browser's sign-in names no verified account: sign in again to link or read a GitHub account")
@@ -73,7 +79,6 @@ func (s *server) githubAccount(w http.ResponseWriter, r *http.Request, disconnec
 	status := gitHubAccountStatus{State: githubAccountUnlinked, ConnectionGeneration: "0"}
 	if s.deps.GitHubConnections != nil {
 		var connection store.GitHubConnection
-		var err error
 		if disconnect {
 			connection, err = s.deps.GitHubConnections.Disconnect(r.Context(), principal)
 		} else {

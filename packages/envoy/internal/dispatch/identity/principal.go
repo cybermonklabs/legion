@@ -14,9 +14,15 @@ import (
 // request on a server nobody signs in to have no principal.
 type PrincipalIdentity interface {
 	Identity
-	// Principal answers what Login answers, its errors included, and, for a person Login admits,
-	// the request's verified principal; found is false for a person whose request carries none.
-	Principal(r *http.Request) (email string, principal auth.Principal, found bool, err error)
+	// Principal is the verified principal that r's own browser credential names for email, the
+	// person Login admitted for r; found is false for a credential that names none, or names it
+	// for another person. It runs none of Login's checks and none of its bookkeeping (a session's
+	// generation, a membership's confirmation, a person's record) and writes nothing, so a request
+	// signs its person in once, through Login, and reads the principal after it: a keyed write's
+	// caller is signed in before its Idempotency-Key is claimed (api's keyedWrites), and its
+	// handler reads the principal under the key. email only says whose durable state the
+	// credential is held to; the principal is what the credential verifies, never the email.
+	Principal(r *http.Request, email string) (principal auth.Principal, found bool, err error)
 }
 
 // VerifiedPrincipal is the principal the claims of a verified token or assertion name: its
@@ -27,44 +33,47 @@ func VerifiedPrincipal(claims oidc.Claims) (auth.Principal, bool) {
 	return principal, principal.Valid()
 }
 
-// Principal answers Login's person and the principal the request's principal cookie binds
-// (auth.PrincipalRunFromRequest) while its durable binding stands (auth.PrincipalStore.BoundPrincipal):
-// the cookie verifies for its own purpose under a key of SigningKey and binds the exact session
-// cookie Login verified, and the binding's run and sign-in epoch are the address's current ones.
-// The principal is read from that durable binding, never from the email. A session cookie alone,
-// one beside another browser's principal cookie, one whose binding a later sign-in replaced, and
-// every request of a CookieIdentity with no Principals, have none, and keep whatever Login admits.
-func (i CookieIdentity) Principal(r *http.Request) (string, auth.Principal, bool, error) {
-	email, err := i.Login(r)
-	if err != nil {
-		return "", auth.Principal{}, false, err
-	}
+// Principal answers the principal the request's principal cookie binds
+// (auth.PrincipalRunFromRequest) while email's durable binding stands
+// (auth.PrincipalStore.BoundPrincipal): the cookie verifies for its own purpose under a key of
+// SigningKey and binds the exact session cookie Login verified, and the binding's run and sign-in
+// epoch are email's current ones. The principal is read from that durable binding, never from the
+// email. A session cookie alone, one beside another browser's principal cookie, one whose binding
+// a later sign-in replaced, a principal cookie of another address's binding, and every request of
+// a CookieIdentity with no Principals, have none. It reads the session cookie's bytes and nothing
+// it says: the session's generation and its person's membership are Login's to hold.
+func (i CookieIdentity) Principal(r *http.Request, email string) (auth.Principal, bool, error) {
 	if i.Principals == nil {
-		return email, auth.Principal{}, false, nil
+		return auth.Principal{}, false, nil
 	}
 	run, ok := auth.PrincipalRunFromRequest(r, i.SigningKey)
 	if !ok {
-		return email, auth.Principal{}, false, nil
+		return auth.Principal{}, false, nil
 	}
 	principal, found, err := i.Principals.BoundPrincipal(r.Context(), email, run)
 	if err != nil {
-		return "", auth.Principal{}, false, err
+		return auth.Principal{}, false, err
 	}
-	return email, principal, found, nil
+	return principal, found, nil
 }
 
-// Principal answers Login's person and the principal of the request's assertion: the one
-// VerifiedPrincipal reads from the claims the verification answered, after Rule admitted their
-// person, so only a current assertion IAP's key set verifies for this deployment's audience names
-// one. An assertion whose subject is empty names none. Every refusal is Login's, the expired
-// assertion's ErrCredentialExpired included, so a signed-out request has no principal.
-func (i IAPIdentity) Principal(r *http.Request) (string, auth.Principal, bool, error) {
-	email, claims, err := i.login(r)
+// Principal answers the principal of the request's assertion, the one VerifiedPrincipal reads from
+// the claims the verification answers, where Rule names email by them: the assertion is verified
+// again as Login verifies it (verify), since nothing keeps its claims, and no person is recorded,
+// which is Login's alone. So only a current assertion IAP's key set verifies for this
+// deployment's audience names one. An assertion whose subject is empty, and one whose person is
+// not email, name none. Every refusal is the verification's, the expired assertion's
+// ErrCredentialExpired included, so a signed-out request has no principal.
+func (i IAPIdentity) Principal(r *http.Request, email string) (auth.Principal, bool, error) {
+	person, claims, err := i.verify(r)
 	if err != nil {
-		return "", auth.Principal{}, false, err
+		return auth.Principal{}, false, err
+	}
+	if person != email {
+		return auth.Principal{}, false, nil
 	}
 	principal, ok := VerifiedPrincipal(claims)
-	return email, principal, ok, nil
+	return principal, ok, nil
 }
 
 var (
