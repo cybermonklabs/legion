@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -868,7 +869,7 @@ func TestAReplaceOverEachPlaceOfEachSpanKindAnswersAsR2Says(t *testing.T) {
 			if row.refuses == "" && row.want != row.main && row.why == "" {
 				t.Fatalf("%s: want %q is not main's answer %q, and the row says no why", what, row.want, row.main)
 			}
-			service, artifactID := newTestService(t)
+			service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 			seedServiceText(t, service, artifactID, markdown)
 			before, _ := latestVersionOf(t, service.store, artifactID)
 			_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: row.find, With: row.with}}, actor, nil)
@@ -890,7 +891,7 @@ func TestAReplaceOverEachPlaceOfEachSpanKindAnswersAsR2Says(t *testing.T) {
 				return
 			}
 			t.Run(crossed.Own.Quote, func(t *testing.T) {
-				service, artifactID := newTestService(t)
+				service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 				seedServiceText(t, service, artifactID, markdown)
 				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: crossed.Own.Quote, With: row.with, Occurrence: crossed.Own.Occurrence}}, actor, nil); err != nil {
 					t.Fatalf("replace %q, which the refusal of %s names, with %q: %v, want it taken", crossed.Own.Quote, what, row.with, err)

@@ -8,3 +8,7 @@ The queue grows with the number of rooms sharing the pool and with the machine's
 `awaitRoomAppends` waits on the room's idle signal, with `testwait.Context(t)` as its only bound.
 That context ends 30 s before the test binary's deadline, so a failure names the append wait instead of the binary timing out.
 Under `-timeout 0`, the wait has no deadline.
+
+`requireDocument` (`packages/envoy/internal/dispatch/docs/require_document_test.go`) checks live text before it calls `settleCurrentGeneration`.
+It then checks the latest stored version and the live tree.
+Its fixtures use `newTestServiceOnClock` with a held fake clock, so no assertion waits for the production settlement delay to elapse.

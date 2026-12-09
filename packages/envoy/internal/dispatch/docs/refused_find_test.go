@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -640,7 +641,7 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 				return []model.EditOp{{Op: "replace", Find: find, With: with, Occurrence: occurrence}}
 			}
 			actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-			service, artifactID := newTestService(t)
+			service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 			seedServiceText(t, service, artifactID, test.markdown)
 			before, _ := latestVersionOf(t, service.store, artifactID)
 			_, err := joinedApplyOps(service, artifactID, edit(test.find, test.occurrence), actor, nil)
@@ -670,7 +671,7 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 				return
 			}
 			t.Run(crossed.Own.Quote, func(t *testing.T) {
-				service, artifactID := newTestService(t)
+				service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 				seedServiceText(t, service, artifactID, test.markdown)
 				if _, err := joinedApplyOps(service, artifactID, edit(crossed.Own.Quote, crossed.Own.Occurrence), actor, nil); err != nil {
 					t.Fatalf("%s %q, which the refusal of %q names, in %q: %v, want it taken", test.op, crossed.Own.Quote, test.find, test.markdown, err)
@@ -703,7 +704,7 @@ func TestARefusalNamingNoFindGivesTheAdviceOfTheSpanThatStopsIt(t *testing.T) {
 	// which it leaves as it was.
 	refused := func(t *testing.T, markdown, find string) *ErrFindCrossesSpan {
 		t.Helper()
-		service, artifactID := newTestService(t)
+		service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 		seedServiceText(t, service, artifactID, markdown)
 		before, _ := latestVersionOf(t, service.store, artifactID)
 		_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: find, With: "NEW"}}, actor, nil)
@@ -717,7 +718,7 @@ func TestARefusalNamingNoFindGivesTheAdviceOfTheSpanThatStopsIt(t *testing.T) {
 	// taken requires ops, sent in one batch on a document seeded with markdown, to leave want.
 	taken := func(t *testing.T, markdown string, ops []model.EditOp, want string) {
 		t.Helper()
-		service, artifactID := newTestService(t)
+		service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 		seedServiceText(t, service, artifactID, markdown)
 		if _, err := joinedApplyOps(service, artifactID, ops, actor, nil); err != nil {
 			t.Fatalf("%+v in %q: %v, want it taken", ops, markdown, err)
@@ -971,7 +972,7 @@ func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 				}
 				return []model.EditOp{{Op: "replace", Find: find, With: with}}
 			}
-			service, artifactID := newTestService(t)
+			service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 			seedServiceText(t, service, artifactID, test.markdown)
 			// The document reads the markdown as the renderer writes it, an autolink bare and an
 			// email address as a link to its mailto: URL.
@@ -1005,7 +1006,7 @@ func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 				t.Fatalf("%s %q in %q: refusal\n%s\nnaming %+v, want\n%s", test.op, test.find, test.markdown, refusal, crossed.Own, want)
 			}
 			t.Run(test.named, func(t *testing.T) {
-				service, artifactID := newTestService(t)
+				service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 				seedServiceText(t, service, artifactID, test.markdown)
 				if _, err := joinedApplyOps(service, artifactID, edit(test.named, test.whole), actor, nil); err != nil {
 					t.Fatalf("%s %q, which the refusal of %q names, in %q: %v, want it taken", test.op, test.named, test.find, test.markdown, err)
@@ -1052,7 +1053,7 @@ func TestAFindOverTheWholeTextOfALinkWrittenAsItsOwnTextWritesTheNewLink(t *test
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
+			service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 			seedServiceText(t, service, artifactID, test.markdown)
 			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: test.find, With: test.with}}, actor, nil); err != nil {
 				t.Fatalf("replace %q with %q in %q: %v, want it taken", test.find, test.with, test.markdown, err)
@@ -1202,7 +1203,7 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 				}
 				return []model.EditOp{{Op: "replace", Find: find, With: tc.with, Occurrence: occurrence}}
 			}
-			service, artifactID := newTestService(t)
+			service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 			ran++
 			seedServiceText(t, service, artifactID, tc.markdown)
 			beforeText, err := service.Text(context.Background(), artifactID)

@@ -58,6 +58,10 @@ func TestTheLeakCheckWaitsForAShutDownServiceAndFailsOneNeverShutDown(t *testing
 			leakCheckHoldEnded,
 			fmt.Sprintf("docs: 1 services built, 0 still alive after %s", leakCheckHold),
 		}},
+		// CI run 48213929277, docs-race leg 1 (job 148006495739), read this case at
+		// 0.15 s including parent setup and child. The 60 s guard exceeds twice that
+		// conservative case reading. It only guards against hangs and decides no verdict
+		// on correct code.
 		{child: "never-shut-down", guard: time.Minute, wantExit: 1, want: []string{
 			"docs: 2 services built, 1 still alive after",
 			"docs: a service built by docs.TestLeakCheckChild is still alive: its Shutdown never started",
@@ -65,6 +69,9 @@ func TestTheLeakCheckWaitsForAShutDownServiceAndFailsOneNeverShutDown(t *testing
 		}, notWant: []string{leakCheckWaited, "its Shutdown returned and something still holds it"}},
 		// Keep 30 s for setup, which takes well under that even with -race, plus testwait's
 		// 30 s margin. The child steps to give-up, so the timeout only guards against hangs.
+		// CI run 48213929277, docs-race leg 1 (job 148006495739), read this case at
+		// 1.15 s including parent setup and child. The 60 s guard exceeds twice that
+		// conservative case reading.
 		{child: "shut-down-near-the-timeout", guard: time.Minute, want: []string{
 			"docs: 1 services built, 0 still alive after",
 		}},

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -321,7 +322,7 @@ func TestReplaceInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
+			service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 			seedServiceText(t, service, artifactID, test.markdown)
 			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
 				{Op: "replace", Find: test.find, With: test.with},
@@ -428,7 +429,7 @@ func TestReplaceAcrossAMarkedSpansEdgeIsRefused(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
+			service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 			seedServiceText(t, service, artifactID, test.markdown)
 			before, _ := latestVersionOf(t, service.store, artifactID)
 			_, err := joinedApplyOps(service, artifactID, []model.EditOp{
@@ -490,7 +491,7 @@ func TestAReplaceFindThatSpellsASpansOwnMarkupOverThePartItCoversIsTaken(t *test
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
+			service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 			seedServiceText(t, service, artifactID, test.markdown)
 			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: test.find, With: test.with}}, actor, nil); err != nil {
 				t.Fatalf("replace %q with %q in %q: %v, want it taken", test.find, test.with, test.markdown, err)
@@ -550,7 +551,7 @@ func TestADeleteOfAFindThatSpellsALinkDeletesWhatItNamed(t *testing.T) {
 			continue
 		}
 		t.Run(spelling.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
+			service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 			seedServiceText(t, service, artifactID, linkDocument)
 			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "delete", Find: spelling.quote}},
 				model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
@@ -593,7 +594,7 @@ func TestAnAnchorFindsItsBlockWhateverItSpellsALinkWith(t *testing.T) {
 	} {
 		for _, spelling := range linkSpellings {
 			t.Run(op.op+" after "+spelling.name, func(t *testing.T) {
-				service, artifactID := newTestService(t)
+				service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 				seedServiceText(t, service, artifactID, markdown)
 				moved := blockIDOfText(t, liveTree(t, service, artifactID), "Moved.")
 				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{op.edit(spelling.quote, moved)},
@@ -672,7 +673,7 @@ func TestADeleteOrAnAnchorAcrossASpansEdgeIsTaken(t *testing.T) {
 		for _, shape := range shapes {
 			t.Run(op.op+" of "+shape.name, func(t *testing.T) {
 				markdown := "Moved.\n\n" + shape.paragraph + "\n"
-				service, artifactID := newTestService(t)
+				service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 				seedServiceText(t, service, artifactID, markdown)
 				moved := blockIDOfText(t, liveTree(t, service, artifactID), "Moved.")
 				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{op.edit(shape.quote, moved)},
@@ -720,7 +721,7 @@ func TestAcceptedSuggestionInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
+			service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 			seedServiceText(t, service, artifactID, test.markdown)
 			spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
 			if _, err := joinedMarkQuote(service, artifactID, spec, test.quote, nil); err != nil {
@@ -772,7 +773,7 @@ func TestAnAcceptedSuggestionOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *test
 		{name: "over an email address's whole text", markdown: email, quote: "ada@example.com", accepted: "bob@example.com", want: "Mail [bob@example.com](mailto:bob@example.com) now.\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
+			service, artifactID := newTestServiceOnClock(t, nil, clocktest.Held())
 			seedServiceText(t, service, artifactID, test.markdown)
 			spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
 			if _, err := joinedMarkQuote(service, artifactID, spec, test.quote, nil); err != nil {
