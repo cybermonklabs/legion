@@ -964,6 +964,13 @@ const cases: {
     hits: ["outside-the-set status"],
   },
   {
+    name: "bounded status transfer through a literal argument spread fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {type IssueStatus, statusLabel} from "../project/board-model"; export const Head = ({statuses}: {statuses: IssueStatus[]}) => <span>{statuses.map(...[statusLabel] as const)}</span>;',
+    hits: ["outside-the-set status"],
+  },
+  {
     name: "status words handed to a call beside an object around a drawn object fail as an unread transfer",
     file: "features/consumer/Consumer.tsx",
     source:
