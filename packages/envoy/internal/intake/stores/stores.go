@@ -206,7 +206,7 @@ func Check(ctx context.Context, js nats.JetStreamContext, program Program, logge
 	if program != Receiver && program != Processor {
 		return fmt.Errorf("intake stores: no %s to check the stores of", program)
 	}
-	differ := func(name string, differing []setting) {
+	differ := func(name string, differing []difference) {
 		for _, s := range differing {
 			logger.Error(DifferenceLine, "program", program.String(), "store", name, "setting", s.name, "declared", s.declared, "actual", s.actual)
 			differences.Inc([2]string{"store", name}, [2]string{"setting", s.name})
@@ -260,18 +260,18 @@ func (s Store) stream() string {
 	return s.Stream.Name
 }
 
-// setting is one setting of a store or a durable that differs from the declaration: its name as
+// difference is one setting of a store or a durable that differs from the declaration: its name as
 // the JetStream API names it in JSON, and its declared value and the value the store holds, each
 // as that API writes it but for a limit or a span that holds none, which reads "none".
-type setting struct{ name, declared, actual string }
+type difference struct{ name, declared, actual string }
 
-// settings gathers the settings that differ.
-type settings []setting
+// differences gathers the differences a check finds.
+type differences []difference
 
 // compare adds the setting name where its declared and its actual value differ.
-func (s *settings) compare(name, declared, actual string) {
+func (d *differences) compare(name, declared, actual string) {
 	if declared != actual {
-		*s = append(*s, setting{name: name, declared: declared, actual: actual})
+		*d = append(*d, difference{name: name, declared: declared, actual: actual})
 	}
 }
 
@@ -280,8 +280,8 @@ func (s *settings) compare(name, declared, actual string) {
 // spec's table gives it, and of a bucket or the body store its storage, its copy count, its age
 // limit and each limit the declaration gives it. A limit it gives none, as envoy_webhook_redelivery's
 // bytes, which its provisioning sets, is no setting the check reads.
-func (s Store) differences(held nats.StreamConfig) []setting {
-	var d settings
+func (s Store) differences(held nats.StreamConfig) []difference {
+	var d differences
 	switch {
 	case s.Stream != nil:
 		want := s.Stream
@@ -325,12 +325,12 @@ func (s Store) differences(held nats.StreamConfig) []setting {
 // stream, that differs from want, its declaration: each setting the spec's table gives it, and no
 // inactivity limit, past which the server would remove it. A copy count of 0 is the stream's, as
 // nats-server reads it.
-func durableDifferences(want, held nats.ConsumerConfig, stream nats.StreamConfig) []setting {
+func durableDifferences(want, held nats.ConsumerConfig, stream nats.StreamConfig) []difference {
 	copies := held.Replicas
 	if copies == 0 {
 		copies = stream.Replicas
 	}
-	var d settings
+	var d differences
 	d.compare("filter_subject", subjects(filters(want)), subjects(filters(held)))
 	d.compare("ack_policy", named(want.AckPolicy), named(held.AckPolicy))
 	d.compare("deliver_policy", named(want.DeliverPolicy), named(held.DeliverPolicy))
