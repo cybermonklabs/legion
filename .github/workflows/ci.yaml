@@ -61,11 +61,11 @@ on:
         type: boolean
         default: false
       download-retry-scope:
-        description: Fault lanes to run (requires download-retry).
+        description: Fault lanes to run (requires download-retry) - all, images (no sites job) or images-main (download-retry-images alone).
         type: choice
         required: false
         default: all
-        options: [all, images-main]
+        options: [all, images, images-main]
   workflow_call:
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   schedule:
@@ -173,9 +173,9 @@ jobs:
       ci_filters: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.ci_filters }}
       ci_images: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.ci_images }}
       download_retry: ${{ steps.scope.outputs.every_job && inputs.download-retry && 'true' || inputs.download-retry && 'true' || 'false' }}
-      download_retry_sites: ${{ steps.scope.outputs.every_job && inputs.download-retry && inputs.download-retry-scope != 'images-main' && 'true' || inputs.download-retry && inputs.download-retry-scope != 'images-main' && 'true' || 'false' }}
+      download_retry_sites: ${{ steps.scope.outputs.every_job && inputs.download-retry && inputs.download-retry-scope == 'all' && 'true' || inputs.download-retry && inputs.download-retry-scope == 'all' && 'true' || 'false' }}
       download_retry_images: ${{ steps.scope.outputs.every_job && inputs.download-retry && 'true' || inputs.download-retry && 'true' || 'false' }}
-      download_retry_scope: ${{ inputs.download-retry-scope == 'images-main' && 'images-main' || 'all' }}
+      download_retry_scope: ${{ inputs.download-retry-scope || 'all' }}
       # why: .github/ci-notes/ci.md#why-the-tool-fallback-proof-carries-no-label-term
       tool_fallback: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.tool_fallback }}
       proof_sdk_offline: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.proof_sdk_offline }}

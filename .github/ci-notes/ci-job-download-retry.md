@@ -15,6 +15,13 @@ gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-r
 
 The optional `download-retry-scope` choice defaults to `all`, which runs all four child jobs:
 download-retry, download-retry-images, download-retry-images-apk and download-retry-images-worker.
+Use `images` to run the three image jobs, download-retry-images, download-retry-images-apk and
+download-retry-images-worker, without the sites job download-retry:
+
+```sh
+gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true -f download-retry-scope=images
+```
+
 Use `images-main` to run only download-retry-images, with its existing setup, Envoy, held-port,
 `browser` and `browser-apt` builds:
 
@@ -23,8 +30,8 @@ gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-r
 ```
 
 Scope alone starts no proof lane, even beside `every-job=true`.
-Both commands still run the jobs ordinary dispatch selection admits for that ref; neither limits
-the entire workflow to the proof jobs.
+Each of these commands still runs the jobs ordinary dispatch selection admits for that ref; none
+limits the entire workflow to the proof jobs.
 They use the workflow files at that ref and report ci-ok as `ci-ok (dispatch)` off main; no
 filter, label, merge group, scheduled run or dispatch without the enabling flag starts the proof.
 A hand-started run at a pull request's head drives that head's checks #0946ed09, #23856666 and

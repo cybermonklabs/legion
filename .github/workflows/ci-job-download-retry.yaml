@@ -8,12 +8,14 @@ name: CI job download-retry
 # held-port and browser runs in the first). ci.yaml's job of the same id calls this file
 # and keeps `needs: changes` and the `if:` on `download_retry`.
 # The lane inputs (download_retry_sites, download_retry_images) require download-retry=true.
-# With download_retry_scope=all (the default), all four jobs run; images-main runs only
-# download-retry-images, including its setup, Envoy, held-port, browser and browser-apt builds.
+# With download_retry_scope=all (the default), all four jobs run; images runs the three image
+# jobs and not download-retry; images-main runs only download-retry-images, including its setup,
+# Envoy, held-port, browser and browser-apt builds.
 # The two lanes share one ci.yaml job to stay under check-workflow-files.sh's CALL_LIMIT.
 #
 # Enable the proof with `gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch>
-# -f download-retry=true`; add `-f download-retry-scope=images-main` for the bounded image job.
+# -f download-retry=true`; add `-f download-retry-scope=images` for the three image jobs, or
+# `-f download-retry-scope=images-main` for the bounded image job.
 # Scope alone, graph reach, labels and non-dispatch events start no proof lane
 # (.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 on:
@@ -38,7 +40,7 @@ on:
         type: string
         required: true
       download_retry_scope:
-        description: all runs both lanes; images-main runs only download-retry-images.
+        description: all runs both lanes; images runs the three image jobs; images-main runs only download-retry-images.
         type: string
         required: false
         default: all
@@ -58,7 +60,7 @@ jobs:
   # Hand-run proof lane; keeps its 280-minute limit to hold its injected recover and stall arms
   # (.github/ci-budgets.md#the-budgets-note).
   download-retry:
-    if: inputs.download_retry_sites == 'true' && inputs.download_retry_scope != 'images-main'
+    if: inputs.download_retry_sites == 'true' && inputs.download_retry_scope == 'all'
     runs-on: ubuntu-24.04
     timeout-minutes: 280
     steps:

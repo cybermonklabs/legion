@@ -642,6 +642,7 @@ A dispatch that names `as-pull-request-labels` selects as a pull request of the 
 The `download-retry` input (`gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch>
 -f download-retry=true`, default off) enables the fault lanes.
 The optional `download-retry-scope` defaults to `all`, which runs all four child jobs;
+`images` runs the three image jobs and not the sites job download-retry;
 `images-main` runs only download-retry-images, including its setup and four builds.
 Scope alone starts none: neither a branch's diff, a dispatch of main or of a tag, nor `every-job`
 enables the proof (#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
@@ -663,7 +664,7 @@ On every other run it writes each of them empty, which an expression reads as fa
 `false`, a non-empty string an expression reads as true. Every output that selects a job or a step
 but the three of the fault lanes opens with `steps.scope.outputs.every_job && 'true' ||`.
 The three manual outputs also require `inputs.download-retry`; download_retry_sites additionally
-excludes `images-main`. Every Bazel step is skipped when `every_job`, `two_builds_alone` or
+requires the scope `all`. Every Bazel step is skipped when `every_job`, `two_builds_alone` or
 `formal_models_deep` is set.
 `.github/scripts/ci-router-outputs.test.sh` evaluates ci.yaml's own
 steps and outputs (`.github/scripts/ci_router_outputs.py`) and holds them to this: a dispatch of
@@ -4296,7 +4297,7 @@ the fault proxy and rig (`.github/scripts/ci-fault-proxy.py` and `.github/script
 which starts a proxy for one site, probes it and reads its log back), the lane's workflow steps,
 and the composite actions whose downloads the lane proves (`install-changie`, `install-omp`,
 `install-claude-code`, and `setup-bun` unfaulted beneath them). It selects nothing from Bazel
-graph reach: the lane requires a hand-started run with download-retry=true and a scope other than images-main
+graph reach: the lane requires a hand-started run with download-retry=true and the scope all
 (#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 
 ## download_retry_images: The four Dockerfiles whose network RUN lines carry the inline retry
@@ -4308,8 +4309,8 @@ it covers the four Dockerfiles whose network RUN lines carry the inline retry
 packages/envoy/infra/host/heldportwrapper/Dockerfile, and .github/docker/browser.Dockerfile),
 the fault proxy and rig, and the lane's workflow steps. It is true only with download-retry=true.
 The images-main scope keeps download-retry-images and skips the apk and worker jobs;
-the default all scope admits all three. Like `download_retry_sites`, it selects nothing from
-Bazel graph reach.
+the default all scope and the images scope admit all three.
+Like `download_retry_sites`, it selects nothing from Bazel graph reach.
 
 ## download_retry: Both lanes' policy outputs, on ci.yaml's one download-retry job
 
@@ -4320,9 +4321,9 @@ declaration lives in .github/ci/jobs/BUILD.bazel as target //.github/ci/jobs:dow
 (`job_steps_test`), covering all four child jobs' actions, scripts, Dockerfiles,
 `packages/envoy/go.mod`, and `scripts/daemon-contract-order.sh`.
 None of the three boolean outputs reads `steps.select` or any label.
-Only a hand-started run given `download-retry=true` turns them on; images-main keeps the caller
-and images output true but makes the sites output false.
-The string output download_retry_scope is images-main when requested and all otherwise
+Only a hand-started run given `download-retry=true` turns them on; images and images-main keep
+the caller and images output true but make the sites output false.
+The string output download_retry_scope is the dispatch's scope, and all on a run without one
 (#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 Both lanes share one `ci.yaml` caller and one reusable workflow because `ci.yaml` already calls
 close to as many unique reusable workflows as `.github/scripts/check-workflow-files.sh#CALL_LIMIT`
@@ -4339,6 +4340,13 @@ admits all four child jobs:
 gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true
 ```
 
+For the three image jobs, download-retry-images, download-retry-images-apk and
+download-retry-images-worker, without the sites job download-retry, use:
+
+```sh
+gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true -f download-retry-scope=images
+```
+
 For the bounded download-retry-images job alone, including its existing setup, Envoy,
 held-port, `browser` and `browser-apt` builds, use:
 
@@ -4346,7 +4354,7 @@ held-port, `browser` and `browser-apt` builds, use:
 gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true -f download-retry-scope=images-main
 ```
 
-`images-main` skips the sites, apk and worker proof jobs.
+`images` skips the sites proof job; `images-main` skips the sites, apk and worker proof jobs.
 The scope input alone starts no proof lane, even with `every-job=true`.
 It does not replace ordinary branch-dispatch selection, so these commands can run other jobs
 in the workflow, not just the selected proof jobs.
@@ -4363,9 +4371,10 @@ The `changes` job's boolean outputs `download_retry` and `download_retry_images`
 `'true'` on a dispatch given `download-retry=true`, of a branch, of main or beside `every-job`, and
 `'false'` on every other run, where that input is false or absent.
 The sites output has the same enabling terms but also requires
-`inputs.download-retry-scope != 'images-main'` in both arms.
-The string output download_retry_scope is images-main when requested and all otherwise,
-including on pull requests, merge groups and scheduled runs.
+`inputs.download-retry-scope == 'all'` in both arms.
+The string output download_retry_scope is `${{ inputs.download-retry-scope || 'all' }}`: the
+dispatch's scope (`all`, `images` or `images-main`, the input's choices), and all on pull
+requests, merge groups and scheduled runs, which have no inputs.
 The three boolean outputs read neither `steps.select` nor any label, so
 `.github/scripts/ci_ok_classes.py#native_fallbacks` classifies `download-retry` as a policy-only
 native caller. The enabling test is in the outputs rather than only in the job's `if:` because
@@ -4377,7 +4386,8 @@ is `'true'`, so `ci-ok` requires the caller's selected child jobs to succeed.
 
 .github/scripts/ci-router-outputs.test.sh evaluates the changes outputs of ci.yaml across events
 and inputs, plus the called workflow's four child-job gates (including negative controls where
-`every_job` alone, `steps.select`, a misspelt input or a missing sites-scope guard alters admission).
+`every_job` alone, `steps.select`, a misspelt input, a missing sites-scope guard or one that
+excludes only images-main alters admission).
 .github/scripts/ci-ok.test.sh verifies `.github/scripts/ci-ok.jq#hand_run`
 and download-retry's selected/unselected verdicts, and .github/ci/jobs/BUILD.bazel declares the
 caller's step files in `download-retry_steps`.
@@ -4404,7 +4414,7 @@ pg_textsearch git fetch in textsearch-build and no longer faults the signing-key
 The browser-apt arm keeps its apt-host faults and the observations that both apt RUNs recovered
 on attempt 4 (job 148052058809).
 Coverage counts RUN lines, not a fresh transient fault for every call inside an apt/key RUN.
-With the default all scope, download-retry-images-apk builds the Envoy and held-port images
+With the scope all or images, download-retry-images-apk builds the Envoy and held-port images
 on alpinelinux.org alone as the legs of one matrix (`envoy-apk` and `heldport-apk`), and
 download-retry-images-worker builds the worker image once for each leg of its matrix, each leg a
 runner job of its own, since the builds together would run past the
@@ -4412,7 +4422,8 @@ runner job of its own, since the builds together would run past the
 download-retry-images job's rig". Each lane's
 steps, and the budget they add up to, are in the called file.
 Its inputs require download-retry=true and admit all four child jobs with scope all;
-images-main admits only download-retry-images (the download_retry section says why one caller).
+images admits the three image jobs, and images-main only download-retry-images (the
+download_retry section says why one caller).
 
 ## Why a lane's sizing step comes after its retried module download
 
