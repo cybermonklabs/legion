@@ -206,6 +206,7 @@ jobs:
         id: leg
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs
@@ -232,6 +233,7 @@ jobs:
         timeout-minutes: 30
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs

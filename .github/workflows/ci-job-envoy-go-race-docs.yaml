@@ -132,6 +132,7 @@ jobs:
       - name: Race-test the document service
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: envoy-go-race-docs
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs
