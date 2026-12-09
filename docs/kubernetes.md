@@ -2220,7 +2220,7 @@ the way back of `0058_catch_up_cursor`, the last paragraph of its header, sets t
 ### The ways back a rollback runs
 
 A store migration has no down file: what undoes it at a rollback is its way back, which an operator runs.
-Each migration's way back is written once, in its own file under `packages/daemon/internal/store/migrations`, as the last paragraph of its header: the SQL to run, each line behind `-- `, its last line ending with `;`.
+Each migration's way back is written once, in its own file under `packages/daemon/internal/store/migrations`, as the last paragraph of its header: the SQL to run, each line behind `--` and one space, its last line ending with `;`.
 A header whose last paragraph says the migration "carries no way back" supplies no required rollback SQL.
 Its earlier prose can still describe optional manual cleanup.
 The command below does not print that optional cleanup as a way back.

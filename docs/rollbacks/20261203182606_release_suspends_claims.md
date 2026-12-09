@@ -1,4 +1,4 @@
-#### Rolling back the release that marks a release's claims by their tokens
+# Rolling back the release that marks a release's claims by their tokens
 
 This release's migration `20261203182606_release_suspends_claims.up.sql` rewrites `issue_releases.suspended` from the roles whose claims a release suspended to the token of each such claim, and adds the column `pod_releases.claims`.
 

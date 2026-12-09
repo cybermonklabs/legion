@@ -1,4 +1,4 @@
-## Roll back controller publication
+# Roll back controller publication
 
 The migration's header carries its way back; this page holds the controller-binding steps that no migration can run.
 Before starting a daemon that predates publication or switching to `dispatch_token_file`, stop all publishers for the affected project.

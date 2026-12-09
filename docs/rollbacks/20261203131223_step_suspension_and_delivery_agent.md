@@ -1,4 +1,4 @@
-#### Rolling back the release that marks a claim's step suspension and records a delivery's agent
+# Rolling back the release that marks a claim's step suspension and records a delivery's agent
 
 This release's migration `20261203131223_step_suspension_and_delivery_agent.up.sql` adds two columns, each at its default.
 

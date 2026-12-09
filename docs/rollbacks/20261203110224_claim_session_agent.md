@@ -1,4 +1,4 @@
-## Rolling back the release that records the agent of a claim's session
+# Rolling back the release that records the agent of a claim's session
 
 Before a rollback past `20261203110224_claim_session_agent`, let each issue whose plan a later version changed reach its next step's start, or stop it.
 A later version of a plan can give the name a stopped task's agent ran under to a new agent, and the migration's way back, the last paragraph of its header, drops the record of which of the two a claim's session is (`claims.session_agent`).
