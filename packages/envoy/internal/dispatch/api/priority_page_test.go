@@ -464,9 +464,8 @@ func TestAPriorityPageRefusesAnAfterItCannotAnswer(t *testing.T) {
 		"a status past 10": base64.RawURLEncoding.EncodeToString([]byte(`{"s":11,"r":"U","c":"2026-12-06T00:00:00Z","k":"REF-1"}`)),
 		"a status of 0":    base64.RawURLEncoding.EncodeToString([]byte(`{"s":0,"r":"U","c":"2026-12-06T00:00:00Z","k":"REF-1"}`)),
 	}
-	refusals := []struct {
-		name, target, message string
-	}{
+	type refusalCase struct{ name, target, message string }
+	refusals := []refusalCase{
 		{"after beside offset 3", "/api/v1/issues?advances=ref-p&limit=50&offset=3&after=" + cursor, "after and an offset of 3 name two starts of one page"},
 		{"after beside a second advances id", "/api/v1/issues?advances=ref-p&advances=ref-q&limit=50&after=" + cursor, priorityPageAfterRefused},
 		{"after beside a q search", "/api/v1/issues?advances=ref-p&q=word&limit=50&after=" + cursor, priorityPageAfterRefused},
@@ -476,10 +475,10 @@ func TestAPriorityPageRefusesAnAfterItCannotAnswer(t *testing.T) {
 		{"cursor", "/api/v1/issues?advances=ref-p&limit=50&cursor=" + cursor, "cursor is not a query parameter of GET /api/v1/issues"},
 	}
 	for name, value := range undecoded {
-		refusals = append(refusals, struct{ name, target, message string }{"a cursor with " + name,
+		refusals = append(refusals, refusalCase{"a cursor with " + name,
 			"/api/v1/issues?advances=ref-p&limit=50&after=" + url.QueryEscape(value), priorityPageAfterUndecoded})
 	}
-	refuse := func(on http.Handler, refusal struct{ name, target, message string }) {
+	refuse := func(on http.Handler, refusal refusalCase) {
 		t.Run(strings.ReplaceAll(refusal.name, " ", "_"), func(t *testing.T) {
 			response := dispatchRequest(t, on, http.MethodGet, refusal.target, nil, "alice")
 			body := decodeBody[refusalAnswer](t, response)
@@ -506,7 +505,7 @@ func TestAPriorityPageRefusesAnAfterItCannotAnswer(t *testing.T) {
 		"a NUL in its key":  base64.RawURLEncoding.EncodeToString([]byte(`{"s":4,"r":"U","c":"2026-12-06T00:00:00Z","k":"REF-\u00001"}`)),
 	}
 	for name, value := range unrepresentable {
-		refuse(paging, struct{ name, target, message string }{"a cursor with " + name,
+		refuse(paging, refusalCase{"a cursor with " + name,
 			"/api/v1/issues?advances=ref-p&limit=50&after=" + url.QueryEscape(value), priorityPageAfterUndecoded})
 	}
 }
