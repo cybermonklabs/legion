@@ -185,7 +185,7 @@ func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, genera
 
 // dropRequest deletes the verify request of the record under key where the bucket still holds it
 // at revision, the summary loop's own: a request written since is another listener's, or a later
-// one, and stays. The delete is bounded by RecordWait on the store's clock.
+// one, and stays.
 func (s *Store) dropRequest(key string, revision uint64) {
 	ctx, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
@@ -202,8 +202,7 @@ func (s *Store) dropRequest(key string, revision uint64) {
 // the stream's leader answers (bus.KeyValue.GetFromLeader): the summary loop gives an episode up
 // on a request gone, and a copy of the bucket behind the request's write could answer it gone. A
 // request another listener wrote since is held too, and an answer to it reaches the older one; a
-// request Dispatch deleted, or one the bucket's MaxAge expired, is not. The read is bounded by
-// RecordWait on the store's clock.
+// request Dispatch deleted, or one the bucket's MaxAge expired, is not.
 func (s *Store) requestHeld(key string) (bool, error) {
 	read, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
@@ -302,8 +301,7 @@ var errStreamChanged = errors.New("cistore: the CI bucket was created again sinc
 // the record's VerifiedStream names replaces it whatever its revision, since the two do not
 // compare, and the listener takes only an answer of the stream it reads (ClaimStillHeld). A record
 // the bucket no longer holds is not made again for it. It answers whether the write changed the
-// record. Its stream read is bounded by ctx and RecordWait on the writer's clock; the record's
-// write has its own RecordWait (update).
+// record.
 func (w *Writer) MarkVerified(ctx context.Context, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
 	read, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	current, err := streamIdentity(read, w.store.kv())
@@ -396,8 +394,7 @@ func claimHeldFor(r cachedRecord, wait verifyWait) bool {
 // ask writes the one verify request of the claim wait stands for, of head, and keeps the wait with
 // the revision the write got, the one an answer must reach. A write that fails keeps the wait
 // unwritten, and the next pass writes it; the claim holds the head meanwhile. A request that
-// landed is never written again under its claim (checkVerify). The write is bounded by RecordWait
-// on the store's clock.
+// landed is never written again under its claim (checkVerify).
 func (z *summarizer) ask(logger *logging.Logger, key string, head contracts.CIHead, now int64, wait verifyWait) {
 	ctx, cancel := z.store.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
