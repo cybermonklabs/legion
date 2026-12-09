@@ -960,12 +960,11 @@ func (socket *relaySocket) end(code int, reason string) {
 // the broker about the socket's token and closes it on the verdict; it closes it 1013
 // nats_unavailable once a subscription has ended under it (its connection closed and was
 // replaced); and otherwise pings the client (ping). The ping is asynchronous, so a blocked data
-// writer does not hold back the next check. Closing branches call end synchronously.
-// Each tick is armed on the sockets' clock
-// once the work of the tick before it is done (clock.Ticker), so a test that sees it armed knows
-// that work has returned. One ask is in flight at a time: a tick's ask that is still waiting on the
-// broker when the token's expiry passes holds the expiry's check back until it returns, up to
-// relaySocketCheckWait, so the 4401 can come that much after the expiry.
+// writer does not hold back the next check. Closing branches call end synchronously. Each tick is
+// armed on the sockets' clock once the work of the tick before it is done (clock.Ticker), so a test
+// that sees it armed knows that work has returned. One ask is in flight at a time: a tick's ask
+// that is still waiting on the broker when the token's expiry passes holds the expiry's check back
+// until it returns, up to relaySocketCheckWait, so the 4401 can come that much after the expiry.
 func (socket *relaySocket) watch() {
 	ticks := clock.NewTicker(socket.sockets.clock, socket.sockets.relaySocketCheckEvery, false)
 	defer ticks.Stop()
@@ -1099,6 +1098,8 @@ func (socket *relaySocket) verdict() (int, string) {
 	return relaySocketCloseRefused, relaySocketReasonRefused
 }
 
+// relaySocketCheckContext is relaySockets.checkContext outside tests: the context of one ask of
+// the broker (verdict), which ends relaySocketCheckWait from now.
 func relaySocketCheckContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), relaySocketCheckWait)
 }

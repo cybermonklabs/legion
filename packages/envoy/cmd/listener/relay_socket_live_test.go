@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -80,7 +81,8 @@ const (
 // broker, and the two edge replicas.
 type relayLiveRig struct {
 	edgeLiveHub
-	binary string
+	binary   string
+	unsigned *http.Client
 	// broker is the real broker, nil on a rig whose replicas ask stub. access is its project
 	// check's Dispatch stand-in, and proxy the address the replicas call the broker at, which a
 	// row closes to stop the broker for them.
@@ -130,6 +132,9 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 			map[string]string{relayLivePerson: "restricted", relayLiveOtherPerson: "restricted"})
 		rig.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(relayLiveTokenLife),
 			ciphertest.WithProjectAccess(projectaccess.New(rig.access.URL, rig.access.Account, nil)))
+		transport := &http.Transport{DialContext: (&net.Dialer{}).DialContext}
+		t.Cleanup(transport.CloseIdleConnections)
+		rig.unsigned = &http.Client{Transport: transport}
 		target, err := url.Parse(rig.broker.URL)
 		if err != nil {
 			t.Fatalf("read the broker's URL: %v", err)
@@ -183,7 +188,15 @@ type relayLiveSession struct {
 func newRelayLiveSession(t *testing.T, id string) *relayLiveSession {
 	t.Helper()
 	key := ciphertest.NewSigningKey(t)
-	return &relayLiveSession{id: id, key: key, signer: &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport), Timeout: 30 * time.Second}}
+	transport := &http.Transport{DialContext: (&net.Dialer{}).DialContext}
+	t.Cleanup(transport.CloseIdleConnections)
+	return &relayLiveSession{
+		id:  id,
+		key: key,
+		signer: &http.Client{
+			Transport: cipherclient.NewDPoPTransport(key, transport),
+		},
+	}
 }
 
 // stubAnswer is ciphertokentest's stand-in's live answer for a token of s acting for person: it
@@ -248,7 +261,12 @@ func (r *relayLiveRig) trade(t *testing.T, s *relayLiveSession) tradeAnswer {
 		"session":              {s.id},
 		oauthwire.FormProjects: {relayLiveProject},
 	}
-	request, err := http.NewRequest(http.MethodPost, r.broker.URL+"/v1/oauth/token", strings.NewReader(form.Encode()))
+	request, err := http.NewRequestWithContext(
+		testwait.Context(t),
+		http.MethodPost,
+		r.broker.URL+"/v1/oauth/token",
+		strings.NewReader(form.Encode()),
+	)
 	if err != nil {
 		t.Fatalf("build the trade: %v", err)
 	}
@@ -285,13 +303,18 @@ func (r *relayLiveRig) mustTrade(t *testing.T, s *relayLiveSession) tradeAnswer 
 func (r *relayLiveRig) revoke(t *testing.T, token string) {
 	t.Helper()
 	form := url.Values{"token": {token}, "client_id": {oauthwire.ExchangeClientID}}
-	request, err := http.NewRequest(http.MethodPost, r.broker.URL+"/v1/oauth/revoke", strings.NewReader(form.Encode()))
+	request, err := http.NewRequestWithContext(
+		testwait.Context(t),
+		http.MethodPost,
+		r.broker.URL+"/v1/oauth/revoke",
+		strings.NewReader(form.Encode()),
+	)
 	if err != nil {
 		t.Fatalf("build the revoke: %v", err)
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Authorization", "Bearer "+r.broker.UIToken)
-	response, err := http.DefaultClient.Do(request)
+	response, err := r.unsigned.Do(request)
 	if err != nil {
 		t.Fatalf("revoke the token: %v", err)
 	}
@@ -316,7 +339,12 @@ func (r *relayLiveRig) revokeLogin(t *testing.T, s *relayLiveSession, person str
 // signs one, and answers the status and the body.
 func (r *relayLiveRig) call(t *testing.T, s *relayLiveSession, edge *listenerProcess, token, method, path, body string) (int, string) {
 	t.Helper()
-	request, err := http.NewRequest(method, "http://127.0.0.1:"+strconv.Itoa(edge.port)+path, strings.NewReader(body))
+	request, err := http.NewRequestWithContext(
+		testwait.Context(t),
+		method,
+		"http://127.0.0.1:"+strconv.Itoa(edge.port)+path,
+		strings.NewReader(body),
+	)
 	if err != nil {
 		t.Fatalf("build %s %s: %v", method, path, err)
 	}

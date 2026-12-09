@@ -442,6 +442,7 @@ type relayFrameRead struct {
 // relaySocketClient is a session's end of a relay socket: one goroutine reads every frame the
 // server sends, answering the server's pings as gorilla's client does, and hands each frame, each
 // pong and the close the server ends with to the row.
+// Cleanup releases channel deliveries and closes the connection before joining that reader.
 type relaySocketClient struct {
 	t      *testing.T
 	conn   *websocket.Conn
@@ -456,24 +457,45 @@ type relaySocketClient struct {
 func startRelaySocketClient(t *testing.T, conn *websocket.Conn) *relaySocketClient {
 	t.Helper()
 	client := &relaySocketClient{t: t, conn: conn, frames: make(chan relayFrameRead, 64), pongs: make(chan time.Time, 8), closed: make(chan error, 1)}
+	stopping := make(chan struct{})
+	stopped := make(chan struct{})
 	conn.SetPongHandler(func(string) error {
-		client.pongs <- time.Now()
-		return nil
+		select {
+		case client.pongs <- time.Now():
+			return nil
+		case <-stopping:
+			return net.ErrClosed
+		}
 	})
-	t.Cleanup(func() { _ = conn.Close() })
+	t.Cleanup(func() {
+		close(stopping)
+		_ = conn.Close()
+		testwait.Receive(t, "the relay socket client's reader to stop", stopped)
+	})
 	go func() {
+		defer close(stopped)
 		for {
 			_, data, err := conn.ReadMessage()
 			if err != nil {
-				client.closed <- err
+				select {
+				case client.closed <- err:
+				case <-stopping:
+				}
 				return
 			}
 			frame := relayFrameRead{raw: string(data)}
 			if err := json.Unmarshal(data, &frame); err != nil {
-				client.closed <- err
+				select {
+				case client.closed <- err:
+				case <-stopping:
+				}
 				return
 			}
-			client.frames <- frame
+			select {
+			case client.frames <- frame:
+			case <-stopping:
+				return
+			}
 		}
 	}()
 	return client
@@ -944,10 +966,10 @@ func awaitControlWriteWaiting(t *testing.T, what string) {
 
 // controlWrites records the closes relaySocket.end writes and the pings relaySocket.ping writes
 // through relaySockets.writeControl (withControlWrites), not serve's direct attach-failure close.
-// A row reads each recorded call as it is made: for each call it sends on calls
-// what the call asks and the real time it was made, then passes the call on to gorilla, then sends
-// the call's error on that call's own err. calls holds more calls than a row's socket makes, so no
-// control write waits for the row to read it.
+// A row reads each recorded call as it is made: for each call it sends on calls what the call asks
+// and the real time it was made, then passes the call on to gorilla, then sends the call's error on
+// that call's own err. calls holds more calls than a row's socket makes, so no control write waits
+// for the row to read it.
 type controlWrites struct{ calls chan controlWrite }
 
 // controlWrite is one control write a socket made.

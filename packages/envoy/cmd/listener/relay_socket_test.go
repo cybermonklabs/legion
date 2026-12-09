@@ -324,7 +324,12 @@ func TestARelaySocketUpgradeIsRefusedAsTheWireSays(t *testing.T) {
 	token := "access-token-of-the-upgrading-session"
 	rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject))
 
-	posted, err := http.Post(rig.server.URL+relaySocketPath(session), "application/json", nil)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, rig.server.URL+relaySocketPath(session), nil)
+	if err != nil {
+		t.Fatalf("build the POST: %v", err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	posted, err := rig.server.Client().Do(request)
 	if err != nil {
 		t.Fatalf("POST %s: %v", relaySocketPath(session), err)
 	}
@@ -425,11 +430,10 @@ func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 // read and, for the stop, the stop call complete before the writer is released. These are ordered
 // events, not elapsed drop or stop bounds. A write blocked on such a client holds the connection
 // for up to relaySocketWriteWait, so neither the close nor the watch's ping, the drop nor the stop
-// may wait
-// for it. The row holds the socket's writer inside its write of a frame at the gate (heldWrites),
-// which holds gorilla/websocket's write lock, queues a second frame behind it, runs the socket's
-// checks on a fake clock only the row moves (withSocketClock), and reads each close and ping the
-// socket writes (withControlWrites).
+// may wait for it. The row holds the socket's writer inside its write of a frame at the gate
+// (heldWrites), which holds gorilla/websocket's write lock, queues a second frame behind it, runs
+// the socket's checks on a fake clock only the row moves (withSocketClock), and reads each close
+// and ping the socket writes (withControlWrites).
 // The revoke row first lets one live check write its ping, which then waits for the write lock
 // behind the held writer. From the close's start the row moves the fake clock no more and lets
 // nothing go until the client's read has ended and the stop has returned, so a close, a drop or a
@@ -443,11 +447,11 @@ func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 // three check intervals of testwait.PastTheRun; each data write's and ping's deadline; the token's
 // life; the upgrade's and the dial's handshake) or at the give-up (each ask of the broker,
 // on a client and transport with no timeout; the dial; both frames' flushes). The long spans are
-// finite: 24 h, or 72 h for the reader. With -timeout 0, the give-up has no deadline. Controls: end taking
-// the data writers' lock (no close write comes), the watch writing its ping in line (the revoke row's next
-// check is never armed), end dropping the connection after a failed close write on a timer of the
-// sockets' clock (the client's read never ends), or the stop waiting for the socket's pump (the
-// stop never returns).
+// finite: 24 h, or 72 h for the reader. With -timeout 0, the give-up has no deadline. Controls: end
+// taking the data writers' lock (no close write comes), the watch writing its ping in line (the
+// revoke row's next check is never armed), end dropping the connection after a failed close write
+// on a timer of the sockets' clock (the client's read never ends), or the stop waiting for the
+// socket's pump (the stop never returns).
 func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 	t.Parallel()
 	// closeGrace is how long past the close's start the close write may wait, on the real clock.
@@ -529,6 +533,13 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 			})
 
 			before, stopped := row.start(t, rig, fake, rec, token)
+			if stopped != nil {
+				t.Cleanup(func() {
+					held.release()
+					_ = conn.Close()
+					testwait.Receive(t, "the listener's stop worker to return during cleanup", stopped)
+				})
+			}
 
 			closing := testwait.Receive(t, "the socket's close write", rec.calls)
 			if closing.kind != websocket.CloseMessage || closing.code != row.code {
@@ -543,7 +554,14 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 			}
 
 			ended := make(chan error, 1)
+			readerDone := make(chan struct{})
+			t.Cleanup(func() {
+				held.release()
+				_ = conn.Close()
+				testwait.Receive(t, "the stalled client's reader to stop", readerDone)
+			})
 			go func() {
+				defer close(readerDone)
 				_, _, err := conn.ReadMessage()
 				ended <- err
 			}()
@@ -616,8 +634,14 @@ func TestARelaySocketWhoseWriteFailsIsDroppedAtOnce(t *testing.T) {
 	// The client reads nothing and keeps its read deadline alive: an unsub of a sid it never
 	// subscribed is nothing to the socket.
 	sending := make(chan struct{})
-	t.Cleanup(func() { close(sending) })
+	senderDone := make(chan struct{})
+	t.Cleanup(func() {
+		close(sending)
+		_ = conn.Close()
+		testwait.Receive(t, "the stalled client's sender to stop", senderDone)
+	})
 	go func() {
+		defer close(senderDone)
 		ticker := time.NewTicker(200 * time.Millisecond)
 		defer ticker.Stop()
 		for {
@@ -772,7 +796,13 @@ func TestARelaySocketsPingGoesBetweenTheFragmentsOfAFrame(t *testing.T) {
 	})
 	messages := make(chan []byte, 1)
 	ended := make(chan error, 1)
+	readerDone := make(chan struct{})
+	t.Cleanup(func() {
+		_ = conn.Close()
+		testwait.Receive(t, "the fragment client's reader to stop", readerDone)
+	})
 	go func() {
+		defer close(readerDone)
 		for {
 			_, data, err := conn.ReadMessage()
 			if err != nil {
@@ -903,7 +933,7 @@ func TestARelaySocketsReplicaHoldsNoMoreThanItsBudget(t *testing.T) {
 	}()
 	stopWatching := sync.OnceFunc(func() {
 		close(watching)
-		<-watched
+		testwait.Receive(t, "the byte-budget observer to stop", watched)
 	})
 	t.Cleanup(stopWatching)
 	for _, session := range sessions {
@@ -1310,7 +1340,11 @@ func TestANonEdgeListenerServesNoRelaySocket(t *testing.T) {
 	t.Cleanup(server.Close)
 	const session = "ses_not_on_an_edge"
 
-	plain, err := http.Get(server.URL + relaySocketPath(session))
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, server.URL+relaySocketPath(session), nil)
+	if err != nil {
+		t.Fatalf("build the GET: %v", err)
+	}
+	plain, err := server.Client().Do(request)
 	if err != nil {
 		t.Fatalf("GET %s: %v", relaySocketPath(session), err)
 	}
