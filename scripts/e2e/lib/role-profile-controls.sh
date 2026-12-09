@@ -75,11 +75,21 @@ control_mutation() {
 }
 
 # copy_control_tree ROOT TREE copies what a driver's build reads of the checkout ROOT, the Go
-# workspace and its two modules, into TREE, an empty directory, with no node_modules.
+# workspace and every module it names, into TREE, an empty directory, with no node_modules.
 copy_control_tree() {
+  local root=$1 tree=$2
   (
     set -o pipefail
-    tar -C "$1" --exclude=node_modules -cf - go.work go.work.sum packages/daemon packages/envoy | tar -C "$2" -xf -
+    local work
+    local -a workspace_paths
+    work=$(mktemp -d "${TMPDIR:-/tmp}/role-profile-control-workspace.XXXXXXXX") || exit 1
+    trap 'rm -rf "$work"' EXIT
+    # shellcheck source-path=SCRIPTDIR source=controller-rig.sh
+    . "$root/scripts/e2e/lib/controller-rig.sh" || exit 1
+    go -C "$root" work edit -json go.work >"$work/workspace.json" || exit 1
+    jq -j '.Use[].DiskPath + "\u0000"' "$work/workspace.json" >"$work/workspace-paths" || exit 1
+    mapfile -d '' -t workspace_paths <"$work/workspace-paths" || exit 1
+    controller_rig_scratch_copy "$tree" go.work go.work.sum "${workspace_paths[@]}"
   ) || fail "could not copy the Go workspace of $1 into $2"
 }
 

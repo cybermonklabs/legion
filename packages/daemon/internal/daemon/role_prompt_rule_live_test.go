@@ -637,6 +637,9 @@ func (r *rolePromptRuleLive) operatorControllerRuns() {
 		r.cfg.DispatchURL, r.cfg.DispatchTokenFile, filepath.Join(work, "state")))
 	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.home, "OMP_PROFILE=" + r.profile, "LEGION_OMP_PATH=" + r.omp,
 		"LANG=C.UTF-8", "TERM=xterm-256color", "TMPDIR=" + t.TempDir(), "PI_CONFIG_FILES=" + strings.Join(r.overlays[r.controller], ":")}
+	if gh, ok := os.LookupEnv("LEGION_GH_PATH"); ok {
+		env = append(env, "LEGION_GH_PATH="+gh)
+	}
 	if run := os.Getenv(rigRunEnv); run != "" {
 		env = append(env, rigRunEnv+"="+run)
 	}
