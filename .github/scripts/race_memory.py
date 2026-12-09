@@ -47,8 +47,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections import deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
@@ -59,9 +58,6 @@ DEFAULT_LIMIT_KB = 8388608
 
 SAMPLE_SECONDS = 5.0
 
-# The bound on one `pgrep -P`, the walk's source of a process's children on a kernel that lists
-# none (pgrep_children): pgrep reads a file of every process of the machine, and one of them can
-# answer slowly or never.
 PGREP_SECONDS = 5.0
 
 # The -json actions (and the framing lines' words, lowered) after which a test is not running:
@@ -94,13 +90,17 @@ NAMES_BYTES = 2048
 def status_field(text: str, field: str) -> str | None:
     r"""The value of one `/proc/<pid>/status` field, or None when the kernel gives no such line.
 
-    The text is split at "\n" alone, the one character the kernel ends a line with and escapes
-    inside a process's name. str.splitlines() also breaks at "\r", "\v", "\f", "\x1c" to "\x1e",
-    "\x85", "\u2028" and "\u2029", which the kernel leaves in a name as they are, so a process
-    named "a\x1ePPid:\tz" would pass for a `PPid:` line of its own and stop the run.
+    Split only at "\n": str.splitlines() also breaks at "\r", "\v", "\f", "\x1c" to "\x1e",
+    "\x85", "\u2028" and "\u2029", which may occur unescaped in a process's name. A name such as
+    "a\x1eTgid:\t1" must not pass for a `Tgid:` line.
+
+    Linux escapes "\n" and "\\" in names; gVisor does not. Name is the first field and the only
+    free-text one, so read it from the front and every other field from the back to skip any
+    lines forged inside Name.
     """
     head = field + ":"
-    for line in text.split("\n"):
+    lines = text.split("\n")
+    for line in lines if field == "Name" else reversed(lines):
         if line.startswith(head):
             return line[len(head) :].strip()
     return None
@@ -173,30 +173,29 @@ def pgrep_children(pid: int) -> list[int]:
     return [int(child) for child in done.stdout.split()]
 
 
-def tree_statuses(root_pid: int, children=kernel_children) -> list[str]:
+def tree_statuses(
+    root_pid: int, children: Callable[[int], list[int]] = kernel_children
+) -> list[str]:
     r"""The `/proc/<pid>/status` text of the command's own process and of every descendant of it.
 
-    The tree is walked from root_pid breadth first, each process's children by `children`: the
+    The tree is walked from root_pid depth first, each process's children by `children`: the
     kernel's own lists (kernel_children) by default, so only the files of the command's own
-    processes are read. A walk of every process on the machine reads every one of their files, and
-    one that never answers its reader (a FIFO mounted over a stranger's status) held the sampler,
-    and the step, until the job's own timeout. Where the kernel lists no children
-    (children_listed), run passes pgrep_children instead, whose ChildrenUnread this lets through.
+    processes are read. Unrelated processes' files can block indefinitely. Where the kernel lists
+    no children (children_listed), run passes pgrep_children instead, propagating ChildrenUnread.
     A process that exits between the list and the read is skipped, which is the common case under
     `go test`: the compiler's children come and go while the sampler walks. Its files are then gone
     before the open (FileNotFoundError) or gone under it (ProcessLookupError), and both are
     OSErrors.
 
     A process's name is whatever bytes it gave itself (prctl(PR_SET_NAME), /proc/self/comm, its
-    executable's file name): the kernel writes them as they are, escaping "\n" and "\\" only. So
-    the text is decoded with U+FFFD for a byte that is not UTF-8. A strict decode stopped a race
-    run with a traceback on a shared machine where a process's name began with the byte 0xff.
+    executable's file name). Linux escapes "\n" and "\\" in it; gVisor leaves them unescaped.
+    Decode invalid UTF-8 bytes as U+FFFD so a process's name cannot stop the walk.
     """
     found: list[str] = []
     seen: set[int] = set()
-    queue = deque([root_pid])
-    while queue:
-        pid = queue.popleft()
+    stack = [root_pid]
+    while stack:
+        pid = stack.pop()
         if pid in seen:
             continue
         seen.add(pid)
@@ -212,7 +211,7 @@ def tree_statuses(root_pid: int, children=kernel_children) -> list[str]:
         if tgid is not None and tgid != str(pid):
             continue
         found.append(text)
-        queue.extend(children(pid))
+        stack.extend(children(pid))
     return found
 
 
@@ -234,32 +233,9 @@ class Sample:
         return f"race memory: at {self.seconds:.1f} s, {sizes}; tests running: {self.tests}"
 
 
-# The short escapes Python's own string literals use, for the controls a log most often meets.
-SHORT_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
-
-
 def printable(name: str) -> str:
-    r"""A process's name as it is printed: every character str.isprintable() refuses written as an
-    escape (\r, \x1b, \x85, \u202e), and every other character as it is.
-
-    The name is whatever its process gave itself, and the kernel escapes only "\n" and "\\" in it
-    (tree_statuses), so a carriage return, an escape sequence or a direction override reaches the
-    Actions log as it is unless it is escaped here. A backslash the name holds is already "\\\\" in
-    the kernel's text, so an escape written here cannot pass for one the name spelled out.
-    """
-    out = []
-    for char in name:
-        if char.isprintable():
-            out.append(char)
-        elif char in SHORT_ESCAPES:
-            out.append(SHORT_ESCAPES[char])
-        elif ord(char) < 0x100:
-            out.append(f"\\x{ord(char):02x}")
-        elif ord(char) < 0x10000:
-            out.append(f"\\u{ord(char):04x}")
-        else:
-            out.append(f"\\U{ord(char):08x}")
-    return "".join(out)
+    """Escape nonprintable name characters for the log, including newlines gVisor leaves raw."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in name)
 
 
 def summarize(statuses: list[str], seconds: float, tests: str) -> Sample | None:
@@ -475,7 +451,8 @@ def decision_line(peak_kb: int, field: str, limit_kb: int, highest: Sample | Non
 
 def main(argv: list[str]) -> int:
     # Popen decodes child stdout as UTF-8, replacing invalid bytes with U+FFFD.
-    # stdout must also encode UTF-8 under LC_ALL=C to write those replacements.
+    # Python 3.7+ normally enables UTF-8 mode under LC_ALL=C. Set stdout's encoding explicitly
+    # for a C/POSIX locale with UTF-8 mode disabled (PYTHONUTF8=0 or -X utf8=0).
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -539,17 +516,16 @@ def run(argv: list[str], limit_kb: int, source: str, events: Events) -> int:
         children = pgrep_children
         log.line(
             f"race memory: this kernel lists no process's children (/proc/{process.pid}/task/"
-            f"{process.pid}/children), so each sample finds the command's descendants with pgrep -P"
+            f"{process.pid}/children), so each walk finds the command's descendants with pgrep -P"
         )
-    # Walks that could not read a process's children (ChildrenUnread): a step whose samples missed
-    # part of the tree has not been held to the limit, so it does not pass.
+    # Walks that could not read a process's children (ChildrenUnread).
     unread = 0
     while True:
         try:
             walked = tree_statuses(process.pid, children)
         except ChildrenUnread as missed:
             if unread == 0:
-                log.line(f"race memory: a sample saw only part of the tree: {missed}")
+                log.line(f"race memory: a walk saw only part of the tree: {missed}")
             unread += 1
             walked = []
         sample = summarize(walked, time.monotonic() - started, tests.names())
@@ -585,16 +561,16 @@ def run(argv: list[str], limit_kb: int, source: str, events: Events) -> int:
     # The exit rule, decided here and not before, because the command has ended by now: a
     # command that failed on its own keeps its status, since the tests' own failure is what the
     # step must report; otherwise a peak past the limit fails the step, the line above naming
-    # the tests that were running at the highest sample; otherwise samples that could not read
-    # the whole tree fail it, since the limit was not checked; otherwise the step passes.
+    # the tests that were running at the highest sample; otherwise incomplete walks fail it.
     if status != 0:
         # A signalled command has a negative returncode; report it as a shell does.
         return status if status > 0 else 128 - status
     if peak_kb > limit_kb:
         return 1
     if unread > 0:
+        walks = "1 walk" if unread == 1 else f"{unread} walks"
         log.line(
-            f"race memory: {unread} samples could not read the command's descendants, so the "
+            f"race memory: {walks} could not read the command's descendants, so the "
             "limit was not checked against the whole tree"
         )
         return 1
