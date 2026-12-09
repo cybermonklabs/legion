@@ -243,12 +243,16 @@ export function refusalLogLines(target: DispatchProcess, room: string): string[]
   );
 }
 
-/** The commit each process serves, from its own `/healthz`. */
+/** The commit each process serves, from its own `/healthz`, or `"unstamped"` on a build made
+ *  without `-X main.buildCommit` (such as CI's `dispatch-e2e`). Set `DISPATCH_E2E_REQUIRE_COMMIT=1`
+ *  to require a 40-character commit on both processes. */
 export async function servingCommits(): Promise<Record<DispatchProcess, string>> {
+  const required = process.env.DISPATCH_E2E_REQUIRE_COMMIT === "1";
   const commit = async (target: DispatchProcess) => {
     const answer = await processRequest(target, "GET", "/healthz");
     expect(answer.status, `GET /healthz on Dispatch ${target.toUpperCase()}`).toBe(200);
     const { commit } = JSON.parse(answer.body) as { commit: unknown };
+    if (commit === null && !required) return "unstamped";
     expect(commit, `Dispatch ${target.toUpperCase()} names the commit it was built from`).toMatch(
       /^[0-9a-f]{40}$/u
     );
