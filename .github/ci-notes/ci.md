@@ -2653,7 +2653,6 @@ The build job compares Git's list of tracked `operating_limits.go` files with `g
 It refuses a declaration outside that import list, so a package can add a limit without editing a central list.
 
 `//.github/ci/jobs:envoy-go-build_steps` declares `//packages/envoy:tree`, not just Dispatch's import closure, so a new unlinked declaration selects the job too.
-Its `:envoy_go_build_go_srcs` input holds the sources of Dispatch, the README guard and every package they import.
 `//:go_work` holds the workspace and module files the host Go commands read.
 The link script is an input through `//.github/scripts:all_files`.
 The worker image reads `//packages/envoy:context_tree`, which holds each package's non-test context files, including `oplimit/oplimit.go`.
@@ -2676,7 +2675,6 @@ If the base server has no `mounted-paths` command, the guard reports that it com
 The job's primary Bazel unit runs `//packages/envoy/cmd/dispatch-readme-guard:dispatch-readme-guard_test`.
 `.github/go-legs.yaml` lists that package under `elsewhere: envoy-go-build`, so the native Envoy unit legs do not run it again.
 Its data declares its own fixtures and `//packages/envoy/cmd/dispatch:README.md`.
-The step target also declares the README so an edit selects the workflow gate.
 The guard tests use `testcheckout` for Git access to the real checkout and run outside the sandbox, while their scratch repositories remain separate.
 
 ## envoy-go-checks: envoy's script tests, in the merge queue only

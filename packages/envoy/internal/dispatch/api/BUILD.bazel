@@ -1746,7 +1746,6 @@ go_test(
         # and own_dismiss_test.go every non-test Go file under .. and ../../../cmd/dispatch-seed.
         # Hold the module's go_tree so none of those directories needs a hand-kept list.
         "//packages/envoy:go_tree",  # keep
-        "//packages/envoy/cmd/dispatch:README.md",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-not-available.json",  # keep

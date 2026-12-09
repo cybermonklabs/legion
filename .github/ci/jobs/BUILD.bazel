@@ -746,17 +746,6 @@ job_steps_test(
     ],
 )
 
-# The README guard builds Dispatch with the host go when the README changed, and the link gate
-# reads its dependency closure. The full Envoy tree below also holds declarations outside that
-# closure, so an unlinked operating_limits.go selects the gate.
-go_srcs(
-    name = "envoy_go_build_go_srcs",
-    deps = [
-        "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/dispatch-readme-guard",
-    ],
-)
-
 # envoy-go-build: .github/workflows/ci-job-envoy-go-build.yaml. Its step "Check the OpenAPI
 # document is generated from the route table" runs `openapi --check` of the dispatch binary, which
 # reads the committed entries of the two documents from the checkout; its architecture-check and
@@ -764,6 +753,8 @@ go_srcs(
 # .dispatch/spec); and its spec-check guard step reads every regular file under .github/workflows,
 # .github/actions, .github/scripts and scripts (spec-check/guard.go, ciDirs). The walk does not
 # reach those directories or OpenAPI entries, so they are named here.
+# The full Envoy tree below holds the declarations that the link gate reads and the Go closure of
+# the commands the README guard builds, so an unlinked operating_limits.go selects the job.
 job_steps_test(
     name = "envoy-go-build_steps",
     data = [
@@ -773,7 +764,6 @@ job_steps_test(
         ":action_setup_bazel",
         ":action_setup_bun",
         ":action_spec_check",
-        ":envoy_go_build_go_srcs",
         "//:.github/go-release-targets.json",
         "//:dispatch_architecture",
         "//:dispatch_spec",
@@ -785,7 +775,6 @@ job_steps_test(
         "//:go_work",
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
         "//packages/envoy:tree",
-        "//packages/envoy/cmd/dispatch:README.md",
         "//packages/envoy/internal/dispatch/pmdoc/gen:differential.sh",
         "//scripts:go-third-party-notices.sh",
         "//scripts:tree",
