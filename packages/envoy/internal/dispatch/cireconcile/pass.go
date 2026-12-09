@@ -210,7 +210,8 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 //
 // The pass's loop belongs to its caller, which runs it under Lease every Interval. PassTimeout is
 // that same interval, and the pass is bound at it: a pass too big for one interval ends on that
-// bound, and the heads and the runs it did not reach stay for the next.
+// bound, and the heads and the runs it did not reach stay for the next. A test's PassDeadline ends
+// the pass in that bound's place.
 //
 // Each pass is one attempt at reading GitHub (githubreads), recorded through GitHubReads when it
 // ends: the GitHub client notes on it each request and each failure no caller takes as data, and
@@ -232,14 +233,14 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	ctx, attempt := githubreads.Begin(ctx, githubreads.CIReconcile)
 	defer githubreads.Finish(caller, attempt, r.GitHubReads, r.Logger)
 	// headsUntil is the moment on the pass's clock the heads leave the rest of the bound to the
-	// CI-results runs (CIResultsShare), and zero, which leaves the heads the whole bound, for a
-	// pass with no bound or no reader of CI-results runs.
+	// CI-results runs (CIResultsShare), a share of PassTimeout, and zero, which leaves the heads the
+	// whole bound, for a pass with no PassTimeout or no reader of CI-results runs.
 	var headsUntil time.Time
-	if r.PassTimeout > 0 {
-		bounded, done := r.deadlineClock().WithTimeout(ctx, r.PassTimeout)
+	if r.PassTimeout > 0 || !r.PassDeadline.IsZero() {
+		bounded, done := r.PassDeadline.WithTimeout(r.deadlineClock(), ctx, r.PassTimeout)
 		defer done()
 		ctx = bounded
-		if r.CIResults != nil {
+		if r.CIResults != nil && r.PassTimeout > 0 {
 			headsUntil = r.deadlineClock().Now().Add(r.PassTimeout - r.PassTimeout/CIResultsShare)
 		}
 	}
@@ -571,11 +572,11 @@ func (r *Reconciler) learnGitHubName(row string, suites []object) (owner, name s
 	return "", "", false
 }
 
-// cutShort reports whether the pass's time is up: its own bound (PassTimeout) has passed, or the
-// caller whose loop runs it cancelled it. The pass ends where it stands on either, and logs the
-// one line every pass logs. It is also what tells a failed read that is the pass's own ending from
-// one that is the head's own fault: a request the ending killed is named at no WARN, and the head
-// is left as it was.
+// cutShort reports whether the pass's time is up: its own bound (PassTimeout, or a test's
+// PassDeadline) has passed, or the caller whose loop runs it cancelled it. The pass ends where it
+// stands on either, and logs the one line every pass logs. It is also what tells a failed read that
+// is the pass's own ending from one that is the head's own fault: a request the ending killed is
+// named at no WARN, and the head is left as it was.
 func (r *Reconciler) cutShort(ctx context.Context, c *counts) bool {
 	if ctx.Err() == nil {
 		return false
