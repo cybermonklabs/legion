@@ -4,17 +4,12 @@ package onepassword_test
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
-
-	sdk "github.com/1password/onepassword-sdk-go"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
@@ -49,7 +44,7 @@ import (
 // OP_SERVICE_ACCOUNT_TOKEN, which the tests read and hand to NewSDKClient, and which the writer's
 // own sign-in reads as 1Password's tools do. Before any item operation it resolves the
 // vault's ID to its title through the SDK's read-only vault list and refuses the protected vault,
-// by name or by ID, and a vault it cannot identify (guardLiveVault).
+// by name or by ID, and a vault it cannot identify (onepasswordtest.GuardLiveVault).
 func liveVault(t *testing.T) string {
 	t.Helper()
 	vault := os.Getenv("BROKER_ONEPASSWORD_LIVE_VAULT")
@@ -60,53 +55,25 @@ func liveVault(t *testing.T) string {
 	if token == "" {
 		t.Skip("OP_SERVICE_ACCOUNT_TOKEN is not set")
 	}
-	if err := guardLiveVault(testwait.Context(t), vault, sdkVaultTitle(token)); err != nil {
+	if err := onepasswordtest.GuardLiveVault(testwait.Context(t), vault, onepasswordtest.VaultTitle(token)); err != nil {
 		t.Fatal(err)
 	}
 	return vault
 }
 
-// sdkVaultTitle resolves a vault ID to its title with the SDK, signed in with token: it lists the
-// vaults the token can see, a read-only call that touches no item, and answers the title of the
-// one whose ID is id, or an error where the token sees none.
-func sdkVaultTitle(token string) func(ctx context.Context, id string) (string, error) {
-	return func(ctx context.Context, id string) (string, error) {
-		client, err := sdk.NewClient(ctx, sdk.WithServiceAccountToken(token), sdk.WithIntegrationInfo("cipher live test", "1"))
-		if err != nil {
-			return "", fmt.Errorf("sign in to list the vaults: %w", err)
-		}
-		vaults, err := client.Vaults().List(ctx)
-		if err != nil {
-			return "", fmt.Errorf("list the vaults: %w", err)
-		}
-		for _, v := range vaults {
-			if v.ID == id {
-				return v.Title, nil
-			}
-		}
-		return "", fmt.Errorf("the token sees no vault with id %q", id)
-	}
-}
-
-// livePrefix is a title prefix of this run's own, so two runs never meet.
-func livePrefix(t *testing.T) string {
-	t.Helper()
-	var nonce [4]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		t.Fatal(err)
-	}
-	return "cipher-live-" + hex.EncodeToString(nonce[:]) + "-"
-}
+// livePrefix is a title prefix of this run's own (onepasswordtest.LivePrefix).
+func livePrefix(t *testing.T) string { return onepasswordtest.LivePrefix(t) }
 
 // liveClient is the SDK client signed in with the service account token. When t ends it archives
-// every active item the run made, which are the items titled with prefix (archiveUnder).
+// every active item the run made, which are the items titled with prefix
+// (onepasswordtest.ArchiveUnder).
 func liveClient(t *testing.T, vault, prefix string) onepassword.Client {
 	t.Helper()
 	client, err := onepassword.NewSDKClient(testwait.Context(t), os.Getenv("OP_SERVICE_ACCOUNT_TOKEN"), vault)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { archiveUnder(t, client, prefix) })
+	t.Cleanup(func() { onepasswordtest.ArchiveUnder(t, client, prefix) })
 	return client
 }
 
@@ -353,24 +320,5 @@ func TestOnePasswordLiveThroughOpAWriteKeepsOrReportsAnotherWritersChange(t *tes
 	t.Logf("the value write through op that met another write: %v", err)
 	if now := read(); now.Credential != "new" {
 		t.Errorf("after the value write through op the value is %q; want the new value, which stands", now.Credential)
-	}
-}
-
-// archiveUnder archives every active item of the vault whose title holds prefix, a prefix of this
-// run's own (livePrefix): the store rig's fixtures, an outside one ("x" before the prefix) among
-// them, and every item the writer under test made, which the run cannot know by id.
-func archiveUnder(t *testing.T, client onepassword.Client, prefix string) {
-	t.Helper()
-	overviews, err := client.List(context.Background())
-	if err != nil {
-		t.Errorf("list the vault to archive this run's items: %v (archive the items titled %s* by hand)", err, prefix)
-		return
-	}
-	for _, o := range overviews {
-		if o.State == onepassword.StateActive && strings.Contains(o.Title, prefix) {
-			if err := client.Archive(context.Background(), o.ID); err != nil {
-				t.Errorf("archive %s: %v (archive it by hand in the 1Password app)", o.Title, err)
-			}
-		}
 	}
 }

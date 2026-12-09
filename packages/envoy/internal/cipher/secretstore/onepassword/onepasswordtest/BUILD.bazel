@@ -5,6 +5,8 @@ go_library(
     srcs = [
         "fake.go",
         "faults.go",
+        "guard.go",
+        "live.go",
         "storerig.go",
         "use.go",
     ],
@@ -14,12 +16,16 @@ go_library(
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/onepassword",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest",
+        "@com_github_1password_onepassword_sdk_go//:onepassword-sdk-go",
     ],
 )
 
 go_test(
     name = "onepasswordtest_test",
-    srcs = ["faults_test.go"],
+    srcs = [
+        "faults_test.go",
+        "guard_test.go",
+    ],
     deps = [
         ":onepasswordtest",
         "//packages/envoy/internal/cipher/secretstore",
