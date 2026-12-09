@@ -47,7 +47,10 @@ body: |-
   server must run with `pg_textsearch.compress_segments` off (on Cloud SQL, the database flag of
   that name): pg_textsearch 1.5.1 cannot read a compressed posting block near the end of a
   segment, and every search that reads such an index then fails with `XX000 Invalid logical page`
-  until a `REINDEX` (timescale/pg_textsearch#584, fixed in 1.6.0).
+  until a `REINDEX` (timescale/pg_textsearch#584, fixed in 1.6.0). Dispatch now needs PostgreSQL
+  17 or later: pg_textsearch supports no earlier server, and the search index builds pin
+  `transaction_timeout`, which PostgreSQL 17 added; a deployment on `POSTGRES_16` moves to 17 or
+  later first (`infra/README.md`).
 
   No migration builds the eleven search indexes (the nine bm25 indexes, the GIN index
   `search_items_search` and the btree index `search_items_kind_written_at`): at production's

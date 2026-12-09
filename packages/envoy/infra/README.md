@@ -1560,8 +1560,11 @@ makes the instance unavailable while it performs the upgrade, so Dispatch is dow
 and the upgrade cannot be reversed in place. Cloud SQL makes a pre-upgrade backup immediately
 before it starts, and the way back to the earlier version is restoring that backup to a new
 instance running it ([Upgrade the database major version
-in-place](https://cloud.google.com/sql/docs/postgres/upgrade-major-db-version-inplace)). To keep
-PostgreSQL 16, set `databaseVersion: POSTGRES_16` before moving the pin.
+in-place](https://cloud.google.com/sql/docs/postgres/upgrade-major-db-version-inplace)).
+PostgreSQL 16 no longer runs Dispatch: its search needs the `pg_textsearch` extension, which
+needs PostgreSQL 17 or later, and its search index builds pin `transaction_timeout`, which
+PostgreSQL 17 added (pgmigrate's `indexBuildSettings`). A stack on `POSTGRES_16` moves to
+`POSTGRES_17` or later before its pin moves to a release that carries them.
 
 The component declares the Tailscale Service itself, so no input names it and a consumer has one
 thing to apply: `svc:<hostname>`, the name the certificate and the URL carry, with its one port
