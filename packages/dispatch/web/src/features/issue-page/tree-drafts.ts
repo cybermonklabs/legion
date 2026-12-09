@@ -16,7 +16,7 @@ import { isDecisionEntry, personDecisionAsk, wordsHeld } from "../issue/decision
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import { wordsOf } from "../refs/tree-fragment";
+import { checkTextOf, wordsOf } from "../refs/tree-fragment";
 import { historyIds } from "./agents-only";
 import { checkFacts, resultFacts, standingResultFacts } from "./check-node-facts";
 import {
@@ -1018,7 +1018,11 @@ function requirementGaps(
  * as the whole one does, since a check's state reads those fields alone (`checkStanding`), and
  * holds no author, words or fact its read did not hold (`standingResultFacts`); a check read
  * without its words keeps the words its block was drawn with, the batched reference read's, and
- * draws no `run` or negative control (`checkFacts`).
+ * draws no `run` or negative control (`checkFacts`). A narrowed read that sends a check's words
+ * under `Dispatch-Trees: 1` sends them once, as the check's reading (`text_tree`) and no `text`,
+ * so the check's text is read from that reading as the server writes it (`blockWordsOf`): the
+ * same text the whole read sends, so every reader of a node's `text` - its document chips
+ * (`addDocumentChips`) among them - reads what it read from the whole read.
  */
 function addChecks(drafts: Map<string, Draft>, reads: IssueTreeReads, context: TreeContext): void {
   for (const check of reads.results?.checks ?? []) {
@@ -1033,7 +1037,7 @@ function addChecks(drafts: Map<string, Draft>, reads: IssueTreeReads, context: T
     draft.reference = check.ref;
     draft.state = checkStanding(check).state;
     if ("words_omitted" in check && check.words_omitted === true) draft.wordsOmitted = true;
-    draft.text = check.text ?? held?.text ?? "";
+    draft.text = checkTextOf(check) ?? held?.text ?? "";
     const tree = check.text_tree ?? held?.tree;
     if (tree !== undefined) {
       draft.tree = tree;

@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
-import type { IssueAskRow, IssueDecisionsOutline } from "@legion/contracts";
+import type { IssueAskRow, IssueDecisionsOutline, NarrowedCheckResults } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactElement, type ReactNode } from "react";
@@ -1849,6 +1849,87 @@ test("a block whose text cites a document carries a chip that opens it", () => {
     { name: PRESET_NAMES.spec, ref: `dispatch://${KEY}/artifact/${SPEC}` },
   ]);
   expect(chipsOf("r3")).toEqual([]);
+});
+
+// A narrowed results read under `Dispatch-Trees: 1` sends a check's words once, as its reading
+// (`text_tree`) and no `text`, and the page reads the check's text back from that reading as the
+// server writes it (`tree-fragment.ts`'s `blockWordsOf`). So the check's node holds the text the
+// whole read sends, and draws the same document chips in the same order: the document its text
+// cites by a bare address first, then the one a link cites, whose target the text leaves out and
+// the block's source and its reading hold - whether or not the batched reference read names the
+// block, whose stored source the node would otherwise be named by.
+test("a check read with its reading and no text holds the text and the chips of the whole read", () => {
+  const spec = artifact("artifact-spec", SPEC, "spec.md", true);
+  const checks = artifact("artifact-verification", VERIFICATION, "verification.md");
+  const notes = artifact("artifact-notes", "notes-md", "notes.md");
+  const plan = artifact("artifact-plan", "plan-md", "plan.md");
+  const planRef = `dispatch://${KEY}/artifact/plan-md`;
+  const notesRef = `dispatch://${KEY}/artifact/notes-md`;
+  // The server's reading of `Read [the plan](<plan>) after <notes>.`, in the shape Go writes
+  // (`refs/__fixtures__/display-trees.json`), and the words it writes as the check's text, the
+  // link's target left out (`api/results.go`'s `blockWords`).
+  const reading: DisplayTree = {
+    content: [
+      {
+        content: [
+          { text: "Read ", type: "text" },
+          { marks: [{ attrs: { href: planRef }, type: "link" }], text: "the plan", type: "text" },
+          { text: ` after ${notesRef}.`, type: "text" },
+        ],
+        type: "paragraph",
+      },
+    ],
+    type: "doc",
+  };
+  const stored = `Read the plan after ${notesRef}.`;
+  const whole = checkedResults([
+    { blockId: "c1", payload: { text: stored, text_tree: reading }, results: [] },
+  ]);
+  // The narrowed read with the check's words and its results whole, as `narrowCheck` writes it:
+  // no `text` beside the tree, and the results as an array however many the check holds.
+  const narrowed: NarrowedCheckResults = {
+    ...whole,
+    checks: (whole.checks ?? []).map(({ results, text: _text, ...check }) => ({
+      ...check,
+      results: results ?? [],
+    })),
+  };
+  const issue: IssueDetails = {
+    ...issueDetails([spec, checks, notes, plan]),
+    plan_artifact_id: plan.id,
+    verification_artifact_id: checks.id,
+  };
+  const referenceRead: Pick<IssueTreeReads, "documents" | "targets"> = {
+    documents: [{ artifactId: checks.id, blocks: [block("c1", "check")] }],
+    targets: [
+      {
+        gone: false,
+        kind: "block",
+        name: `:::check{#c1}\nRead [the plan](${planRef}) after ${notesRef}.\n:::`,
+        ref: `dispatch://${KEY}/artifact/${VERIFICATION}#b-c1`,
+        text_tree: reading,
+      },
+    ],
+  };
+  const drawn = (results: IssueTreeReads["results"], named: boolean) => {
+    const root = buildIssueTree({ issue, results, ...(named ? referenceRead : {}) });
+    const node = nodeOf(root, blockNodeId(VERIFICATION, "c1"));
+    return {
+      chips: (node?.chips ?? []).map((chip) => ({ name: nameOf(chip), ref: chip.ref })),
+      text: node?.text,
+      words: node === undefined ? undefined : nodeWords(node),
+    };
+  };
+
+  for (const named of [false, true]) {
+    const base = drawn(whole, named);
+    expect(base.text, `named ${named}`).toBe(stored);
+    expect(base.chips, `named ${named}`).toEqual([
+      { name: NODE_TYPE_NAMES.document, ref: notesRef },
+      { name: PRESET_NAMES.plan, ref: planRef },
+    ]);
+    expect(drawn(narrowed, named), `named ${named}`).toEqual(base);
+  }
 });
 
 // Which document plays which part is the id the issue read names for it, or

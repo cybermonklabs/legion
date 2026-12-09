@@ -52,6 +52,12 @@ generated.
   Standing-only results keep `not_counted`, so the same state rules exclude a result that counts
   for nothing. `results=drawn` keeps the newest result that is neither retracted nor uncounted
   whole, or the newest result when none stands.
+  A `StandingResult` holds what those rules read (`statement-rules.ts`'s `StandingFields`), its
+  `id` and `standing_only` alone: no field names the check, the wording, the issue or the event
+  it was recorded under.
+  A check whose words an option sends carries `text` only where it carries no `text_tree`, so a
+  read under `Dispatch-Trees: 1` sends the tree alone, and the page reads the check's text back
+  from it as the server writes it (`features/refs/tree-fragment.ts`'s `blockWordsOf`).
 - **`types.ts`'s `IssueCollaboratorLegionAgent`** — the generated `IssueCollaboratorAgent` with
   its `legion` entry narrowed to non-null. The two readers that keep the registry's sessions
   apart from the rest - the Collaborators tab's Legion sections and the composer's "Not running"

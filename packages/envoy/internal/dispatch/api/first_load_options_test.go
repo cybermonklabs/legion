@@ -399,7 +399,7 @@ const (
 )
 
 // read sends GET target as the page sends it, with Dispatch-Trees: 1, as caller, with the named
-// headers beside it (an If-None-Match).
+// headers beside it (an If-None-Match, or a Dispatch-Trees that is not 1, which asks for no tree).
 func (w *firstLoadWorld) read(t *testing.T, caller firstLoadCaller, target string, headers map[string]string) firstLoadAnswer {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
@@ -418,17 +418,23 @@ func (w *firstLoadWorld) read(t *testing.T, caller firstLoadCaller, target strin
 	return firstLoadAnswer{status: response.Code, etag: response.Header().Get("ETag"), body: bytes.Clone(response.Body.Bytes())}
 }
 
+// readOK reads target as the person with headers, failing t unless it is a 200.
+func (w *firstLoadWorld) readOK(t *testing.T, target string, headers map[string]string) []byte {
+	t.Helper()
+	answer := w.read(t, firstLoadPerson, target, headers)
+	if answer.status != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", target, answer.status, answer.body)
+	}
+	return answer.body
+}
+
 // decoded reads target as the person and answers its body decoded, failing t unless it is a 200.
 // Read-only worlds keep the response bytes, but every call decodes fresh mutable objects.
 func (w *firstLoadWorld) decoded(t *testing.T, target string) any {
 	t.Helper()
 	body, held := w.baselines[target]
 	if !held {
-		answer := w.read(t, firstLoadPerson, target, nil)
-		if answer.status != http.StatusOK {
-			t.Fatalf("GET %s: status=%d body=%s", target, answer.status, answer.body)
-		}
-		body = answer.body
+		body = w.readOK(t, target, nil)
 		if w.baselines != nil {
 			w.baselines[target] = body
 		}
@@ -840,12 +846,14 @@ func TestFirstLoadOptionsKeepTheirValidators(t *testing.T) {
 
 // firstLoadOptionRow is one option on one branch, its request and expected answer. A row with
 // a fixture compares its bytes on an ordinary run; -update writes only that option's fixture
-// after its behavioral checks pass.
+// after its behavioral checks pass. headers are sent beside the request (firstLoadWorld.read); a
+// row that sends any holds no fixture, whose file names Dispatch-Trees: 1 as the one header sent.
 type firstLoadOptionRow struct {
 	name    string
 	fixture string
 	caller  firstLoadCaller
 	target  string
+	headers map[string]string
 	check   func(t *testing.T, w *firstLoadWorld, got firstLoadAnswer)
 }
 
@@ -859,7 +867,10 @@ func TestFirstLoadOptionsAnswerTheirShape(t *testing.T) {
 	w := seedFirstLoadWorld(t)
 	for _, row := range firstLoadOptionRows() {
 		t.Run(row.name, func(t *testing.T) {
-			got := w.read(t, row.caller, row.target, nil)
+			if row.headers != nil && row.fixture != "" {
+				t.Fatalf("the row sends headers of its own and names the fixture %s, whose file names Dispatch-Trees: 1 alone", row.fixture)
+			}
+			got := w.read(t, row.caller, row.target, row.headers)
 			row.check(t, w, got)
 			if row.fixture == "" || t.Failed() {
 				return
@@ -890,9 +901,18 @@ func firstLoadOptionRows() []firstLoadOptionRow {
 	results := firstLoadIssuePath("/results")
 	rows := []firstLoadOptionRow{
 		// The results.
-		{name: "results=drawn", fixture: "results.drawn", target: results + "?results=drawn", check: firstLoadResultsCheck(results, firstLoadDrawnResults)},
-		{name: "results=standing", fixture: "results.standing", target: results + "?results=standing", check: firstLoadResultsCheck(results, firstLoadStandingResults)},
-		{name: "results=none", fixture: "results.none", target: results + "?results=none", check: firstLoadResultsCheck(results, firstLoadNoResults)},
+		{name: "results=drawn", fixture: "results.drawn", target: results + "?results=drawn", check: firstLoadWordsOnce(true, firstLoadResultsCheck(results, firstLoadDrawnResults))},
+		{name: "results=standing", fixture: "results.standing", target: results + "?results=standing", check: firstLoadWordsOnce(true, firstLoadResultsCheck(results, firstLoadStandingResults))},
+		// A caller that asks for no tree is answered each check's text, and no text_tree.
+		{
+			name: "results=drawn without trees", target: results + "?results=drawn", headers: firstLoadWithoutTrees,
+			check: firstLoadWordsOnce(false, firstLoadResultsCheckAs(results, firstLoadWithoutTrees, firstLoadDrawnResults)),
+		},
+		{
+			name: "results=standing without trees", target: results + "?results=standing", headers: firstLoadWithoutTrees,
+			check: firstLoadWordsOnce(false, firstLoadResultsCheckAs(results, firstLoadWithoutTrees, firstLoadStandingResults)),
+		},
+		{name: "results=none", fixture: "results.none", target: results + "?results=none", check: firstLoadWordsOnce(true, firstLoadResultsCheck(results, firstLoadNoResults))},
 		{name: "check_words=none", fixture: "results.check-words-none", target: results + "?check_words=none", check: firstLoadResultsCheck(results, firstLoadWithoutCheckWords)},
 		{
 			name: "results=standing&check_words=none", fixture: "results.standing.check-words-none", target: results + "?results=standing&check_words=none",
@@ -900,14 +920,14 @@ func firstLoadOptionRows() []firstLoadOptionRow {
 				return firstLoadWithoutCheckWords(t, w, firstLoadStandingResults(t, w, checks))
 			}),
 		},
-		{name: "check=<block id>", fixture: "results.check", target: results + "?check=" + firstLoadDrawn, check: firstLoadResultsCheck(results, firstLoadOneCheck(false))},
+		{name: "check=<block id>", fixture: "results.check", target: results + "?check=" + firstLoadDrawn, check: firstLoadWordsOnce(true, firstLoadResultsCheck(results, firstLoadOneCheck(false)))},
 		{
 			name: "check=<block id>&results=drawn", target: results + "?check=" + firstLoadDrawn + "&results=drawn",
-			check: firstLoadResultsCheck(results, func(t *testing.T, w *firstLoadWorld, checks []any) []any {
+			check: firstLoadWordsOnce(true, firstLoadResultsCheck(results, func(t *testing.T, w *firstLoadWorld, checks []any) []any {
 				return firstLoadOneCheck(false)(t, w, firstLoadDrawnResults(t, w, checks))
-			}),
+			})),
 		},
-		{name: "check=<block id>&results=none", fixture: "results.check.none", target: results + "?check=" + firstLoadDrawn + "&results=none", check: firstLoadResultsCheck(results, firstLoadOneCheck(true))},
+		{name: "check=<block id>&results=none", fixture: "results.check.none", target: results + "?check=" + firstLoadDrawn + "&results=none", check: firstLoadWordsOnce(true, firstLoadResultsCheck(results, firstLoadOneCheck(true)))},
 		// The issue read.
 		{name: "artifacts=brief", fixture: "issue.artifacts-brief", target: firstLoadIssuePath("?artifacts=brief"), check: firstLoadBriefIssue},
 		// The messages outline.
@@ -1006,9 +1026,19 @@ func firstLoadNamedSessions(ids, roles int) url.Values {
 // firstLoadStandingFields are the standing fields a narrowed result keeps:
 // what checkStanding, standsAtBasis and namedCommit read.
 var firstLoadStandingFields = []string{
-	"id", "issue_key", "check_issue_key", "check_artifact_id", "check_block_id", "check_version", "check_sha256",
-	"commit_stands", "commit_sha", "check_words_moved", "verdict", "created_at", "retracted", "event_seq", "not_counted",
+	"id", "commit_stands", "commit_sha", "check_words_moved", "verdict", "created_at", "retracted", "not_counted",
 }
+
+// firstLoadStandingLeftOut are the fields of a whole result a standing-only one leaves out though
+// they name no words or counts: which check, wording, issue and event it was recorded under,
+// which no standing reads of it.
+var firstLoadStandingLeftOut = []string{
+	"issue_key", "check_issue_key", "check_artifact_id", "check_block_id", "check_version", "check_sha256", "event_seq",
+}
+
+// firstLoadWithoutTrees is the header of a read that asks for no display tree, as a caller that
+// sends no Dispatch-Trees: 1 does.
+var firstLoadWithoutTrees = map[string]string{displayTreesHeader: "0"}
 
 // firstLoadStandingOnly is result with its standing fields alone, those it carries, and
 // standing_only: true.
@@ -1149,14 +1179,27 @@ func TestFirstLoadWordlessReadsKeepNodeStates(t *testing.T) {
 // firstLoadResultsCheck holds an option's answer to the default's
 // (GET results) with its checks as expect makes them of the default's.
 func firstLoadResultsCheck(results string, expect func(t *testing.T, w *firstLoadWorld, checks []any) []any) func(*testing.T, *firstLoadWorld, firstLoadAnswer) {
+	return firstLoadResultsCheckAs(results, nil, expect)
+}
+
+// firstLoadResultsCheckAs is firstLoadResultsCheck for an option read with headers beside it: the
+// default it is held to is read with the same headers. Each check expect makes that holds a
+// text_tree holds no text (firstLoadTextUnderTree).
+func firstLoadResultsCheckAs(results string, headers map[string]string, expect func(t *testing.T, w *firstLoadWorld, checks []any) []any) func(*testing.T, *firstLoadWorld, firstLoadAnswer) {
 	return func(t *testing.T, w *firstLoadWorld, got firstLoadAnswer) {
 		t.Helper()
 		if got.status != http.StatusOK {
 			t.Fatalf("answered %d %s, want 200", got.status, firstLoadAbbreviate(got.body))
 		}
-		whole := firstLoadObject(t, "the default results", w.decoded(t, results))
+		var read any
+		if headers == nil {
+			read = w.decoded(t, results)
+		} else {
+			read = firstLoadDecode(t, results, w.readOK(t, results, headers))
+		}
+		whole := firstLoadObject(t, "the default results", read)
 		want := firstLoadCopy(whole)
-		want["checks"] = expect(t, w, firstLoadArray(t, "the default's checks", whole["checks"]))
+		want["checks"] = firstLoadTextUnderTree(expect(t, w, firstLoadArray(t, "the default's checks", whole["checks"])))
 		answer := firstLoadDecode(t, "the option's answer", got.body)
 		if object, held := answer.(map[string]any); held {
 			// An option that answers a check with no result may leave its results out or answer
@@ -1168,6 +1211,70 @@ func firstLoadResultsCheck(results string, expect func(t *testing.T, w *firstLoa
 			}
 		}
 		requireFirstLoadShape(t, answer, want)
+	}
+}
+
+// firstLoadTextUnderTree is checks as a narrowed answer carries them: each that holds a text_tree
+// without its text, which a reader reads back from that tree, and each other as it is.
+func firstLoadTextUnderTree(checks []any) []any {
+	narrowed := make([]any, len(checks))
+	for index, check := range checks {
+		object, held := check.(map[string]any)
+		if _, tree := object["text_tree"]; !held || !tree {
+			narrowed[index] = check
+			continue
+		}
+		object = firstLoadCopy(object)
+		delete(object, "text")
+		narrowed[index] = object
+	}
+	return narrowed
+}
+
+// firstLoadWordsOnce is check, and then requireFirstLoadWordsOnce of the answer, read with display
+// trees (Dispatch-Trees: 1) where trees holds and without them otherwise.
+func firstLoadWordsOnce(trees bool, check func(*testing.T, *firstLoadWorld, firstLoadAnswer)) func(*testing.T, *firstLoadWorld, firstLoadAnswer) {
+	return func(t *testing.T, w *firstLoadWorld, got firstLoadAnswer) {
+		t.Helper()
+		check(t, w, got)
+		requireFirstLoadWordsOnce(t, got, trees)
+	}
+}
+
+// requireFirstLoadWordsOnce fails t unless got, a narrowed results answer that carries the checks'
+// words, carries each check's words once - its text_tree and no text where the read asked for
+// display trees (trees), its text and no text_tree where it did not - and each standing-only
+// result without any of firstLoadStandingLeftOut. An answer with no check fails too, so the rule
+// is never held of nothing.
+func requireFirstLoadWordsOnce(t *testing.T, got firstLoadAnswer, trees bool) {
+	t.Helper()
+	answer := firstLoadObject(t, "the option's answer", firstLoadDecode(t, "the option's answer", got.body))
+	checks := firstLoadArray(t, "the option's checks", answer["checks"])
+	if len(checks) == 0 {
+		t.Fatal("the answer holds no check, so it shows nothing of how a check's words go")
+	}
+	want := "text and no text_tree"
+	if trees {
+		want = "text_tree and no text"
+	}
+	for _, check := range checks {
+		check := firstLoadObject(t, "a check", check)
+		_, text := check["text"]
+		_, tree := check["text_tree"]
+		if text == trees || tree != trees {
+			t.Errorf("check %v carries text %t and text_tree %t, want %s: a check's words go once", check["block_id"], text, tree, want)
+		}
+		for _, result := range firstLoadArrayOr(check["results"]) {
+			result := firstLoadObject(t, "a result", result)
+			if result["standing_only"] != true {
+				continue
+			}
+			for _, field := range firstLoadStandingLeftOut {
+				if value, held := result[field]; held {
+					t.Errorf("check %v's standing-only result %v carries %s=%v, which no standing reads", check["block_id"], result["id"], field, value)
+				}
+			}
+		}
 	}
 }
 

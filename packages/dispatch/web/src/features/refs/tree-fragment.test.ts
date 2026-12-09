@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 
+import { firstLoadRecord } from "../../__tests__/first-load-fixtures";
 import type { DisplayTree } from "../../api/types";
 import { nameOf } from "../issue-page/projection-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import { firstWordedBlock, wordsOf } from "./tree-fragment";
+import { blockWordsOf, checkTextOf, firstWordedBlock, wordsOf } from "./tree-fragment";
 
 /** One run of text, with the marks it is drawn in. */
 function run(text: string, marks: readonly string[] = []): DisplayTree {
@@ -35,6 +36,86 @@ test("the words of a reading hold no formatting symbol, and one space where two 
   expect(wordsOf(reading)).toBe("Keep the tree pure. one two a line its next");
   expect(wordsOf(run("alone"))).toBe("alone");
   expect(wordsOf(holding("doc", []))).toBe("");
+});
+
+/** A block's words beside the server's reading of them, as one record of the real server's
+ *  answers holds both (`first-load-fixtures.ts`). */
+interface WordsBesideTree {
+  readonly block_id: string;
+  readonly text: string;
+  readonly text_tree: DisplayTree;
+}
+
+/** The checks of the whole results read's record, and the requirements of the coverage's. */
+interface ResultsRecord {
+  readonly checks: readonly WordsBesideTree[];
+}
+interface CoverageRecord {
+  readonly requirements: readonly WordsBesideTree[];
+}
+
+// A check's and a requirement's text are the server's `blockWords` of the block, and the reading
+// sent beside them is the same block's tree: read back from the tree, the words are the text the
+// server wrote, byte for byte. The records hold a link (its text kept, its target dropped), a
+// bare `dispatch://` address (kept as written) and an autolinked URL (dropped, the period after
+// it a word of its own), each as the real handler answered it.
+test("a block's words read from its reading are the text the server writes for it", () => {
+  const { checks } = firstLoadRecord<ResultsRecord>("results").body;
+  const { requirements } = firstLoadRecord<CoverageRecord>("coverage").body;
+  const pairs = [...checks, ...requirements];
+  expect(pairs.length).toBeGreaterThan(0);
+  for (const pair of pairs) {
+    expect(blockWordsOf(pair.text_tree), pair.block_id).toBe(pair.text);
+  }
+});
+
+// The server splits each text run where Go's `strings.Fields` does and joins every word with one
+// blank, so two runs side by side are two words, where `wordsOf` joins them. It drops each word
+// that writes a URL with a scheme outside each `dispatch://` address in it, one that runs on from
+// an address into a URL among them, and keeps the bare scheme and a `www.` host, which write no
+// URL (`api/results.go`'s `blockWords` and `holdsURL`).
+test("a block's words keep the server's own split and drop each word that writes a URL", () => {
+  const link = (text: string, href: string): DisplayTree => ({
+    marks: [{ attrs: { href }, type: "link" }],
+    text,
+    type: "text",
+  });
+  const headline = holding("paragraph", [
+    run("Blocked on "),
+    run("dispatch://CORE-2/ask/a1", ["strong"]),
+    run(", see "),
+    run("dispatch://CORE-3", ["inlineCode"]),
+  ]);
+  const reading = holding("doc", [
+    headline,
+    holding("paragraph", [
+      run("Read "),
+      link("the design", "https://example.com/d"),
+      run(" first."),
+    ]),
+    holding("paragraph", [
+      run("See https://a.example/x and dispatch://CORE-1,https://a.example/y or (dispatch://)"),
+      run(" at www.example.com now"),
+    ]),
+    holding("paragraph", [run("one\u0085two\ufeffthree\u00a0four")]),
+  ]);
+
+  expect(blockWordsOf(reading)).toBe(
+    "Blocked on dispatch://CORE-2/ask/a1 , see dispatch://CORE-3 Read the design first." +
+      " See and or (dispatch://) at www.example.com now one two\ufeffthree four"
+  );
+  expect(wordsOf(headline)).toBe("Blocked on dispatch://CORE-2/ask/a1, see dispatch://CORE-3");
+  expect(blockWordsOf(holding("doc", []))).toBe("");
+});
+
+test("a check keeps its text, otherwise reads its tree, and leaves missing words undefined", () => {
+  const tree = holding("doc", [holding("paragraph", [run("tree's words")])]);
+  expect(checkTextOf({ text: "written words" })).toBe("written words");
+  expect(checkTextOf({ text: "written words", text_tree: tree })).toBe("written words");
+  expect(checkTextOf({ text: "", text_tree: tree })).toBe("");
+  expect(checkTextOf({ text_tree: tree })).toBe("tree's words");
+  expect(checkTextOf({ text_tree: holding("doc", []) })).toBe("");
+  expect(checkTextOf({})).toBeUndefined();
 });
 
 test("a bulleted list reads its first item alone", () => {

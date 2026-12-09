@@ -18,10 +18,9 @@ const checkResultColumns = `id::text, issue_key, check_issue_key, check_artifact
 	check_version, check_sha256, role, surface, run, observed, commit_sha, negative_control,
 	failed, skipped, excluded, verdict, screenshots, session, actor, created_at, event_seq, commit_repo`
 
-// standingResultColumns keeps every input to comparison and standing, without the evidence
-// and authorship fields that a standing-only answer omits.
-const standingResultColumns = `id::text, issue_key, check_issue_key, check_artifact_id::text, check_block_id,
-	check_version, check_sha256, role, commit_sha, verdict, created_at, event_seq, commit_repo`
+// standingResultColumns keeps only the inputs to comparison, grouping and standingOf.
+const standingResultColumns = `id::text, check_issue_key, check_block_id,
+	check_version, check_sha256, role, commit_sha, verdict, created_at, commit_repo`
 
 // insertCheckResult writes one result's row and fills in the created_at the row takes, which
 // the record route answers with: the pointer is the caller's own value, not a copy of it.
@@ -125,14 +124,14 @@ func scanCheckResult(row pgx.Row) (model.CheckResult, error) {
 	return result, nil
 }
 
-// scanStandingResult reads standingResultColumns, including the fields comparison needs that
-// standingOf does not serialize.
+// scanStandingResult reads only the fields comparison, grouping and standingOf use, in
+// standingResultColumns order.
 func scanStandingResult(row pgx.Row) (model.CheckResult, error) {
 	var result model.CheckResult
 	err := row.Scan(
-		&result.ID, &result.IssueKey, &result.CheckIssueKey, &result.CheckArtifactID, &result.CheckBlockID,
+		&result.ID, &result.CheckIssueKey, &result.CheckBlockID,
 		&result.CheckVersion, &result.CheckSHA256, &result.Role, &result.CommitSHA, &result.Verdict,
-		&result.CreatedAt, &result.EventSeq, &result.CommitRepo,
+		&result.CreatedAt, &result.CommitRepo,
 	)
 	return result, err
 }

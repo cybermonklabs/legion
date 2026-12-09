@@ -20,6 +20,7 @@ import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
+import { checkTextOf } from "../refs/tree-fragment";
 import type { StepRow } from "../steps/steps-model";
 import { historyIds } from "./agents-only";
 import { comparePlaces, type HistoryPlace } from "./history-place";
@@ -227,9 +228,10 @@ const UUID_BLOCK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
  * row; each check of the results read by its words, at the address its `ref` reads as, as
  * Details' references link a node (`NodeReferences.tsx`). A check is read as the history reads
  * it, alone and with no result (`results?check=<block id>&results=none`),
- * which carries its words, and by its kind's word where the read left them out. The panel
- * draws each by its node's one line, as the outline draws a node's, and by its kind's word where
- * its words hold none.
+ * which carries its words: as its reading alone under `Dispatch-Trees: 1`, which its text is read
+ * back from as the server writes it (`blockWordsOf`), and by its kind's word where the read left
+ * them out. The panel draws each by its node's one line, as the outline draws a node's, and by its
+ * kind's word where its words hold none.
  */
 export function historyBlocks(
   issueKey: string,
@@ -245,7 +247,7 @@ export function historyBlocks(
       node: {
         id: check.block_id,
         source: textSourceOf("artifact", check.artifact_id, issueKey),
-        text: check.text ?? "",
+        text: checkTextOf(check) ?? "",
         tree: check.text_tree,
         type: "check",
       },
