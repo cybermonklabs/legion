@@ -1,7 +1,5 @@
 package main
 
-//ci:reads packages/envoy/internal/dispatch/store/migrations/* TestHealthzReportsAnUnstampedCommitAsNull
-
 import (
 	"bytes"
 	"context"
@@ -1888,19 +1886,20 @@ var dispatchTestParallelism = 8
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
 // test's Dispatch server. It sets the package's default -parallel (dispatchTestParallelism) before
 // parsing the command line, so an explicit -parallel still wins. It starts selected builds, and,
-// before running the tests, makes Open's template and the package's one filled template,
-// restoreTemplate (TestKeywordVersionsRestoreWritesEachWholeVectorBack), under
-// storetest.MainEager, so no test pays for them: made by that test's OpenFilled, restoreTemplate's
-// write and fill of the short specs would be in the test's own time. So making it here moves them
-// out of that test, and saves no work. Every run of the binary that runs the tests pays for it, 0.45
-// to 0.7 s in the pod, where the write and the fill took about 0.35 s in the test's first leaf: the
-// rest is the template's copy of Open's and storetest's checks of it. That is paid by a run of
-// other tests by name too, such as the run of the rows whose bound is on time alone in CI's step
-// "Test the rows whose bound is on time, alone" (.github/workflows/ci-job-envoy-go.yaml). A copy
-// run as the server makes neither template: it runs main and exits before MainEager. Only TestMain
-// makes a server of a copy a test starts: without it, such a copy runs the tests, each of which
-// starts copies that run them again. dispatchCopy refuses to start a copy in such a process
-// (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain fails in such a build by name.
+// before running the tests, makes Open's template and the package's two filled templates, the boot
+// test's (issueSessionsBootTemplate) and restoreTemplate
+// (TestKeywordVersionsRestoreWritesEachWholeVectorBack), under storetest.MainEager, so no test pays
+// for them: made by that test's OpenFilled, restoreTemplate's write and fill of the short specs
+// would be in the test's own time. So making it here moves them out of that test, and saves no
+// work. Every run of the binary that runs the tests pays for it, 0.45 to 0.7 s in the pod, where
+// the write and the fill took about 0.35 s in the test's first leaf: the rest is the template's
+// copy of Open's and storetest's checks of it. That is paid by a run of other tests by name too,
+// such as the run of the rows whose bound is on time alone in CI's step "Test the rows whose bound
+// is on time, alone" (.github/workflows/ci-job-envoy-go.yaml). A copy run as the server makes
+// neither template: it runs main and exits before MainEager. Only TestMain makes a server of a copy
+// a test starts: without it, such a copy runs the tests, each of which starts copies that run them
+// again. dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
+// TestACopyStartedAsTheServerRunsMain fails in such a build by name.
 func TestMain(m *testing.M) {
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
@@ -1914,7 +1913,7 @@ func TestMain(m *testing.M) {
 	flag.Parse()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
-		code := storetest.MainEager(m, restoreTemplate)
+		code := storetest.MainEager(m, issueSessionsBootTemplate, restoreTemplate)
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {

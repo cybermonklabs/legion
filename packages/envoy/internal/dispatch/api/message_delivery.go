@@ -87,6 +87,9 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 // acceptedAsUserTurn is what an accepted attempt records it became: the session's own user turn.
 const acceptedAsUserTurn = "user_turn"
 
+// MessageDeliveryAcceptances are the marks a session can leave on an accepted delivery.
+var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
+
 // acceptFresh is one of the accept's checks, judged by Postgres against the created_at Postgres
 // wrote, as model.DeliveryClaimFreeSQL is: the attempt was opened within the last minute.
 // claimed_at, because a resume moves claimed_at. So only an attempt a person has just asked for
@@ -1248,6 +1251,13 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 
 	if followUpErr != nil {
 		s.writeHandlerError(w, r, followUpErr)
+		return
+	}
+	// A reply to a definition's side question names the definition's id: it is the asking
+	// session's answer, kept with the definition, and no message (definitions.go). Only /api/v1's
+	// route reaches here with such an id: /api/v2's reads the message its path names first
+	// (requireMessageV2), and a definition's id names none.
+	if s.answerDefinitionFrame(w, r, actor, input) {
 		return
 	}
 	// The message's target and the session its attempt names are read before the transaction,
