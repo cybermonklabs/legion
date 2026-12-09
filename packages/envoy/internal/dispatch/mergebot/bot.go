@@ -164,6 +164,8 @@ type Bot struct {
 	Flaky      FlakyRecord
 	Writes     LandWrites
 
+	stagingLogs stagingLogState
+
 	once sync.Once
 	wake chan struct{}
 	mu   sync.Mutex
