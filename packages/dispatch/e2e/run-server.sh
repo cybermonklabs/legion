@@ -118,13 +118,18 @@ if [ -n "${DISPATCH_E2E_PG_RELAY_PORT:-}" ]; then
       exit 2
       ;;
   esac
-  database_url="$(DATABASE_URL="$DATABASE_URL" RELAY_PORT="$DISPATCH_E2E_PG_RELAY_PORT" python3 -c '
-import os, urllib.parse
-url = urllib.parse.urlsplit(os.environ["DATABASE_URL"])
-credentials = url.netloc.rpartition("@")[0]
-netloc = (credentials + "@" if credentials else "") + "127.0.0.1:" + os.environ["RELAY_PORT"]
-print(urllib.parse.urlunsplit((url.scheme, netloc, url.path, url.query, url.fragment)))
-')"
+  # libpq and pgx read query host/port in place of the authority; libpq also reads hostaddr.
+  # Remove each (escaped names and duplicates too), without normalizing credentials or options.
+  # The URL stays in the environment, never an argument, as it does at the exec below.
+  database_url="$(RELAY_PORT="$DISPATCH_E2E_PG_RELAY_PORT" bun -e '
+try {
+  const { withTcpAddress } = await import(process.argv.at(-1));
+  console.log(withTcpAddress(process.env.DATABASE_URL, "127.0.0.1", Number(process.env.RELAY_PORT)));
+} catch (error) {
+  console.error("run-server.sh: " + error.message);
+  process.exit(2);
+}
+' "$(cd "$(dirname "$0")" && pwd)/pg-url.ts")"
 fi
 fake_envoy_port="$FAKE_ENVOY_PORT"
 fake_github_port="$FAKE_GITHUB_PORT"

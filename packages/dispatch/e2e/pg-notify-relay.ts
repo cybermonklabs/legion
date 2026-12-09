@@ -13,17 +13,15 @@
  *  It is controlled over HTTP on the same port, told apart by the first bytes (a Postgres client's
  *  first message begins with its length, a zero byte): `POST /blackout/on`, `POST /blackout/off`
  *  and `GET /stats`, which answers `{"blackout", "dropped", "forwarded"}`, the notifications it
- *  withheld and passed since it started. It reads `DATABASE_URL` for Postgres's host and port and
- *  `DISPATCH_E2E_PG_RELAY_PORT` for its own, unset for one the OS chooses, and prints
+ *  withheld and passed since it started. It reads `DATABASE_URL` for Postgres's TCP address or
+ *  unix socket directory and port, and `DISPATCH_E2E_PG_RELAY_PORT` for its own TCP port, unset for
+ *  one the OS chooses, and prints
  *  `pg notify relay on 127.0.0.1:<port>` once it listens. */
 import { connect, createServer, type Socket } from "node:net";
 
-const upstream = new URL(process.env.DATABASE_URL ?? "");
-if (upstream.protocol !== "postgres:" && upstream.protocol !== "postgresql:") {
-  throw new Error("pg-notify-relay needs DATABASE_URL, the stack's Postgres, as a postgres:// URL");
-}
-const upstreamHost = upstream.hostname === "" ? "127.0.0.1" : upstream.hostname;
-const upstreamPort = Number(upstream.port || "5432");
+import { databaseAddress } from "./pg-url";
+
+const upstream = databaseAddress(process.env.DATABASE_URL ?? "");
 
 let blackout = false;
 let dropped = 0;
@@ -41,7 +39,7 @@ function isEncryptionRequest(chunk: Buffer): boolean {
 
 /** Relays one Postgres client to the stack's Postgres, its first chunk already read. */
 function relay(client: Socket, first: Buffer): void {
-  const server = connect(upstreamPort, upstreamHost);
+  const server = connect(upstream);
   let pending = Buffer.alloc(0);
   server.on("data", (chunk: Buffer) => {
     pending = Buffer.concat([pending, chunk]);

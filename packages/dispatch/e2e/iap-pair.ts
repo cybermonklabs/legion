@@ -28,6 +28,7 @@ import type { BrowserContext } from "@playwright/test";
 import type { HarnessListener } from "./harness-listeners";
 import { harnessPorts, stacksVariable, stackValue } from "./harness-ports";
 import { type Harness, startHarness } from "./harness-start";
+import { withDatabase } from "./pg-url";
 import { dropDatabase, sqlAt } from "./psql";
 
 /** The audience the proxy signs for and both processes require, the shape IAP signs for a load
@@ -87,14 +88,12 @@ export async function startIapPair(
       "a pair over the stack's database needs the stack's DISPATCH_E2E_SIGNING_KEY (e2e/harness-pool.ts)"
     );
   }
-  const server = new URL(stackDatabase);
-  server.pathname = "/postgres";
+  const server = withDatabase(stackDatabase, "postgres");
   const name = shared ? "" : `dispatch_iap_${process.pid}_${randomBytes(3).toString("hex")}`;
-  if (!shared) await sqlAt(server.href, [`create database ${name}`]);
-  const database = new URL(stackDatabase);
-  if (!shared) database.pathname = `/${name}`;
+  if (!shared) await sqlAt(server, [`create database ${name}`]);
+  const database = shared ? stackDatabase : withDatabase(stackDatabase, name);
   const dropOwn = async () => {
-    if (!shared) await dropDatabase(server.href, name);
+    if (!shared) await dropDatabase(server, name);
   };
   const ports = harnessPorts();
   const logDir = stackValue(process.env, "DISPATCH_E2E_SERVER_LOG_DIR");
@@ -104,7 +103,7 @@ export async function startIapPair(
   // emptied so the pair's ports are its own, not the stack's.
   const env: Record<string, string> = {
     [stacksVariable]: "",
-    DATABASE_URL: database.href,
+    DATABASE_URL: database,
     DISPATCH_E2E_GITHUB_LINK_CLIENT_SECRET:
       stackValue(process.env, "DISPATCH_E2E_GITHUB_LINK_CLIENT_SECRET") ?? "",
     DISPATCH_E2E_IAP_AUDIENCE: iapAudience,
@@ -176,7 +175,7 @@ export async function startIapPair(
     return response;
   };
   return {
-    databaseUrl: database.href,
+    databaseUrl: database,
     logDir: pairLogDir,
     mint: async (id, forgery) => {
       const response = await own("/_iap/mint", {
