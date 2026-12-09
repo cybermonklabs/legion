@@ -1,6 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
-# Job test: the approval-eval statistics' test (`bun test scripts/approval-eval`
+# Job test (unit test/test): the approval-eval statistics' test (`bun test scripts/approval-eval`
 # from the root).
 # models.ts imports contracts' http-status by path, __tests__/refusals.test.ts reads the
 # approval-review skill's never-decide reference, and __tests__/s10-judge.test.ts runs the host's
@@ -21,7 +21,7 @@ bun_test(
     script = None,
 )
 
-# Job tooling-checks: the approval-eval statistics' lint
+# Job tooling-checks (unit tooling-checks/tooling-checks): the approval-eval statistics' lint
 # (`bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none
 # scripts/approval-eval` from the root).
 bun_script_test(
@@ -40,7 +40,7 @@ bun_script_test(
     directory = "",
 )
 
-# Job tooling-checks: the approval-eval statistics'
+# Job tooling-checks (unit tooling-checks/tooling-checks): the approval-eval statistics'
 # typecheck (`bunx tsc --noEmit -p scripts/approval-eval` from the root).
 bun_script_test(
     name = "typecheck",
