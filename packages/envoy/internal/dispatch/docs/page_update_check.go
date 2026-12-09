@@ -79,10 +79,10 @@ func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, err error) err
 			connection, actor = state.id, state.actor
 		}
 	}
-	block, typ, inserted := refusalLogFields(err, pairs[0][0])
+	block, typ, inserted, rule := refusalLogFields(err, pairs[0][0])
 	s.log().Warn("dispatch: refuse a page's document update that inserts what the Proof schema never admits",
 		"room", info.Room, "connection", connection, "actor", actor, "client", pairs[0][0],
-		"block", block, "type", typ, "inserted", inserted, "error", err)
+		"block", block, "type", typ, "inserted", inserted, "rule", rule, "error", LoggedError(err))
 	return &websocket.PeerClose{
 		Code:      contracts.DocumentTooLargeCloseCode,
 		Reason:    contracts.DocumentUpdateRefusedCloseReason,
@@ -99,20 +99,27 @@ func refusedClientClocks(items []crdt.ID) [][2]uint64 {
 	return pairs
 }
 
-// refusalLogFields is the block, type and insertion of client's first item that err's membership
-// refusal (pageUpdateRefusal) names, all empty when err holds no such refusal or it names no item
-// of client.
-func refusalLogFields(err error, client uint64) (block, typ, inserted string) {
+// refusalLogFields is the block, type, insertion and rule of client's first item that err's
+// membership refusal (pageUpdateRefusal) names, all empty when err holds no such refusal or it
+// names no item of client. The rule is the item's refusal as its message words it, which names
+// only the schema's elements and bounds, except for a refused attribute value
+// (pmdoc.ErrAttributeValue): that message quotes the value the page wrote, so the rule is its
+// refusal class (RefusalClass) instead.
+func refusalLogFields(err error, client uint64) (block, typ, inserted, rule string) {
 	var cause *pageUpdateRefusal
 	if !errors.As(err, &cause) {
-		return "", "", ""
+		return "", "", "", ""
 	}
 	for _, failure := range cause.failures {
-		if uint64(failure.id.Client) == client {
-			return failure.block, failure.typ, failure.inserted
+		if uint64(failure.id.Client) != client {
+			continue
 		}
+		if errors.Is(failure.rule, pmdoc.ErrAttributeValue) {
+			return failure.block, failure.typ, failure.inserted, RefusalClass(failure.rule)
+		}
+		return failure.block, failure.typ, failure.inserted, failure.rule.Error()
 	}
-	return "", "", ""
+	return "", "", "", ""
 }
 
 // refuseGuardedLater runs on the landing's goroutine outside the document lock. The durable
@@ -130,13 +137,13 @@ func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) 
 		defer s.refusalWG.Done()
 		won, err := s.persistence.pgVersioned().RefuseGuarded(context.Background(), room, items, cause)
 		if err != nil {
-			s.log().Error("dispatch: store the refusal of a parked part of a page's document update", "room", room, "error", err)
+			s.log().Error("dispatch: store the refusal of a parked part of a page's document update", "room", room, "error", LoggedFault(err))
 		}
 		for _, id := range won {
-			block, typ, inserted := refusalLogFields(cause, uint64(id.Client))
+			block, typ, inserted, rule := refusalLogFields(cause, uint64(id.Client))
 			s.log().Warn("dispatch: refuse a parked part of a page's document update that inserts what the Proof schema never admits",
 				"room", room, "client", uint64(id.Client), "clock", id.Clock, "block", block, "type", typ,
-				"inserted", inserted, "error", cause)
+				"inserted", inserted, "rule", rule, "error", LoggedError(cause))
 		}
 		if s.afterGuardedRefusal != nil {
 			s.afterGuardedRefusal(room, won, err)

@@ -1,6 +1,9 @@
 package pmdoc
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // AdmitsChild reports whether parent can hold child in any position or count.
 // An empty parent names the document fragment. Unlike Validate, it judges only
@@ -55,6 +58,22 @@ func AdmitsChild(parent, child string) bool {
 	}
 }
 
+// ErrAttributeValue is also each refusal CheckAttribute makes of a typed-block attribute's value.
+// That refusal's message quotes the value, so a log names it by its refusal class instead.
+var ErrAttributeValue = errors.New("typed block attribute value outside Proof schema")
+
+// attributeValueError is CheckAttribute's refusal of a typed-block attribute's value: err, whose
+// message and chain it keeps, and also ErrAttributeValue.
+type attributeValueError struct {
+	err error
+}
+
+func (e *attributeValueError) Error() string { return e.err.Error() }
+
+func (e *attributeValueError) Is(target error) bool { return target == ErrAttributeValue }
+
+func (e *attributeValueError) Unwrap() error { return e.err }
+
 // CheckAttribute judges one raw element attribute as decodeNodeAttrs reads it.
 // Core-node attributes, including malformed and unrecognized values, survive
 // the read; typed-block attributes must be declared and readable by the schema.
@@ -79,8 +98,8 @@ func CheckAttribute(node, key string, value any) error {
 	if nullReadsAbsent(typ, BlockAttribute{Name: key, BlockAttributeSchema: definition}, value) {
 		return nil
 	}
-	if err := validateAttributeValue(key, definition, value); err != nil {
-		return fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, node, key, err)
+	if err := validateAttributeValue(node, key, definition, value); err != nil {
+		return &attributeValueError{err: fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, node, key, err)}
 	}
 	return nil
 }
