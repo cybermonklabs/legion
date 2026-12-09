@@ -189,6 +189,8 @@ require (
 // A SyncStep1 answer uses Update frames of about 64 KiB and then a SyncStep2 (stateFrameBytes),
 // which the document socket bounds weigh (internal/dispatch/docs/write_queue.go).
 // A cancel-cause close waits for the closing handshake, up to 5 s (closeHandshakeTimeout).
+// packages/daemon/go.mod holds this replace for the daemon's build with no workspace; moving the
+// fork's version changes both lines: Go refuses a workspace whose modules disagree on a replace.
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.17
 
 // Keep the fork's version equal in packages/daemon/go.mod: Go refuses conflicting replacements.
