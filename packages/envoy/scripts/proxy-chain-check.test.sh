@@ -23,6 +23,8 @@
 set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$script_dir/proxy-chain-check.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/rig-banner.sh
+. "$script_dir/lib/rig-banner.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/check-stack.sh
 . "$script_dir/lib/check-stack.sh"
 work="$(mktemp -d "${TMPDIR:-/tmp}/proxy-chain-check-test.XXXXXX")"

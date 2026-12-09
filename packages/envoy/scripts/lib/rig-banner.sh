@@ -21,8 +21,9 @@
 # and is refused.
 #
 # The callers: callout-check.sh, project-secrets-check.sh and scripts/e2e/nats-callout-sessions.sh
-# read dev-stack.sh's banner; airlock-check.sh and dev-airlock-lease.test.sh read dev-broker.sh's
-# and then dev-airlock.sh's; github-profile-check.sh and dev-airlock.sh read dev-broker.sh's.
+# read dev-stack.sh's banner; airlock-check.sh, lib/check-stack.sh (for judge-check.sh and
+# proxy-chain-check.sh) and dev-airlock-lease.test.sh read dev-broker.sh's and then dev-airlock.sh's;
+# github-profile-check.sh and dev-airlock.sh read dev-broker.sh's.
 
 # Each rig's banner: its first line and its last, each a whole line of the log.
 # shellcheck disable=SC2034 # each caller uses the one its rig prints
