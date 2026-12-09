@@ -422,9 +422,8 @@ export async function seedLayoutStress({
   if (verification === undefined) {
     throw new Error(`seedLayoutStress: ${issue} has no verification.md to add a check to`);
   }
-  // The existing review document keeps its content and coverage, and gains the anchored threads
-  // the preservation route reads. Whole-text nodes belong in the primary spec, which the actual
-  // Conversation and Verification tree reads.
+  // Whole-text nodes belong in the primary spec, which the actual Conversation and Verification
+  // tree reads.
   const primary = (await getIssue(issue)).artifacts?.find((artifact) => artifact.primary);
   if (primary === undefined) throw new Error("The whole-text fixture has no primary spec");
   await editArtifact(
@@ -441,21 +440,29 @@ export async function seedLayoutStress({
     sessionActor(stressSession(0))
   );
   // The recording seed makes these writes; browser readers only open controls and type drafts.
+  // The two threads the preservation route reads stand on the Verification document's two checks:
+  // the outline draws blocks only of the primary spec, the plan and the Verification document
+  // (`useIssueTree.ts`'s `treeDocumentIds`), and the new page draws a document only for a block
+  // row a reader edits (`StagedDocument`), so a thread on any other document has no row to open.
+  // That document is not the primary spec, so opening it sends no read mark (`useSpecMarks`).
   const documentComment = await createComment(issue, {
-    anchor: { artifact: review.issueArtifactSlug, quote: "Every route of the router is reviewed" },
+    anchor: { artifact: verification.slug, quote: "Every route of the router is reviewed" },
     body: "Keep this anchored thread and its Reply control beside the document.",
   });
   const documentCommentOther = await createComment(
     issue,
     {
-      anchor: { artifact: review.issueArtifactSlug, quote: "A page is read once it is drawn" },
+      anchor: { artifact: verification.slug, quote: "Each page is read once it is drawn" },
       body: "Keep the second anchored thread mounted through every sidebar disclosure.",
     },
     { login: "bob" }
   );
   const documentMark = documentComment.anchor?.mark_id;
+  const documentBlock = documentComment.anchor?.block_id;
   if (typeof documentMark !== "string" || documentMark === "")
     throw new Error("The real document comment has no persisted anchor mark");
+  if (typeof documentBlock !== "string" || documentBlock === "")
+    throw new Error("The real document comment is anchored to no block");
   // The claim holder's edit opens no delayed human-edit notice between paired loads.
   await editArtifact(
     verification.id,
@@ -725,6 +732,7 @@ export async function seedLayoutStress({
     documentComment: documentComment.id,
     documentCommentOther: documentCommentOther.id,
     documentMark,
+    documentCommentNode: `${verification.slug}#b-${documentBlock}`,
     wholeTextStatement: `${primary.slug}#b-r-layout-text`,
     wholeTextDecision: `${primary.slug}#b-d-layout-text`,
     // A clock read, after every write: the rows pin the page clock a minute past it.

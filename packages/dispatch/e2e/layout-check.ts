@@ -40,6 +40,7 @@ import {
   type LayoutState,
   LIVE_BODY_WIDTHS,
 } from "./layout-routes";
+import { armWrites, disarmWrites } from "./layout-sockets";
 import {
   type RouteAnsweredRequests,
   trackDocumentRequests,
@@ -213,7 +214,8 @@ export type LayoutFailure = { readonly message: string } & (
         | "too-few-elements"
         | "width-rule"
         | "issue-geometry"
-        | "read-error";
+        | "read-error"
+        | "write";
       readonly place: ReadingPlace;
     }
   | {
@@ -790,7 +792,12 @@ export async function checkLayout(
     try {
       if (read.kind === "route") {
         await load(read.width);
-        await route.open?.(page, seed);
+        if (route.open !== undefined) {
+          // From the reader's way in until the load's last reading the page writes nothing: no
+          // HTTP write and no document update, only presence (`armWrites`).
+          armWrites(page);
+          await route.open(page, seed);
+        }
         await state?.act(page, seed);
         await waitForRouteSettled(page, route, requests);
         if (route.newIssuePage === true) await settleForComparison(page, inFlight);
@@ -891,6 +898,14 @@ export async function checkLayout(
       });
     } finally {
       state?.after?.(page);
+      const writes = disarmWrites(page);
+      if (writes.length > 0) {
+        failures.push({
+          message: `${placeText(place)}: the page wrote while the route held it to none: ${writes.join("; ")}`,
+          place,
+          type: "write",
+        });
+      }
     }
   }
   // The last document is left when the row ends; its reads finish before the HAR is kept.

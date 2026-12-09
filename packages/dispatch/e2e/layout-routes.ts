@@ -15,7 +15,6 @@ import { type BrowserContext, expect, type Locator, type Page } from "@playwrigh
 
 import type { RecordResponse } from "../web/src/api/types";
 import type { Preset } from "../web/src/features/issue-page/page-words";
-import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { REF_PREVIEW_CARD_ID } from "../web/src/features/refs/ref-preview-card";
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
 import { expectTimeout } from "./expect-timeout";
@@ -49,6 +48,9 @@ export interface LayoutSeed extends ReviewSeed {
   readonly documentComment: string;
   readonly documentCommentOther: string;
   readonly documentMark: string;
+  /** The outline node of the block the first of those threads quotes: a check of the stress
+   *  issue's Verification document, whose row the preservation route edits to draw it. */
+  readonly documentCommentNode: string;
   /** Actual primary-spec node ids, rather than an artifact the outline never reads. */
   readonly wholeTextStatement: string;
   readonly wholeTextDecision: string;
@@ -456,17 +458,14 @@ async function expectClassicScrollbar(page: Page): Promise<void> {
   );
 }
 
-/** The requirement block of the review seed's requirements document that the preservation
- *  route's first anchored thread quotes (`e2e/review-seed.ts`, `REQUIREMENTS`). */
-export const ANCHORED_BLOCK = "r1";
-
 /** Opens the anchored block's row for editing, the one way this source draws a document on the
  *  new issue page (`StagedDocument`), and answers that drawn document. It waits for the page's
  *  own opening to land first, since that opening moves the focus (`expectOpeningLanded`), then
- *  puts the focus on the row and presses Enter, which edits it and writes nothing. */
+ *  puts the focus on the row and presses Enter, which edits it. The route holds the page to no
+ *  write meanwhile (`armWrites`): the editor sends presence, and nothing it stores. */
 export async function openAnchoredBlock(page: Page, seed: LayoutSeed): Promise<Locator> {
   await expectOpeningLanded(page);
-  const row = await focusRow(page, blockNodeId(seed.issueArtifactSlug, ANCHORED_BLOCK));
+  const row = await focusRow(page, seed.documentCommentNode);
   await page.keyboard.press("Enter");
   const drawn = row.locator("[data-editor-box] [data-document-drawn]");
   await expect(drawn, "Enter draws the anchored block's document").toBeVisible(STATE_WAIT);

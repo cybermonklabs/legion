@@ -23,11 +23,63 @@
  *  answer, which it replaces for these rows: Playwright reads the last route registered first
  *  (`routeWebSocket` unshifts its handler, playwright-core 1.64.1). */
 import { readFileSync, writeFileSync } from "node:fs";
+import { Y } from "@legion/proof-editor/sync-wire";
 import type { Page, TestInfo, WebSocketRoute } from "@playwright/test";
 
+import { documentWrite, followServer, WRITE_METHODS } from "./document-writes";
 import { answerTo, type LiveClientFrame } from "./stub/live-frames";
 import { recordingPath } from "./stub/recordings";
 import { stubRecording } from "./stub/selection";
+
+/**
+ * The writes a layout row's page made while the row held it to none (`armWrites`): each HTTP
+ * request to the API or the sign-in routes whose method writes, and each Yjs update or changing
+ * sync reply the page sent on a document socket, read against the document as the server sent
+ * it (`documentWrite`, `e2e/document-writes.ts`). A stamp the editor derives on load counts too, as
+ * any update the page sends does. Presence (awareness), authentication and the sync handshake
+ * pass: the server relays presence and stores none of it. A document write is not forwarded in a
+ * recording run, so it changes no later row's corpus. A page with no entry is not held.
+ */
+const heldWrites = new WeakMap<Page, string[]>();
+
+/** Holds `page` to no write from now until `disarmWrites`. */
+export function armWrites(page: Page): void {
+  heldWrites.set(page, []);
+}
+
+/** Ends the hold `armWrites` began and answers the writes the page made under it. */
+export function disarmWrites(page: Page): readonly string[] {
+  const writes = heldWrites.get(page) ?? [];
+  heldWrites.delete(page);
+  return writes;
+}
+
+/** Records a frame the page sent on a document socket where the page is held and the frame
+ *  writes, and answers whether it did, so a recording run keeps it from the server. */
+function heldDocumentWrite(page: Page, message: string | Buffer, shadow: Y.Doc): boolean {
+  const writes = heldWrites.get(page);
+  if (writes === undefined) return false;
+  const judged = documentWrite(bytesOf(message), shadow);
+  if (judged === undefined) return false;
+  writes.push(judged === "derived" ? "a Yjs update stamping a derived attribute" : judged.write);
+  return true;
+}
+
+function bytesOf(message: string | Buffer): Uint8Array {
+  return new Uint8Array(typeof message === "string" ? new TextEncoder().encode(message) : message);
+}
+
+/** Records each request of `page` that writes while the page is held (`armWrites`). */
+function holdRequestWrites(page: Page): void {
+  page.on("request", (request) => {
+    const writes = heldWrites.get(page);
+    if (writes === undefined || WRITE_METHODS[request.method()] !== true) return;
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith("/api/") || path.startsWith("/auth/")) {
+      writes.push(`${request.method()} ${path}`);
+    }
+  });
+}
 
 interface Frame {
   readonly binary: boolean;
@@ -109,12 +161,15 @@ async function record(page: Page, testInfo: TestInfo): Promise<() => void> {
       recorded.doc[path] === undefined ? [] : undefined;
     if (frames !== undefined) recorded.doc[path] = { frames };
     const server = socket.connectToServer();
+    const shadow = new Y.Doc();
     socket.onMessage((message) => {
       frames?.push({ from: "page", ...frameOf(message) });
+      if (heldDocumentWrite(page, message, shadow)) return;
       server.send(message);
     });
     server.onMessage((message) => {
       frames?.push({ from: "server", ...frameOf(message) });
+      followServer(bytesOf(message), shadow);
       socket.send(message);
     });
   });
@@ -159,13 +214,18 @@ async function replay(page: Page, testInfo: TestInfo): Promise<void> {
       if (frame.from === "page") serverFramesAfterEachPageFrame.push([]);
       else serverFramesAfterEachPageFrame[serverFramesAfterEachPageFrame.length - 1]?.push(frame);
     }
+    const shadow = new Y.Doc();
+    const answer = (frame: Frame) => {
+      const message = messageOf(frame);
+      followServer(bytesOf(message), shadow);
+      socket.send(message);
+    };
     let pageFramesReceived = 0;
-    for (const frame of serverFramesAfterEachPageFrame[0] ?? []) socket.send(messageOf(frame));
-    socket.onMessage(() => {
+    for (const frame of serverFramesAfterEachPageFrame[0] ?? []) answer(frame);
+    socket.onMessage((message) => {
+      heldDocumentWrite(page, message, shadow);
       pageFramesReceived += 1;
-      for (const frame of serverFramesAfterEachPageFrame[pageFramesReceived] ?? []) {
-        socket.send(messageOf(frame));
-      }
+      for (const frame of serverFramesAfterEachPageFrame[pageFramesReceived] ?? []) answer(frame);
     });
   });
   const live = new Map<string, readonly ServerFrame[]>();
@@ -192,6 +252,7 @@ async function replay(page: Page, testInfo: TestInfo): Promise<void> {
  *  harness in a recording run, answered from the recording otherwise. Returns what the row calls
  *  after its last read, which writes the recording in a recording run and does nothing else. */
 export async function routeLayoutSockets(page: Page, testInfo: TestInfo): Promise<() => void> {
+  holdRequestWrites(page);
   if (stubRecording()) return await record(page, testInfo);
   await replay(page, testInfo);
   return () => undefined;
