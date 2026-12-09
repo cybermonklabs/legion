@@ -224,6 +224,7 @@ func TestAHeldForwardWhoseFormerHoldersRelayCopiedItEndsForwardedOnce(t *testing
 	t.Parallel()
 	t.Run("a failed withdrawal read holds the pin until the takeover copy is known", withdrawalReadFailureKeepsTheCopiedForward)
 	t.Run("ambiguous_withdrawal_reaches_returning_holder_once", ambiguousWithdrawalReachesReturningHolderOnce)
+	t.Run("a late unmarked frame reaches the holder its claim names once", lateUnmarkedFrameReachesItsClaimedHolderOnce)
 	rig := newCrashRig(t)
 	const a, b, role, message = "ses_p3_a", "ses_p3_b", "p3", "a held forward the former holder's relay copied"
 	previous := rig.relayed(a, answerDone)

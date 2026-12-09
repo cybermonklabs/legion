@@ -535,3 +535,72 @@ func activeHandlerKeepIsNotUntaken(t *testing.T) {
 	}
 	noException(t, probe)
 }
+
+// A late frame of a message that no withdrawal mark withdrew, on the agent subject of the session
+// the role's claim still names, is that session's one delivery of the message (spec R5: one stored
+// copy on the holder's agent subject, relayed once). The frame was stored under the lane's own
+// forward id before the lane met the message, as a listener of an older build or one that stopped
+// leaves it, and the listener reads it as stored late for its issued_at (crashRig.storedAt, the
+// store-time seam of the late-frame rows). The holder's session is relayed by this listener and
+// holds the role throughout. The lane's first, unpinned forward meets that frame as a duplicate
+// (judgeStoredForward, forwardPastLateFrame), and the late judgement (lateFrameWithdrawn) copies
+// it to the role's kept lane and finds no mark. The row reads first what the holder's session
+// consumer receives, up to a marker once no handover runs (crashRig.throughHandover), and then
+// what stands on the holder's subject and on the kept lane.
+func lateUnmarkedFrameReachesItsClaimedHolderOnce(t *testing.T) {
+	t.Parallel()
+	rig := newCrashRig(t)
+	const holder, role, message = "ses_late_unmarked", "late-unmarked", "a late earlier frame no mark withdrew"
+	standIn := rig.relayed(holder, answerDone)
+	rig.claim(rig.mux, holder, role)
+	rig.idle(rig.cfg(), role)
+
+	item := newEnvelope("agent", contracts.RoleTopicPrefix+role, message)
+	earlierForward := roleForward{item: item, sessionID: holder}
+	subject := contracts.LegacyAgentSubject(holder)
+	earlier, err := rig.harness.client.PublishStoredAck(rig.ctx, subject, earlierForward.forwarded(), earlierForward.msgID(subject))
+	if err != nil || earlier.Duplicate {
+		t.Fatalf("store the earlier frame on %s: %+v, %v", subject, earlier, err)
+	}
+	// The listener reads this frame as stored lateFrameAge after its issued_at.
+	rig.storeOffsets.Store(earlier.Sequence, time.Duration(lateFrameAge))
+
+	held, release, forwards := laneForwardsOf(rig, message)
+	if err := rig.lane.Publish(item.Topic, marshalListenerEnvelope(t, item)); err != nil {
+		t.Fatalf("publish the message on the role lane: %v", err)
+	}
+	if err := rig.lane.Flush(); err != nil {
+		t.Fatalf("flush the role lane's publish: %v", err)
+	}
+	testwait.Receive(t, "the lane's forward to "+holder+" to reach the hold", held)
+	release()
+	rig.cfg().roleForwards.settled(t)
+
+	// 1. What the holder's session consumer receives for the event.
+	got := framesOf(rig.throughHandover(standIn, holder, role), message)
+	t.Logf("%s's session consumer received the event %d times: %v", holder, len(got), frameEvents(got))
+	if len(got) != 1 || got[0].item.EventID != item.EventID {
+		t.Errorf("%s's session consumer received the message under %v, want exactly once, under %s", holder, frameEvents(got), item.EventID)
+	}
+	// 2. What stands on the holder's agent subject, and on the role's kept lane.
+	copies := copiesOn(rig, holder, item.EventID)
+	shown := make([]string, len(copies))
+	for i, stored := range copies {
+		shown[i] = fmt.Sprintf("seq %d kept_at %t", stored.seq, stored.item.KeptAt != nil)
+	}
+	kept, marks := keptCopiesOf(t, rig, role, item.EventID), withdrawalMarks(t, rig, role, item.EventID)
+	t.Logf("the stream holds %d frames of %s on %s's subject (%v), and %d copies and %d withdrawal marks of it on role %s's kept lane",
+		len(copies), item.EventID, holder, shown, kept, marks, role)
+	if len(copies) != 1 || copies[0].seq != earlier.Sequence {
+		t.Errorf("the stream holds %d frames of %s on %s's subject (%v), want one, the earlier frame at seq %d", len(copies), item.EventID, holder, shown, earlier.Sequence)
+	}
+	if marks != 0 {
+		t.Errorf("role %s's kept lane holds %d withdrawal marks of %s, want none: the claim named %s throughout", role, marks, item.EventID, holder)
+	}
+	if kept > 1 {
+		t.Errorf("role %s's kept lane holds %d copies of %s, want at most the late judgement's one", role, kept, item.EventID)
+	}
+	if n := forwards.Load(); n != 1 {
+		t.Errorf("the lane made %d forwards of the message, want 1: the first, which met the earlier frame", n)
+	}
+}
