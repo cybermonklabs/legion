@@ -1969,11 +1969,11 @@ go_test_part(
     # the v1 OpenAPI document (committedOpenAPI), the measures fixture (seedMeasuresFixture), and
     # the migrations: TestAskAskedOf globs the whole directory and the backfill test applies two.
     data = [
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",
         "//packages/contracts:fixtures/agent-interrupt-no-answer.json",
         "//packages/contracts:fixtures/agent-stream-stop.json",
         "//packages/contracts:fixtures/daemon-api/state.json",
         "//packages/contracts:fixtures/priority-ids.json",
-        "//packages/contracts:files_schemas_dispatch_openapiany_all",
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
     ],
@@ -1992,8 +1992,8 @@ go_test_part(
     # corpus (markdownCorpus), and the two document-search migrations the backfill tests apply
     # (applyStoreMigration).
     data = [
-        "//packages/contracts:fixtures/priority-ids.json",
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
+        "//packages/contracts:fixtures/priority-ids.json",
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",

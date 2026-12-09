@@ -729,7 +729,6 @@ go_srcs(
     deps = ["//packages/envoy/internal/dispatch/legion:legion_test"],
 )
 
-
 # Job envoy-go (unit envoy-go/natslive-plain): callout-check.sh's proof of the hub behind the NATS
 # auth service on the local stack. dev-stack.sh builds the stack's eight commands with the go of
 # the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl), and runs them on the job's

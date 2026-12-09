@@ -100,13 +100,16 @@ step_test(
         "requires-network",
     ],
     # Node.js for Astro, the pinned Bun and @bun_deps' install in the checkout, the Go SDK for the
-    # generator's builds, and the Chromium the screenshots run in (bazel/tools/defs.bzl).
+    # generator's builds, the Chromium the screenshots run in, and PostgreSQL's psql for the
+    # screenshot harness's database setup (media/harness.ts, media/broker/rig.sh), each from
+    # bazel/tools/defs.bzl rather than the host's PATH.
     tools = [
         "bun",
         "bun_checkout",
         "chromium",
         "go",
         "node",
+        "postgresql",
     ],
 )
 

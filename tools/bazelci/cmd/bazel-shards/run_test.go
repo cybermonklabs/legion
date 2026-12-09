@@ -686,7 +686,9 @@ func TestRunAuditDisablesEveryCacheAfterConfigurationFlags(t *testing.T) {
 }
 
 func TestRunAuditRealCacheBypass(t *testing.T) {
-	base := filepath.Join("..", "..", "testdata", "bazel", "repair-one")
+	// bep.ReadArtifact refuses a non-regular file, and Bazel's runfiles are symlinks.
+	base := filepath.Join(t.TempDir(), "repair-one")
+	copyRunFixture(t, filepath.Join("..", "..", "testdata", "bazel", "repair-one"), base)
 	read := func(parts ...string) *bep.Artifact {
 		t.Helper()
 		a, err := bep.ReadArtifact(filepath.Join(append([]string{base}, parts...)...))

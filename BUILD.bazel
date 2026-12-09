@@ -179,7 +179,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-
 # Biome's configuration: the root biome.json, and .gitignore, which its vcs.useIgnoreFile reads.
 filegroup(
     name = "biome_config",
