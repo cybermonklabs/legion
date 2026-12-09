@@ -188,7 +188,7 @@ bun_test(
         script = "test:orders:" + host,
     )
     for host, count in [
-        ("claude", 6),
+        ("claude", 2),
         ("codex", 1),
     ]
     for shard in range(count)

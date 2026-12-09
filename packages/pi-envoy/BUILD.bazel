@@ -122,10 +122,10 @@ bun_test(
         srcs = ["test/attempt-orders-pi-transitions.ts"],
         before = GEN_API,
         data = _TEST_DATA,
-        env = {"ATTEMPT_ORDERS_SHARD": "%d/9" % shard},
+        env = {"ATTEMPT_ORDERS_SHARD": "%d/3" % shard},
         script = "test:orders:pi",
     )
-    for shard in range(9)
+    for shard in range(3)
 ]
 
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): role topics across a

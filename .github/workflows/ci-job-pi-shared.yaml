@@ -81,7 +81,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # Six Claude, one Codex and nine Pi immutable order-shard targets, on 16 physical shares.
+  # Two Claude, one Codex and three Pi immutable order-shard targets, on 6 physical shares.
   # The _steps target sorts first, so even a whole run gives each share only one host driver
   # (the first share also checks the step inputs). The two passes keep distinct reports.
   attempt-orders:
@@ -95,44 +95,24 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: attempt-orders/orders[16]
+      BAZEL_UNIT: attempt-orders/orders[6]
       BAZEL_TARGETS: >-
         //.github/ci/jobs:attempt-orders_steps
         //packages/claude-envoy:bun_test_orders_claude_0
         //packages/claude-envoy:bun_test_orders_claude_1
-        //packages/claude-envoy:bun_test_orders_claude_2
-        //packages/claude-envoy:bun_test_orders_claude_3
-        //packages/claude-envoy:bun_test_orders_claude_4
-        //packages/claude-envoy:bun_test_orders_claude_5
         //packages/claude-envoy:bun_test_orders_codex_0
         //packages/pi-envoy:bun_test_orders_pi_0
         //packages/pi-envoy:bun_test_orders_pi_1
         //packages/pi-envoy:bun_test_orders_pi_2
-        //packages/pi-envoy:bun_test_orders_pi_3
-        //packages/pi-envoy:bun_test_orders_pi_4
-        //packages/pi-envoy:bun_test_orders_pi_5
-        //packages/pi-envoy:bun_test_orders_pi_6
-        //packages/pi-envoy:bun_test_orders_pi_7
-        //packages/pi-envoy:bun_test_orders_pi_8
-      BAZEL_UNIT_2: attempt-orders/orders-new-seed[16]
+      BAZEL_UNIT_2: attempt-orders/orders-new-seed[6]
       BAZEL_TARGETS_2: >-
         //.github/ci/jobs:attempt-orders_steps
         //packages/claude-envoy:bun_test_orders_claude_0
         //packages/claude-envoy:bun_test_orders_claude_1
-        //packages/claude-envoy:bun_test_orders_claude_2
-        //packages/claude-envoy:bun_test_orders_claude_3
-        //packages/claude-envoy:bun_test_orders_claude_4
-        //packages/claude-envoy:bun_test_orders_claude_5
         //packages/claude-envoy:bun_test_orders_codex_0
         //packages/pi-envoy:bun_test_orders_pi_0
         //packages/pi-envoy:bun_test_orders_pi_1
         //packages/pi-envoy:bun_test_orders_pi_2
-        //packages/pi-envoy:bun_test_orders_pi_3
-        //packages/pi-envoy:bun_test_orders_pi_4
-        //packages/pi-envoy:bun_test_orders_pi_5
-        //packages/pi-envoy:bun_test_orders_pi_6
-        //packages/pi-envoy:bun_test_orders_pi_7
-        //packages/pi-envoy:bun_test_orders_pi_8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
