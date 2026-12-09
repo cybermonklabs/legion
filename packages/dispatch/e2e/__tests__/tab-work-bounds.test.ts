@@ -1475,6 +1475,17 @@ describe("a renderer crash", () => {
     ).toBeNull();
     expect(crashWords("")).toBeNull();
   });
+
+  test("Chromium's deliberate-crash reason is retained instead of an OOM-score permission warning", () => {
+    const reason =
+      "Intentionally crashing (with null pointer dereference) because user navigated to chrome://crash/";
+    const log = [
+      "[1209/012719.541190:ERROR:content/browser/zygote_host/zygote_host_impl_linux.cc:312] Failed to adjust OOM score of renderer with pid 10429: Permission denied (13)",
+      `[1209/012936.503940:ERROR:third_party/blink/common/chrome_debug_urls.cc:167] ${reason}`,
+      "",
+    ].join("\n");
+    expect(crashWords(log)).toBe(reason);
+  });
 });
 
 describe("a stop of the measured run", () => {
