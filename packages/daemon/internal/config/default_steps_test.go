@@ -39,11 +39,11 @@ func TestTheDefaultStepsStaySerialUntilJoinsAreEnabled(t *testing.T) {
 			t.Fatalf("%s.DefaultSteps = %+v, want the unset field", key, project.DefaultSteps)
 		}
 		if got := project.RunsByDefault(); !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s.RunsByDefault() = %+v, want the five serial default steps %+v", key, got, want)
+			t.Fatalf("%s.RunsByDefault() = %#v, want the five serial default steps %#v", key, got, want)
 		}
 	}
 	if got := (Project{}).RunsByDefault(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("Project{}.RunsByDefault() = %+v, want the five serial default steps %+v", got, want)
+		t.Fatalf("Project{}.RunsByDefault() = %#v, want the five serial default steps %#v", got, want)
 	}
 	// Each answer is the caller's own: changing one leaves the next whole.
 	first := (Project{}).RunsByDefault()
