@@ -9,3 +9,5 @@ The merge bot declares staging, push, recovery and tested-tree contracts beside 
 print-only records. The staging and tree-check steps are inert; the worker's staging
 and ref-delete routes answer 501. Staging readers and store methods return errors
 until their implementations are supplied.
+The retry lookup takes the original failed run's id and preserved attempt start
+time, unchanged across staging retries. The store keeps the full first-failure context.
