@@ -154,6 +154,7 @@ GROUPS = [
         "TestARegistrationsOwnRepairDoesNotOfferTheAckedFramesAgain",
         "TestARegistrationsOwnRepairGivesBackTheTopicAnotherListenersRestoreLeftOut",
         "TestARelaunchedRoleHolderReclaimsItsRoleAndItsOwnStopFreesIt",
+        "TestARelayBackoffAfterAHealthyRunStartsAgainFromTheFirst",
         "TestARelayHandsOverALapsedSessionsMessagesToTheConsumerThatStands",
         "TestARelayReplyTokenCannotBeGuessed",
         "TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead",
