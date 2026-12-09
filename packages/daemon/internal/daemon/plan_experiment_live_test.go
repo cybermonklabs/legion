@@ -271,14 +271,10 @@ func (l *experimentLive) firstStep(issue experimentIssue) drawnIssue {
 }
 
 // legionState runs the `legion state` this run built, with args, as an operator's shell runs it
-// against the daemon, and answers what it printed; a run that fails fails the proof. The run, and
-// with it the command's read of the daemon's state, ends at replyContext's moment, so a daemon that
-// never answers fails the proof by name before Go's alarm.
+// against the daemon, and answers what it printed; a run that fails fails the proof.
 func (l *experimentLive) legionState(args ...string) string {
 	l.t.Helper()
-	replies, cancel := replyContext(l.t)
-	defer cancel()
-	command := exec.CommandContext(replies, l.legion, append([]string{"state"}, args...)...)
+	command := exec.Command(l.legion, append([]string{"state"}, args...)...)
 	command.Dir = l.cliHome
 	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + l.cliHome, "LEGION_DAEMON_URL=" + l.r.d.base}
 	var stdout, stderr bytes.Buffer

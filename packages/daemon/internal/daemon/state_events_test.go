@@ -104,9 +104,9 @@ func (r *stateRig) serveState(t *testing.T, view source) *store.Store {
 // the body is read.
 func (r *stateRig) getState(t *testing.T) []byte {
 	t.Helper()
-	replies, cancel := replyContext(t)
+	ctx, cancel := replyContext(t)
 	defer cancel()
-	request, err := http.NewRequestWithContext(replies, http.MethodGet, r.stateURL+"/legion/v1/state", nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, r.stateURL+"/legion/v1/state", nil)
 	if err != nil {
 		t.Fatalf("build the state request: %v", err)
 	}

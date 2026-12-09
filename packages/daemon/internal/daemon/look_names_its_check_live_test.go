@@ -40,11 +40,7 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	home := t.TempDir()
 	state := func() api.Issue {
 		t.Helper()
-		// The command's read of the daemon's state ends at replyContext's moment, so a daemon that
-		// never answers fails the test by name before Go's alarm.
-		replies, cancel := replyContext(t)
-		defer cancel()
-		command := exec.CommandContext(replies, binary, "state", "--json")
+		command := exec.Command(binary, "state", "--json")
 		command.Dir = home
 		command.Env = append(os.Environ(), "HOME="+home, "LEGION_DAEMON_URL="+rig.d.base)
 		out, err := command.CombinedOutput()

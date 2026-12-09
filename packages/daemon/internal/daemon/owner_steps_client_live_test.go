@@ -434,9 +434,9 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 	if err != nil {
 		t.Fatal(err)
 	}
-	replies, cancel := replyContext(t)
+	ctx, cancel := replyContext(t)
 	defer cancel()
-	cmd := exec.CommandContext(replies, "bun", filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
+	cmd := exec.CommandContext(ctx, "bun", filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
 	cmd.Dir = l.root
 	cmd.Env = append(os.Environ(), "OWNER_STEPS_CLIENT_REQUEST="+string(encoded), "OWNER_STEPS_CLIENT_ROOT="+tree)
 	var stderr bytes.Buffer

@@ -41,9 +41,9 @@ const idleRigURLVariable = "LEGION_IDLE_RIG_URL"
 
 // idleRigDeadlineVariable names, in the same environment, the moment a role process's requests to
 // the daemon's API end (postDaemon), in RFC 3339 with nanoseconds: idleRigRequestSpare before the
-// test binary's deadline, as the rig's own requests end (replyContext), after every wait of the
-// rig has given up. The process re-enters the test binary with -test.timeout=0, so it has no
-// deadline of its own to read that from. Under -timeout 0 the variable is unset, and those
+// test binary's deadline, as the rig's own requests end (idleRigRequestContext), after every wait
+// of the rig has given up. The process re-enters the test binary with -test.timeout=0, so it has
+// no deadline of its own to read that from. Under -timeout 0 the variable is unset, and those
 // requests end only with the process.
 const idleRigDeadlineVariable = "LEGION_IDLE_RIG_DEADLINE"
 
@@ -511,9 +511,9 @@ func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, erro
 	// when the test ends, so no bound of the rig's decides a request a loaded machine answers
 	// late. A request to the daemon's API ends there too, and also at daemonDeadline (postDaemon),
 	// after every wait of the rig has given up, so it ends before Go's alarm, at no span of its
-	// own. A fixed 20 s here once ended the process before it registered: on a machine at load5
-	// 1,100 to 2,000 the listener answered POST /v1/interests/subscribe later, and the pod was
-	// never ready.
+	// own. A fixed timeout here would end the process before it registers whenever a loaded
+	// machine's listener answers POST /v1/interests/subscribe later than that timeout, and the pod
+	// would never be ready.
 	p := &idleRigRoleProcess{rig: rig, client: &http.Client{}, recorded: map[uint64]bool{}}
 	p.pod = os.Getenv("LEGION_SANDBOX")
 	if p.pod == "" {
@@ -1133,11 +1133,11 @@ func (p *idleRigRoleProcess) post(url string, body, answer any) error {
 }
 
 // postDaemon is post for a request to the daemon's API: it ends at daemonDeadline when the rig set
-// one, and otherwise only when it is answered or the process ends. Its context is cancelled once
-// do has read and closed the answer's body.
+// one, under a context cancelled once do has read and closed the answer's body, and otherwise it
+// is post, which ends only when it is answered or the process ends.
 func (p *idleRigRoleProcess) postDaemon(url string, body, answer any) error {
 	if p.daemonDeadline.IsZero() {
-		return p.postUnder(context.Background(), url, body, answer)
+		return p.post(url, body, answer)
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), p.daemonDeadline)
 	defer cancel()
