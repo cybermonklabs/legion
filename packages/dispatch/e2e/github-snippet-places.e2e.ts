@@ -6,9 +6,10 @@
  *  reasons there, so a new surface with neither a route nor a reason fails the visit. */
 import { randomBytes } from "node:crypto";
 import type { Locator, Page, Route } from "@playwright/test";
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 
 import { createProject, putProjectDefaultRepository } from "./api";
-import type { Clipboard } from "./editor";
+import { editorDocument } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { goFile, linesOf } from "./github-snippet-sources";
 import {
@@ -19,8 +20,8 @@ import {
 } from "./markdown-table-places";
 import { expect, test } from "./test";
 
-/** A short repository and path, so the body with a citation fits the server's 240-character item
- *  excerpt (the `referenced-by-excerpt` place). */
+/** A short repository and path, so the body with a citation stays under the 240 characters the
+ *  `referenced-by-excerpt` place allows it. */
 const REPO = "acme/p";
 const PATH = "a.go";
 
@@ -33,12 +34,34 @@ function linksAt(pinned: string) {
   };
 }
 
+/** The corpus's one callout holding two paragraphs (`pmdoc/testdata/corpus`), whose placeholders
+ *  stand for the standalone link and the sentence that cites the backlink's target. */
+const CITING_CALLOUT = fixture("callout-holding-two-paragraphs").markdown;
+
+/** `markdown` with its one `placeholder` replaced by `text`: a fixture that holds the placeholder
+ *  other than once is refused, so a changed corpus file cannot leave a body unfilled. */
+function filled(markdown: string, placeholder: string, text: string): string {
+  if (markdown.split(placeholder).length !== 2) {
+    throw new Error(`the citing callout holds ${placeholder} other than once: ${markdown}`);
+  }
+  return markdown.replace(placeholder, () => text);
+}
+
 /** The body every place holds: the standalone link alone in its paragraph, then a sentence with
- *  the other link inside it, naming the citation when the place needs one. */
+ *  the other link inside it. A backlink citation puts both paragraphs in the corpus's callout,
+ *  one top-level block, so its excerpt holds the snippet and spans enough source lines to offer
+ *  Show more. */
 function placeMarkdown(pinned: string) {
   const links = linksAt(pinned);
-  return (citation?: string) =>
-    [links.standalone, `See ${links.inSentence} in ${citation ?? "the parser"}.`].join("\n\n");
+  return (citation?: string) => {
+    const sentence = `See ${links.inSentence} in ${citation ?? "the parser"}.`;
+    if (citation === undefined) return [links.standalone, sentence].join("\n\n");
+    return filled(
+      filled(CITING_CALLOUT, "STANDALONE-LINK", links.standalone),
+      "CITING-SENTENCE",
+      sentence
+    );
+  };
 }
 
 /** Seeds the fake GitHub's PUBLIC repository holding PATH at a commit of its own, and a project
@@ -164,33 +187,6 @@ function snippetGate() {
   };
 }
 
-/** The document of the editor `scope` holds, serialized by the editor itself: the whole document
- *  is selected and copied through the editor's own copy handler, so ProseMirror serializes its
- *  document nodes (e2e/editor.ts, `copy`) and a widget drawn beside them, which is no document
- *  node, adds nothing. */
-async function editorDocument(scope: Locator): Promise<Clipboard> {
-  return scope.evaluate(async (element) => {
-    const root = element.matches(".ProseMirror")
-      ? element
-      : element.querySelector<HTMLElement>(".ProseMirror");
-    if (!(root instanceof HTMLElement)) throw new Error("no editor document in the place's scope");
-    root.focus({ preventScroll: true });
-    const range = document.createRange();
-    range.selectNodeContents(root);
-    const selection = document.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-    // ProseMirror reads the DOM selection on the selectionchange that follows.
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const data = new DataTransfer();
-    root.dispatchEvent(
-      new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: data })
-    );
-    selection?.removeAllRanges();
-    return { html: data.getData("text/html"), text: data.getData("text/plain") };
-  });
-}
-
 // SLOW(>=2s): opens the live spec, an older version, the Inbox pane, a priority and the editor box.
 test("the five Proof editor mounts draw pinned snippets", async ({ browser, page }, testInfo) => {
   const pinned = await seedPlaces();
@@ -218,11 +214,11 @@ test("the five Proof editor mounts draw pinned snippets", async ({ browser, page
       ).toHaveCount(0);
       const documentBefore = await editorDocument(scope);
       expect(
-        documentBefore.text,
-        `${place}: the editor's document holds the link as written`
+        documentBefore.markdown,
+        `${place}: the editor's document holds the link as written; model text length ${documentBefore.markdown.length}, selection ${JSON.stringify(documentBefore.selection)}`
       ).toContain(links.standalone);
       expect(
-        documentBefore.text,
+        documentBefore.markdown,
         `${place}: the editor's document holds no source line`
       ).not.toContain(linesOf(10, 12).join("\n"));
       const storedBefore = await stored();
@@ -233,9 +229,9 @@ test("the five Proof editor mounts draw pinned snippets", async ({ browser, page
       await checkPlace(place, scope, mount, pinned);
       // Drawing the snippet changed neither the editor's document nor the source the server keeps.
       expect(
-        await editorDocument(scope),
+        (await editorDocument(scope)).markdown,
         `${place}: the editor's document after the snippet drew`
-      ).toEqual(documentBefore);
+      ).toEqual(documentBefore.markdown);
       expect(await stored(), `${place}: the stored source after the snippet drew`).toBe(
         storedBefore
       );

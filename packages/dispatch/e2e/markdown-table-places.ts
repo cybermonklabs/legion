@@ -654,8 +654,8 @@ export async function visitBlockPlaces(
       }),
       "referenced-by-excerpt": documents(async () => {
         const target = await createIssue({ project: PROJECT, title: "Cited by the release table" });
-        // Put the citation in the body's last block, so either an item excerpt or the link's
-        // containing block holds the whole body.
+        // A backlink shows only the citing top-level block's excerpt. The fixture must keep
+        // its body and citation in that block and span over three source lines for Show more.
         const excerpt = blockMarkdown(target.key);
         expect(
           excerpt.length,

@@ -11,6 +11,7 @@ import {
 import { createDecoder, readVarUint } from "lib0/decoding";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { Ask } from "../web/src/api/types";
+import type { EditorModel } from "../web/src/features/doc/editor";
 
 import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";
 import { settledState } from "./settled";
@@ -18,6 +19,29 @@ import { asUser } from "./users";
 
 export function documentEditor(page: Page): Locator {
   return page.getByRole("textbox", { name: "Document editor" });
+}
+
+/** Reads the whole editor model through its own Markdown serializer, without moving the caret or
+ *  copying a selection, which the outline's editor can hold to one block. The adapter reports a
+ *  model only once its handle has finished binding, so wait for that handle before sampling. */
+export async function editorDocument(scope: Locator): Promise<EditorModel> {
+  let model: EditorModel | undefined;
+  await expect
+    .poll(
+      async () => {
+        model = await scope.evaluate((element) => {
+          const root = element.matches(".ProseMirror")
+            ? element
+            : element.querySelector<HTMLElement>(".ProseMirror");
+          return root instanceof HTMLElement ? window.__dispatchEditorModel?.(root) : undefined;
+        });
+        return model !== undefined;
+      },
+      "the editor's whole model is available"
+    )
+    .toBe(true);
+  if (model === undefined) throw new Error("the editor's whole model is unavailable");
+  return model;
 }
 
 /** The document's connection dot once it is connected. Its accessible name is its `title`
