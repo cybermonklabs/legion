@@ -209,8 +209,7 @@ func TestCommandRecordsNameTheWorkAndHoldNoArgumentEnvironmentOutputOrDirectory(
 		t.Fatal(err)
 	}
 	tool := traceTool{name: census.Tsc, work: func(ctx context.Context, side run.Side) error {
-		ctx = run.WithWork(ctx, run.Work{Step: "check", Program: "packages/app/tsconfig.json"})
-		out, err := command(ctx, side.Root, []string{"QUALITY_TRACE_MARKER=" + marker}, "sh", "-c", `echo "$1 $QUALITY_TRACE_MARKER"; echo "$1" >&2; exit 3`, "sh", marker)
+		out, err := command(ctx, run.Work{Step: "check", Program: "packages/app/tsconfig.json"}, side.Root, []string{"QUALITY_TRACE_MARKER=" + marker}, "sh", "-c", `echo "$1 $QUALITY_TRACE_MARKER"; echo "$1" >&2; exit 3`, "sh", marker)
 		if err != nil {
 			return err
 		}
@@ -247,7 +246,7 @@ func TestCommandRecordStatesEachContextApart(t *testing.T) {
 	logged := captureLog(t)
 	tool := traceTool{name: census.Tsc, work: func(ctx context.Context, side run.Side) error {
 		<-ctx.Done()
-		if _, err := command(run.WithWork(context.WithoutCancel(ctx), run.Work{Step: "clean"}), side.Root, nil, "true"); err != nil {
+		if _, err := command(context.WithoutCancel(ctx), run.Work{Step: "clean"}, side.Root, nil, "true"); err != nil {
 			return err
 		}
 		return ctx.Err()
@@ -357,7 +356,7 @@ func traceDemo(t *testing.T) {
 	programs := []traceWork{{"packages/quick/tsconfig.json", []string{"true"}}, {"packages/slow/tsconfig.json", []string{"sleep", "30"}}}
 	tsc := traceTool{name: census.Tsc, work: func(ctx context.Context, side run.Side) error {
 		return tscEach(programs, func(_ int, p traceWork) error {
-			_, err := command(run.WithWork(ctx, run.Work{Step: "check", Program: p.name}), side.Root, nil, p.argv[0], p.argv[1:]...)
+			_, err := command(ctx, run.Work{Step: "check", Program: p.name}, side.Root, nil, p.argv[0], p.argv[1:]...)
 			return err
 		})
 	}}
@@ -369,7 +368,7 @@ func traceDemo(t *testing.T) {
 	modules := []traceWork{{"packages/quick", []string{"true"}}, {"packages/slow", []string{"sleep", "30"}}}
 	golangci := traceTool{name: census.Golangci, work: func(ctx context.Context, side run.Side) error {
 		for _, m := range modules {
-			if _, err := command(run.WithWork(ctx, run.Work{Step: "lint", Module: m.name}), side.Root, nil, m.argv[0], m.argv[1:]...); err != nil {
+			if _, err := command(ctx, run.Work{Step: "lint", Module: m.name}, side.Root, nil, m.argv[0], m.argv[1:]...); err != nil {
 				return err
 			}
 		}

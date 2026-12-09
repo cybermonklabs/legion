@@ -196,7 +196,7 @@ func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (
 	}
 	if err == nil {
 		err = tscEach(steps.Check, func(i int, check tscCheck) error {
-			out, err := command(run.WithWork(ctx, run.Work{Step: "check", Program: check.Program}), side.Root, nil, "bun", append([]string{compiler, "-p", check.Program}, check.Flags...)...)
+			out, err := command(ctx, run.Work{Step: "check", Program: check.Program}, side.Root, nil, "bun", append([]string{compiler, "-p", check.Program}, check.Flags...)...)
 			if err != nil {
 				return err
 			}
@@ -487,7 +487,7 @@ func tscReadEach[T any](ctx context.Context, compiler, root string, programs []s
 	read := make([]T, len(programs))
 	err := tscEach(programs, func(i int, program string) error {
 		argv := args(program)
-		out, err := command(run.WithWork(ctx, run.Work{Step: step, Program: program}), root, nil, "bun", append([]string{compiler}, argv...)...)
+		out, err := command(ctx, run.Work{Step: step, Program: program}, root, nil, "bun", append([]string{compiler}, argv...)...)
 		if err != nil {
 			return err
 		}
@@ -584,7 +584,7 @@ func tscBuild(ctx context.Context, compiler, root string, clean bool, programs [
 		args = append(args, "--noCheck")
 	}
 	args = append(args, programs...)
-	out, err := command(run.WithWork(ctx, run.Work{Step: step}), root, nil, "bun", args...)
+	out, err := command(ctx, run.Work{Step: step}, root, nil, "bun", args...)
 	if err != nil {
 		return err
 	}

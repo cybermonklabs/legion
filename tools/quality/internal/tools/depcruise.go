@@ -43,7 +43,7 @@ func (depcruise) Run(ctx context.Context, env run.Env, side run.Side, plan run.P
 	if !ok {
 		return run.Result{Version: plan.Pin}, nil
 	}
-	out, err := command(run.WithWork(ctx, run.Work{Step: "lint"}), side.Root, nil, "bun", append(args, "--output-type", "json", "packages", "scripts")...)
+	out, err := command(ctx, run.Work{Step: "lint"}, side.Root, nil, "bun", append(args, "--output-type", "json", "packages", "scripts")...)
 	if err != nil {
 		return run.Result{}, err
 	}

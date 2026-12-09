@@ -35,25 +35,21 @@ import (
 // stage's own (within's deadline), and ctx_command the one the command was started under, which
 // ends the child when it ends: the stage's, or a context made from it such as tsc's last clean,
 // which the stage's deadline does not end. Each is open, deadline or canceled. A context ends when
-// its parent does, so ctx_stage is deadline wherever ctx_report is; the outermost context that
-// ended is the one that ended the work. A kill from outside the process, as the pool's 15-minute
-// bound and the job's own timeout send, ends no context and writes no record: what it cut short
-// is each start whose end the log does not hold.
+// its parent does, so ctx_stage is deadline wherever ctx_report is. Each record reads the contexts
+// at the moment it is written, not at the moment the work ended: a stage-end that within writes
+// after waiting for a call that did not return can find the report's deadline passed though the
+// stage's own deadline ended the work. Which deadline came first is stage-end's elapsed_ms against
+// stage-start's deadline_ms and report_left_ms. A kill from outside the process, as the pool's
+// 15-minute bound and the job's own timeout send, ends no context and writes no record: what it
+// cut short is each start whose end the log does not hold.
 
-// Work is what the trace names a tool's command by: Step, a fixed label of the adapter's step,
-// and the TypeScript program (its tsconfig's repository path) or the Go module (its directory's
-// repository path) the step reads, where it reads one.
+// Work is what the trace names a tool's command by, which each call of the command helper gives:
+// Step, a fixed label of the adapter's step, and the TypeScript program (its tsconfig's repository
+// path) or the Go module (its directory's repository path) the step reads, where it reads one.
 type Work struct {
 	Step    string
 	Program string
 	Module  string
-}
-
-type workKey struct{}
-
-// WithWork returns ctx naming w as the work of each command started under it.
-func WithWork(ctx context.Context, w Work) context.Context {
-	return context.WithValue(ctx, workKey{}, w)
 }
 
 type stageKey struct{}
@@ -65,9 +61,9 @@ var commandOps atomic.Uint64
 // commands started in the stage that have not ended, which its end names.
 type stageTrace struct {
 	tool, stage string
-	// head and base are the roots of the two sides' trees, by which a command's directory is
-	// named; neither is written.
-	head, base string
+	// roots are the roots of the two sides' trees, by which tree names a command's directory;
+	// none is written.
+	roots []treeRoot
 	// report is the context Execute was given, and own the stage's, which within gives the call.
 	report, own context.Context
 	start       time.Time
@@ -76,12 +72,29 @@ type stageTrace struct {
 	running map[uint64]*CommandTrace
 }
 
+// treeRoot is the root of one side's tree, as the stage was given it or with its symbolic links
+// resolved.
+type treeRoot struct{ side, dir string }
+
 // newStageTrace is the trace of the stage stage ("plan", "base" or "head") of tool, whose base
-// side reads sideRoot: env.BaseRoot, or the base's copy of the tool's files.
+// side reads sideRoot: env.BaseRoot, or the base's copy of the tool's files. It keeps each side's
+// root as given and then, where it resolves to another path, with its symbolic links resolved: a
+// tool can start a command in the resolved tree, as golangciInventory starts go list. A root that
+// does not resolve is kept as given alone.
 func newStageTrace(tool, stage string, env Env, sideRoot string) *stageTrace {
-	s := &stageTrace{tool: tool, stage: stage, head: env.HeadRoot, base: env.BaseRoot, running: map[uint64]*CommandTrace{}}
+	base := env.BaseRoot
 	if stage == "base" {
-		s.base = sideRoot
+		base = sideRoot
+	}
+	given := []treeRoot{{"base", base}, {"head", env.HeadRoot}}
+	s := &stageTrace{tool: tool, stage: stage, roots: given, running: map[uint64]*CommandTrace{}}
+	for _, r := range given {
+		if r.dir == "" {
+			continue
+		}
+		if real, err := filepath.EvalSymlinks(r.dir); err == nil && real != r.dir {
+			s.roots = append(s.roots, treeRoot{r.side, real})
+		}
 	}
 	return s
 }
@@ -111,14 +124,15 @@ func (s *stageTrace) end(failed, abandoned bool) {
 }
 
 // tree names the side whose tree holds dir, "base" or "head", or "other" for any other directory,
-// such as the cache or the report's temporary directory.
+// such as the cache or the report's temporary directory. dir is matched against each root as
+// given before any with its links resolved, and is never resolved itself.
 func (s *stageTrace) tree(dir string) string {
-	for _, t := range []struct{ name, root string }{{"base", s.base}, {"head", s.head}} {
-		if t.root == "" {
+	for _, r := range s.roots {
+		if r.dir == "" {
 			continue
 		}
-		if rel, err := filepath.Rel(t.root, dir); err == nil && filepath.IsLocal(rel) {
-			return t.name
+		if rel, err := filepath.Rel(r.dir, dir); err == nil && filepath.IsLocal(rel) {
+			return r.side
 		}
 	}
 	return "other"
@@ -157,32 +171,23 @@ type CommandEnd struct {
 	Exit int
 	// Signal is the number of the signal that ended the child, and 0 where none did.
 	Signal int
-	// Finished is whether the child exited with a status of its own while ContextErr was nil: it
-	// ran to its end rather than being ended or never started. A command whose context had ended
-	// is unfinished, whatever its child did.
-	Finished bool
 	// ContextErr is the Err of the command's context, read once when its child had ended: the
-	// same reading Finished and the command's own result are decided by.
+	// same reading the command's own result is decided by.
 	ContextErr error
 }
 
 // TraceCommand writes command-start for a command about to start in dir under ctx, and returns
 // its trace, whose End writes command-end. The records name the command by its tool and stage, by
-// ctx's Work and by the side whose tree holds dir, never by dir. A command started outside a stage
-// of Execute, as the replay's ShellCheck is, is no part of the report: it has no trace, and
+// work and by the side whose tree holds dir, never by dir. A command started outside a stage of
+// Execute, as the replay's ShellCheck is, is no part of the report: it has no trace, and
 // TraceCommand returns nil, whose End writes nothing.
-func TraceCommand(ctx context.Context, dir string) *CommandTrace {
+func TraceCommand(ctx context.Context, work Work, dir string) *CommandTrace {
 	stage, _ := ctx.Value(stageKey{}).(*stageTrace)
 	if stage == nil {
 		return nil
 	}
-	work, _ := ctx.Value(workKey{}).(Work)
-	step := work.Step
-	if step == "" {
-		step = "none"
-	}
 	op := commandOps.Add(1)
-	fields := fmt.Sprintf("op=%d tool=%s stage=%s step=%s tree=%s", op, stage.tool, stage.stage, step, stage.tree(dir))
+	fields := fmt.Sprintf("op=%d tool=%s stage=%s step=%s tree=%s", op, stage.tool, stage.stage, work.Step, stage.tree(dir))
 	// A program or module path is quoted, so that no character of it can end its field or its line.
 	if work.Program != "" {
 		fields += " program=" + strconv.Quote(work.Program)
@@ -198,8 +203,10 @@ func TraceCommand(ctx context.Context, dir string) *CommandTrace {
 	return c
 }
 
-// End writes command-end: how long the command ran, how its child ended, and how each context
-// stood: the command's as end gives it, the stage's and the report's as they stand now.
+// End writes command-end: how long the command ran, how its child ended, whether it finished (its
+// child exited with a status of its own while its context was open: a command whose context had
+// ended is unfinished, whatever its child did), and how each context stood: the command's as end
+// gives it, the stage's and the report's as they stand now.
 func (c *CommandTrace) End(end CommandEnd) {
 	if c == nil {
 		return
@@ -208,6 +215,6 @@ func (c *CommandTrace) End(end CommandEnd) {
 	delete(c.stage.running, c.op)
 	c.stage.mu.Unlock()
 	log.Printf("quality: trace command-end %s elapsed_ms=%d started=%t exit=%d signal=%d finished=%t ctx_command=%s ctx_stage=%s ctx_report=%s",
-		c.fields, time.Since(c.start).Milliseconds(), end.Started, end.Exit, end.Signal, end.Finished,
+		c.fields, time.Since(c.start).Milliseconds(), end.Started, end.Exit, end.Signal, end.Exit >= 0 && end.ContextErr == nil,
 		ctxState(end.ContextErr), ctxState(c.stage.own.Err()), ctxState(c.stage.report.Err()))
 }

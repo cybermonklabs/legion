@@ -600,7 +600,7 @@ func TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft(t *testing.T) {
 	// A developer's own checked `tsc -b` of both programs, as packages/dispatch/package.json's
 	// typecheck script runs it, declares y a number: unlike Run's build, it passes no --noCheck.
 	compiler := tscCompiler(run.Env{HeadRoot: repo})
-	out, err := command(ctx, repo, nil, "bun", compiler, "-b", "packages/app/tsconfig.test.json")
+	out, err := command(ctx, run.Work{Step: "build"}, repo, nil, "bun", compiler, "-b", "packages/app/tsconfig.test.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -611,7 +611,7 @@ func TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft(t *testing.T) {
 	testgit.Commit(t, repo, map[string]string{
 		"packages/linked/src/x.ts": "export const x: string = \"1\";\n",
 	}, nil, "x becomes a string")
-	out, err = command(ctx, repo, nil, "bun", compiler, "-b", "--dry", "--verbose", "packages/app/tsconfig.app.json")
+	out, err = command(ctx, run.Work{Step: "build"}, repo, nil, "bun", compiler, "-b", "--dry", "--verbose", "packages/app/tsconfig.app.json")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -48,7 +48,7 @@ func (knip) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) 
 	if !ok {
 		return run.Result{Version: plan.Pin}, nil
 	}
-	out, err := command(run.WithWork(ctx, run.Work{Step: "lint"}), side.Root, nil, "bun", append(args, "--reporter", "json", "--no-progress")...)
+	out, err := command(ctx, run.Work{Step: "lint"}, side.Root, nil, "bun", append(args, "--reporter", "json", "--no-progress")...)
 	if err != nil {
 		return run.Result{}, err
 	}

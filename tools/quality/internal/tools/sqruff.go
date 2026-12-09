@@ -60,7 +60,7 @@ func (s sqruff) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan)
 	docker := onPath("docker")
 
 	name, args := sqruffVersionCommand(docker, s.image)
-	out, err := command(run.WithWork(ctx, run.Work{Step: "version"}), side.Root, nil, name, args...)
+	out, err := command(ctx, run.Work{Step: "version"}, side.Root, nil, name, args...)
 	if err != nil {
 		return run.Result{}, err
 	}
@@ -70,7 +70,7 @@ func (s sqruff) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan)
 	}
 
 	name, args = sqruffCommand(docker, s.image, side.Root, config, side.Files)
-	out, err = command(run.WithWork(ctx, run.Work{Step: "lint"}), side.Root, nil, name, args...)
+	out, err = command(ctx, run.Work{Step: "lint"}, side.Root, nil, name, args...)
 	if err != nil {
 		return run.Result{}, err
 	}

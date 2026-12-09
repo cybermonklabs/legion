@@ -175,7 +175,7 @@ func golangciWorkUsesAt(ctx context.Context, env run.Env, rev, work string) ([]s
 	if err != nil {
 		return nil, err
 	}
-	uses, err := golangciWorkUses(run.WithWork(ctx, run.Work{Step: "go-work"}), copied.Name())
+	uses, err := golangciWorkUses(ctx, run.Work{Step: "go-work"}, copied.Name())
 	if err != nil {
 		return nil, fmt.Errorf("%s at %s: %w", work, rev, err)
 	}
@@ -186,9 +186,9 @@ func golangciWorkUsesAt(ctx context.Context, env run.Env, rev, work string) ([]s
 }
 
 // golangciWorkUses returns the use paths of the go.work file work, as written, through go work
-// edit -json, which parses it as the go command does.
-func golangciWorkUses(ctx context.Context, work string) ([]string, error) {
-	out, err := command(ctx, filepath.Dir(work), nil, "go", "work", "edit", "-json", work)
+// edit -json, which parses it as the go command does. Its trace names the command by w.
+func golangciWorkUses(ctx context.Context, w run.Work, work string) ([]string, error) {
+	out, err := command(ctx, w, filepath.Dir(work), nil, "go", "work", "edit", "-json", work)
 	if err != nil {
 		return nil, err
 	}
@@ -217,12 +217,11 @@ type golangciCall struct {
 }
 
 // run runs name with args in the directory of the call's module under the tree root, with GOWORK
-// set to GoWork and GOFLAGS cleared, and returns what command returns. Its trace names the step
-// and the call's module, which no caller can name otherwise. It resolves no symbolic link of
-// root: each caller passes the tree it reads paths against.
+// set to GoWork and GOFLAGS cleared, and returns what command returns. Its trace names the command
+// by step and the call's module. It resolves no symbolic link of root: each caller passes the tree
+// it reads paths against.
 func (call golangciCall) run(ctx context.Context, step, root, name string, args ...string) (output, error) {
-	ctx = run.WithWork(ctx, run.Work{Step: step, Module: call.Module})
-	return command(ctx, filepath.Join(root, filepath.FromSlash(call.Module)), []string{"GOWORK=" + call.GoWork, "GOFLAGS="}, name, args...)
+	return command(ctx, run.Work{Step: step, Module: call.Module}, filepath.Join(root, filepath.FromSlash(call.Module)), []string{"GOWORK=" + call.GoWork, "GOFLAGS="}, name, args...)
 }
 
 // golangciCalls groups the units of a plan that exist on side by the module that holds each
@@ -318,7 +317,7 @@ func golangciGoWork(ctx context.Context, root, module string) (string, error) {
 	for dir := module; ; dir = path.Dir(dir) {
 		work := filepath.Join(root, filepath.FromSlash(dir), "go.work")
 		if info, err := os.Stat(work); err == nil && info.Mode().IsRegular() {
-			uses, err := golangciWorkUses(run.WithWork(ctx, run.Work{Step: "go-work", Module: module}), work)
+			uses, err := golangciWorkUses(ctx, run.Work{Step: "go-work", Module: module}, work)
 			if err != nil {
 				return "", err
 			}
@@ -677,7 +676,7 @@ func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 		}
 	}()
 	goEnv := []string{"GOBIN=" + staging, "GOWORK=off", "GOFLAGS="}
-	out, err := command(run.WithWork(ctx, run.Work{Step: "go-env"}), staging, goEnv, "go", "env", "GOVERSION")
+	out, err := command(ctx, run.Work{Step: "go-env"}, staging, goEnv, "go", "env", "GOVERSION")
 	if err != nil {
 		return "", err
 	}
@@ -691,7 +690,7 @@ func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 		log.Printf("quality: golangci-lint %s built with %s found at %s; installed none", GolangciVersion, goVersion, bin)
 		return bin, nil
 	}
-	out, err = command(run.WithWork(ctx, run.Work{Step: "go-install"}), staging, goEnv, "go", "install", golangciPackage+"@"+GolangciVersion)
+	out, err = command(ctx, run.Work{Step: "go-install"}, staging, goEnv, "go", "install", golangciPackage+"@"+GolangciVersion)
 	if err != nil {
 		return "", err
 	}
@@ -721,7 +720,7 @@ func golangciIsFile(p string) bool {
 
 // golangciVersionOf returns the version bin prints, without its v.
 func golangciVersionOf(ctx context.Context, bin string) (string, error) {
-	out, err := command(run.WithWork(ctx, run.Work{Step: "version"}), filepath.Dir(bin), nil, bin, "version", "--short")
+	out, err := command(ctx, run.Work{Step: "version"}, filepath.Dir(bin), nil, bin, "version", "--short")
 	if err != nil {
 		return "", err
 	}

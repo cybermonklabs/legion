@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -141,8 +142,8 @@ func TestAbandonedStageNamesEachCommandStillRunning(t *testing.T) {
 	t.Cleanup(func() { close(release) })
 	tool := shellTool()
 	tool.run = func(ctx context.Context, _ Env, side Side, _ Plan) (Result, error) {
-		TraceCommand(WithWork(ctx, Work{Step: "check", Program: "packages/quick/tsconfig.json"}), side.Root).End(CommandEnd{Started: true, Finished: true})
-		TraceCommand(WithWork(ctx, Work{Step: "check", Program: "packages/slow/tsconfig.json"}), side.Root)
+		TraceCommand(ctx, Work{Step: "check", Program: "packages/quick/tsconfig.json"}, side.Root).End(CommandEnd{Started: true, Exit: 0})
+		TraceCommand(ctx, Work{Step: "check", Program: "packages/slow/tsconfig.json"}, side.Root)
 		<-release
 		return Result{}, nil
 	}
@@ -164,24 +165,35 @@ func TestAbandonedStageNamesEachCommandStillRunning(t *testing.T) {
 // ShellCheck is, writes no record.
 func TestCommandOutsideAStageHasNoTrace(t *testing.T) {
 	records := traceLog(t)
-	c := TraceCommand(WithWork(context.Background(), Work{Step: "lint"}), t.TempDir())
+	c := TraceCommand(context.Background(), Work{Step: "lint"}, t.TempDir())
 	if c != nil {
 		t.Fatal("TraceCommand outside a stage returned a trace")
 	}
-	c.End(CommandEnd{Started: true, Finished: true})
+	c.End(CommandEnd{Started: true, Exit: 0})
 	if got := records(); len(got) != 0 {
 		t.Fatalf("a command outside a stage wrote the records %q", got)
 	}
 }
 
-// A command's records name the side whose tree holds its directory, and write no directory.
+// A command's records name the side whose tree holds its directory, and write no directory. A
+// side's root that is a symbolic link holds a directory under the root as given and one under the
+// root with its links resolved, where golangciInventory starts go list.
 func TestCommandTraceNamesTheSideWhoseTreeHoldsItsDirectory(t *testing.T) {
 	records := traceLog(t)
 	env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+	link := filepath.Join(t.TempDir(), "head")
+	if err := os.Symlink(env.HeadRoot, link); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.HeadRoot = link
 	tool := shellTool()
 	tool.run = func(ctx context.Context, env Env, side Side, _ Plan) (Result, error) {
-		for _, dir := range []string{filepath.Join(side.Root, "packages", "x"), env.BaseRoot, env.Temp} {
-			TraceCommand(ctx, dir).End(CommandEnd{Started: true, Finished: true})
+		for _, dir := range []string{filepath.Join(side.Root, "packages", "x"), env.BaseRoot, env.Temp, filepath.Join(resolved, "packages", "y")} {
+			TraceCommand(ctx, Work{Step: "lint"}, dir).End(CommandEnd{Started: true, Exit: 0})
 		}
 		return Result{Version: "0.11.0", Inputs: len(side.Files)}, nil
 	}
@@ -192,8 +204,8 @@ func TestCommandTraceNamesTheSideWhoseTreeHoldsItsDirectory(t *testing.T) {
 		if !strings.HasPrefix(r, "command-start ") {
 			continue
 		}
-		requireFields(t, r, "tool=shellcheck", "stage=head", "step=none")
-		for _, dir := range []string{env.HeadRoot, env.BaseRoot, env.Temp} {
+		requireFields(t, r, "tool=shellcheck", "stage=head", "step=lint")
+		for _, dir := range []string{env.HeadRoot, resolved, env.BaseRoot, env.Temp} {
 			if strings.Contains(r, dir) {
 				t.Errorf("record %q writes the directory %s", r, dir)
 			}
@@ -201,7 +213,40 @@ func TestCommandTraceNamesTheSideWhoseTreeHoldsItsDirectory(t *testing.T) {
 		_, tree, _ := strings.Cut(r, " tree=")
 		trees = append(trees, tree)
 	}
-	if strings.Join(trees, ",") != "head,base,other" {
-		t.Fatalf("the commands' trees are %q, want head, base and other", trees)
+	if strings.Join(trees, ",") != "head,base,other,head" {
+		t.Fatalf("the commands' trees are %q, want head, base, other and head", trees)
+	}
+}
+
+// A command finished only where its child exited with a status of its own while its context was
+// open: not where a signal ended the child or it never started, and not where the command's
+// context had ended, whatever its child did.
+func TestCommandFinishedOnlyWhereItsChildExitedUnderAnOpenContext(t *testing.T) {
+	records := traceLog(t)
+	ends := []CommandEnd{
+		{Started: true, Exit: 0},
+		{Started: true, Exit: 3},
+		{Started: true, Exit: -1, Signal: 9},
+		{Started: false, Exit: -1},
+		{Started: true, Exit: 0, ContextErr: context.DeadlineExceeded},
+	}
+	tool := shellTool()
+	tool.run = func(ctx context.Context, _ Env, side Side, _ Plan) (Result, error) {
+		for _, end := range ends {
+			TraceCommand(ctx, Work{Step: "lint"}, side.Root).End(end)
+		}
+		return Result{Version: "0.11.0", Inputs: len(side.Files)}, nil
+	}
+	row := Execute(context.Background(), tool, fakeEnv(t, map[string]string{"a.sh": "shell"}), []gitx.Change{{Status: 'A', Path: "a.sh"}})
+	requireStatus(t, row, StatusRan)
+	var finished []string
+	for _, r := range records() {
+		if _, rest, ok := strings.Cut(r, " finished="); ok && strings.HasPrefix(r, "command-end ") {
+			value, _, _ := strings.Cut(rest, " ")
+			finished = append(finished, value)
+		}
+	}
+	if got := strings.Join(finished, ","); got != "true,true,false,false,false" {
+		t.Fatalf("the commands' finished are %q, want true for the exits 0 and 3, and false for the signal, the child that never started and the exit past its context", got)
 	}
 }

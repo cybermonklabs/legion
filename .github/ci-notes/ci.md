@@ -1885,7 +1885,8 @@ The harness-times artifact keeps its timestamped lines
 `stage-start` and `stage-end` records describe each tool's plan and each side's run.
 `command-start` and `command-end` share an `op` for children started through the quality tool's
 command helper. Git processes are not traced.
-Each record identifies the tool, stage, fixed step label, and applicable TypeScript program or Go module.
+Each command record identifies the tool, stage, fixed step label, and applicable TypeScript program or Go module.
+Each stage record identifies the tool and stage.
 Program and module identifiers are repository paths.
 The `tree` field is `base`, `head`, or `other` when the directory belongs to neither tree.
 Records contain no arguments, environment values, child output, error text, or other paths.

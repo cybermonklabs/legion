@@ -41,7 +41,7 @@ func TestIntegrationDockerMountReadsARootHoldingAColon(t *testing.T) {
 }
 
 func TestCommandReturnsItsOutputsAndExitStatus(t *testing.T) {
-	out, err := command(context.Background(), t.TempDir(), nil, "sh", "-c", "echo out; echo err >&2; exit 3")
+	out, err := command(context.Background(), run.Work{Step: "test"}, t.TempDir(), nil, "sh", "-c", "echo out; echo err >&2; exit 3")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestCommandReturnsItsOutputsAndExitStatus(t *testing.T) {
 // script exits (tsc does, after printing its file list or diagnostics), so a pipe returned a
 // silent prefix of tsc's output. A regular file takes every write synchronously.
 func TestCommandGivesTheChildRegularFiles(t *testing.T) {
-	out, err := command(context.Background(), t.TempDir(), nil, "sh", "-c", `for fd in 1 2; do if [ -f /proc/self/fd/$fd ]; then echo "$fd file" >&$fd; else echo "$fd pipe" >&$fd; fi; done`)
+	out, err := command(context.Background(), run.Work{Step: "test"}, t.TempDir(), nil, "sh", "-c", `for fd in 1 2; do if [ -f /proc/self/fd/$fd ]; then echo "$fd file" >&$fd; else echo "$fd pipe" >&$fd; fi; done`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestIntegrationCommandKeepsAllOfBunsOutputAtExit(t *testing.T) {
 	requireTools(t, "bun")
 	const n = 1 << 23
 	for i := range 3 {
-		out, err := command(context.Background(), t.TempDir(), nil, "bun", "-e", `process.stdout.write("x".repeat(8388608)); process.exit(0)`)
+		out, err := command(context.Background(), run.Work{Step: "test"}, t.TempDir(), nil, "bun", "-e", `process.stdout.write("x".repeat(8388608)); process.exit(0)`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -78,7 +78,7 @@ func TestIntegrationCommandKeepsAllOfBunsOutputAtExit(t *testing.T) {
 }
 
 func TestCommandThatCannotStartIsAnError(t *testing.T) {
-	_, err := command(context.Background(), t.TempDir(), nil, "quality-no-such-program")
+	_, err := command(context.Background(), run.Work{Step: "test"}, t.TempDir(), nil, "quality-no-such-program")
 	if !errors.Is(err, exec.ErrNotFound) {
 		t.Fatalf("err = %v, want exec.ErrNotFound", err)
 	}
@@ -87,14 +87,14 @@ func TestCommandThatCannotStartIsAnError(t *testing.T) {
 func TestCommandPastItsContextIsTheContextsError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	_, err := command(ctx, t.TempDir(), nil, "sleep", "5")
+	_, err := command(ctx, run.Work{Step: "test"}, t.TempDir(), nil, "sleep", "5")
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
 	}
 }
 
 func TestCommandAddsItsEnvironment(t *testing.T) {
-	out, err := command(context.Background(), t.TempDir(), []string{"QUALITY_TEST_VALUE=seen"}, "sh", "-c", "echo $QUALITY_TEST_VALUE")
+	out, err := command(context.Background(), run.Work{Step: "test"}, t.TempDir(), []string{"QUALITY_TEST_VALUE=seen"}, "sh", "-c", "echo $QUALITY_TEST_VALUE")
 	if err != nil {
 		t.Fatal(err)
 	}
