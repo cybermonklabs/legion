@@ -7918,14 +7918,6 @@ Each command it names carries the tree it adopts (`git -C <tree>`, `jj -R <tree>
 It reads both sides and the merge base before it merges, writes the branch's route changes into route files, takes `routes_table.go`, `routes_shapes.go` and `read_classes.go` from main, and lists what is left for the person; its package comment (`cmd/dispatch-route-adopt/main.go`) gives every step.
 The route list further below (each path with its method, identity and purpose) is a summary; `GET /api/v1` lists every `/api/v1` route in full, and `GET /api/v2` every `/api/v2` route.
 
-`GET /api/v1/issues/{key}/map` and `GET /api/v2/issues/{key}/map` read one issue tree as `lanes`, `arrows` and `outside`.
-The lanes draw the issue's children and grandchildren, with their status, claim, own and resolved priority, the resolved priority's source issue (`priority_from`), subtree done/total counts and newest change.
-Blocked-by links of the whole subtree give the arrows and the outside issues; loops of lifted arrows share a column and name their `group`.
-More than 200 drawn cards answer `too_many.cards` and three empty lists.
-The walk stops after 10,001 descendants: more than its 10,000-issue bound answers `422 MAP_TOO_LARGE` with `found` and `limit`.
-A missing root answers `404 ISSUE_NOT_FOUND`.
-The read serves no `as_of`.
-
 **Stopping an agent turn.**
 `POST /api/v1/agents/{session_id}/interrupts` and `POST /api/v2/agents/{session_id}/interrupts` use the caller rules of the corresponding send route.
 They require a session UUID and `{turn_id}` from the live view.
@@ -10836,7 +10828,6 @@ Each item below names a path with its method and identity, then its purpose.
 An event's payload says what its write moved, so a reader can refresh only what it shows (the dashboard's rules are `packages/dispatch/web/src/api/event-refresh.ts`).
 `issue.created`, `issue.updated` and `issue.closed` carry `changed`, the fields whose value the write moved (`title`, `status`, `closed_at` for a close or a reopen, `rank`, `priority`, `resolved_priority`, `priority_from`, `assignee`, `parent`, `labels`, `route`, `repo`, `components`, `blocked_by`, `external_links`;
 on `issue.created` every field the new issue holds a value in), and `ancestors`, the issue's parent chain, parent first up to the root (`[]` for a root).
-`issue.claimed` and `issue.released` carry `ancestors` too, read in the transaction of the claim, the release or the close that released the claim, so a reader that shows the issues above an issue knows which of them a claim moved.
 A write that moves what an issue passes down to the issues under it that take their priority from it (a change or a clear of its own priority, a move under another parent, a detach) appends one `issue.updated` on each of them, at any status and in any project, in the write's own transaction, after the write's own events, with the writer as its actor (`api/issue_patch.go`, `queueInheritedPriorityEvents`);
 each step of a status change that unlinks a child appends its own.
 Its payload is the issue whole as the write leaves it, and its `changed` names `resolved_priority`, `priority_from` or both, whichever moved, and nothing else:
