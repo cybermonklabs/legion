@@ -90,6 +90,70 @@ The results folder (`-results-folder <folder>`) may carry an issue key, so commi
 The render's `-harness-commit <commit>` selects the harness's own build.
 The effective run records both resolved values.
 
+### Capture CLI and the initial spike Job
+
+`loadgen envoy-capture scrub` exists independently of the later `envoy-job` runtime.
+It reads a raw capture directory and writes a **new** directory; it never edits the raw evidence.
+
+```sh
+go run ./loadtest envoy-capture scrub -in "$TMPDIR/raw/capture" \
+  -out "$TMPDIR/scrubbed-capture" -rules "$TMPDIR/capture-rules.txt"
+```
+
+The rules file has one `<kind> <value>` per line.
+Kinds are `host`, `bucket`, `domain` and `identity`; blank lines and `#` comments are ignored.
+Declare every private host, bucket, label domain, registry/project/account name, owner and other private identity that the run used.
+Keep this file outside the repository and outside staged build inputs.
+Each distinct value gets one numbered placeholder everywhere, including paths; ids, counts, generations and timestamps not declared private remain unchanged.
+The command removes credential headers, credential fields, URL user information and other credential forms listed in `capture_scrub.go`.
+It refuses residual private values, unsafe names, links and JSON that the scrub would break.
+It writes `scrub-manifest.json` with every output path, its hash and its substitution counts.
+
+**Wire and binary evidence stays byte-exact.**
+The scrub never rewrites `.wire` files, non-text files or compressed profiles.
+It scans them, including decompressed gzip content, and refuses a file that would need a substitution.
+This preserves NATS frame lengths and binary profile records.
+The spike cluster uses only public fixture identities, so those captures need no private-name substitution.
+The command's refusal is not a privacy pass; scan actual imported captures before committing them.
+
+Until `envoy-job` exists, `spike.sh` stages and renders `job.yaml.tmpl`:
+
+```sh
+bash loadtest/envoyload/spike.sh stage -out "$TMPDIR/spike-inputs.tgz" \
+  -descriptor "$TMPDIR/capture-descriptor.json" -ci-tools "$TMPDIR/ci-tools.yaml"
+# Upload this exact archive under in/<folder>/envoy-harness/; retain its generation and SHA-256.
+bash loadtest/envoyload/spike.sh render \
+  -image '<image>@sha256:<index digest>' -bucket '<bucket>' -label-domain '<domain>' \
+  -results-folder '<folder>' -run '<run>' -session '<session>' -title '<title>' \
+  -owner '<owner>' -project '<project>' \
+  -input-object 'in/<folder>/envoy-harness/<run>/spike-inputs.tgz' \
+  -input-generation '<generation>' -input-sha256 '<archive SHA-256>' -out "$TMPDIR/spike.yaml"
+```
+
+Every render input above is required.
+`-mode capture` is the default; `-mode fail-shape` deliberately writes a failed result and exits nonzero for the manager's failed-Job fixture.
+The stage command packs the current script bytes and module files, not a claim of a final own-head build.
+It also accepts the optional system descriptor and a canonical tool-pin source; `spike/systems.py` documents the descriptor.
+The descriptor's Prometheus entry names either the canonical `promtool` row or, for the spike alone, an archive identity (version, release URL and SHA-256) staged with the decision that accepted it.
+The spike checks the downloaded archive's SHA-256 against that identity before it unpacks or runs anything, and records the identity's source in `prometheus/identity.json`; no harness code reads a staged spike identity.
+A missing descriptor entry remains an explicit failure, while independent NATS captures still run.
+No guessed baseline image tag is used.
+
+The driver configures the three-server cluster, waits for its servers and raw subscriptions, and collects the raw files listed in `spike.sh`.
+Each NATS container reads its own cgroup and process files through shared-volume requests.
+The driver writes a stop marker on success or failure; each node stops its server and exits.
+The bootstrap retains the verified source archive as `source-inputs.tgz`, writes `started.json` before builds and stores partial capture archives as the run proceeds.
+The final `capture.tgz`, `manifest.jsonl`, `checks.jsonl`, `driver.log` and `spike-complete.json` or `spike-failed.json` are under the attempt's results prefix.
+The end object lists missing shapes and the three critical stop categories: `cgroup-memory`, `copies` and `audit-readiness`.
+A failed read, missing required shape or storage failure never yields a complete capture.
+
+Submit only through the external build manager after a server dry run.
+The submitter supplies manager active/ended records, observes pod state and logs while they exist, and records worker, machine type, create-to-Ready time and resolved image digests outside the pod.
+Retrieve evidence from storage before deleting the Job.
+The initial size annotations are placeholders, not measurements.
+`/jsz` pagination is by account; the capture retains the requested consumer population without inventing consumer pages.
+Prometheus supplies pending/firing alerts through `/api/v1/alerts` and the inactive rule through `/api/v1/rules`; both outputs are retained unchanged.
+
 ## Running a run
 
 Run each command from `packages/envoy`.

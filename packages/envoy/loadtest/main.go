@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+
+	"github.com/sjawhar/envoy/loadtest/envoyload"
 )
 
 const usage = `usage: loadgen <command> [flags]
@@ -91,6 +93,10 @@ commands:
                    write a replay seed's documents and comments with every uuid and timestamp masked
   replay-plan      print, without a stack, the actions and requests a replay run would send (run's
                    -replay-* flags and -rng-seed), as JSON counts
+  envoy-capture    scrub -in <raw dir> -out <new dir> -rules <file>: copy a spike Job's raw captures
+                   with each private host, bucket, domain and identity the rules file declares
+                   replaced by one placeholder everywhere and every credential removed; refuses,
+                   writing nothing, a file it cannot clean (envoyload/capture_scrub.go)
 
 Run "loadgen <command> -h" for a command's flags.
 `
@@ -184,6 +190,8 @@ func main() {
 		err = runReplayLogicalDump(os.Args[2:])
 	case "replay-plan":
 		err = runReplayPlan(os.Args[2:])
+	case "envoy-capture":
+		err = envoyload.Capture(os.Args[2:], os.Stdout)
 	case "trigger-sql":
 		fmt.Print(commitTriggerSQL)
 	case "box-busy":
