@@ -489,6 +489,7 @@ go_test(
         "migration_gate_test.go",
         "migration_lifecycle_test.go",
         "missing_pull_request_tasks_test.go",
+        "native_receipts_test.go",
         "nats_permissions_test.go",
         "natsseed_test.go",
         "nested_acquire_test.go",
@@ -848,6 +849,7 @@ go_test(
         "//packages/daemon/internal/supervise:all_files",  # keep
         "//packages/daemon/internal/workflow:all_files",  # keep
         "//packages/envoy:envoy_stack_go_srcs",  # keep
+        "//packages/envoy/githubrate:all_files",  # keep
         "//packages/pi-shared:src/workspace-recreated.ts",  # keep
     ],
     embed = [":daemon"],

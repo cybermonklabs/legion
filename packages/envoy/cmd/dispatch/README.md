@@ -3154,6 +3154,32 @@ A process that finds it held tries again
 
   - The reading takes no lease and runs in every process with the App's private key, since the own counts are each process's; a pass costs each installation one core call, the workflows read, and one more where the installation's repository is listed again, at its first pass and after GitHub answered the remembered repository 404; an installation whose listing gives no repository is read from that listing alone, one call a pass.
 
+- Native GitHub receipts (`githubrate.ReceiptStream`) are a separate stream of `github-native-cost-receipt/v1` JSON records on stderr, enabled before the process's installation-sending clients are constructed.
+  One immutable execution ID survives across the interval; a restart is a new participant even on the same host.
+  The stream emits an opening receipt, contiguous sequences for every attempt and answer, a checkpoint every minute even with no requests, and a close at orderly shutdown.
+  Keep the full stream from opening through its close or its first checkpoint after the approved interval, including boundary-spanning requests and their later prices.
+  HTTP attempts remain counts; answered REST requests are `rest_requests`, including 304 and `/rate_limit`, not charged REST points; GraphQL prices are the explicit received integer `data.rateLimit.cost`, including zero.
+  These units and each caller's and installation's totals stay separate.
+  A GraphQL price is retained before pacing or an early error return, even when a reset change conflicts with the legacy own-call accumulator.
+  Build and invoke the one shared reader from its pinned checkout root:
+
+  ```sh
+  BIN=/absolute/owned/scratch/github-native-cost
+  MANIFEST=/absolute/path/manifest.json
+  go -C packages/envoy build -o "$BIN" ./cmd/github-native-cost
+  "$BIN" --manifest "$MANIFEST"
+  ```
+
+  The `github-native-cost-manifest/v1` manifest fixes the prospectively approved half-open interval, revision, App, judged caller, repositories, sending installations and separate native budgets.
+  Its independent deployment/process membership includes every eligible execution, zero-request senders, joins and leaves; it must not be inferred from the processes that emitted logs.
+  The reader checks that supplied population against opening/closing coverage, contiguous sequences and attempt pairing, but does not authenticate the census or its approval.
+  Missing evidence, unknown installations, unfinished or unpriced judged-caller attempts and unbounded timeout penalties stay `UNKNOWN`/exit 4, without a passing budget verdict.
+  With complete priced evidence, `PASS`/exit 0 requires every upper amount within budget; `FAIL`/exit 3 requires a lower amount above budget.
+  A boundary range whose upper exceeds but lower does not is UNKNOWN, not an exact exceeded total.
+  Run the binary directly, not `go run`, to preserve those exits.
+  Sampled usage and limits are never caller charges or caller budgets, and old reading-only inputs remain UNKNOWN.
+  `packages/envoy/githubrate/native-cost.md` and its adjacent JSON schemas publish the full contract, result fields and shared behavioral fixtures.
+
 - The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) deletes the `Idempotency-Key` rows past their 24 hours, ends the answer runs the going routes leave behind, states gone each run asked more than an hour ago and removes its rows (Answering a question, below), deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below), and then sends every delivery a process that died left owed (Keyed writes, below), once a minute across the processes:
   its pass records its period in `duty_passes` like the timers above, so the other process's tick inside a period already served skips.
   Once it has ended the overdue runs, it reads the runs whose `going_requests` row is more than an hour old (`goingRunsPastTheHour`), and the `interaction` nodes of the source `going_requests`, not gone and more than an hour old, whose row a process of the release before deleted (`goingRowlessRuns`, through `graph_nodes_interaction_live`, migration `20261122230407`), each read at most 200 runs a pass (`goingGoneBatch`), and states each run's node gone and removes its rows in a transaction of its own (`goRunGone`).
