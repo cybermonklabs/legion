@@ -2842,6 +2842,8 @@ for (const writtenFirst of [true, false] as const) {
     }
     expect(requests).toEqual(["accept", "recover", "written"])
     expect(session.state.receiptConfirmed(key)).toBe(true)
+    // The confirmation is in memory before its write to the state file ends.
+    await session.state.idle()
     expect((await readUserTurnState(session.stateFile)).receipt_states).toContainEqual([
       key,
       "confirmed",
@@ -2939,6 +2941,8 @@ for (const saved of ["held", "confirmed"] as const) {
     expect(mod.madeOf("session.message")).toHaveLength(1)
     expect(requests).toEqual(["accept", "picture", "recover", "written"])
     expect(session.state.receiptConfirmed(key)).toBe(true)
+    // The confirmation is in memory before its write to the state file ends.
+    await session.state.idle()
     expect((await readUserTurnState(session.stateFile)).receipt_states).toContainEqual([
       key,
       "confirmed",

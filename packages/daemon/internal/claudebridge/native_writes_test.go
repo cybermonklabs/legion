@@ -310,6 +310,14 @@ func TestDispatchSendReconciliationLeavesAStopAndClaudeCodesOutputRunning(t *tes
 // it does at any other moment (TestTheBridgeEndsWithAnInboxClientConnected), and answers the Send
 // it could not reconcile with an error: no write of it was proven, so the Send stays owed and
 // Claude Code never read it.
+//
+// The row reads that answer before it raises the clock. The answer waits on no timer of the
+// clock: the stop's SIGTERM ends Claude Code, and once its exit and the end of its stdout reach
+// the loop, the loop answers the Send and closes the inbox (Run). On a raised clock, the inbox's
+// flush bound (inboxFlushTimeout) would fire the moment the close asks for it and pass the
+// connection's write deadline, which can come before the inbox writes the answer the loop already
+// gave, and the client would read the connection's end instead. Raised once the answer is read,
+// the clock still runs every timer of the stop to the full bound, counted from the raise.
 func TestDispatchSendReconciliationLeavesTheBridgeFreeToEnd(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "--resume", sessionID)
@@ -317,16 +325,16 @@ func TestDispatchSendReconciliationLeavesTheBridgeFreeToEnd(t *testing.T) {
 	inbox := r.dialInbox()
 	inbox.writeLine(InboxDelivery{ID: "native", UUID: dispatchUUID, Message: "dispatch-native", Content: "say never reconciled"})
 	r.transcriptRead(transcript)
-	clock.raise(Grace + drainTimeout + inboxFlushTimeout + flushTimeout)
 	r.stopped()
+	if answer := inbox.answer(); answer.ID != "native" || answer.OK || answer.Error == "" {
+		t.Fatalf("the Send the bridge ended before reconciling was answered %+v, want an error", answer)
+	}
+	clock.raise(Grace + drainTimeout + inboxFlushTimeout + flushTimeout)
 	select {
 	case code := <-r.done:
 		r.done <- code
 	case <-time.After(deadlineWait(t)):
 		t.Fatalf("the bridge told to stop while it read the native transcript did not end, %s before the test binary's deadline; the bridge logged:\n%s", deadlineMargin, r.log)
-	}
-	if answer := inbox.answer(); answer.ID != "native" || answer.OK || answer.Error == "" {
-		t.Fatalf("the Send the bridge ended before reconciling was answered %+v, want an error", answer)
 	}
 	if strings.Contains(r.recorded(), "say never reconciled") {
 		t.Fatalf("Claude Code read a Send whose transcript was never read:\n%s", r.recorded())
