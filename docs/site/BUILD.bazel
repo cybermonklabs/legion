@@ -19,7 +19,6 @@ bun_script_test(
         "//packages/contracts:srcs",
         "//packages/dispatch:e2e_files",
         "//packages/envoy-client:srcs",
-        "//packages/test-fixtures:srcs",
     ],
 )
 
@@ -69,7 +68,6 @@ step_test(
         # directory, its test-support packages (secretstoretest, aws/awstest, gcp/gcptest) included,
         # which no command's sources reach (packages/envoy/cmd/cipher-refgen/codes.go).
         "//packages/envoy/internal/cipher/secretstore:tree",
-        "//packages/test-fixtures:srcs",
         "//scripts/e2e/lib:held-port.py",
         "//skills:tree",
     ],

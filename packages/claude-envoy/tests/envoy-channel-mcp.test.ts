@@ -87,9 +87,8 @@ function observeServer(client: Client, transport: StdioClientTransport) {
 
 // The rows below start each session in a home of its own, made by modSocketScratch, and reach it at
 // its mod socket. A mod socket is `<home>/claude-envoy/ce-<hash>.sock` and has 100 bytes to fit in
-// (`MOD_SOCKET_PATH_MAX_BYTES`); a home under a deep TMPDIR named no socket, and two of them failed
-// (the review of #4140's forward merge). modSocketScratch makes the home under TMPDIR when the
-// socket fits there and under /tmp otherwise, which this row holds.
+// (`MOD_SOCKET_PATH_MAX_BYTES`), so a home under a deep TMPDIR names none. modSocketScratch makes
+// the home under TMPDIR when the socket fits there and under /tmp otherwise, which this row holds.
 test("a session home's mod socket fits however deep TMPDIR is", async () => {
   const was = process.env["TMPDIR"]
   const deep = await mkdtemp(join("/tmp", `claude-envoy-depth-${"d".repeat(64)}-`))

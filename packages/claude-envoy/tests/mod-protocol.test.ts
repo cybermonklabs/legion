@@ -7,6 +7,7 @@ import {
   resolveModSocketPath,
   unreadRowPrompt,
 } from "../hooks/mod-protocol"
+import { sessionModSocket } from "./mod-socket-scratch"
 
 /** A base directory whose own path is `length` bytes, so the socket under it is a known size. */
 function baseOfLength(length: number): string {
@@ -18,9 +19,7 @@ const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
 /** What `sessionId`'s socket is called under its base: the private directory and the name the
  *  id hashes to, read off a resolution rather than hashed a second time here. */
 function under(sessionId: string): string {
-  const { path, refusal } = resolveModSocketPath(sessionId, { XDG_RUNTIME_DIR: "/scratch" })
-  if (path === undefined) throw new Error(`${sessionId} names no socket: ${refusal}`)
-  return path.slice("/scratch".length)
+  return sessionModSocket(sessionId, { XDG_RUNTIME_DIR: "/scratch" }).slice("/scratch".length)
 }
 
 test("the socket sits under the run directory, else Claude Code's configuration directory", () => {

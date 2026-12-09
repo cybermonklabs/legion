@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
   type Cleanup,
@@ -13,6 +13,7 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until as waitUntil } from "@legion/test-fixtures/wait";
 
 // Where a session sits in tmux, as the real Oh My Pi reports it (envoy-client's `readTmuxPlace`,
@@ -60,12 +61,14 @@ const PANE_INDEX = 1;
 
 /** The case's tmux socket goes in a directory of its own, made under TMPDIR when its path fits there
  *  and under /tmp otherwise, which says so (`socketRoot`): a long TMPDIR passes the 107 bytes a
- *  socket path holds on Linux (`socketPathRefusal`), and tmux refuses it. mkdtemp adds six
- *  characters. */
-const TMUX_PREFIX = "tmux-place-sock-";
-const tmuxParent = socketRoot("tmux-place-omp.test.ts's tmux server", (parent) =>
-  socketPathRefusal(path.join(parent, `${TMUX_PREFIX}XXXXXX`, "tmux.sock"))
-);
+ *  socket path holds on Linux (`socketPathRefusal`), and tmux refuses it. The maker names a
+ *  directory <prefix>-XXXXXX. */
+const TMUX_PREFIX = "tmux-place-sock";
+const tmuxDirectory = temporaryDirectories(TMUX_PREFIX, {
+  root: socketRoot("tmux-place-omp.test.ts's tmux server", (parent) =>
+    socketPathRefusal(path.join(parent, `${TMUX_PREFIX}-XXXXXX`, "tmux.sock"))
+  ),
+});
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
@@ -282,9 +285,7 @@ test.skipIf(skip)(
     const { root, home, workspace, sessions } = await ompRoot(binary, "tmux-place-omp-", cleanup);
     const { requests, base } = await standin(home, workspace);
 
-    const socketDirectory = await mkdtemp(path.join(tmuxParent, TMUX_PREFIX));
-    cleanup.push(() => rm(socketDirectory, { recursive: true, force: true }));
-    const socket = path.join(socketDirectory, "tmux.sock");
+    const socket = path.join(tmuxDirectory(), "tmux.sock");
     const environmentFile = path.join(root, "pane-environment");
     const log = path.join(root, "omp.log");
     const environment = paneEnvironment(home, tmux);

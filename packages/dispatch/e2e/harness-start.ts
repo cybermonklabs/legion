@@ -65,7 +65,7 @@ const keeperPrefix = "dispatch-e2e-held-";
  * refuses a socket path past the 107 bytes Linux holds ("AF_UNIX path too long",
  * `socketPathRefusal`), and a long TMPDIR passes it. The caller removes it.
  */
-export function keeperDirectory(ids: readonly string[]): string {
+function keeperDirectory(ids: readonly string[]): string {
   const longest = ids.reduce((found, id) => (id.length > found.length ? id : found), "");
   const root = socketRoot("the Dispatch e2e harness's port keepers", (root) =>
     socketPathRefusal(join(root, `${keeperPrefix}XXXXXX`, `${longest}.sock`))
