@@ -2639,7 +2639,7 @@ function PeopleInDrawer({ hold, of }: { hold: PeopleHold; of: IssueDetails }): R
             {/* The sidebar's Collaborators row, which `t o` and its address land on: a value
                 with "Count them" (the design's 11.2), where the panel drew a list. */}
             <SidebarRow label="Collaborators">
-              <CollaboratorsValue issueKey={of.key} />
+              <CollaboratorsValue issueKey={of.key} openAtAddress />
             </SidebarRow>
             <div data-testid="row-below" />
             <DetailsHistory issue={of} state={READ_THROUGH_TWO} />
@@ -3060,6 +3060,8 @@ test("a load of /collaborators keeps the focused Collaborators control's place a
   const page = drawPeopleInDrawer(buildIssuePath({ key: KEY, kind: "collaborators" }));
   try {
     await page.focused("a load of /collaborators");
+    await waitFor(() => expect(page.control().getAttribute("aria-expanded")).toBe("true"));
+    expect(await screen.findByRole("region", { name: PROPERTY_LABELS.collaborators })).toBeTruthy();
     const top = page.control().getBoundingClientRect().top;
     const scrolled = page.box.scrollTop;
 

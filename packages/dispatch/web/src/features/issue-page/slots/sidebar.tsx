@@ -174,6 +174,7 @@ export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace 
             release: () => writes.releaseClaim.mutate(issue.key),
             releasing: writes.releaseClaim.isPending,
           }}
+          collaboratorsAtAddress
           documentArtifact={primarySpec(issue)}
           drafts={writes.drafts}
           fieldSave={writes}

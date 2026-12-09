@@ -46,7 +46,7 @@ import { AssigneeControl } from "./AssigneeControl";
 import { BlockedByControl, IssueKeyList } from "./BlockedByControl";
 import { ClaimChip } from "./ClaimChip";
 import { DueDateControl, type DueDateControlFailure } from "./DueDateControl";
-import { GitHubLink, isPullRequestLink } from "./GitHubLink";
+import { GitHubLink, isPullRequestLink, primaryPullRequest } from "./GitHubLink";
 import { gatedStepEntries } from "./gated-steps";
 import { IssueComponentsLine } from "./IssueComponentsLine";
 import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
@@ -81,22 +81,29 @@ export const PARENT_ERROR_ID = "issue-parent-error";
  * `/collaborators`, `details-more.tsx`), where a second element in its place would drop that
  * focus to the page's body.
  *
- * The issue's `/collaborators` address reads the count and opens the list itself, as it opened
- * the panel's list before: a reader who followed a link to it finds the people, not a control
- * they have to press (the design's 11.3).
+ * Where this row owns the issue's `/collaborators` address (`openAtAddress`), that address
+ * reads the count and opens the list itself. The legacy page owns its list in a tab instead,
+ * so its sidebar opens a list only when the reader presses the control.
  *
  * It lives here, and not in `IssueSidebar.tsx` beside the group and the row, because it draws
  * `IssueCollaboratorList` of the new page's own modules: a browser row that reads the sidebar's
  * group names imports `IssueSidebar.tsx`, and that module must pull in no page module of its
  * own.
  */
-export function CollaboratorsValue({ issueKey }: { issueKey: string }): ReactNode {
+export function CollaboratorsValue({
+  issueKey,
+  openAtAddress,
+}: {
+  issueKey: string;
+  openAtAddress: boolean;
+}): ReactNode {
   const [asked, setAsked] = useState(false);
   const [open, setOpen] = useState(false);
   const listId = useId();
   const countControl = useRef<HTMLButtonElement>(null);
   const { pathname } = useLocation();
-  const atTheAddress = pathname === buildIssuePath({ key: issueKey, kind: "collaborators" });
+  const atTheAddress =
+    openAtAddress && pathname === buildIssuePath({ key: issueKey, kind: "collaborators" });
   useEffect(() => {
     if (!atTheAddress) return;
     setAsked(true);
@@ -528,6 +535,7 @@ export function IssueSidebarGroups({
   approvalActionsOn,
   blockedBy,
   claim,
+  collaboratorsAtAddress = false,
   documentArtifact,
   drafts,
   fieldSave,
@@ -555,6 +563,8 @@ export function IssueSidebarGroups({
    *  control. */
   blockedBy?: SidebarBlockedBy;
   claim: SidebarClaim;
+  /** Whether the sidebar owns the list at `/collaborators`, rather than the page's own tab. */
+  collaboratorsAtAddress?: boolean;
   /** The issue's primary document, whose approval the Review group draws. */
   documentArtifact: Artifact | undefined;
   drafts: IssueDrafts;
@@ -685,9 +695,11 @@ export function IssueSidebarGroups({
   const approval = documentArtifact?.approval;
   const showApprovalActions =
     approval !== undefined && (approval.state !== "draft" || approvalRequestOpen);
+  const primaryPull = primaryPullRequest(issue);
   const pullRequests: ExternalLink[] = [];
   const otherLinks: ExternalLink[] = [];
   for (const link of issue.external_links ?? []) {
+    if (link.url === primaryPull?.url) continue;
     (isPullRequestLink(link) ? pullRequests : otherLinks).push(link);
   }
   const linkList = (name: string, label: string, links: ExternalLink[]) =>
@@ -853,7 +865,7 @@ export function IssueSidebarGroups({
           ) : null}
         </SidebarRow>
         <SidebarRow label={PROPERTY_LABELS.collaborators}>
-          <CollaboratorsValue issueKey={issue.key} />
+          <CollaboratorsValue issueKey={issue.key} openAtAddress={collaboratorsAtAddress} />
         </SidebarRow>
       </SidebarGroup>
       <SidebarGroup title="Labels">
@@ -1034,9 +1046,11 @@ export function IssueSidebarGroups({
         </div>
       </SidebarGroup>
       <SidebarGroup id={CODE_GROUP_ID} title="Code">
-        <SidebarRow label="Pull requests">
-          {linkList("pull-requests", "pull requests", pullRequests)}
-        </SidebarRow>
+        {primaryPull !== undefined && pullRequests.length === 0 ? null : (
+          <SidebarRow label="Pull requests">
+            {linkList("pull-requests", "pull requests", pullRequests)}
+          </SidebarRow>
+        )}
         <SidebarRow label={PROPERTY_LABELS.external_links}>
           {linkList("links", "links", otherLinks)}
         </SidebarRow>

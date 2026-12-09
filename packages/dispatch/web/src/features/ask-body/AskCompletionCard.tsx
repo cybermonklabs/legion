@@ -506,29 +506,35 @@ function AnsweredAsk({
             })}
           </div>
         )}
-        {/* 16 px under the last option, a section's step. Each age is held whole, and the "·"
-            after the first stands in one run with it and with "Answered by", so no line starts
-            or ends with one and no age breaks inside itself on a phone (the design's Part 5,
-            22.3). */}
-        <p className={`mt-4 text-xs ${tones.quiet}`} data-ask-record-meta="">
-          {`${ASK_RECORD_WORDS.asked} `}
-          <Timestamp at={ask.created_at} className="whitespace-nowrap" />
-          {answer === null ? null : (
-            <>
-              <span className="whitespace-nowrap">{` · ${ASK_RECORD_WORDS.answered_by} `}</span>
-              <span
-                className="font-semibold"
-                data-ask-answer-at={answer.at}
-                data-ask-answer-result={ask.id}
-                {...{ elementtiming: "issue-answer-result" }}
-                key={`${ask.id}:${answer.at}`}
-              >
-                {actorActText(answer.user, answer.act)}
-              </span>{" "}
-              <Timestamp at={answer.at} className="whitespace-nowrap" />
-            </>
-          )}
-        </p>
+        {/* The source line owns when the question was asked. Bare records keep that fact here.
+            Each age stays whole, and a separator stays with the words that follow it. */}
+        {sourceLine !== undefined && answer === null ? null : (
+          <p className={`mt-4 text-xs ${tones.quiet}`} data-ask-record-meta="">
+            {sourceLine === undefined ? (
+              <>
+                {`${ASK_RECORD_WORDS.asked} `}
+                <Timestamp at={ask.created_at} className="whitespace-nowrap" />
+              </>
+            ) : null}
+            {answer === null ? null : (
+              <>
+                <span className="whitespace-nowrap">
+                  {`${sourceLine === undefined ? " · " : ""}${ASK_RECORD_WORDS.answered_by} `}
+                </span>
+                <span
+                  className="font-semibold"
+                  data-ask-answer-at={answer.at}
+                  data-ask-answer-result={ask.id}
+                  {...{ elementtiming: "issue-answer-result" }}
+                  key={`${ask.id}:${answer.at}`}
+                >
+                  {actorActText(answer.user, answer.act)}
+                </span>{" "}
+                <Timestamp at={answer.at} className="whitespace-nowrap" />
+              </>
+            )}
+          </p>
+        )}
         <AskAnswerHistory
           answers={answers}
           askId={ask.id}
@@ -621,16 +627,18 @@ function ResolvedAsk({
           palette={palette}
           renderText={renderText}
         />
-        {/* Each age is held whole, and each "·" stands in one run with the words on both sides
-            of it - the first with its age and with the first word of the sentence after it, the
-            second with its age - so on a phone no line of the sentence starts or ends with one
-            and no age breaks inside itself; the sentence wraps between its own words (the
-            design's Part 5, 22.3). */}
+        {/* Bare records keep the creation time here; a card's source line already names it.
+            The resolver and resolution time remain, even when both events share a time.
+            Each age and the separator beside it stay whole as the sentence wraps. */}
         <p className={`mt-4 text-xs ${tones.quiet}`} data-ask-record-meta="">
-          {`${ASK_RECORD_WORDS.asked} `}
-          <Timestamp at={ask.created_at} className="whitespace-nowrap" />
+          {sourceLine === undefined ? (
+            <>
+              {`${ASK_RECORD_WORDS.asked} `}
+              <Timestamp at={ask.created_at} className="whitespace-nowrap" />
+            </>
+          ) : null}
           <span className="whitespace-nowrap">
-            {" · "}
+            {sourceLine === undefined ? " · " : null}
             <span className="whitespace-normal">
               <AskResolutionActor agentNames={agentNames} resolution={resolution} />
             </span>
@@ -697,7 +705,7 @@ interface AskCompletionCardProps {
    *  every surface of today's pages draws them, unless the ask body it stands in hands another. */
   renderText?: AskTextRenderer;
   /** The ask card's source line (`AskBody`'s `framed`): who asked and when, above the question,
-   *  in place of the asker's line under it. */
+   *  in place of the asker's line and the record metadata's creation time. */
   sourceLine?: ReactNode;
 }
 
