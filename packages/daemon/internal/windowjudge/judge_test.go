@@ -4,6 +4,7 @@ package windowjudge
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -240,11 +241,12 @@ func TestRuleChangesNothingAboutTheRun(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if plain.EntryVerdicts != nil || plain.EntryVerdictCounts != nil || plain.OtherVerdictCounts != nil || plain.EntryVerdictBound != 0 {
+				if plain.EntryVerdicts != nil || plain.EntryVerdictCounts != nil || plain.OtherVerdictCounts != nil ||
+					plain.EntryVerdictBound != 0 || plain.Questions != nil {
 					t.Fatal("a rule without a hook gained observations")
 				}
 				observed.EntryVerdicts, observed.EntryVerdictCounts, observed.OtherVerdictCounts = nil, nil, nil
-				observed.EntryVerdictBound = 0
+				observed.EntryVerdictBound, observed.Questions = 0, nil
 				observed.Rules[sim.Merge] = plain.Rules[sim.Merge]
 				if !reflect.DeepEqual(plain, observed) {
 					t.Fatalf("seed %d: observation changed the run\nplain: %+v\nobserved: %+v", seed, plain, observed)
@@ -1549,10 +1551,14 @@ func TestRecordedWindowReposFilterOnlyObservations(t *testing.T) {
 		for kind, count := range only.OtherVerdictCounts {
 			summed[kind] += count
 		}
+		ownReports := slices.DeleteFunc(slices.Clone(all.Questions), func(q sim.QuestionReport) bool { return q.Repo != repo })
+		if len(ownReports) != 1 || !reflect.DeepEqual(only.Questions, ownReports) {
+			t.Fatalf("%s question reports=%+v; want %+v alone", repo, only.Questions, ownReports)
+		}
 		unchanged := all
 		for _, result := range []*sim.Result{&only, &unchanged} {
 			result.EntryVerdicts, result.EntryVerdictCounts, result.OtherVerdictCounts = nil, nil, nil
-			result.EntryVerdictBound = 0
+			result.EntryVerdictBound, result.Questions = 0, nil
 		}
 		only.Rules[sim.Merge] = unchanged.Rules[sim.Merge]
 		if !reflect.DeepEqual(only, unchanged) {
@@ -1565,7 +1571,7 @@ func TestRecordedWindowReposFilterOnlyObservations(t *testing.T) {
 	both := run("recorded-window+repos=" + other + "," + repository + "+build=2")
 	plain := run("github-queue+build=2")
 	both.EntryVerdicts, both.EntryVerdictCounts, both.OtherVerdictCounts = nil, nil, nil
-	both.EntryVerdictBound, both.Rules[sim.Merge] = 0, plain.Rules[sim.Merge]
+	both.EntryVerdictBound, both.Questions, both.Rules[sim.Merge] = 0, nil, plain.Rules[sim.Merge]
 	if !reflect.DeepEqual(both, plain) {
 		t.Fatal("repos was forwarded to github-queue or changed its parameters")
 	}
@@ -1577,6 +1583,298 @@ func TestRecordedWindowReposFilterOnlyObservations(t *testing.T) {
 		_, err := sim.Run(w, sim.Options{Admission: "main", Merge: "recorded-window+repos=" + row.names, Priority: "priority-first"})
 		if err == nil || !strings.Contains(err.Error(), row.reason) {
 			t.Fatalf("repos=%s refusal=%v; want %s", row.names, err, row.reason)
+		}
+	}
+}
+
+// questionReport runs w under recorded-window with opts' sources of Git answers and files, and
+// answers the run and its one repository's account of the Git questions it planned.
+func questionReport(t *testing.T, w window.Window, opts sim.Options) (sim.Result, sim.QuestionReport) {
+	t.Helper()
+	opts.Admission, opts.Priority, opts.Seed = "main", "priority-first", 1
+	if opts.Merge == "" {
+		opts.Merge = "recorded-window"
+	}
+	result, err := sim.Run(w, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Questions) != 1 || result.Questions[0].Repo != repository {
+		t.Fatalf("question reports=%+v; want one of %s", result.Questions, repository)
+	}
+	return result, result.Questions[0]
+}
+
+// answersOf asks a fresh canonical executor over source every question of questions, as the
+// build Job that makes an answers file asks it.
+func answersOf(t *testing.T, source string, questions bridge.QuestionFile) bridge.AnswerFile {
+	t.Helper()
+	executor, err := bridge.NewLocalExecutor(t.Context(), source, questions.Repo, t.TempDir(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := executor.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	answers := bridge.AnswerFile{Repo: questions.Repo, Method: bridge.MethodVersion}
+	for _, base := range questions.Bases {
+		for batch := range slices.Chunk(base.Questions, bridge.MaxBatchSize) {
+			response, err := executor.Conflicts(t.Context(), base.Base, batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, answer := range response.Answers {
+				answers.Conflicts = append(answers.Conflicts, bridge.BaseAnswer{Base: base.Base, Answer: answer})
+			}
+		}
+	}
+	for _, carry := range questions.Carries {
+		response, err := executor.ForwardMerges(t.Context(), carry.Base, []bridge.ForwardMergePair{{From: carry.From, To: carry.To}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, answer := range response.Answers {
+			answers.Carries = append(answers.Carries, bridge.BaseCarryAnswer{Base: carry.Base, Answer: answer})
+		}
+	}
+	return answers
+}
+
+// fullSHA reports whether s is 40 lowercase hex digits.
+func fullSHA(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	return strings.Trim(s, "0123456789abcdef") == ""
+}
+
+// The rule lists and counts each snapshot's Git questions whether or not it has a source of
+// answers: with none, every listed question no gap covers is unanswered; a clone answers some
+// and lists the same; and a git gap naming #20's head covers the questions that name it.
+func TestRecordedWindowCountsItsQuestionsWithAndWithoutAClone(t *testing.T) {
+	t.Parallel()
+	source, base, protected, conflicting, clean := capturedRepo(t)
+	_, without := questionReport(t, gitWindow(t, base, protected, conflicting, clean), sim.Options{})
+	_, with := questionReport(t, gitWindow(t, base, protected, conflicting, clean), sim.Options{GitDirs: map[string]string{repository: source}})
+	gapped := gitWindow(t, base, protected, conflicting, clean)
+	gapped.Unreadable = []window.UnreadableInput{{Kind: "git", Subject: repository + "#20@" + conflicting, Reason: "head-unreachable"}}
+	_, covered := questionReport(t, gapped, sim.Options{})
+	if without.Steps == 0 || without.Asked == 0 || without.Distinct == 0 || without.Distinct > without.Asked ||
+		without.MaxPerStep == 0 || without.MaxPerStep > without.Asked || without.DistinctCapped || without.CarryDistinctCapped {
+		t.Fatalf("counts without a clone: %+v", without)
+	}
+	if without.Covered != 0 || without.Unanswered != without.Asked {
+		t.Fatalf("with no source of Git answers every listed question is unanswered: %+v", without)
+	}
+	// No review is read, so no approval needs a carry, and the clone's answers change no question.
+	if with.CarryAsked != 0 || with.Steps != without.Steps || with.Asked != without.Asked || with.Distinct != without.Distinct ||
+		with.Unanswered >= with.Asked {
+		t.Fatalf("counts with a clone: %+v; without: %+v", with, without)
+	}
+	if covered.Covered == 0 || covered.Asked != without.Asked || covered.Covered+covered.Unanswered != covered.Asked {
+		t.Fatalf("counts under a git gap naming #20's head: %+v", covered)
+	}
+}
+
+// Enumerating and counting the questions changes no verdict: a rule with no book lists and asks
+// the same questions and keeps the same rows and counts.
+func TestRecordedWindowQuestionAccountingChangesNoVerdict(t *testing.T) {
+	t.Parallel()
+	source, base, protected, conflicting, clean := capturedRepo(t)
+	for _, dirs := range []map[string]string{nil, {repository: source}} {
+		w := gitWindow(t, base, protected, conflicting, clean)
+		counted, report := questionReport(t, w, sim.Options{GitDirs: dirs})
+		if report.Asked == 0 {
+			t.Fatal("the fixture lists no question, so it proves nothing of their accounting")
+		}
+		r := recordedRule(t)
+		rules := hookRegistry(t, func() sim.MergeRule {
+			return &hookRule{MergeRule: r, configure: func(dirs map[string]string) error {
+				r.books = nil
+				return r.ConfigureGitDirs(dirs)
+			}}
+		})
+		uncounted, err := sim.Run(w, sim.Options{Rules: rules, Admission: "main", Merge: "hook", Priority: "priority-first", Seed: 1, GitDirs: dirs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.QuestionReports()) != 0 || !reflect.DeepEqual(counted.EntryVerdicts, uncounted.EntryVerdicts) ||
+			!reflect.DeepEqual(counted.EntryVerdictCounts, uncounted.EntryVerdictCounts) ||
+			!reflect.DeepEqual(counted.OtherVerdictCounts, uncounted.OtherVerdictCounts) {
+			t.Fatalf("accounting changed the observations (clone %t):\ncounted: %+v\nuncounted: %+v", dirs != nil, counted, uncounted)
+		}
+	}
+}
+
+// A recorded repository's questions file holds each distinct question the run listed, and
+// nothing but the repository's name and commit SHAs. The rule refuses, before any step, a path
+// that exists, a repository it does not observe, and the simulator a rule that records none.
+func TestRecordedWindowWritesItsDistinctQuestionsAsCommitsOnly(t *testing.T) {
+	t.Parallel()
+	source, base, protected, conflicting, clean := capturedRepo(t)
+	w := gitWindow(t, base, protected, conflicting, clean)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "questions.json")
+	_, report := questionReport(t, w, sim.Options{GitDirs: map[string]string{repository: source}, QuestionsOut: map[string]string{repository: path}})
+	recorded, err := bridge.ReadQuestionFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := 0
+	for _, base := range recorded.Bases {
+		listed += len(base.Questions)
+	}
+	if recorded.Repo != repository || listed == 0 || listed != report.Distinct || len(recorded.Carries) != report.CarryDistinct {
+		t.Fatalf("questions file %+v holds %d questions; the run counted %+v", recorded, listed, report)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed any
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	keys := []string{".Repo", ".Bases", ".Bases[].Base", ".Bases[].Questions", ".Bases[].Questions[].below",
+		".Bases[].Questions[].head", ".Bases[].Questions[].protected", ".Carries", ".Carries[].Base", ".Carries[].From", ".Carries[].To"}
+	var walk func(at string, v any)
+	walk = func(at string, v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			for key, value := range v {
+				if !slices.Contains(keys, at+"."+key) {
+					t.Errorf("the questions file holds the key %s.%s", at, key)
+				}
+				walk(at+"."+key, value)
+			}
+		case []any:
+			for _, value := range v {
+				walk(at+"[]", value)
+			}
+		case string:
+			if !fullSHA(v) && !(v == "" && at == ".Bases[].Questions[].below") && !(v == repository && at == ".Repo") {
+				t.Errorf("the questions file holds %q at %s", v, at)
+			}
+		default:
+			t.Errorf("the questions file holds %v at %s", v, at)
+		}
+	}
+	walk("", parsed)
+	for _, row := range []struct {
+		merge, repo, path, says string
+	}{
+		{"recorded-window", repository, path, "exists already"},
+		{"recorded-window", "acme/missing", filepath.Join(dir, "missing.json"), "observes no repository acme/missing"},
+		{"github-queue", repository, filepath.Join(dir, "github.json"), "records no Git questions"},
+	} {
+		_, err := sim.Run(w, sim.Options{Admission: "main", Merge: row.merge, Priority: "priority-first", Seed: 1,
+			QuestionsOut: map[string]string{row.repo: row.path}})
+		if err == nil || !strings.Contains(err.Error(), row.says) {
+			t.Fatalf("--questions-out %s=%s under %s: %v; want a refusal saying %q", row.repo, row.path, row.merge, err, row.says)
+		}
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatalf("the refused runs wrote %d files, %v; want the first file alone", len(entries), err)
+	}
+	r := recordedRule(t)
+	if err := r.ObserveWindow(&w); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RecordQuestions(map[string]string{repository: filepath.Join(dir, "unit.json")}); err != nil {
+		t.Fatal(err)
+	}
+	if file, held := r.Questions(repository); !held || file.Repo != repository || len(file.Bases) != 0 {
+		t.Fatalf("recorded questions before any step: %+v, %t", file, held)
+	}
+	if _, held := r.Questions("acme/missing"); held {
+		t.Fatal("the rule records questions of a repository it was not asked to")
+	}
+}
+
+// An answers file the canonical executor made of the run's own questions stands in for the
+// clone: the rows, counts and question reports are the clone run's. A question the file lacks
+// stays unanswered, and a repository given both a clone and an answers file is refused.
+func TestRecordedWindowReadsAnAnswersFileInPlaceOfItsClone(t *testing.T) {
+	t.Parallel()
+	source, base, protected, conflicting, clean := capturedRepo(t)
+	w := gitWindow(t, base, protected, conflicting, clean)
+	dir := t.TempDir()
+	questionsPath := filepath.Join(dir, "questions.json")
+	cloned, clonedReport := questionReport(t, w, sim.Options{GitDirs: map[string]string{repository: source},
+		QuestionsOut: map[string]string{repository: questionsPath}})
+	questions, err := bridge.ReadQuestionFile(questionsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers := answersOf(t, source, questions)
+	complete := filepath.Join(dir, "answers.json")
+	if err := bridge.WriteAnswerFile(complete, answers); err != nil {
+		t.Fatal(err)
+	}
+	read, readReport := questionReport(t, w, sim.Options{Answers: map[string]string{repository: complete}})
+	if !reflect.DeepEqual(read.EntryVerdicts, cloned.EntryVerdicts) || !reflect.DeepEqual(read.OtherVerdictCounts, cloned.OtherVerdictCounts) ||
+		readReport != clonedReport {
+		t.Fatalf("the answers file did not stand in for the clone:\nanswers: %+v\nclone: %+v", read, cloned)
+	}
+	dropped := slices.IndexFunc(answers.Conflicts, func(a bridge.BaseAnswer) bool { return a.Answer.Verdict != bridge.VerdictError })
+	if dropped < 0 {
+		t.Fatal("the executor answered no question, so no dropped answer can stay unanswered")
+	}
+	partial := answers
+	partial.Conflicts = slices.Delete(slices.Clone(answers.Conflicts), dropped, dropped+1)
+	partialPath := filepath.Join(dir, "partial.json")
+	if err := bridge.WriteAnswerFile(partialPath, partial); err != nil {
+		t.Fatal(err)
+	}
+	if _, partialReport := questionReport(t, w, sim.Options{Answers: map[string]string{repository: partialPath}}); partialReport.Unanswered <= clonedReport.Unanswered {
+		t.Fatalf("a question the answers file lacks was answered: %+v; clone: %+v", partialReport, clonedReport)
+	}
+	_, err = sim.Run(w, sim.Options{Admission: "main", Merge: "recorded-window", Priority: "priority-first", Seed: 1,
+		GitDirs: map[string]string{repository: source}, Answers: map[string]string{repository: complete}})
+	if err == nil || !strings.Contains(err.Error(), "both a captured clone and an answers file") {
+		t.Fatalf("a clone and an answers file for one repository were taken: %v", err)
+	}
+	r := recordedRule(t)
+	if err := r.LoadAnswers(repository, answers); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.LoadAnswers(repository, answers); err == nil || !strings.Contains(err.Error(), "a source of Git answers already") {
+		t.Fatalf("a second source of answers was taken: %v", err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatalf("closing an answers file's reader, which has no executor: %v", err)
+	}
+}
+
+// Not parallel: it lowers the package's bounds, which every other test reads. A distinct count
+// past its bound stops and says so; recording past either bound fails the run and writes no file.
+func TestRecordedWindowQuestionBoundsAreNeverSilent(t *testing.T) {
+	defer func(distinct, record int) { distinctBound, recordBound = distinct, record }(distinctBound, recordBound)
+	commit := func(d byte) string { return strings.Repeat(string(d), 40) }
+	w := gitWindow(t, commit('b'), commit('1'), commit('2'), commit('3'))
+	distinctBound = 1
+	_, capped := questionReport(t, w, sim.Options{})
+	if capped.Distinct != 1 || !capped.DistinctCapped || capped.Asked < 2 {
+		t.Fatalf("a count past its bound: %+v; want 1 distinct, capped", capped)
+	}
+	path := filepath.Join(t.TempDir(), "questions.json")
+	for _, row := range []struct {
+		distinct, record int
+		says             string
+	}{
+		{1, recordedQuestionBound, "the distinct questions of " + repository + " passed the 1 keys a count holds"},
+		{distinctQuestionBound, 1, "recorded-window keeps at most 1 distinct conflict questions of " + repository},
+	} {
+		distinctBound, recordBound = row.distinct, row.record
+		_, err := sim.Run(w, sim.Options{Admission: "main", Merge: "recorded-window", Priority: "priority-first", Seed: 1,
+			QuestionsOut: map[string]string{repository: path}})
+		if err == nil || !strings.Contains(err.Error(), "sim: observe merge rule: ") || !strings.Contains(err.Error(), row.says) {
+			t.Fatalf("recording past a bound: %v; want the run to fail saying %q", err, row.says)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("a run that failed wrote its questions file: %v", err)
 		}
 	}
 }

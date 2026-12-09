@@ -5,9 +5,11 @@ package windowjudge
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"slices"
@@ -25,14 +27,17 @@ import (
 // Rule observes all subjects immediately before each recorded stay enters the run's queue.
 // Queue heads come from actual run entries. Other pull facts are read at each pull's Reached
 // moment, and repository facts at the entry moment. BuildSnapshot derives delivery rank.
-// Captured clones are read only by canonical local executors in owned scratch.
-// It keeps the entering pull request's own verdict and counts every other verdict by kind.
-// A non-nil repos observes only those repositories; the queue of every repository still runs.
+// Captured clones are read only by canonical local executors in owned scratch; an answers file
+// stands in for a repository's clone. It keeps the entering pull request's own verdict and
+// counts every other verdict by kind, and counts the Git questions of each observed repository
+// in its book. A non-nil repos observes only those repositories; the queue of every repository
+// still runs.
 type Rule struct {
 	github        *queue.GitHubRule
 	repos         []string
 	feeds         map[string]*windowfeed.Feed
 	gaps          map[string]*gaps
+	books         map[string]*questionBook
 	created       map[string]map[int]time.Time
 	seen          map[string]map[int]enteredHead
 	from          time.Time
@@ -54,6 +59,9 @@ type projectedPull struct {
 	missing               []windowfeed.Missing
 }
 
+// gitReader is one repository's source of Git answers: a captured clone's executor, which
+// answers what the memos lack, or an answers file, whose answers fill the memos and which has
+// no executor, so a question the file lacks stays unanswered.
 type gitReader struct {
 	executor  *bridge.LocalExecutor
 	carry     map[bridge.CarryQuestion]bridge.ForwardMergeAnswer
@@ -66,16 +74,18 @@ type enteredHead struct {
 }
 
 var (
-	_ sim.WindowObserver  = (*Rule)(nil)
-	_ sim.GitDirsObserver = (*Rule)(nil)
-	_ sim.EntryObserver   = (*Rule)(nil)
-	_ sim.GroupsBuilt     = (*Rule)(nil)
-	_ io.Closer           = (*Rule)(nil)
+	_ sim.WindowObserver   = (*Rule)(nil)
+	_ sim.GitDirsObserver  = (*Rule)(nil)
+	_ sim.AnswersObserver  = (*Rule)(nil)
+	_ sim.EntryObserver    = (*Rule)(nil)
+	_ sim.QuestionObserver = (*Rule)(nil)
+	_ sim.GroupsBuilt      = (*Rule)(nil)
+	_ io.Closer            = (*Rule)(nil)
 )
 
 // ObserveWindow reads the run-safe window once before any queue step: a feed of each observed
-// repository and what that repository's read gaps leave unknown (classifyGaps). It refuses a
-// repos name that is no repository the window records.
+// repository, what that repository's read gaps leave unknown (classifyGaps), and an empty book
+// of its Git questions. It refuses a repos name that is no repository the window records.
 func (r *Rule) ObserveWindow(w *window.Window) error {
 	repos := r.repos
 	if repos == nil {
@@ -92,6 +102,7 @@ func (r *Rule) ObserveWindow(w *window.Window) error {
 	r.reachEnd = w.End().UTC()
 	r.feeds = make(map[string]*windowfeed.Feed, len(repos))
 	r.gaps = make(map[string]*gaps, len(repos))
+	r.books = make(map[string]*questionBook, len(repos))
 	r.created = make(map[string]map[int]time.Time, len(repos))
 	for _, repo := range repos {
 		feed, err := windowfeed.New(w, []string{repo})
@@ -104,6 +115,7 @@ func (r *Rule) ObserveWindow(w *window.Window) error {
 			return err
 		}
 		r.feeds[repo], r.gaps[repo] = feed, classifyGaps(repo, view.Unreadable)
+		r.books[repo] = &questionBook{conflicts: make(map[[16]byte]struct{}), carries: make(map[[16]byte]struct{})}
 		pulls := w.Repositories[repo].PullRequests
 		created := make(map[int]time.Time, len(pulls))
 		for i := range pulls {
@@ -129,8 +141,13 @@ func (r *Rule) ConfigureGitDirs(dirs map[string]string) error {
 		return fmt.Errorf("create recorded-window scratch: %w", err)
 	}
 	r.scratchParent = parent
-	r.readers = make(map[string]*gitReader, len(dirs))
+	if r.readers == nil {
+		r.readers = make(map[string]*gitReader, len(dirs))
+	}
 	for _, repo := range slices.Sorted(maps.Keys(dirs)) {
+		if r.readers[repo] != nil {
+			return errors.Join(oneSource(repo), r.Close())
+		}
 		executor, err := bridge.NewLocalExecutor(context.Background(), dirs[repo], repo, parent, 0)
 		if err != nil {
 			return errors.Join(fmt.Errorf("open captured clone of %s: %w", repo, err), r.Close())
@@ -143,11 +160,61 @@ func (r *Rule) ConfigureGitDirs(dirs map[string]string) error {
 	return nil
 }
 
+// ConfigureAnswers reads the answers file of each repository paths names (bridge.ReadAnswerFile)
+// and loads it in place of a captured clone (LoadAnswers).
+func (r *Rule) ConfigureAnswers(paths map[string]string) error {
+	for _, repo := range slices.Sorted(maps.Keys(paths)) {
+		file, err := bridge.ReadAnswerFile(paths[repo], repo)
+		if err != nil {
+			return fmt.Errorf("read the answers file of %s: %w", repo, err)
+		}
+		if err := r.LoadAnswers(repo, file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// LoadAnswers makes f repo's source of Git answers: its conflict answers, by their base and
+// question, and its carry answers, by their base and pair, fill the memos of a reader with no
+// executor, so a question f lacks stays unanswered. Recorded Git gaps still withhold the answers
+// they cover. It refuses a repository that has a captured clone or another answers file.
+func (r *Rule) LoadAnswers(repo string, f bridge.AnswerFile) error {
+	if f.Repo != repo {
+		return fmt.Errorf("the answers file of %s holds another repository's answers", repo)
+	}
+	if r.readers[repo] != nil {
+		return oneSource(repo)
+	}
+	reader := &gitReader{
+		carry:     make(map[bridge.CarryQuestion]bridge.ForwardMergeAnswer, len(f.Carries)),
+		conflicts: make(bridge.Answers, len(f.Conflicts)),
+	}
+	for _, conflict := range f.Conflicts {
+		reader.conflicts[bridge.ConflictKeyOf(conflict.Base, conflict.Answer.Question)] = conflict.Answer
+	}
+	for _, carry := range f.Carries {
+		reader.carry[bridge.CarryQuestion{Base: carry.Base, Pair: carry.Answer.Pair}] = carry.Answer
+	}
+	if r.readers == nil {
+		r.readers = make(map[string]*gitReader)
+	}
+	r.readers[repo] = reader
+	return nil
+}
+
+// oneSource refuses a second source of Git answers for repo.
+func oneSource(repo string) error {
+	return fmt.Errorf("%s has a source of Git answers already: a repository takes one captured clone or one answers file", repo)
+}
+
 // Close removes only owned executors and their scratch parent. Repeated calls are harmless.
 func (r *Rule) Close() error {
 	var err error
 	for _, repo := range slices.Sorted(maps.Keys(r.readers)) {
-		err = errors.Join(err, r.readers[repo].executor.Close())
+		if executor := r.readers[repo].executor; executor != nil {
+			err = errors.Join(err, executor.Close())
+		}
 	}
 	r.readers = nil
 	r.created = nil
@@ -166,6 +233,65 @@ func (r *Rule) OtherVerdictCounts() map[string]int { return r.others }
 
 // ObservationErr returns the first fatal observation error, including a retained-row refusal.
 func (r *Rule) ObservationErr() error { return r.err }
+
+// QuestionReports returns each observed repository's account of its Git questions, in the
+// order of their names.
+func (r *Rule) QuestionReports() []sim.QuestionReport {
+	reports := make([]sim.QuestionReport, 0, len(r.books))
+	for _, repo := range slices.Sorted(maps.Keys(r.books)) {
+		b := r.books[repo]
+		reports = append(reports, sim.QuestionReport{
+			Repo: repo, Steps: b.steps, Unplanned: b.unplanned, Asked: b.asked,
+			Distinct: len(b.conflicts), DistinctCapped: b.conflictsCapped, Covered: b.covered,
+			Unanswered: b.unanswered, MaxPerStep: b.maxPerStep, CarryAsked: b.carryAsked,
+			CarryDistinct: len(b.carries), CarryDistinctCapped: b.carriesCapped,
+		})
+	}
+	return reports
+}
+
+// RecordQuestions keeps the distinct questions of each repository paths names, for
+// WriteQuestions to write to its path. It refuses a repository the rule does not observe and a
+// path that exists already, before any step, rather than after the run.
+func (r *Rule) RecordQuestions(paths map[string]string) error {
+	for _, repo := range slices.Sorted(maps.Keys(paths)) {
+		book := r.books[repo]
+		if book == nil {
+			return fmt.Errorf("recorded-window observes no repository %s, so it records none of its questions", repo)
+		}
+		path := paths[repo]
+		if _, err := os.Lstat(path); err == nil {
+			return fmt.Errorf("the questions file %s of %s exists already, and it is never overwritten", path, repo)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("check the questions file of %s: %w", repo, err)
+		}
+		book.file, book.bases, book.path = &bridge.QuestionFile{Repo: repo}, make(map[string]int), path
+	}
+	return nil
+}
+
+// Questions returns the distinct questions recorded for repo, in the order the run first listed
+// them, and false for a repository whose questions the rule does not record.
+func (r *Rule) Questions(repo string) (bridge.QuestionFile, bool) {
+	book := r.books[repo]
+	if book == nil || book.file == nil {
+		return bridge.QuestionFile{}, false
+	}
+	return *book.file, true
+}
+
+// WriteQuestions writes each recorded repository's questions to the new file RecordQuestions
+// named for it (bridge.WriteQuestionFile).
+func (r *Rule) WriteQuestions() error {
+	for _, repo := range slices.Sorted(maps.Keys(r.books)) {
+		if book := r.books[repo]; book.file != nil {
+			if err := bridge.WriteQuestionFile(book.path, *book.file); err != nil {
+				return fmt.Errorf("write the questions of %s: %w", repo, err)
+			}
+		}
+	}
+	return nil
+}
 
 // RebuiltGroups delegates the queue's rebuild accounting unchanged.
 func (r *Rule) RebuiltGroups(repo string) []time.Time { return r.github.RebuiltGroups(repo) }
@@ -268,8 +394,11 @@ func (r *Rule) record(q sim.Queue, pulls []sim.QueuePull, evaluation bridge.Eval
 	}
 }
 
-// judge prepares once so carry proof, conflict planning and evaluation share one snapshot.
-// Answers the repository's Git gaps cover are never asked and stay unanswered.
+// judge prepares once so carry proof, conflict planning and evaluation share one snapshot. It
+// lists the snapshot's carry questions, and its conflict questions where it has a read moment
+// and a base, whatever source of Git answers the repository has, and counts them in the
+// repository's book. Answers the repository's Git gaps cover are never asked and stay
+// unanswered; a clone is asked only what its memo lacks, and an answers file is never asked.
 func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) bridge.Evaluation {
 	if r.err != nil {
 		return bridge.Evaluation{}
@@ -279,33 +408,32 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) bridge.Evaluation {
 		r.err = fmt.Errorf("prepare %s at %s: %w", in.Repo, at.Format(time.RFC3339Nano), err)
 		return bridge.Evaluation{}
 	}
-	reader := r.readers[in.Repo]
-	var unknown unknownAnswers
-	if reader != nil {
-		unknown = r.gaps[in.Repo].answers(in.PullRequests)
-	}
+	reader, book := r.readers[in.Repo], r.books[in.Repo]
+	unknown := r.gaps[in.Repo].answers(in.PullRequests)
 	lookups := bridge.CarryLookups{}
 	carryQuestions := prepared.CarryQuestions()
 	if reader != nil && len(carryQuestions) > 0 {
 		memo := reader.carry
-		var byBase map[string][]bridge.ForwardMergePair
-		for _, q := range carryQuestions {
-			if _, held := memo[q]; !held && !unknown.carry(q.Pair) {
-				if byBase == nil {
-					byBase = make(map[string][]bridge.ForwardMergePair)
+		if reader.executor != nil {
+			var byBase map[string][]bridge.ForwardMergePair
+			for _, q := range carryQuestions {
+				if _, held := memo[q]; !held && !unknown.carry(q.Pair) {
+					if byBase == nil {
+						byBase = make(map[string][]bridge.ForwardMergePair)
+					}
+					byBase[q.Base] = append(byBase[q.Base], q.Pair)
 				}
-				byBase[q.Base] = append(byBase[q.Base], q.Pair)
 			}
-		}
-		for _, base := range slices.Sorted(maps.Keys(byBase)) {
-			for batch := range slices.Chunk(byBase[base], bridge.MaxBatchSize) {
-				response, err := reader.executor.ForwardMerges(context.Background(), base, batch)
-				if err != nil {
-					r.err = fmt.Errorf("forward merges of %s at %s: %w", in.Repo, base, err)
-					return bridge.Evaluation{}
-				}
-				for _, answer := range response.Answers {
-					memo[bridge.CarryQuestion{Base: base, Pair: answer.Pair}] = answer
+			for _, base := range slices.Sorted(maps.Keys(byBase)) {
+				for batch := range slices.Chunk(byBase[base], bridge.MaxBatchSize) {
+					response, err := reader.executor.ForwardMerges(context.Background(), base, batch)
+					if err != nil {
+						r.err = fmt.Errorf("forward merges of %s at %s: %w", in.Repo, base, err)
+						return bridge.Evaluation{}
+					}
+					for _, answer := range response.Answers {
+						memo[bridge.CarryQuestion{Base: base, Pair: answer.Pair}] = answer
+					}
 				}
 			}
 		}
@@ -319,9 +447,17 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) bridge.Evaluation {
 	}
 	// Account stays nil: Git email addresses are not recorded GitHub identities.
 	preparedWindow := prepared.ProveCarry(lookups)
+	planned := in.ReadAt != nil && in.BaseSHA != ""
+	var questions []bridge.Question
+	if planned {
+		questions = preparedWindow.Questions()
+	}
+	if err := book.count(in.BaseSHA, planned, questions, carryQuestions); err != nil {
+		r.err = err
+		return bridge.Evaluation{}
+	}
 	var answers bridge.Answers
-	if reader != nil && in.ReadAt != nil && in.BaseSHA != "" {
-		questions := preparedWindow.Questions()
+	if reader != nil && planned {
 		answers = reader.conflicts
 		var pending []bridge.Question
 		withheld := false
@@ -333,7 +469,7 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) bridge.Evaluation {
 				}
 				continue
 			}
-			if _, held := answers[key]; !held {
+			if _, held := answers[key]; !held && reader.executor != nil {
 				pending = append(pending, q)
 			}
 		}
@@ -349,7 +485,8 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) bridge.Evaluation {
 		}
 		if withheld {
 			// The memo may hold a covered question another snapshot asked under other pull
-			// requests' heads; the judge reads only this snapshot's answered, uncovered questions.
+			// requests' heads, or an answers file may hold it; the judge reads only this
+			// snapshot's answered, uncovered questions.
 			known := make(bridge.Answers, len(questions))
 			for _, q := range questions {
 				key := bridge.ConflictKeyOf(in.BaseSHA, q)
@@ -360,7 +497,159 @@ func (r *Rule) judge(in bridge.SnapshotInput, at time.Time) bridge.Evaluation {
 			answers = known
 		}
 	}
+	book.settle(in.BaseSHA, questions, unknown, answers)
 	return preparedWindow.Judge(answers)
+}
+
+// distinctQuestionBound is the most distinct keys a book holds of either kind of question: past
+// it the count stops growing and says it is a lower bound. recordedQuestionBound is the most
+// distinct questions of either kind a recorded repository's questions file keeps: a run that
+// plans more fails, since a file that lost some questions would leave them unanswered unseen.
+const (
+	distinctQuestionBound = 4_000_000
+	recordedQuestionBound = 3_000_000
+)
+
+// distinctBound and recordBound are distinctQuestionBound and recordedQuestionBound, which a
+// test lowers.
+var (
+	distinctBound = distinctQuestionBound
+	recordBound   = recordedQuestionBound
+)
+
+// questionBook is one observed repository's account of the Git questions its entry steps listed
+// (sim.QuestionReport), and, for a repository RecordQuestions names, those questions themselves.
+type questionBook struct {
+	steps      int
+	unplanned  int
+	asked      int
+	covered    int
+	unanswered int
+	maxPerStep int
+	carryAsked int
+	// conflicts and carries hold a key of each distinct question listed (add), and their Capped
+	// fields say the set reached distinctBound and stopped growing.
+	conflicts, carries             map[[16]byte]struct{}
+	conflictsCapped, carriesCapped bool
+	// key is the buffer each question's key is hashed from.
+	key []byte
+	// file is a recorded repository's distinct questions in the order first listed: bases is
+	// the place of each base in file.Bases, kept counts the questions of each kind file holds,
+	// and path is where WriteQuestions writes it. file is nil for every other repository.
+	file                       *bridge.QuestionFile
+	bases                      map[string]int
+	keptConflicts, keptCarries int
+	path                       string
+}
+
+// count adds one entry step to the book: the conflict questions listed at base, none where the
+// step has no read moment or no base (planned false), and its carry questions. A recorded
+// repository keeps each question the first time it is listed, and fails past recordBound or
+// once a distinct set stops growing, since its file would then lose questions.
+func (b *questionBook) count(base string, planned bool, questions []bridge.Question, carries []bridge.CarryQuestion) error {
+	if b == nil {
+		return nil
+	}
+	b.steps++
+	if !planned {
+		b.unplanned++
+	}
+	b.asked += len(questions)
+	b.maxPerStep = max(b.maxPerStep, len(questions))
+	b.carryAsked += len(carries)
+	for _, q := range questions {
+		if b.add(b.conflicts, &b.conflictsCapped, base, q.Below, q.Head, q.Protected) && b.file != nil {
+			if err := b.keepConflict(base, q); err != nil {
+				return err
+			}
+		}
+	}
+	for _, carry := range carries {
+		if b.add(b.carries, &b.carriesCapped, carry.Base, carry.Pair.From, carry.Pair.To) && b.file != nil {
+			if err := b.keepCarry(carry); err != nil {
+				return err
+			}
+		}
+	}
+	if b.file != nil && (b.conflictsCapped || b.carriesCapped) {
+		return fmt.Errorf("the distinct questions of %s passed the %d keys a count holds, so its questions file would lose some",
+			b.file.Repo, distinctBound)
+	}
+	return nil
+}
+
+// add puts the key of parts in set, and reports whether set lacked it. A key is the first 16
+// bytes of the SHA-256 of the parts joined by NUL bytes. A set of distinctBound keys takes no
+// more, and capped then says its count is a lower bound.
+func (b *questionBook) add(set map[[16]byte]struct{}, capped *bool, parts ...string) bool {
+	b.key = b.key[:0]
+	for i, part := range parts {
+		if i > 0 {
+			b.key = append(b.key, 0)
+		}
+		b.key = append(b.key, part...)
+	}
+	sum := sha256.Sum256(b.key)
+	key := [16]byte(sum[:16])
+	if _, held := set[key]; held {
+		return false
+	}
+	if len(set) >= distinctBound {
+		*capped = true
+		return false
+	}
+	set[key] = struct{}{}
+	return true
+}
+
+// keepConflict adds q, listed at base for the first time, to the recorded file.
+func (b *questionBook) keepConflict(base string, q bridge.Question) error {
+	if b.keptConflicts >= recordBound {
+		return b.pastRecordBound("conflict")
+	}
+	at, held := b.bases[base]
+	if !held {
+		at = len(b.file.Bases)
+		b.bases[base] = at
+		b.file.Bases = append(b.file.Bases, bridge.BaseQuestions{Base: base})
+	}
+	b.file.Bases[at].Questions = append(b.file.Bases[at].Questions, q)
+	b.keptConflicts++
+	return nil
+}
+
+// keepCarry adds carry, listed for the first time, to the recorded file.
+func (b *questionBook) keepCarry(carry bridge.CarryQuestion) error {
+	if b.keptCarries >= recordBound {
+		return b.pastRecordBound("carry")
+	}
+	b.file.Carries = append(b.file.Carries, bridge.BaseCarry{Base: carry.Base, From: carry.Pair.From, To: carry.Pair.To})
+	b.keptCarries++
+	return nil
+}
+
+// pastRecordBound refuses one more distinct question of kind for the recorded file.
+func (b *questionBook) pastRecordBound(kind string) error {
+	return fmt.Errorf("recorded-window keeps at most %d distinct %s questions of %s for its questions file, and the run plans more: "+
+		"a file that lost some would leave them unanswered unseen", recordBound, kind, b.file.Repo)
+}
+
+// settle counts, of one step's conflict questions listed at base, those unknown covers, and of
+// the others those answers holds no answer to, or only an error answer, which the evaluator
+// reads as none.
+func (b *questionBook) settle(base string, questions []bridge.Question, unknown unknownAnswers, answers bridge.Answers) {
+	if b == nil {
+		return
+	}
+	for _, q := range questions {
+		if unknown.conflict(q) {
+			b.covered++
+			continue
+		}
+		if answer, held := answers[bridge.ConflictKeyOf(base, q)]; !held || answer.Verdict == bridge.VerdictError {
+			b.unanswered++
+		}
+	}
 }
 
 // gaps classifies one repository view's untimed unreadable entries once.

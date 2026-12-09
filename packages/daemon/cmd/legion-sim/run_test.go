@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,8 +11,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	bridge "github.com/sjawhar/envoy/mergewindowreplay"
 	"github.com/sjawhar/legion/daemon/internal/sim"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // `legion-sim run --models <fit>` takes every length and every outcome of the work from models
@@ -91,8 +96,8 @@ func TestLegionSimRunsTheLargestSeed(t *testing.T) {
 func TestLegionSimRunPrintsRecordedWindowVerdicts(t *testing.T) {
 	t.Parallel()
 	binary := buildLegionSim(t)
-	window := filepath.Join("..", "..", "internal", "sim", "testdata", "windows", "merge-window.json")
-	args := []string{"run", "--window", window, "--merge", "recorded-window", "--seed", "1"}
+	fixture := filepath.Join("..", "..", "internal", "sim", "testdata", "windows", "merge-window.json")
+	args := []string{"run", "--window", fixture, "--merge", "recorded-window", "--seed", "1"}
 	var result sim.Result
 	out := runLegionSim(t, binary, append(args, "--json")...)
 	if err := json.Unmarshal([]byte(out), &result); err != nil {
@@ -133,7 +138,7 @@ func TestLegionSimRunPrintsRecordedWindowVerdicts(t *testing.T) {
 			t.Errorf("text report omitted %q:\n%s", want, text)
 		}
 	}
-	refused, code := runLegionSimFailing(t, binary, "run", "--window", window, "--merge", "recorded-window+repos=acme/missing")
+	refused, code := runLegionSimFailing(t, binary, "run", "--window", fixture, "--merge", "recorded-window+repos=acme/missing")
 	if code != 2 || !strings.Contains(refused, "acme/missing is no repository the window records") {
 		t.Fatalf("a repos name the window does not record was not refused: status %d\n%s", code, refused)
 	}
@@ -185,5 +190,173 @@ func TestLegionSimRunTakesCapturedGitClones(t *testing.T) {
 	help := runLegionSim(t, binary, "run", "--help")
 	if !strings.Contains(help, "--git") || !strings.Contains(help, "<owner>/<repo>=<path>") {
 		t.Errorf("run help omitted captured clone format:\n%s", help)
+	}
+}
+
+// gitWindowFile writes the merge-window fixture over a repository of real commits, and answers
+// the window file and the repository: #10 stands at protected and #20 at conflicting, which
+// changes protected's file, and the other project's #30 at clean, each made on base, the
+// default branch's one commit.
+func gitWindowFile(t *testing.T) (windowPath, source string) {
+	t.Helper()
+	source = filepath.Join(t.TempDir(), "source")
+	if err := os.Mkdir(source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", source}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.invalid",
+			"GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.invalid")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	commit := func(file, content string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(source, file), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		git("add", file)
+		git("-c", "commit.gpgsign=false", "commit", "--quiet", "-m", content)
+		return git("rev-parse", "HEAD")
+	}
+	git("init", "--quiet", "--initial-branch=main")
+	base := commit("shared.txt", "base\n")
+	protected := commit("shared.txt", "protected\n")
+	git("checkout", "--quiet", "--detach", base)
+	conflicting := commit("shared.txt", "conflicting\n")
+	git("checkout", "--quiet", "--detach", base)
+	clean := commit("separate.txt", "clean\n")
+	w, _, err := window.Read(filepath.Join("..", "..", "internal", "sim", "testdata", "windows", "merge-window.json"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := w.Repositories["acme/repo-1"]
+	repo.BaseCommits[0].Branch, repo.BaseCommits[0].SHA = "main", base
+	for i, sha := range []string{protected, conflicting} {
+		p := &repo.PullRequests[i]
+		p.Heads = []window.PRHead{{At: p.Created, SHA: sha, Tip: sha, MergeBase: base}}
+	}
+	peer := repo.PullRequests[0]
+	peer.Number, peer.Issue, peer.OtherProject, peer.State = 30, "", true, "open"
+	peer.Created, peer.Merged, peer.Closed = w.From, time.Time{}, time.Time{}
+	peer.QueueStays, peer.Reviews = nil, nil
+	peer.Heads = []window.PRHead{{At: w.From, SHA: clean, Tip: clean, MergeBase: base}}
+	repo.PullRequests = append(repo.PullRequests, peer)
+	windowPath = filepath.Join(t.TempDir(), "window.json.gz")
+	if _, _, err := window.Write(windowPath, w); err != nil {
+		t.Fatal(err)
+	}
+	return windowPath, source
+}
+
+// runLegionSimStdout runs the built command with args and answers its stdout, failing t for a
+// run that does not exit 0. The canonical Git worker logs to stderr as it answers, so stderr is
+// not read.
+func runLegionSimStdout(t *testing.T, binary string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(binary, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("legion-sim %s: %v, stderr %q", strings.Join(args, " "), err, stderr.String())
+	}
+	return stdout.String()
+}
+
+// `--questions-out` writes a recorded repository's distinct Git questions to a new file, which
+// a path that exists, a rule that plans none or a repository the rule does not observe refuses.
+// An answers file the canonical executor made of those questions stands in for the clone
+// (`--answers`), and the text output counts the questions.
+func TestLegionSimRunWritesQuestionsAndReadsAnswers(t *testing.T) {
+	t.Parallel()
+	binary := buildLegionSim(t)
+	windowPath, source := gitWindowFile(t)
+	dir := t.TempDir()
+	questionsPath := filepath.Join(dir, "questions.json.gz")
+	run := func(args ...string) sim.Result {
+		t.Helper()
+		out := runLegionSimStdout(t, binary, append([]string{"run", "--window", windowPath, "--merge", "recorded-window", "--json"}, args...)...)
+		var result sim.Result
+		if err := json.Unmarshal([]byte(out), &result); err != nil {
+			t.Fatalf("legion-sim run --json: %v\n%s", err, out)
+		}
+		return result
+	}
+	cloned := run("--git", "acme/repo-1="+source, "--questions-out", "acme/repo-1="+questionsPath)
+	questions, err := bridge.ReadQuestionFile(questionsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cloned.Questions) != 1 || cloned.Questions[0].Distinct == 0 || len(questions.Bases) == 0 {
+		t.Fatalf("the clone run planned %+v and wrote %+v", cloned.Questions, questions)
+	}
+	executor, err := bridge.NewLocalExecutor(t.Context(), source, questions.Repo, t.TempDir(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers := bridge.AnswerFile{Repo: questions.Repo, Method: bridge.MethodVersion}
+	for _, base := range questions.Bases {
+		for batch := range slices.Chunk(base.Questions, bridge.MaxBatchSize) {
+			response, err := executor.Conflicts(t.Context(), base.Base, batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, answer := range response.Answers {
+				answers.Conflicts = append(answers.Conflicts, bridge.BaseAnswer{Base: base.Base, Answer: answer})
+			}
+		}
+	}
+	for _, carry := range questions.Carries {
+		response, err := executor.ForwardMerges(t.Context(), carry.Base, []bridge.ForwardMergePair{{From: carry.From, To: carry.To}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, answer := range response.Answers {
+			answers.Carries = append(answers.Carries, bridge.BaseCarryAnswer{Base: carry.Base, Answer: answer})
+		}
+	}
+	if err := executor.Close(); err != nil {
+		t.Fatal(err)
+	}
+	answersPath := filepath.Join(dir, "answers.json")
+	if err := bridge.WriteAnswerFile(answersPath, answers); err != nil {
+		t.Fatal(err)
+	}
+	read := run("--answers", "acme/repo-1="+answersPath)
+	if !reflect.DeepEqual(read.EntryVerdicts, cloned.EntryVerdicts) || !reflect.DeepEqual(read.Questions, cloned.Questions) {
+		t.Fatalf("--answers did not stand in for --git:\nanswers: %+v\nclone: %+v", read.Questions, cloned.Questions)
+	}
+	q := read.Questions[0]
+	line := fmt.Sprintf("questions acme/repo-1: %d entry steps, %d with no read moment or base, %d listed (%d distinct), "+
+		"%d covered by a recorded Git gap, %d unanswered, carry %d listed (%d distinct), most in one step %d",
+		q.Steps, q.Unplanned, q.Asked, q.Distinct, q.Covered, q.Unanswered, q.CarryAsked, q.CarryDistinct, q.MaxPerStep)
+	if text := runLegionSimStdout(t, binary, "run", "--window", windowPath, "--merge", "recorded-window",
+		"--answers", "acme/repo-1="+answersPath); !strings.Contains(text, line) {
+		t.Errorf("text report omitted %q:\n%s", line, text)
+	}
+	for _, row := range []struct {
+		args []string
+		says string
+	}{
+		{[]string{"--merge", "recorded-window", "--questions-out", "acme/repo-1=" + questionsPath}, "exists already"},
+		{[]string{"--merge", "github-queue", "--questions-out", "acme/repo-1=" + filepath.Join(dir, "github.json")}, "--questions-out"},
+		{[]string{"--merge", "recorded-window+repos=acme/repo-1", "--questions-out", "acme/missing=" + filepath.Join(dir, "missing.json")},
+			"observes no repository acme/missing"},
+		{[]string{"--merge", "recorded-window", "--git", "acme/repo-1=" + source, "--answers", "acme/repo-1=" + answersPath},
+			"both a captured clone and an answers file"},
+		{[]string{"--merge", "recorded-window", "--answers", "acme/repo-1=one", "--answers", "acme/repo-1=two"}, "names two answers files"},
+	} {
+		out, code := runLegionSimFailing(t, binary, append([]string{"run", "--window", windowPath}, row.args...)...)
+		if code != 2 || !strings.Contains(out, row.says) {
+			t.Errorf("legion-sim run %v: status %d\n%s\nwant 2 and a refusal saying %q", row.args, code, out, row.says)
+		}
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
+		t.Fatalf("the refused runs left %d files beside the questions and answers, %v", len(entries)-2, err)
 	}
 }

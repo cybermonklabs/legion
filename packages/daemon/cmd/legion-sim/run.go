@@ -26,7 +26,7 @@ import (
 // seeds.
 func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 	var windowPath, sha256, admission, merge, priority, scenario, seeds, modelsPath string
-	var gitDirs []string
+	var gitDirs, answers, questionsOut []string
 	var seed uint64
 	var slowdown float64
 	var asJSON bool
@@ -55,9 +55,20 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 			if err != nil {
 				return usageError{err}
 			}
-			clones, err := readGitDirs("--git", gitDirs)
+			clones, err := readRepoPaths("--git", "clones", gitDirs)
 			if err != nil {
 				return err
+			}
+			answerFiles, err := readRepoPaths("--answers", "answers files", answers)
+			if err != nil {
+				return err
+			}
+			questionFiles, err := readRepoPaths("--questions-out", "questions files", questionsOut)
+			if err != nil {
+				return err
+			}
+			if rule, _, _ := strings.Cut(merge, "+"); len(questionFiles) > 0 && rule != "recorded-window" {
+				return usageError{fmt.Errorf("--questions-out writes the Git questions recorded-window plans, and --merge %s is no recorded-window rule", merge)}
 			}
 			w, _, err := window.Read(windowPath, sha256)
 			if err != nil {
@@ -66,7 +77,7 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 			options := sim.Options{
 				Rules: rules, Admission: admission, Merge: merge, Priority: priority,
 				Seeds: named, Scenario: scenario, Slowdown: slowdown,
-				GitDirs: clones,
+				GitDirs: clones, Answers: answerFiles, QuestionsOut: questionFiles,
 			}
 			if modelsPath != "" {
 				models, err := fit.ReadModels(modelsPath)
@@ -105,6 +116,10 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 		"a models file of `legion-sim fit`: lengths, outcomes, provider tokens and kills come from it")
 	cmd.Flags().StringArrayVar(&gitDirs, "git", nil,
 		"a captured local clone for recorded-window, as <owner>/<repo>=<path> (repeatable)")
+	cmd.Flags().StringArrayVar(&answers, "answers", nil,
+		"a Git answers file for recorded-window in place of a clone, as <owner>/<repo>=<path> (repeatable)")
+	cmd.Flags().StringArrayVar(&questionsOut, "questions-out", nil,
+		"a new file recorded-window writes a repository's distinct Git questions to after the first seed, as <owner>/<repo>=<path> (repeatable)")
 	cmd.Flags().StringVar(&scenario, "scenario", string(sim.ScenarioNone),
 		"the work of an issue the record never started: none, drawn or drawn-done")
 	cmd.Flags().Float64Var(&slowdown, "slowdown", 1,
@@ -177,8 +192,9 @@ func seedsNamed(text string, seed uint64) ([]uint64, error) {
 // conflict decision with the model the questions git could not answer were drawn from and the
 // reads the window's reader built, the removals the reader's classifier named, one line for
 // each issue, the merge rule's own verdict of each entering pull request with the count of each
-// kind of the verdicts it prints no row of, and each measure with its mean, its 95% interval and
-// its standard error over the seeds.
+// kind of the verdicts it prints no row of and one line of each repository's Git questions
+// (questionsLine), and each measure with its mean, its 95% interval and its standard error over
+// the seeds.
 func printRun(stdout io.Writer, report sim.Report) {
 	picked := map[sim.Kind]sim.RuleUsed{}
 	for _, rule := range report.Picked {
@@ -242,6 +258,9 @@ func printRun(stdout io.Writer, report sim.Report) {
 		for _, kind := range slices.Sorted(maps.Keys(report.OtherVerdictCounts)) {
 			fmt.Fprintf(stdout, "    %s: %d\n", kind, report.OtherVerdictCounts[kind])
 		}
+		for _, questions := range report.Questions {
+			fmt.Fprintf(stdout, "  %s\n", questionsLine(questions))
+		}
 		for _, v := range report.EntryVerdicts {
 			fmt.Fprintf(stdout, "  %s at %s entry #%d: #%d %s %s (queue cap %d, %s mode)\n",
 				v.Repo, v.At, v.Entry, v.PullRequest, v.Head, v.Kind, v.QueueCap, v.ApprovalMode)
@@ -254,12 +273,35 @@ func printRun(stdout io.Writer, report sim.Report) {
 			}
 		}
 	}
+	if len(report.EntryVerdicts) == 0 {
+		for _, questions := range report.Questions {
+			fmt.Fprintln(stdout, questionsLine(questions))
+		}
+	}
 	fmt.Fprintln(stdout, "measures:")
 	for _, measure := range report.Measures {
 		fmt.Fprintf(stdout, "  %s: mean %s, 95%% interval %s to %s, standard error %s\n",
 			measure.Measure, sim.Number(measure.Mean), sim.Number(measure.Low), sim.Number(measure.High),
 			sim.Number(measure.StandardError))
 	}
+}
+
+// questionsLine is one repository's account of the Git questions a run planned at its entry
+// steps, as the text output prints it. A distinct count that reached its bound says it is a
+// lower bound.
+func questionsLine(q sim.QuestionReport) string {
+	return fmt.Sprintf("questions %s: %d entry steps, %d with no read moment or base, %d listed (%s), "+
+		"%d covered by a recorded Git gap, %d unanswered, carry %d listed (%s), most in one step %d",
+		q.Repo, q.Steps, q.Unplanned, q.Asked, distinctText(q.Distinct, q.DistinctCapped),
+		q.Covered, q.Unanswered, q.CarryAsked, distinctText(q.CarryDistinct, q.CarryDistinctCapped), q.MaxPerStep)
+}
+
+// distinctText is a distinct count as questionsLine writes it.
+func distinctText(distinct int, capped bool) string {
+	if capped {
+		return fmt.Sprintf("%d distinct, at least: counting stopped at the bound", distinct)
+	}
+	return fmt.Sprintf("%d distinct", distinct)
 }
 
 // seedsText is the seeds as the text output names them: `<first>-<last>` for a run of every

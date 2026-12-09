@@ -37,6 +37,34 @@ type Result struct {
 	EntryVerdictCounts map[string]int `json:"entryVerdictCounts,omitempty"`
 	OtherVerdictCounts map[string]int `json:"otherVerdictCounts,omitempty"`
 	EntryVerdictBound  int            `json:"entryVerdictBound,omitempty"`
+	// Questions is the optional merge rule's account of the Git questions it planned at those
+	// steps, one for each repository it observes, in the order of their names. Report keeps the
+	// first seed's.
+	Questions []QuestionReport `json:"questions,omitempty"`
+}
+
+// QuestionReport is one repository's Git questions over a run's entry steps. Steps is the
+// entry steps observed, and Unplanned those with no read moment or no base commit, at which no
+// conflict question is listed. Asked is the conflict questions listed over the steps, a
+// question listed at several steps counted at each, and MaxPerStep the most listed at one step;
+// Distinct is the different questions among them. Covered is the listed questions a recorded
+// Git gap makes unknown, and Unanswered the others that had no answer, or an error answer, once
+// the run had asked its source of Git answers. CarryAsked and CarryDistinct count the
+// forward-merge carry questions likewise. A distinct count past the observer's bound stops
+// growing, and its Capped field says the count is then a lower bound.
+type QuestionReport struct {
+	Repo                string `json:"repo"`
+	Steps               int    `json:"steps"`
+	Unplanned           int    `json:"unplanned"`
+	Asked               int    `json:"asked"`
+	Distinct            int    `json:"distinct"`
+	DistinctCapped      bool   `json:"distinctCapped"`
+	Covered             int    `json:"covered"`
+	Unanswered          int    `json:"unanswered"`
+	MaxPerStep          int    `json:"maxPerStep"`
+	CarryAsked          int    `json:"carryAsked"`
+	CarryDistinct       int    `json:"carryDistinct"`
+	CarryDistinctCapped bool   `json:"carryDistinctCapped"`
 }
 
 // MaxEntryVerdicts is the most entry verdict rows a run keeps (Result.EntryVerdicts). An observer

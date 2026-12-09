@@ -29,6 +29,13 @@ type Options struct {
 	// GitDirs names captured local clones by owner/repo for an optional merge-rule
 	// observer. No clone means no local Git answer, never an assumed clean answer.
 	GitDirs map[string]string
+	// Answers names Git answers files by owner/repo for an optional merge-rule observer
+	// (AnswersObserver), each in place of a captured clone: a repository takes one of the two.
+	Answers map[string]string
+	// QuestionsOut names, by owner/repo, the new file an optional merge-rule observer
+	// (QuestionObserver) writes the distinct Git questions it planned for that repository to,
+	// once the first seed's run has ended.
+	QuestionsOut map[string]string
 	// Seed seeds every draw of the run, and Seeds names a seed for each of the runs RunSeeds
 	// makes; a run of Run reads Seed alone.
 	Seed  uint64
@@ -157,6 +164,11 @@ func (r *run) execute(collect func()) (err error) {
 			return fmt.Errorf("sim: observe merge rule: %w", err)
 		}
 	}
+	if writer, ok := r.merge.(QuestionObserver); ok {
+		if err := writer.WriteQuestions(); err != nil {
+			return fmt.Errorf("sim: write recorded questions: %w", err)
+		}
+	}
 	collect()
 	return nil
 }
@@ -172,7 +184,9 @@ func closeMergeRule(merge MergeRule, err error) error {
 
 // prepare is the run of the window w under the rules opts names, read and ready to run, or the
 // refusal of a name no rule of its kind has, of whatever a rule's own reading of its parameters
-// refuses, or of a slowdown factor that is no factor.
+// refuses, of a slowdown factor that is no factor, of a repository given both a clone and an
+// answers file, and of answers files or question files for a merge rule that reads or records
+// none.
 func prepare(w window.Window, opts Options) (_ *run, err error) {
 	registry := opts.registry()
 	scenario, err := ScenarioNamed(string(opts.Scenario))
@@ -182,6 +196,11 @@ func prepare(w window.Window, opts Options) (_ *run, err error) {
 	opts.Scenario = scenario
 	if opts.Slowdown, err = slowdownOf(opts); err != nil {
 		return nil, err
+	}
+	for _, repo := range slices.Sorted(maps.Keys(opts.Answers)) {
+		if _, cloned := opts.GitDirs[repo]; cloned {
+			return nil, fmt.Errorf("sim: %s has both a captured clone and an answers file; a repository takes one source of Git answers", repo)
+		}
 	}
 	admission, err := Pick[AdmissionRule](registry, Admission, opts.Admission)
 	if err != nil {
@@ -210,6 +229,24 @@ func prepare(w window.Window, opts Options) (_ *run, err error) {
 	if observer, ok := merge.(GitDirsObserver); ok && !opts.skipObservation {
 		if err := observer.ConfigureGitDirs(opts.GitDirs); err != nil {
 			return nil, fmt.Errorf("sim: configure Git clones: %w", err)
+		}
+	}
+	if len(opts.Answers) > 0 && !opts.skipObservation {
+		observer, ok := merge.(AnswersObserver)
+		if !ok {
+			return nil, fmt.Errorf("sim: the merge rule %s reads no Git answers file", opts.Merge)
+		}
+		if err := observer.ConfigureAnswers(opts.Answers); err != nil {
+			return nil, fmt.Errorf("sim: read Git answers files: %w", err)
+		}
+	}
+	if len(opts.QuestionsOut) > 0 && !opts.skipObservation {
+		observer, ok := merge.(QuestionObserver)
+		if !ok {
+			return nil, fmt.Errorf("sim: the merge rule %s records no Git questions", opts.Merge)
+		}
+		if err := observer.RecordQuestions(opts.QuestionsOut); err != nil {
+			return nil, fmt.Errorf("sim: record Git questions: %w", err)
 		}
 	}
 	return newRun(w, admission, merge, priority, opts), nil
@@ -3182,6 +3219,11 @@ func (r *run) result(opts Options) Result {
 		}
 		if others := observer.OtherVerdictCounts(); len(others) > 0 {
 			out.OtherVerdictCounts = maps.Clone(others)
+		}
+	}
+	if observer, ok := r.merge.(QuestionObserver); ok {
+		if reports := observer.QuestionReports(); len(reports) > 0 {
+			out.Questions = slices.Clone(reports)
 		}
 	}
 	for _, key := range r.keys {

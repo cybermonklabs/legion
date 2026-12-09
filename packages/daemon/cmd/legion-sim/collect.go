@@ -163,7 +163,7 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 	if cfg.GitHubTokens, err = readGitHubTokens(f.githubTokenIn); err != nil {
 		return collect.Config{}, err
 	}
-	if cfg.GitDirs, err = readGitDirs("--git-dir", f.gitDirs); err != nil {
+	if cfg.GitDirs, err = readRepoPaths("--git-dir", "clones", f.gitDirs); err != nil {
 		return collect.Config{}, err
 	}
 	if cfg.Parts, err = readParts(f.parts); err != nil {
@@ -184,23 +184,24 @@ func readTime(flag, value string) (time.Time, error) {
 	return at.UTC(), nil
 }
 
-// readGitDirs is the clones the named flags specify, by repository.
-func readGitDirs(flag string, values []string) (map[string]string, error) {
+// readRepoPaths is the path each of the named flags gives a repository, as <owner>/<repo>=<path>,
+// by repository; what names what the paths are in the refusal of two for one repository.
+func readRepoPaths(flag, what string, values []string) (map[string]string, error) {
 	if len(values) == 0 {
 		return nil, nil
 	}
-	dirs := make(map[string]string, len(values))
+	paths := make(map[string]string, len(values))
 	for _, value := range values {
-		repo, dir, found := strings.Cut(value, "=")
-		if !found || repo == "" || dir == "" {
+		repo, path, found := strings.Cut(value, "=")
+		if !found || repo == "" || path == "" {
 			return nil, usageError{fmt.Errorf("%s %q is no <owner>/<repo>=<path>", flag, value)}
 		}
-		if held, taken := dirs[repo]; taken && held != dir {
-			return nil, usageError{fmt.Errorf("%s names two clones of %s: %s and %s", flag, repo, held, dir)}
+		if held, taken := paths[repo]; taken && held != path {
+			return nil, usageError{fmt.Errorf("%s names two %s of %s: %s and %s", flag, what, repo, held, path)}
 		}
-		dirs[repo] = dir
+		paths[repo] = path
 	}
-	return dirs, nil
+	return paths, nil
 }
 
 // readGitHubTokens is the GitHub token of each owner the --github-token-env flags name, by

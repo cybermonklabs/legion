@@ -783,6 +783,11 @@ Bare clones, regular clones and linked worktrees are accepted.
 Omit the flag to observe without Git answers.
 The clone paths are local inputs, not remote URLs.
 
+Repeat `--answers <owner>/<repo>=<path>` to read a Git answers file for a repository in place of its clone.
+A repository takes one captured clone or one answers file: a run given both for one repository is refused with the reason.
+A captured clone or an answers file is the only source of Git answers.
+With neither, every conflict and carry question of that repository stays unanswered.
+
 `internal/windowjudge` connects `windowfeed` to `github.com/sjawhar/envoy/mergewindowreplay`, outside the simulator's network- and store-free packages.
 It calls `Prepare` once per observed entry snapshot, asks `CarryQuestions`, derives approval proofs with `ProveCarry`, asks `Window.Questions`, then evaluates those answers with `Window.Judge`.
 Snapshot building derives rank from recorded issue facts, never from the simulated queue's numeric rank.
@@ -838,7 +843,7 @@ If the entering pull request is in no snapshot head, its row has kind `no-verdic
 Each row names the repository, entry moment and entering pull request, its head, the kind and line, unread facts, missing fields, queue cap and approval mode.
 `entryVerdictCounts` counts these own rows by kind.
 `otherVerdictCounts` counts every other verdict by kind for each waiting entry; the observer retains none of those other rows or their missing and unread lists.
-The text report prints the own counts, then `other rows (not printed):` with its counts, then each own row under `merge window verdicts (first seed)`.
+The text report prints the own counts, then `other rows (not printed):` with its counts, then each repository's questions line, then each own row under `merge window verdicts (first seed)`.
 The retained-row bound is 50,000, stated as `entryVerdictBound: 50000`.
 A run that would retain more fails through the observation-error path, naming the bound and the repository and moment where it was reached.
 Nothing is dropped silently or truncated.
@@ -849,6 +854,47 @@ Listed merges are **NOT PRODUCED**: this run has no merge lister.
 Neither absence is a measured count of zero, and these output channels do not establish the root replay controls.
 These observations do not gate entry, replace the simulator's conflict model or establish full recorded-history parity.
 An all-NotJudged run can identify missing inputs; it proves nothing about whether the merge-window rule is correct on that history.
+
+#### Git questions and their files
+
+The observer lists each snapshot's carry questions, and its directional conflict questions where the snapshot has a read moment and a base commit, whatever source of Git answers the repository has.
+It counts them for each observed repository; listing and counting them changes no verdict.
+JSON output adds `questions`, one entry for each observed repository in the order of their names, for the first seed only.
+`steps` is the entry steps observed, and `unplanned` those with no read moment or no base commit, at which no conflict question is listed.
+`asked` is the conflict questions listed over the steps, a question listed at several steps counted at each, and `maxPerStep` the most listed at one step.
+`distinct` is the different questions among them.
+`covered` is the listed questions a recorded Git gap makes unknown.
+`unanswered` is the other listed questions that had no answer, or only an error answer, once the run had asked its source of Git answers.
+`carryAsked` and `carryDistinct` count the forward-merge carry questions likewise.
+A distinct count holds at most 4,000,000 keys: the first 16 bytes of the SHA-256 of a question's base, below, head and protected commits, or of a carry's base, from and to commits.
+Past that bound the count stops growing, and `distinctCapped` or `carryDistinctCapped` says the number is a lower bound.
+The text report prints one line for each repository: `questions <repo>: <steps> entry steps, <unplanned> with no read moment or base, <asked> listed (<distinct> distinct), <covered> covered by a recorded Git gap, <unanswered> unanswered, carry <carryAsked> listed (<carryDistinct> distinct), most in one step <maxPerStep>`.
+A capped count reads `distinct, at least: counting stopped at the bound` there.
+
+Repeat `--questions-out <owner>/<repo>=<path>` to write a repository's distinct questions to a new file after the first seed's run.
+Only a `recorded-window` rule takes the flag, and the repository must be one the rule observes.
+A path that exists, whether it names a file, a directory or a link, is refused before the run starts.
+The file is written beside its path with mode 0600 and linked into place, so it appears whole or not at all, and a path ending in `.gz` is gzipped.
+The rule keeps the questions of the named repositories alone, at most 3,000,000 distinct questions of each kind.
+A run that plans more, or whose distinct count reaches its bound, fails with the bound and the repository, since a file that lost questions would leave them unanswered unseen.
+
+A questions file holds the repository's name and commit SHAs only: no pull request number, issue key, title, branch, time or path.
+Its JSON is `{"Repo": "<owner>/<name>", "Bases": [{"Base": <sha>, "Questions": [{"below": <sha or "">, "head": <sha>, "protected": <sha>}]}], "Carries": [{"Base": <sha>, "From": <sha>, "To": <sha>}]}`.
+Bases and questions stand in the order the run first listed them.
+`Repo` and `Bases` have the shape the questions reader of `merge-window-replay` reads, and that reader ignores `Carries`.
+
+An answers file holds the canonical worker's answers to a questions file's questions: `{"Repo": "<owner>/<name>", "Method": <method>, "Conflicts": [{"Base": <sha>, "Answer": <answer>}], "Carries": [{"Base": <sha>, "Answer": <answer>}]}`.
+A conflict answer is the worker's `question`, `verdict`, `files`, `file_count`, `error` and `method`, and a carry answer its `pair`, `forward_merge_only`, `conflict_merges` and `error`.
+A build Job makes the file by asking the canonical local executor each question of a questions file; the run only reads it.
+The observer loads its answers into the memos of a reader with no executor.
+A question the file lacks stays unanswered and counts in `unanswered`, and a recorded Git gap withholds a covered answer from the file as it does a memoised one.
+
+`mergewindowreplay.ReadQuestionFile` and `ReadAnswerFile` read plain or gzipped files.
+They refuse, with the reason and without naming any commit, a `Repo` that is no `owner/name` and an answers file of another repository.
+They refuse a commit that is not 40 lowercase hex digits, an empty `below` excepted.
+`ReadAnswerFile` refuses a `Method`, or an answer's `method`, other than the worker's `MethodVersion`.
+Both refuse a question or a carry repeated at its base, more than 5,000,000 entries, and data after the file's JSON value.
+`WriteQuestionFile` and `WriteAnswerFile` refuse a file their readers refuse.
 
 ### The priority rules
 

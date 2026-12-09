@@ -394,6 +394,23 @@ type GitDirsObserver interface {
 	ConfigureGitDirs(map[string]string) error
 }
 
+// AnswersObserver optionally reads Git answers files before any step, each by owner/repo, in
+// place of a captured clone of that repository (Options.Answers). The map is read-only.
+type AnswersObserver interface {
+	ConfigureAnswers(map[string]string) error
+}
+
+// QuestionObserver optionally counts the Git questions it plans at queue-entry moments, for each
+// repository it observes (QuestionReports). It records the distinct questions of each
+// repository RecordQuestions names, by owner/repo, before any step, and WriteQuestions writes
+// each to the path named there once the run's loop has ended with no observation error. The
+// run copies the reports before closing the rule.
+type QuestionObserver interface {
+	QuestionReports() []QuestionReport
+	RecordQuestions(map[string]string) error
+	WriteQuestions() error
+}
+
 // EntryObserver reports the own verdict of each pull request entering a queue, observed at the
 // entry moment, the count by kind of every other verdict observed there, and any fatal
 // observation error. It keeps at most MaxEntryVerdicts verdicts and fails through

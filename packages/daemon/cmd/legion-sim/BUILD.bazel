@@ -35,6 +35,7 @@ go_test(
         "//packages/daemon/internal/sim/window",
         "//packages/daemon/internal/testtmp",
         "//packages/envoy/clitest",
+        "//packages/envoy/mergewindowreplay",
         "//packages/envoy/testcheckout",
         "@com_github_spf13_cobra//:cobra",
     ],

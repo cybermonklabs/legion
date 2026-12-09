@@ -17,6 +17,12 @@ body: |-
   `repository_read_times` names the absent complete-read times, leaving R8's give-way and
   15-minute bound unknown. Missing observations and GitHub account identities stay unknown.
   Repositories with a non-renamed repository read gap keep queued or not-judged verdicts without
-  asking Git about directional conflicts. These observations alone do not establish full
-  recorded-history parity.
+  asking Git about directional conflicts. Each run counts, for every observed repository, the
+  conflict and carry questions its entry steps list, their distinct count (a lower bound past
+  4,000,000), those a Git gap covers and those left unanswered, in JSON `questions` and one text
+  line per repository. Repeatable `--questions-out <owner>/<repo>=<path>` writes a repository's
+  distinct questions, commit SHAs only, to a new file after the first seed, failing past
+  3,000,000 rather than writing a partial file; repeatable `--answers <owner>/<repo>=<path>`
+  reads a Git answers file in place of that repository's clone, and a repository given both is
+  refused. These observations alone do not establish full recorded-history parity.
 time: 2026-12-08T22:35:42Z
