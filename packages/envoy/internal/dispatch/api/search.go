@@ -2214,7 +2214,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		// A slot is taken before the embedder is called, so a search that finds every slot held
 		// waits in line rather than piling another embedding and meaning statement on the
 		// database: the answerer waits for one within its deadline, and an interactive search
-		// waits up to meaningSlotWait and, if none comes free, runs its keyword statement alone
+		// waits up to meaningSlotWaitBound and, if none comes free, runs its keyword statement alone
 		// (runKeywordBusy).
 		slots := s.meaningSearchSlots()
 		if parameters.waitForMeaning {
@@ -2223,7 +2223,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			}
 		} else if !slots.tryInteractive() {
 			step := trace.start(searchStepMeaningSlot)
-			err := slots.waitInteractive(ctx)
+			err := slots.waitInteractive(ctx, s.meaningSlotWaitBound())
 			switch {
 			case errors.Is(err, errMeaningSlotsBusy):
 				step.end(searchOutcomeTimedOut)
@@ -2541,7 +2541,7 @@ func (s *server) runKeywordOnlyDegraded(ctx context.Context, parameters searchPa
 }
 
 // runKeywordBusy is the keyword-only fallback of an interactive search that waited
-// meaningSlotWait for a meaning slot and found none free (meaningSlots.waitInteractive): its
+// meaningSlotWaitBound for a meaning slot and found none free (meaningSlots.waitInteractive): its
 // keyword statement under the whole bound, marked degraded embedder_unavailable, so a caller
 // knows a hit that uses other words may be missing. That is the value an embedder failure's
 // answer carries, and not one of its own, because every released client already reads it as

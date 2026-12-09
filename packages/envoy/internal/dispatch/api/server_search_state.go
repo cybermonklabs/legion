@@ -96,6 +96,13 @@ type serverSearchState struct {
 	// own share of the bound (searchBoundsAtACut). Only a test sets it, so a row whose verdict
 	// needs the fallback to run is not a race against one second of wall clock.
 	searchFallbackBudget time.Duration
+	// slotWait overrides how long an interactive search waits in line for a meaning slot
+	// (meaningSlotWaitBound); zero, which every server the deployment builds leaves it, means
+	// meaningSlotWait. Only a test sets it: a row that must see a search take a slot that comes
+	// free, or leave the line when its client leaves, gives it pastTheRun, and a row of a busy
+	// search gives it a short wait it holds every slot through (search_busy_test.go), so none is a
+	// race against 2 s of wall clock.
+	slotWait time.Duration
 	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
 	// statement and keyword fallback (searchBoundsAtACut); zero keeps searchStatementBound.
 	// Only a test sets it.

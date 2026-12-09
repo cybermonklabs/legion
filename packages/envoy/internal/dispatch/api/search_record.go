@@ -45,8 +45,8 @@ const (
 	searchStepNumnode = "numnode"
 	// searchStepMeaningSlot is an interactive search's wait for a meaning slot, listed only where
 	// every slot was held when it came (meaningSlots.waitInteractive): ok where a slot came free
-	// within meaningSlotWait, timed_out where none did and the search ran its keyword statement
-	// alone (runKeywordBusy), canceled where its own context ended first.
+	// within its wait (meaningSlotWaitBound), timed_out where none did and the search ran its
+	// keyword statement alone (runKeywordBusy), canceled where its own context ended first.
 	searchStepMeaningSlot = "meaning_slot"
 	// searchStepEmbed is the query's embedding (embedQuery), for a full search with an embedder.
 	searchStepEmbed = "embed"

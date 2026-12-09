@@ -319,6 +319,11 @@ type testServerOptions struct {
 	// long a search of the present lets its meaning statement run before it starts its keyword
 	// statement beside it. Zero is no hedge, the deployment that has not set it.
 	searchHedgeAfter time.Duration
+	// slotWait is how long an interactive search waits in line for a meaning slot
+	// (server.slotWait); zero keeps production's meaningSlotWait. A case that needs a search to
+	// stay in line until the case moves passes pastTheRun; a case of a busy search passes
+	// busySlotWait, which it holds every slot through.
+	slotWait time.Duration
 	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
 	// statement and keyword fallback (server.cutStatementBound); zero keeps searchStatementBound.
 	// Only a test sets it.
@@ -638,6 +643,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.duplicateBound = options.duplicateBound
 	served.inboxStatementBound = options.inboxStatementBound
 	served.cutStatementBound = options.cutStatementBound
+	served.slotWait = options.slotWait
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
 	served.mentionLookupBound = options.mentionLookupBound
