@@ -84,7 +84,8 @@ func (s *server) loadProject(ctx context.Context, q queryer, key string) (model.
 	if err := q.QueryRow(ctx, `
 		select p.key, p.name, p.gated_steps, p.default_repo, p.proven_sessions, p.created_at,
 			`+deliveryrank.SettingColumn+`
-		from projects p where p.key = $1
+		from projects p`+deliveryrank.SettingJoin+`
+		where p.key = $1
 	`, key).Scan(
 		&project.Key,
 		&project.Name,

@@ -275,7 +275,7 @@ describe("the approval reader inventory", () => {
     expect(READERS.map((reader) => reader.id)).toEqual(ENTRIES);
   });
 
-  test("each contract parser's parse mode is what the inventory says, by replay", () => {
+  test("each contract parser's replayed parse mode matches REPLAYS", () => {
     const replays = Object.entries(REPLAYS).flatMap(([id, held]) => {
       if (!READERS.some((reader) => reader.id === id)) throw new Error(`no entry ${id}`);
       return held.map((replay) => {
@@ -343,11 +343,14 @@ const V2_SHAPES = ["ArtifactApprovalWithTrees", "ArtifactReview", "ArtifactRevie
  *  and every 2xx answer of a route that answers one, as `METHOD path status`. */
 function answering(document: OpenApiDocument, targets: readonly string[]) {
   const holding = new Set(targets);
+  const componentRefs = Object.entries(document.components.schemas).map(
+    ([name, schema]) => [name, [...refsIn(schema)]] as const
+  );
   for (let grew = true; grew; ) {
     grew = false;
-    for (const [name, schema] of Object.entries(document.components.schemas)) {
+    for (const [name, refs] of componentRefs) {
       if (holding.has(name)) continue;
-      if ([...refsIn(schema)].some((ref) => holding.has(ref))) {
+      if (refs.some((ref) => holding.has(ref))) {
         holding.add(name);
         grew = true;
       }
@@ -392,14 +395,18 @@ describe("the inventory is complete", () => {
   test("every wrapper and route of both documents that answers the shapes is known", () => {
     expect(answering(V1, V1_SHAPES)).toEqual({
       wrappers: [
+        "ApprovalGateLine",
         "ApprovalRequestResponse",
         "Artifact",
         "ArtifactReferences",
         "ArtifactUploadResponse",
         "ArtifactWithTrees",
         "EditArtifactResponse",
+        "InboxRow",
         "IssueDetails",
         "IssueReferences",
+        "MyRepliesResponse",
+        "MyReplyRow",
         "OutgoingReference",
         "ReferenceMember",
       ],
@@ -409,10 +416,12 @@ describe("the inventory is complete", () => {
         "GET /api/v1/artifacts/{id} 200",
         "GET /api/v1/artifacts/{id}/references 200",
         "GET /api/v1/artifacts/{id}/reviews 200",
+        "GET /api/v1/inbox 200",
         "GET /api/v1/issues/{key} 200",
         "GET /api/v1/issues/{key}/artifacts 200",
         "GET /api/v1/issues/{key}/artifacts/{slug} 200",
         "GET /api/v1/issues/{key}/references 200",
+        "GET /api/v1/me/replies 200",
         "GET /api/v1/projects/{key}/artifacts 200",
         "GET /api/v1/projects/{key}/artifacts/{slug} 200",
         "PATCH /api/v1/artifacts/{id} 200",
@@ -483,6 +492,7 @@ const REVIEW_MEMBERS = [
   "version",
   "state",
   "kind",
+  "carries_version",
   "actor",
   "reason",
   "ask_id",
@@ -767,6 +777,7 @@ describe("the contract parsers replayed over what Dispatch's routes answered", (
     const approval = [
       "state",
       "latest_version",
+      "carries_version",
       "version",
       "by",
       "at",

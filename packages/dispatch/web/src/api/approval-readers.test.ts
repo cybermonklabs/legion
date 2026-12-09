@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { ADDED, deployedApprovalReaders } from "@legion/envoy-client/test/approval-readers";
+import {
+  ADDED,
+  deployedApprovalReaders,
+  withAddedApproval,
+} from "@legion/envoy-client/test/approval-readers";
 
 import artifactReads from "../../../../contracts/fixtures/approval-readers/v1-artifact-trees.json";
 import reviewLists from "../../../../contracts/fixtures/approval-readers/v1-reviews-trees.json";
@@ -27,16 +31,13 @@ function answering(body: unknown, status = 200) {
 // no schema reads the answer, so every member Dispatch sends reaches the page and none is
 // refused. The page asks for the display trees, so Dispatch answers the trees wrapper; each
 // answer here is one Dispatch's own route gave (`packages/contracts/fixtures/approval-readers`),
-// as captured and with members a later Dispatch may add. The page tells a carried approval from
-// the person's own only by its reason: both read approved, by the same person.
+// as captured and with members a later Dispatch may add. Own and carried approvals both read
+// approved, by the same person; carries_version names the carried approval's original version,
+// and its reason explains the carry.
 test("baseline web client reads own and carried approvals", async () => {
   const reads = artifactReads as Record<string, Json>;
   for (const [scenario, body] of Object.entries(reads)) {
-    const added = {
-      ...body,
-      another_member_no_release_names: true,
-      approval: { ...(body.approval as Json), ...ADDED },
-    };
+    const added = withAddedApproval(body);
     for (const answer of [body, added]) {
       const { api, requests } = answering(answer);
       expect(await api.getArtifact(body.id as string), scenario).toEqual(answer as never);
@@ -49,6 +50,8 @@ test("baseline web client reads own and carried approvals", async () => {
   const carried = reads.carried?.approval as Json;
   expect([own.state, carried.state]).toEqual(["approved", "approved"]);
   expect(carried.by).toEqual(own.by);
+  expect(own.carries_version).toBeNull();
+  expect(carried.carries_version).toBe(1);
   expect(own.reason).toBeUndefined();
   expect(carried.reason).toStartWith("Carried forward from the approval of version 1:");
 

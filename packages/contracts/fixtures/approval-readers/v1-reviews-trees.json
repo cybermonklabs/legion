@@ -6,6 +6,7 @@
       "version": 1,
       "state": "approved",
       "kind": "person",
+      "carries_version": null,
       "actor": {
         "kind": "user",
         "id": "alice",
@@ -25,6 +26,7 @@
       "version": 3,
       "state": "approved",
       "kind": "person",
+      "carries_version": 1,
       "actor": {
         "kind": "user",
         "id": "alice",
@@ -56,6 +58,7 @@
       "version": 1,
       "state": "approved",
       "kind": "person",
+      "carries_version": null,
       "actor": {
         "kind": "user",
         "id": "alice",
@@ -75,6 +78,7 @@
       "version": 2,
       "state": "approved",
       "kind": "plan_review",
+      "carries_version": null,
       "actor": {
         "kind": "user",
         "id": "alice",
@@ -92,6 +96,7 @@
       "version": 1,
       "state": "approved",
       "kind": "plan_review",
+      "carries_version": null,
       "actor": {
         "kind": "session",
         "id": "session-0123456789abcdef"
@@ -110,6 +115,7 @@
       "version": 1,
       "state": "changes_requested",
       "kind": "person",
+      "carries_version": null,
       "actor": {
         "kind": "user",
         "id": "alice",

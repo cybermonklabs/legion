@@ -1,7 +1,5 @@
 package intake
 
-//ci:reads packages/contracts/fixtures/approval-readers/events.json TestBaselineReviewEventsAcceptCarryProvenance replays each event Dispatch's event log answered through the event log's and the envelope's decoders
-
 import (
 	"encoding/json"
 	"fmt"

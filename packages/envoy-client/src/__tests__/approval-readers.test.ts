@@ -7,23 +7,18 @@
 // members a later Dispatch may add laid over it. The inventory's scan of this package's deployed
 // sources runs here too.
 import { describe, expect, test } from "bun:test";
-import { ADDED, captured, deployedApprovalReaders } from "../../test/approval-readers";
+import {
+  ADDED,
+  captured,
+  deployedApprovalReaders,
+  withAddedApproval,
+} from "../../test/approval-readers";
 import { fakeDispatchFetch } from "../../test/fake-dispatch";
 import { answerErrors } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { DispatchClient } from "../dispatch-http";
 
 type Json = Record<string, unknown>;
-
-/** `body`, a document's read, with ADDED on its approval and a member no release names on the
- *  document. */
-function withAddedApproval(body: Json): Json {
-  return {
-    ...body,
-    another_member_no_release_names: true,
-    approval: { ...(body.approval as Json), ...ADDED },
-  };
-}
 
 /** A client of a fake Dispatch that answers every request with `body`, and each request the client
  *  sent, as `METHOD path?query`. */

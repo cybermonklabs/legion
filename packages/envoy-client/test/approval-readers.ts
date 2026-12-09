@@ -10,6 +10,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, sep } from "node:path";
 
+type Json = Record<string, unknown>;
+
 /** One captured fixture's answers, by scenario. */
 export function captured(name: string): Record<string, unknown> {
   return JSON.parse(
@@ -28,6 +30,17 @@ export const ADDED = {
   digest_owed: false,
   a_member_no_release_names: { nested: [1, "two", null] },
 };
+
+/** `body`, a document's read, with ADDED on its approval and a member no release names on the
+ *  document. */
+export function withAddedApproval(body: Json): Json {
+  const { approval } = body;
+  return {
+    ...body,
+    another_member_no_release_names: true,
+    approval: { ...(approval as Json), ...ADDED },
+  };
+}
 
 /** What the scan reads of the inventory, whose members
  *  `packages/contracts/src/approval-readers.test.ts` describes. */

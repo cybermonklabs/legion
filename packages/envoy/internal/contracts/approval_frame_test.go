@@ -1,7 +1,5 @@
 package contracts
 
-//ci:reads packages/contracts/fixtures/approval-readers/events.json TestApprovalEventsCrossTheBaselineFrameValidator replays each event Dispatch's event log answered through DispatchPayloadIsEvent
-
 import (
 	"encoding/json"
 	"maps"

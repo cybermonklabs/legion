@@ -51,10 +51,11 @@
 // that head up until the pull request's next event.
 //
 // An object read from GitHub maps through contracts.GithubCIObservation, the mapping the webhook's
-// own body goes through, so a read over a run the listener already recorded changes nothing: the
-// observation is the one the webhook made, and cistore's write applies an unchanged observation
-// as no change. Reads write with a cistore writer, which binds the listener's bucket and creates
-// none (cistore.OpenWriter), so one record per head is shared by both processes.
+// own body goes through, so a read over a run the listener already recorded changes nothing,
+// except to restore App metadata an earlier writer dropped. Restoring only that metadata writes
+// the record without re-arming the head or changing its quiet period. Reads write with a cistore
+// writer, which binds the listener's bucket and creates none (cistore.OpenWriter), so one record
+// per head is shared by both processes.
 //
 // Where the token a read holds for a repository holds Commit statuses, it reads the commit
 // statuses of the head as well. Each status in success, failure or error is mapped through
@@ -205,8 +206,10 @@ type Reconciler struct {
 	// the pairs it reads each run under. Nil reads no run, which is a test's Reconciler that is not
 	// about those runs.
 	CIResults *delivery.CIResults
-	// now is the clock the verify loop's backoffs are timed by, and time.Now when it is nil, which
-	// is every Reconciler but a test's.
+	// now is the Reconciler's clock (clock), and time.Now when it is nil, which is every Reconciler
+	// but a test's. Every wait, retry, interval and window the Reconciler keeps reads it, the end
+	// of a rate-limit stop (stopAt) included. A pass's deadline and pacing gaps are passClock's, and
+	// a pass's duration (Pass) and Verify's next answer read time.Now.
 	now func() time.Time
 	// passClock owns pass deadlines and pacing gaps. Nil uses clock.Real.
 	passClock clock.Clock
@@ -299,13 +302,15 @@ func (r *Reconciler) limited(ctx context.Context, under ...string) *stop {
 // stopAt is the stop a GitHub error ends the pass at, and nil for every other error.
 // githubapp.Client.request records GitHub's own limit in the shared ledger itself, so the pass
 // records nothing here; scope is what the request was budgeted under, which a limit GitHub
-// answered with rather than one already held does not carry.
-func stopAt(err error, scope string) *stop {
+// answered with rather than one already held does not carry. The stop ends the limit's wait after
+// the Reconciler's clock (clock), the clock a test sets, so the end the pass line names is a
+// moment of the test's own.
+func (r *Reconciler) stopAt(err error, scope string) *stop {
 	limited, ok := githubapp.AsRateLimit(err)
 	if !ok {
 		return nil
 	}
-	at := &stop{scope: limited.Scope, until: time.Now().Add(limited.Wait)}
+	at := &stop{scope: limited.Scope, until: r.clock().Add(limited.Wait)}
 	if at.scope == "" {
 		at.scope = scope
 	}
@@ -331,7 +336,7 @@ func remember[K comparable, V any](held *map[K]V, key K, value V) {
 	(*held)[key] = value
 }
 
-// clock is the time the verify loop's backoffs are timed by (Reconciler.now).
+// clock is the Reconciler's clock (Reconciler.now).
 func (r *Reconciler) clock() time.Time {
 	if r.now != nil {
 		return r.now()

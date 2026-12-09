@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/approval-readers/*.json !packages/contracts/fixtures/approval-readers/daemon-approval-reads.json TestTheApprovalReaderFixturesAreThisBuildsAnswers compares each of the eight route files with this build's answers, and -update writes them; packages/daemon writes daemon-approval-reads.json
-
 import (
 	"bytes"
 	"encoding/json"

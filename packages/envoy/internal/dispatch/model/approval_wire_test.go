@@ -36,17 +36,17 @@ func wireMembers(t *testing.T, v any) []string {
 
 // The three shapes every reader of a document's approval reads (G1, G10 and G11 of the approval
 // reader inventory, packages/contracts/src/approval-readers.test.ts) are written as exactly these
-// members, in this order, with these omissions,
-// whatever the values: a review always writes its reason, ask, kind and both content-hash members
-// (null where it has none) and never its event sequence; an approval writes its state and latest
-// version always and every other member only where it holds one, and never DocumentsUnknown; the
-// artifact.approved and artifact.changes_requested payload, one type for both, always writes its
-// reason and ask, and its content-hash members only where it holds them. No list holds
+// members, in this order, with these omissions: a review always writes its kind, carries_version,
+// reason, ask and both content-hash members (null where it has none), and never its event sequence;
+// an approval always writes its state, latest version and carries_version, every other member only
+// where it holds one, and never DocumentsUnknown; the artifact.approved and
+// artifact.changes_requested payload, one type for both, always writes its carries_version, reason
+// and ask, and its content-hash members only where it holds them. No list holds
 // carried_from_version, current_sha256 or digest_owed: the change that emits them changes these
 // projections, and the strict contract declarations
-// (packages/contracts/src/dispatch-api-documents.ts) and generated OpenAPI documents with them. A
-// carried review is a review of the same shape as a person's own act: only its reason tells them
-// apart, as every baseline reader takes it.
+// (packages/contracts/src/dispatch-api-documents.ts) and generated OpenAPI documents with them.
+// A carried review keeps the original review's kind and actor, and names its original approved
+// version in carries_version; other reviews write null, whatever their reason says.
 // packages/contracts/fixtures/approval-readers holds what the routes built on these shapes answer
 // (api's TestTheApprovalReaderFixturesAreThisBuildsAnswers).
 func TestApprovalWireProjections(t *testing.T) {
@@ -60,9 +60,9 @@ func TestApprovalWireProjections(t *testing.T) {
 	sequence := int64(41)
 	one, three := 1, 3
 
-	reviewMembers := []string{"id", "artifact_id", "version", "state", "kind", "actor", "reason", "ask_id", "created_at", "content_sha256", "content_sha256_source"}
+	reviewMembers := []string{"id", "artifact_id", "version", "state", "kind", "carries_version", "actor", "reason", "ask_id", "created_at", "content_sha256", "content_sha256_source"}
 	approvalMembers := func(members ...string) []string { return append([]string{"state", "latest_version"}, members...) }
-	payloadMembers := []string{"artifact_id", "name", "version", "kind", "actor", "reason", "ask_id"}
+	payloadMembers := []string{"artifact_id", "name", "version", "kind", "carries_version", "actor", "reason", "ask_id"}
 
 	for _, tc := range []struct {
 		name  string
@@ -72,27 +72,27 @@ func TestApprovalWireProjections(t *testing.T) {
 		{"a person's own approval", ArtifactReview{ID: "r1", ArtifactID: "a1", Version: 1, State: "approved", Kind: "person", Actor: alice,
 			CreatedAt: at, ContentSHA256: &digest, ContentSHA256Source: &source, EventSeq: &sequence}, reviewMembers},
 		{"a carried approval", ArtifactReview{ID: "r2", ArtifactID: "a1", Version: 3, State: "approved", Kind: "person", Actor: alice,
-			Reason: &carriedReason, CreatedAt: at, EventSeq: &sequence}, reviewMembers},
+			CarriesVersion: &one, Reason: &carriedReason, CreatedAt: at, EventSeq: &sequence}, reviewMembers},
 		{"a plan review's approval", ArtifactReview{ID: "r3", ArtifactID: "a2", Version: 1, State: "approved", Kind: "plan_review", Actor: session,
 			CreatedAt: at}, reviewMembers},
 		{"a request for changes", ArtifactReview{ID: "r4", ArtifactID: "a3", Version: 1, State: "changes_requested", Kind: "person", Actor: alice,
 			Reason: &changesReason, AskID: &askID, CreatedAt: at}, reviewMembers},
 
-		{"a draft", ArtifactApproval{State: "draft", LatestVersion: 1, DocumentsUnknown: true}, approvalMembers()},
+		{"a draft", ArtifactApproval{State: "draft", LatestVersion: 1, DocumentsUnknown: true}, approvalMembers("carries_version")},
 		{"an approval of the latest version", ArtifactApproval{State: "approved", LatestVersion: 1, Version: &one, By: &alice, At: new("2026-12-07T02:03:04.0000005Z"),
 			Seq: &sequence, ContentSHA256: &digest, ContentSHA256Source: &source, Kind: "person"},
-			approvalMembers("version", "by", "at", "seq", "content_sha256", "content_sha256_source", "kind")},
+			approvalMembers("version", "by", "at", "seq", "content_sha256", "content_sha256_source", "kind", "carries_version")},
 		{"a carried approval", ArtifactApproval{State: "approved", LatestVersion: 3, Version: &three, By: &alice, At: new("2026-12-07T02:03:04Z"),
-			Seq: &sequence, Reason: &carriedReason, Kind: "person"},
-			approvalMembers("version", "by", "at", "seq", "reason", "kind")},
+			Seq: &sequence, Reason: &carriedReason, Kind: "person", CarriesVersion: &one},
+			approvalMembers("version", "by", "at", "seq", "reason", "kind", "carries_version")},
 		{"an awaiting request over two documents", ArtifactApproval{State: "awaiting", LatestVersion: 2, AskID: &askID, RequestedBy: &session, WaitingOn: "human",
 			Documents: []AskApprovalDocument{{ArtifactID: "a1", Name: "spec.md", Version: 2, RequestedVersion: 2}, {ArtifactID: "a4", Name: "verification.md", Version: 1, RequestedVersion: 1}}},
-			approvalMembers("ask_id", "requested_by", "waiting_on", "documents")},
+			approvalMembers("ask_id", "requested_by", "waiting_on", "carries_version", "documents")},
 
 		{"a person's own artifact.approved", ArtifactReviewEventPayload{ArtifactID: "a1", Name: "spec.md", Version: 1, Kind: "person", Actor: alice,
 			ContentSHA256: &digest, ContentSHA256Source: &source}, append(slices.Clone(payloadMembers), "content_sha256", "content_sha256_source")},
 		{"a carried artifact.approved", ArtifactReviewEventPayload{ArtifactID: "a1", Name: "notes.md", Version: 3, Kind: "person", Actor: alice,
-			Reason: &carriedReason}, payloadMembers},
+			CarriesVersion: &one, Reason: &carriedReason}, payloadMembers},
 		{"an artifact.changes_requested", ArtifactReviewEventPayload{ArtifactID: "a3", Name: "changes.md", Version: 1, Kind: "person", Actor: alice,
 			Reason: &changesReason, AskID: &askID}, payloadMembers},
 	} {

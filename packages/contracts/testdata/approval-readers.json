@@ -72,12 +72,12 @@
     },
     {
       "id": "G7",
-      "reads": "the carry's writer and the reader of the version a carried reason names",
+      "reads": "the carry's writer and the original approval version recorded in carries_version",
       "anchors": [
         ["envoy/internal/dispatch/docs/approval_carry.go", "func writeCarriedReview("],
         [
           "envoy/internal/dispatch/docs/approval_carry.go",
-          "func CarriedFromVersion(reason string) (int, bool) {"
+          "func approvalOrigin(newest model.ArtifactReview) int {"
         ]
       ],
       "mode": "go typed",
@@ -102,7 +102,7 @@
         ],
         [
           "envoy/internal/dispatch/api/standing_review_advice_test.go",
-          "TestAskAdviceNamesACarriedReviewAndTheVersionItsReasonGives"
+          "TestAskAdviceNamesACarriedReviewAndTheVersionThePersonApproved"
         ],
         [
           "envoy/internal/dispatch/api/standing_review_advice_test.go",

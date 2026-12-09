@@ -1,12 +1,5 @@
 package dispatch
 
-//ci:reads packages/contracts/fixtures/approval-readers/v1-artifact.json approvalReaderAnswers reads the answers Dispatch's route gave for TestBaselineApprovalReadReplaysTheCapturedAnswers
-//ci:reads packages/contracts/fixtures/approval-readers/v1-reviews.json approvalReaderAnswers reads the review lists Dispatch's route gave for TestBaselineReviewsAcceptCarryProvenance
-//ci:reads packages/contracts/fixtures/approval-readers/daemon-approval-reads.json TestBaselineApprovalReadReplaysTheCapturedAnswers holds it to this client's request and decode (testgolden.Check)
-//ci:reads packages/contracts/testdata/approval-readers.json TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory reads the inventory's anchors and other approvals (approvalInventoryFile)
-//ci:reads packages/daemon/internal/**/*.go !**/*_test.go !**/testdata/** TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory scans each Go file of approvalScanInternal but the tests and the test data
-//ci:reads packages/daemon/cmd/**/*.go !**/*_test.go !**/testdata/** TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory scans each Go file of approvalScanCmd but the tests and the test data
-
 import (
 	"bytes"
 	"context"
@@ -30,8 +23,7 @@ import (
 )
 
 // The daemon's trees that TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory scans, each
-// relative to packages/. The //ci:reads lines at the top of this file declare the same two trees,
-// so a change under either starts the job that runs the scan.
+// relative to packages/. dispatch_test supplies both through //packages/daemon:tree in its data.
 const (
 	approvalScanInternal = "daemon/internal"
 	approvalScanCmd      = "daemon/cmd"
@@ -260,14 +252,16 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 			if scenario == "carried" {
 				provenance = json.RawMessage("1")
 			}
-			added := withApproval(t, answers[scenario], func(approval map[string]any) {
-				approval["carried_from_version"] = provenance
-				approval["a_member_no_release_names"] = map[string]any{"nested": []any{1, "two", nil}}
-			})
 			var whole map[string]any
-			if err := json.Unmarshal(added, &whole); err != nil {
-				t.Fatalf("decode the read with added members: %v", err)
+			if err := json.Unmarshal(answers[scenario], &whole); err != nil {
+				t.Fatalf("decode the GET body: %v", err)
 			}
+			addedApproval, ok := whole["approval"].(map[string]any)
+			if !ok {
+				t.Fatalf("the GET body %s has no approval object", answers[scenario])
+			}
+			addedApproval["carried_from_version"] = provenance
+			addedApproval["a_member_no_release_names"] = map[string]any{"nested": []any{1, "two", nil}}
 			whole["another_member_no_release_names"] = true
 			added, err := json.Marshal(whole)
 			if err != nil {
