@@ -236,15 +236,20 @@ export function landingFailure(
 // ---------------------------------------------------------------------------------------------
 // The reader's own acts.
 
+// Blink's touch_adjustment.cc widens a touch to at least 20 CSS px
+// (kMinAdjustmentSizeDip), so a link up to 10 px away can take the tap.
+const TOUCH_ADJUSTMENT_REACH = 10;
+
 /**
  * The reader's press, by touch or with a mouse as `size` gives, on a point of a row's own words
  * that stands on the screen: in text of the row's own and not of a row inside it, outside every
  * link and button, within `within` (a selector read under the row, such as a check's facts)
  * where it is given, 40 px or more under the view row and over the box at the foot, at a point
- * the row answers (`elementFromPoint`), so nothing drawn over it takes the press. The row is
- * `drawing`, or with `another`, the first row after it in the view's order, else before it,
- * that holds no row, is no row around it and has such a point. Answers the drawing pressed, or
- * null where no such point stands.
+ * the row answers (`elementFromPoint`), so nothing drawn over it takes the press. By touch,
+ * no link or button's hit area may stand within `TOUCH_ADJUSTMENT_REACH` of the point either.
+ * The row is `drawing`, or with `another`, the first row after it in the view's order, else
+ * before it, that holds no row, is no row around it and has such a point. Answers the drawing
+ * pressed, or null where no such point stands.
  */
 export async function pressRow(
   page: Page,
@@ -256,7 +261,7 @@ export async function pressRow(
   // another point, or none, from one read to the next, and the press would miss its words.
   const point = await settledValue("where the row's words stand to be pressed", () =>
     page.evaluate(
-      ({ another, outside, wanted, within }) => {
+      ({ another, outside, touch, touchReach, wanted, within }) => {
         const edge =
           document.querySelector("[data-issue-page] [data-filter-row]")?.getBoundingClientRect()
             .bottom ?? 0;
@@ -271,6 +276,17 @@ export async function pressRow(
           group: row.closest("[data-group]")?.getAttribute("data-group") ?? null,
           id: row.getAttribute("data-node-id") ?? "",
         });
+        const touchIsClear = (x: number, y: number) => {
+          // Hit-testing sees a control's ::after area as the control itself, including its
+          // 44 px touch target. The grid also leaves room for Blink's touch adjustment.
+          for (let dx = -touchReach; dx <= touchReach; dx += 2) {
+            for (let dy = -touchReach; dy <= touchReach; dy += 2) {
+              const hit = document.elementFromPoint(x + dx, y + dy);
+              if (hit !== null && hit.closest("a, button") !== null) return false;
+            }
+          }
+          return true;
+        };
         const pointIn = (row: HTMLElement) => {
           const scopes = within === null ? [row] : [...row.querySelectorAll<HTMLElement>(within)];
           for (const scope of scopes) {
@@ -284,9 +300,15 @@ export async function pressRow(
               range.selectNodeContents(text);
               for (const line of range.getClientRects()) {
                 if (line.width < 8 || line.top < edge + 40 || line.bottom > foot - 8) continue;
-                const x = line.left + 4;
                 const y = line.top + line.height / 2;
-                if (row.contains(document.elementFromPoint(x, y))) return { x, y };
+                for (let x = line.left + 4; x <= line.right - 4; x += 2) {
+                  if (
+                    row.contains(document.elementFromPoint(x, y)) &&
+                    (!touch || touchIsClear(x, y))
+                  )
+                    return { x, y };
+                  if (!touch) break;
+                }
               }
             }
           }
@@ -311,6 +333,8 @@ export async function pressRow(
       {
         another: options.another === true,
         outside: OUTSIDE_THE_COLUMN,
+        touch: size.touch,
+        touchReach: TOUCH_ADJUSTMENT_REACH,
         wanted: drawing,
         within: options.within ?? null,
       }
