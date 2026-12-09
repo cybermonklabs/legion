@@ -12,9 +12,10 @@ import {
   setListsState,
   setLiveSessions,
 } from "./agents";
-import { listComments } from "./api";
+import { createComment, listComments } from "./api";
 import { nextFrames } from "./frames";
 import { gotoIssue } from "./issue-page";
+import { DESKTOP, PHONE } from "./issue-page-g";
 import { composerField, composerForm } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { answerTo } from "./keyed-writes";
@@ -24,7 +25,7 @@ import {
   mentionFieldGeometry,
   selectedPickerGeometry,
 } from "./mention-layout";
-import { openRefPicker, pickerRows } from "./ref-picker";
+import { highlightedRow, openRefPicker, pickerRows } from "./ref-picker";
 import { expect, type Locator, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -162,9 +163,7 @@ test("the Collaborators tab lists the issue's Legion agents while the Envoy list
   }
 });
 
-// Phone width changes both directory wrapping and the composer's available width.
-// SLOW(>=2s): Sends a role mention, refreshes real picker rows, and checks native textarea layout.
-test("the mention picker offers stopped roles, keeps selection visible and fits the draft @phone", async ({
+test("the mention picker offers the issue's stopped roles and sends one as a role mention", async ({
   browser,
 }) => {
   const { issueKey, tokens } = await seedCollaboratorsFixture();
@@ -172,15 +171,9 @@ test("the mention picker offers stopped roles, keeps selection visible and fits 
   // asked from its own page, so the composer is the one a closed issue keeps and the comment is a
   // closed issue's comment.
   const alice = await asUser(browser, "alice");
-  await pollAgentListEvery(alice, 250);
 
   try {
     const page = await alice.newPage();
-    await page.setViewportSize(
-      test.info().project.name === "iphone"
-        ? { height: 844, width: 390 }
-        : { height: 900, width: 1440 }
-    );
     await page.goto(`/issues/${issueKey}/conversation`);
     const form = page.getByRole("form", { name: "Comment composer" });
     const field = form.getByLabel("Comment");
@@ -216,9 +209,24 @@ test("the mention picker offers stopped roles, keeps selection visible and fits 
           )?.mentions?.[0]?.target
       )
       .toBe(`role:${tokens.reviewer}`);
+  } finally {
+    await alice.close();
+  }
+});
 
+// Phone width changes both directory wrapping and the composer's available width.
+// SLOW(>=2s): Refreshes real picker rows and checks native textarea layout.
+test("the no-tooltip issue page keeps picker selection visible and fits the draft @phone", async ({
+  browser,
+}) => {
+  const { issueKey } = await seedCollaboratorsFixture();
+  const alice = await asUser(browser, "alice");
+  try {
+    await pollAgentListEvery(alice, 250);
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize(test.info().project.name === "iphone" ? PHONE : DESKTOP);
     await test.step("native picker and textarea layout on the no-tooltip issue page", async () => {
-      await withIssuePage(alice, "alice");
       await gotoIssue(page, `/issues/${issueKey}/conversation`);
       const layoutForm = composerForm(page);
       const layoutField = composerField(page);
@@ -282,7 +290,6 @@ test("the mention picker offers stopped roles, keeps selection visible and fits 
           .toEqual(sessions.map((session) => `Agents: ${session.title}`));
         await expectPickerSelection(layoutField, layoutList, firstId, 0);
         expect(typing.scrollReads).toBeGreaterThanOrEqual("icker".length);
-        // Both product assertions run in the runtime-only negative control.
         expect.soft(typing.optionLayouts, "unchanged prefix repeats no picker placement").toBe(0);
         expect.soft(typing.autoWrites, "minimum-height typing needs no destructive reset").toBe(0);
         expect.soft(typing.heightWrites, "minimum-height typing writes no height").toBe(0);
@@ -361,6 +368,110 @@ test("the mention picker offers stopped roles, keeps selection visible and fits 
         await probe.restore();
       }
     });
+  } finally {
+    await alice.close();
+  }
+});
+
+// The desktop Conversation draws a ThreadCard's own inline reply. A phone uses its separate
+// thread composer instead, so this row has no @phone tag.
+// SLOW(>=2s): Seeds a real conversation around an inline reply and measures native placement.
+test("an inline conversation reply keeps the active picker option visible as its field grows", async ({
+  browser,
+}) => {
+  const { issueKey } = await seedCollaboratorsFixture();
+  await createComment(issueKey, { body: "Earlier conversation line.\n\n".repeat(30) });
+  const root = await createComment(issueKey, { body: "The inline picker's thread" });
+  await createComment(issueKey, { body: "Later conversation line.\n\n".repeat(30) });
+  const session = {
+    ...listedSession("019b6400-0000-7000-8000-000000000004", "Picker inline"),
+    dir: "/workspaces/picker",
+    roles: [],
+  };
+  await setLiveSessions([session]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize(DESKTOP);
+    await page.goto(`/issues/${issueKey}/conversation`);
+    const turn = page.locator(`[data-turn="comment:${root.id}"]`);
+    await turn.getByRole("button", { name: "Expand thread" }).click();
+    const form = turn.getByRole("form", { name: "Comment composer" });
+    const field = form.getByRole("textbox", { name: "Reply" });
+    await expect(form).toHaveCount(1);
+    await expect(field).toHaveClass(/\bresize-none\b/u);
+    // Only the session's title and folder hold `pick`: the seeded role tokens, their details,
+    // the people and every row's `dispatch://` address do not, so the parties door lists it alone.
+    const list = await openRefPicker(field, "@pick");
+    const rows = [`Agents: ${session.title}`];
+    await expect.poll(() => pickerRows(list)).toEqual(rows);
+    const id = `ref-picker-agent-${session.session_id}`;
+    await expectPickerSelection(field, list, id, 0);
+    const content = await list.getByRole("option").allTextContents();
+    const minimum = await mentionFieldGeometry(field);
+    const probe = await measureMentionLayout(field);
+    try {
+      await probe.reset();
+      await field.pressSequentially("er");
+      await nextFrames(page);
+      await expect(field).toHaveValue("@picker");
+      await expect.poll(() => pickerRows(list)).toEqual(rows);
+      await expectPickerSelection(field, list, id, 0);
+      expect((await mentionFieldGeometry(field)).height).toBe(minimum.height);
+      expect((await probe.read()).optionLayouts).toBe(0);
+
+      // Native scrolling puts the active row just inside the page's clipping edge. Comments on
+      // both sides of this thread leave room for that scroll in either conversation order.
+      await highlightedRow(list).evaluate((row) => {
+        row.scrollIntoView({ block: "end" });
+        window.scrollBy({
+          behavior: "instant",
+          top: row.getBoundingClientRect().bottom - document.documentElement.clientHeight + 2,
+        });
+      });
+      await nextFrames(page);
+      const before = await selectedPickerGeometry(list);
+      const edge = await page.evaluate(() => document.documentElement.clientHeight);
+      expect(Math.abs(edge - before.bottom - 2)).toBeLessThanOrEqual(1);
+      await expectPickerSelection(field, list, id, 0);
+      await probe.reset();
+
+      // One native input grows the field while keeping the query and all selected row data.
+      // The caret remains above the edge, so revealing the caret cannot reveal the option.
+      const draft = `${"W".repeat(Math.ceil(minimum.width / 10))} @picker`;
+      await field.fill(draft);
+      await nextFrames(page);
+      await expect(field).toHaveValue(draft);
+      const grown = await mentionFieldGeometry(field);
+      const after = await selectedPickerGeometry(list);
+      const growth = await probe.read();
+      await test.info().attach("inline-mention-layout.json", {
+        body: JSON.stringify({ after, before, edge, grown, growth, minimum }),
+        contentType: "application/json",
+      });
+      expect(grown.height).toBeGreaterThan(minimum.height);
+      expect(
+        grown.height - minimum.height,
+        "field growth leaves the caret above the clipping edge"
+      ).toBeLessThan(before.height);
+      await expect.poll(() => pickerRows(list)).toEqual(rows);
+      expect(await list.getByRole("option").allTextContents()).toEqual(content);
+      expect(after.height).toBe(before.height);
+      expect(after.prefixHeight).toBe(before.prefixHeight);
+      await expectPickerSelection(field, list, id, 0);
+      expect(growth.optionLayouts).toBeGreaterThan(0);
+
+      // Closing and reopening mounts another list under the same controlled id. Its placement
+      // must still reach the probe, rather than being lost with the original list element.
+      await field.press("Escape");
+      await expect(list).toHaveCount(0);
+      await probe.reset();
+      await field.fill("@picker");
+      await expectPickerSelection(field, list, id, 0);
+      expect((await probe.read()).optionLayouts).toBeGreaterThan(0);
+    } finally {
+      await probe.restore();
+    }
   } finally {
     await alice.close();
   }

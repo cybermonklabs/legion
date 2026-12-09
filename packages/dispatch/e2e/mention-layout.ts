@@ -21,13 +21,15 @@ declare global {
   }
 }
 
-/** Counts real layout calls in this field and its controlled picker. Every read and write
- *  reaches the browser unchanged. The probe neither supplies geometry nor scrolls a row. */
+/** Counts placement attempts at their first geometry read: an active option's `getClientRects`
+ *  in any list with this field's controlled id, including a remounted list. Every native read and
+ *  write reaches the browser unchanged. The probe neither supplies geometry nor scrolls a row. */
 export async function measureMentionLayout(field: Locator) {
   await field.evaluate((element) => {
     if (!(element instanceof HTMLTextAreaElement)) throw new Error("Comment is not a textarea");
     const list = document.getElementById(element.getAttribute("aria-controls") ?? "");
     if (list?.getAttribute("role") !== "listbox") throw new Error("Comment controls no picker");
+    const listId = list.id;
     if (window.__dispatchMentionLayout !== undefined)
       throw new Error("Layout probe already exists");
     const scrollHeight = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight")?.get;
@@ -42,7 +44,11 @@ export async function measureMentionLayout(field: Locator) {
       scrollReads: 0,
     };
     Element.prototype.getClientRects = function () {
-      if (this.parentElement === list && this.getAttribute("role") === "option") {
+      if (
+        this.parentElement?.id === listId &&
+        this.getAttribute("role") === "option" &&
+        this.getAttribute("aria-selected") === "true"
+      ) {
         counts.optionLayouts++;
       }
       return clientRects.call(this);

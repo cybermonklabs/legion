@@ -248,6 +248,9 @@ export function MentionField({
   /** The reader is in this box. A picker over a box nobody is writing in has nothing to pick
    *  for, and would read the seeded text of every other box on the page as a trigger. */
   const [focused, setFocused] = useState(false);
+  // The inline fit already reads its height on input. Give that fit to the list below it so a
+  // wrap re-places the active row, while typing at the same height does no placement work.
+  const [inlineHeight, setInlineHeight] = useState(0);
   /** The edit the browser named, read from its own `beforeinput`: its type and the range it
    *  replaces, which a host following block spans maps them through (`followEdit`). */
   const pendingTextEdit = useRef<{ inputType: string; range: TextEditRange } | undefined>(
@@ -424,8 +427,11 @@ export function MentionField({
           onInput={
             inline && look === undefined
               ? (event: SyntheticEvent<HTMLTextAreaElement>) => {
-                  event.currentTarget.style.height = "auto";
-                  event.currentTarget.style.height = `${event.currentTarget.scrollHeight}px`;
+                  const node = event.currentTarget;
+                  node.style.height = "auto";
+                  const height = node.scrollHeight;
+                  node.style.height = `${height}px`;
+                  setInlineHeight(height);
                 }
               : undefined
           }
@@ -476,7 +482,13 @@ export function MentionField({
         </ul>
       )}
       {look === undefined ? (
-        <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
+        <RefPickerList
+          hostHeight={inlineHeight}
+          id={listboxId}
+          onTake={takePick}
+          picker={picker}
+          words={pickerWords}
+        />
       ) : open ? (
         // The host's line is one row of its own controls, so the open list takes a row of its own
         // at the line's end, which the host's line wraps to. A flex item is no narrower than its

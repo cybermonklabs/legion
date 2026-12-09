@@ -356,11 +356,15 @@ function sameRowsThrough(
  * The reference picker's flat list. The host owns the field and applies each insertion.
  */
 export function RefPickerList({
+  hostHeight,
   id,
   onTake,
   picker,
   words = REF_PICKER_DEFAULT_WORDS,
 }: {
+  /** The fitted height of a field before this list in the host's flow. Its existing fit supplies
+   *  this value, so unchanged typing needs no geometry read to check whether the list moved. */
+  hostHeight?: number;
   /** What the box that opened it points `aria-controls` at, so the two are one widget to a
    *  reader who cannot see them. */
   id?: string;
@@ -378,10 +382,9 @@ export function RefPickerList({
   const tooltips = useTooltips();
   const placed = useRef<
     | {
-        activeId: string;
+        hostHeight: number | undefined;
         index: number;
         rows: readonly RefPickerRow[];
-        tooltips: boolean;
         words: RefPickerWords;
       }
     | undefined
@@ -390,19 +393,18 @@ export function RefPickerList({
     picker.activeId === undefined ? -1 : picker.rows.findIndex((row) => row.id === picker.activeId);
   // A composer draws this list in the page's flow. Record its moves through `placeInView` so
   // landing corrections can distinguish them from the reader's own scroll.
-  // A refresh can grow a preceding wrapped row without changing the active id or index.
-  // Compare the ordered prefix through the active row, without measuring unchanged typing.
+  // A field fit or a refresh can move the active row without changing its id or index.
+  // Compare the host's fitted height and the ordered prefix, without measuring unchanged typing.
   useLayoutEffect(() => {
-    if (!picker.open || activeIndex === -1 || picker.activeId === undefined) {
+    if (!picker.open || activeIndex === -1) {
       placed.current = undefined;
       return;
     }
     const previous = placed.current;
     if (
       previous !== undefined &&
-      previous.activeId === picker.activeId &&
+      previous.hostHeight === hostHeight &&
       previous.index === activeIndex &&
-      previous.tooltips === tooltips &&
       previous.words.parts.blocks.control === words.parts.blocks.control &&
       previous.words.parts.documents.control === words.parts.documents.control &&
       sameRowsThrough(picker.rows, previous.rows, activeIndex)
@@ -410,16 +412,15 @@ export function RefPickerList({
       return;
     }
     placed.current = {
-      activeId: picker.activeId,
+      hostHeight,
       index: activeIndex,
       rows: picker.rows,
-      tooltips,
       words,
     };
     if (activeOption.current !== null) {
       placeInView(activeOption.current, { block: "nearest" });
     }
-  }, [picker.open, picker.activeId, activeIndex, picker.rows, tooltips, words]);
+  }, [picker.open, activeIndex, picker.rows, hostHeight, words]);
   if (!picker.open) return null;
   const take = (id: string) => {
     const insertion = picker.take(id);

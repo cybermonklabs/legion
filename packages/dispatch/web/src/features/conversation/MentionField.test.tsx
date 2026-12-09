@@ -17,6 +17,7 @@ import {
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
 import { pageComposer } from "../../theme/classes";
+import * as readersPlace from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { MentionField, type MentionFieldHandle } from "./MentionField";
 
@@ -32,11 +33,20 @@ interface HostKeys {
   readonly fromWindow: string[];
 }
 
-function Host({ keys, writing }: { keys: HostKeys; writing: DispatchWritingBoxRow }): ReactNode {
+function Host({
+  inline,
+  keys,
+  writing,
+}: {
+  inline: boolean;
+  keys: HostKeys;
+  writing: DispatchWritingBoxRow;
+}): ReactNode {
   const [body, setBody] = useState("");
   return (
     <MentionField
       body={body}
+      inline={inline}
       issueKey="CORE-1"
       label="Comment"
       onChange={(change) => setBody(change.body)}
@@ -46,7 +56,10 @@ function Host({ keys, writing }: { keys: HostKeys; writing: DispatchWritingBoxRo
   );
 }
 
-function renderField(writing = dispatchWritingBox("conversation-composer", "comment")) {
+function renderField(
+  writing = dispatchWritingBox("conversation-composer", "comment"),
+  inline = false
+) {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
@@ -69,7 +82,7 @@ function renderField(writing = dispatchWritingBox("conversation-composer", "comm
           })
         }
       >
-        <Host keys={keys} writing={writing} />
+        <Host inline={inline} keys={keys} writing={writing} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -240,6 +253,52 @@ test("a door opens in a link's address, and a party picked there is its bare add
     await waitFor(() => expect(field.value).toBe("[the plan](dispatch://agent/planner-session"));
   } finally {
     restore();
+  }
+});
+
+test("a growing inline field re-places an unchanged active option but same-height edits do not", async () => {
+  const user = userEvent.setup();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  const host = renderField(dispatchWritingBox("margin-thread-reply", "comment"), true);
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    Object.defineProperty(field, "scrollHeight", {
+      configurable: true,
+      get: () => (field.value.length > 30 ? 78 : 26),
+    });
+    await user.click(field);
+    await user.keyboard("@pl");
+    await screen.findByRole("option", PLANNER_ROW);
+    const active = screen.getByRole("option", { selected: true });
+    expect(active).toHaveTextContent("Planner");
+    expect(screen.getAllByRole("option").indexOf(active)).toBe(0);
+    expect(field.style.height).toBe("26px");
+    placed.mockClear();
+
+    await user.keyboard("a");
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(placed).not.toHaveBeenCalled();
+    const content = screen.getAllByRole("option").map((row) => row.textContent);
+
+    // Replace the draft in one input, leaving the open door's query and every row unchanged.
+    field.setSelectionRange(0, field.value.length);
+    await user.paste(`${"Already written words. ".repeat(4)}@pla`);
+    expect(field.style.height).toBe("78px");
+    expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(content);
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(screen.getAllByRole("option").indexOf(active)).toBe(0);
+    expect(field).toHaveAttribute("aria-activedescendant", active.id);
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
+
+    placed.mockClear();
+    await user.keyboard("n");
+    expect(field.style.height).toBe("78px");
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(placed).not.toHaveBeenCalled();
+  } finally {
+    host.restore();
+    placed.mockRestore();
   }
 });
 
