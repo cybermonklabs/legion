@@ -1,7 +1,5 @@
 package core_test
 
-//ci:builds packages/envoy/infra/core . imports the listener's internal/config, so this package's own closure (go list -deps .) is what compiling the test reads
-
 import (
 	"testing"
 
@@ -47,6 +45,7 @@ var (
 // space would split the argument and an empty entry would render a stray comma. Each row names
 // which side refuses it, so a change to either side that drops the asymmetry fails here.
 func TestCoreAndTheListenerAgreeOnAnAllowedHost(t *testing.T) {
+	// Not parallel: t.Setenv, since config.Load reads ENVOY_MACHINE_ID, NATS_URLS and ENVOY_ALLOWED_HOSTS from the process environment
 	type agreement struct {
 		entry           string
 		listenerRefuses bool

@@ -83,8 +83,8 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 	// issue whose node was never stated, and one on an issue nobody holds; a document row that
 	// names neither a project nor a session; and the two project rows the SessionSeesProjectClause
 	// cases read, one with no key or visibility and one private that no access list names.
-	const rows = ` from (select null::text as issue_key, '00000000-0000-4000-8000-000000000001'::uuid as id) message_row,
-		(select 'NOPE-1'::text as issue_key, '00000000-0000-4000-8000-000000000002'::uuid as id) missing_issue_row,
+	const rows = ` from (select null::text as issue_key, '00000000-0000-4000-8000-000000000001'::uuid as id, null::text as source_project) message_row,
+		(select 'NOPE-1'::text as issue_key, '00000000-0000-4000-8000-000000000002'::uuid as id, null::text as source_project) missing_issue_row,
 		(select null::text as project_key, null::text as session_id) document_row,
 		(select null::text as key, null::text as owner, null::text as visibility) no_project_row,
 		(select 'NOPE'::text as key, null::text as owner, 'private'::text as visibility) private_project_row`

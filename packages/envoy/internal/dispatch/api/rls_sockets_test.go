@@ -68,6 +68,8 @@ type socketWorldOptions struct {
 	public bool
 	// requestTracer sees every statement of the request store (rlsServerConfig.requestTracer).
 	requestTracer pgx.QueryTracer
+	// agentStream replaces the in-memory relay for a row that holds or records a session's answer.
+	agentStream agentstream.Source
 }
 
 // socketWorld is one row's server, on a listener of its own, and the issue and document of each
@@ -99,8 +101,12 @@ func newSocketWorld(t *testing.T, options socketWorldOptions) *socketWorld {
 		projects = []string{rlsOpen, rlsHush, rlsVeil, rlsList}
 	}
 	stream := agentstream.NewMemory()
+	source := options.agentStream
+	if source == nil {
+		source = stream
+	}
 	server := newRLSServer(t, database, rlsServerConfig{
-		streamHeartbeat: socketHeartbeat, liveSocketClock: clocktest.Held(), agentStream: stream, requestTracer: options.requestTracer,
+		streamHeartbeat: socketHeartbeat, liveSocketClock: clocktest.Held(), agentStream: source, requestTracer: options.requestTracer,
 	})
 	url, held := serveSockets(t, server)
 	world := &socketWorld{rlsServer: server, url: url, held: held, stream: stream, issue: map[string]string{}, spec: map[string]string{}}

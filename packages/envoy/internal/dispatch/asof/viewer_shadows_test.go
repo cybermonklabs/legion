@@ -22,13 +22,15 @@ import (
 // log's indexes and no row of another scope reaches the answer. A shadow added later fails
 // TestEveryShadowKeepsTheViewer until its key tables are reviewed here.
 var shadowKeyTables = map[string][]string{
-	"events":                   {"events"},
-	"issues":                   {"issues", "artifacts", "artifact_versions"},
-	"issue_links":              {"issues", "issue_links"},
-	"issue_external_links":     {"issues"},
-	"issue_components":         {"issues", "issue_components"},
-	"priority_tuples":          {"priority_tuples"},
-	"projects":                 {"projects"},
+	"events":               {"events"},
+	"issues":               {"issues", "artifacts", "artifact_versions"},
+	"issue_links":          {"issues", "issue_links"},
+	"issue_external_links": {"issues"},
+	"issue_components":     {"issues", "issue_components"},
+	"priority_tuples":      {"priority_tuples"},
+	"projects":             {"projects"},
+	// The visible project gives the key; its current setting and events are owner lookups.
+	"project_rank_orders":      {"projects"},
 	"asks":                     {"asks", "comments"},
 	"ask_followers":            {"asks", "comments"},
 	"comments":                 {"comments", "post_body_history"},

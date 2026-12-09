@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
+	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
@@ -46,8 +47,16 @@ type Result struct {
 
 // Run carries the branch checked out in o.Dir onto o.Target. It prints its report to stdout and
 // returns any refusal or failure for the caller to print with refuse.Print, which gives its exit
-// code. With no map in B..U it makes the same merge over B, an ordinary merge.
-func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
+// code. With no map in B..U it makes the same merge over B, an ordinary merge. T(B), T(H) and a
+// refusal's application of a map to the move's parent share one bridge to TypeScript, which stops
+// before anything is written.
+func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err error) {
+	ctx, stopBridge := tsbridge.With(ctx)
+	defer func() {
+		if stopErr := stopBridge(); stopErr != nil {
+			err = errors.Join(err, stopErr)
+		}
+	}()
 	co, err := vcs.Detect(ctx, o.Dir)
 	if err != nil {
 		return Result{}, err
@@ -86,7 +95,6 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	var result Result
 	for _, m := range moves {
 		result.Moves = append(result.Moves, m.ID)
 	}
@@ -105,6 +113,9 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 		if headSide, err = transform.Compose(transform.WithSplitEntries(ctx, entries.branch), r, head+"^{tree}", moves); err != nil {
 			return result, fmt.Errorf("T(H), the branch head %s with the moves applied: %w", gitx.Short(head), err)
 		}
+	}
+	if err := stopBridge(); err != nil {
+		return result, err
 	}
 	merged, err := r.MergeTree(ctx, baseSide, upstream, headSide)
 	if err != nil {
@@ -147,7 +158,8 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 // that main took at P, so carrying to P first moves the merge base to a tree the map applies to.
 // When P cannot take the map either, no tree the map applies to exists, and only a merge by hand
 // carries the branch. A refusal of the map itself (unsupported-kind, go_decl_extract's invalid-map,
-// file_split's bad-move-map) is no tree's fault, and is returned as it is.
+// file_split's bad-move-map) is no tree's fault, and is returned as it is, as is a refusal of the
+// machine: no Bun on PATH for the specifier pass (no-bun).
 func baseTransformRefusal(ctx context.Context, co vcs.Checkout, base, head, upstream, target string, o Options, err error) error {
 	r := co.Repo()
 	var original *refuse.Refusal
@@ -155,7 +167,7 @@ func baseTransformRefusal(ctx context.Context, co vcs.Checkout, base, head, upst
 	if !mapped || !errors.As(err, &original) {
 		return fmt.Errorf("T(B), the merge base %s with the moves applied: %w", gitx.Short(base), err)
 	}
-	if original.Kind == "unsupported-kind" || original.Kind == "invalid-map" || original.Kind == "bad-move-map" {
+	if original.Kind == "unsupported-kind" || original.Kind == "invalid-map" || original.Kind == "bad-move-map" || original.Kind == "no-bun" {
 		return original
 	}
 	parent, parentErr := moveParent(ctx, r, base, upstream, m.ID)

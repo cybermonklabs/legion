@@ -103,8 +103,8 @@ type RowSecurityTable struct {
 // states no more of.
 const (
 	reasonOwnProject    = "its own project column, through dispatch_sees_project"
-	reasonGoingRequests = "its own project column through dispatch_going_request_visible: a question about a project by the project rule, " +
-		"and one about every project ('') or about a key no project holds by its own author alone, the viewer's caller " +
+	reasonGoingRequests = "its own project column through dispatch_going_request_visible: every non-empty key by the project rule, " +
+		"whether or not a project holds it, and only a question about every project ('') by its own author alone, the viewer's caller " +
 		"(dispatch_viewer_credential) compared as model.Actor.SameCredential compares it"
 	reasonThroughIssue    = "the issue it names, under the row security of issues"
 	reasonIssueOrDocument = "the issue when issue_key is set, else the document it names"
@@ -143,6 +143,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"repo_projects":                  {RowSecurityProject, reasonOwnProject},
 	"architecture_sources":           {RowSecurityProject, reasonOwnProject},
 	"spec_sources":                   {RowSecurityProject, reasonOwnProject},
+	"project_rank_orders":            {RowSecurityProject, "its project_key owns the delivery-rank setting; deliveryrank.Load and API project reads use the caller's viewer; the past-time shadow reads the visible project first and its setting through dispatch_project_rank_order with the setting's own project rule; the project create inserts its own new row as owner because that viewer predates the project"},
 	"project_controllers":            {RowSecurityProject, reasonOwnProject},
 	"architecture_snapshots":         {RowSecurityProject, reasonOwnProject},
 	"components":                     {RowSecurityProject, reasonOwnProject},
@@ -168,6 +169,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"going_requests":                 {RowSecurityProject, reasonGoingRequests},
 	"search_text_versions":           {RowSecurityProject, reasonOwnProject},
 	"user_threads":                   {RowSecurityProject, reasonOwnProject},
+	"word_questions":                 {RowSecurityProject, "its source text's project column through dispatch_sees_project; a null project passes an open viewer alone, as ReaderWords keeps project filtering on request and model-record reads"},
 	"search_coverage_project_counts": {RowSecurityProjectCounters, reasonCoverageProject},
 	"search_coverage_project_deltas": {RowSecurityProjectCounters, reasonCoverageProject},
 	"question_project_revisions": {RowSecurityProject, "its own project column (project_key), through dispatch_sees_project: " +
@@ -194,7 +196,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 		"from a write of issue_role_holders, which passes the same rule (20261206113005)"},
 	"search_text_versions_spec": {RowSecurityIssue, "the issue its id names, under the row security of issues: the keyword fill's mark of an issue version " +
 		"of search_text_versions (kind 'issue'), written on the system pool (textversions' sweepNarrowQuery) and read by a request only beside " +
-		"the version row it marks (store.TextVersionSearch) (20261206113005)"},
+		"the version row it marks (store.TextVersionSearch) (20261206113007)"},
 
 	// L: two issues.
 	"issue_links": {RowSecurityTwoIssues, "both issues it names (issue_key and target_key), each under the row security of issues"},
@@ -202,6 +204,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	// O: issue or document.
 	"asks":               {RowSecurityIssueOrDocument, reasonIssueOrDocument},
 	"comments":           {RowSecurityIssueOrDocument, reasonIssueOrDocument},
+	"definitions":        {RowSecurityIssueOrDocument, "its ask through dispatch_ask_visible or its document through dispatch_artifact_visible, restricted to the requesting person; the separately writer-authorized side-question reply and keyed replay use reviewed owner sections"},
 	"comment_watermarks": {RowSecurityIssueOrDocument, reasonIssueOrDocument},
 	"search_term_queue":  {RowSecurityIssueOrDocument, "the issue when issue_key is set, else the document it names, else, for a message on no issue, the message (item_id)"},
 	"question_owner_revisions": {RowSecurityIssueOrDocument, "the issue when issue_key is set, else the document no issue owns (artifact_id), " +
@@ -268,9 +271,10 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"ask_block_state": {RowSecurityThroughAsk, reasonThroughAsk},
 	"ask_block_refs":  {RowSecurityThroughAsk, reasonThroughAsk},
 	"user_ask_snooze": {RowSecurityThroughAsk, reasonThroughAsk},
+	"ask_rewrites":    {RowSecurityThroughAsk, reasonThroughAsk},
 
 	// M: messages.
-	"messages": {RowSecurityMessages, "access.MessageClause over dispatch_viewer(): an issue's message through issues, a message on no issue through its conversation's parties (dispatch_message_visible: its node's, else those its thread root's author and target give it)"},
+	"messages": {RowSecurityMessages, "access.MessageClause over dispatch_viewer(): an issue's message through issues, a message on no issue through its conversation's parties (dispatch_message_visible: its node's, else those its thread root's author and target give it) and, where it carries a project's text (source_project), that project too (dispatch_message_source_visible)"},
 
 	// MC: through a message.
 	"message_deliveries":          {RowSecurityThroughMessage, reasonThroughMessage},
@@ -278,20 +282,26 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"message_block_state":         {RowSecurityThroughMessage, reasonThroughMessage},
 	"message_block_refs":          {RowSecurityThroughMessage, reasonThroughMessage},
 	"user_agent_thread_dismissed": {RowSecurityThroughMessage, reasonThroughMessage},
+	"message_send_request_keys": {RowSecurityThroughMessage, "the message it names (message_id), under the row security of messages: " +
+		"a direct Send's request key, which a request inserts under its viewer in the write batch that inserts the message (api's createStoredMessage) " +
+		"and reads under its viewer only for the messages of the viewer's own that the agent conversation reads have just read under it " +
+		"(api's sendRequestKeys), and a read at a cut reads beside the messages shadow (asof.CutReadTables); the carry " +
+		"(20261206082611) writes it as the owner, and no write changes or deletes a row after its insert (20261206113030)"},
 
 	// PB: a comment or a message.
 	"post_body_history": {RowSecurityCommentOrMessage, "the comment or the message it names, whichever is set, under its own row security"},
 
 	// E: events.
-	"events": {RowSecurityEvents, "its owner: project_key through the project rule, issue_key through issues, artifact_id through artifacts; an event of no owner by its key (agent:<session> through SessionContentClause, priority: and access_group: to an open viewer)"},
+	"events": {RowSecurityEvents, "its owner: project_key through the project rule, issue_key through issues, artifact_id through artifacts; an event of no owner by its key (agent:<session> through SessionContentClause, priority: and access_group: to an open viewer), and a message's event of no owner by the source project of the message it names as well (dispatch_message_source_visible)"},
 
 	// EC: through an event.
 	"project_access_changes":        {RowSecurityThroughEvent, reasonThroughEvent},
 	"outbox_role_copy_expiries":     {RowSecurityThroughEvent, reasonThroughEvent},
 	"outbox_role_undelivered_notes": {RowSecurityThroughEvent, reasonThroughEvent},
+	"event_write_ids":               {RowSecurityThroughEvent, reasonThroughEvent + "; its primary key still reserves each UUID globally, including events the writer cannot read"},
 
 	// G: graph nodes.
-	"graph_nodes": {RowSecurityGraphNodes, "dispatch_node_visible, the rule of the node's kind: a project kind's node by its project, else its parties, else no viewer; an item's block by its item; a component by its address's project; a person, a session and a role by access.PersonClause, SessionClause and RoleClause; a page by its session's or role's; the block schema's nodes to every viewer"},
+	"graph_nodes": {RowSecurityGraphNodes, "dispatch_node_visible, the rule of the node's kind: a project kind's node by its project, else its parties, else no viewer, and a message's node, and a block of a message, by its message's source project as well (dispatch_message_source_visible); an item's block by its item; a component by its address's project; a person, a session and a role by access.PersonClause, SessionClause and RoleClause; a page by its session's or role's; the block schema's nodes to every viewer"},
 
 	// GT: graph tuples.
 	"graph_tuples": {RowSecurityGraphTuples, "both nodes it joins, each by dispatch_tuple_end_visible (the node read as the owner, judged by dispatch_node_visible); an attribute's value (to_kind value) is no node"},
@@ -365,7 +375,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"pull_request_deploys": {RowSecurityRepositories, "the repository rule on repo (dispatch_repo_visible), as the deploy it names: it holds the repository " +
 		"in lower case (delivery's attributePullRequest), which dispatch_repo_visible lower-cases too, so its rule is every deploy of that repository's; " +
 		"the delivery reads join it beside a pull request they read under row security (pullRequestShipJoin, earlierPullRequests), and only the " +
-		"reconcile's attribution writes it (20261206113005)"},
+		"reconcile's attribution writes it (20261206113006)"},
 
 	// SR: search records.
 	"search_records": {RowSecuritySearchRecords, "the words a viewer searched for and the projects its filters named: the viewer who made it alone " +
@@ -392,73 +402,80 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 		"read it only on the fast path, as one switch answers (api's readsPriorityMembers, model.Viewer.ReadsEveryRow), and walk each row's chain otherwise"},
 
 	// N: no policy.
-	"people":                          {RowSecurityNone, reasonMachinery},
-	"access_groups":                   {RowSecurityNone, reasonMachinery},
-	"access_group_members":            {RowSecurityNone, reasonMachinery},
-	"agent_tokens":                    {RowSecurityNone, reasonMachinery},
-	"agent_read_tokens":               {RowSecurityNone, reasonMachinery},
-	"user_sessions":                   {RowSecurityNone, reasonMachinery},
-	"request_keys":                    {RowSecurityNone, "an accepted residual (plan departure 9, D13): a replay needs the same (login, idempotency_key) and the same request_digest, so it answers only the login that sent that exact request, within 24 hours"},
-	"request_key_steps":               {RowSecurityNone, reasonMachinery},
-	"dpop_proofs":                     {RowSecurityNone, reasonMachinery},
-	"broker_revocations":              {RowSecurityNone, reasonMachinery},
-	"machine_login_revocations":       {RowSecurityNone, reasonMachinery},
-	"duty_holds":                      {RowSecurityNone, reasonMachinery},
-	"duty_passes":                     {RowSecurityNone, reasonMachinery},
-	"server_processes":                {RowSecurityNone, reasonMachinery},
-	"server_build_announcements":      {RowSecurityNone, reasonMachinery},
-	"dashboard_builds":                {RowSecurityNone, reasonMachinery},
-	"dashboard_assets":                {RowSecurityNone, reasonMachinery},
-	"dashboard_build_assets":          {RowSecurityNone, reasonMachinery},
-	"embeddings_rate_limit":           {RowSecurityNone, reasonMachinery},
-	"embedder_active":                 {RowSecurityNone, reasonMachinery},
-	"delivery_settings":               {RowSecurityNone, reasonMachinery},
-	"delivery_reconcile_progress":     {RowSecurityNone, reasonMachinery},
-	"applied_deliveries":              {RowSecurityNone, "machinery: a GitHub delivery's id and the name of an effect it applied (delivery's appliedOnce), no content of a project"},
-	"delivery_changes_pending":        {RowSecurityNone, "machinery: the change log's outbox queue of pending change kinds written by triggers (delivery_change_log_pending) and drained into delivery_changes on the system pool (delivery_changes_drain), holding no content a request reads"},
-	"issue_facts_computed":            {RowSecurityNone, "machinery: per-project whole-read bookkeeping (timestamp, row count and build) of the Legion facts consumer, read and written only on the system pool and holding no content of a project"},
-	"issue_facts_cursor":              {RowSecurityNone, "machinery: the Legion facts consumer's feed cursors (events, legion_observations, delivery_changes) with no project column; CursorAge reads min(updated_at) under the request role"},
-	"delivery_session_groups":         {RowSecurityNone, reasonMachinery},
-	"ci_reconcile_passes":             {RowSecurityNone, reasonMachinery},
-	"github_rate_limits":              {RowSecurityNone, reasonMachinery},
-	"github_read_attempts":            {RowSecurityNone, reasonMachinery},
-	"event_horizon":                   {RowSecurityNone, reasonMachinery},
-	"suggestion_outcome_cursor":       {RowSecurityNone, reasonMachinery},
-	"block_index_event_cursors":       {RowSecurityNone, reasonMachinery},
-	"graph_backfill_horizon":          {RowSecurityNone, reasonMachinery},
-	"block_grammar_owed":              {RowSecurityNone, reasonMachinery},
-	"refs_grammar_owed":               {RowSecurityNone, reasonMachinery},
-	"refs_forms_owed":                 {RowSecurityNone, reasonMachinery},
-	"refs_decisions_forms_owed":       {RowSecurityNone, reasonMachinery},
-	"refs_decisions_forms_seed_owed":  {RowSecurityNone, reasonMachinery},
-	"doc_compaction_owed":             {RowSecurityNone, reasonMachinery},
-	"doc_settlements_pending":         {RowSecurityNone, reasonMachinery},
-	"reference_excerpt_backoff":       {RowSecurityNone, reasonMachinery},
-	"outbox_kept_expiry_cursor":       {RowSecurityNone, reasonMachinery},
-	"session_projects_filled":         {RowSecurityNone, reasonMachinery},
-	"access_events_scrubbed":          {RowSecurityNone, reasonMachinery},
-	"owner_lock_legacy_mark":          {RowSecurityNone, reasonMachinery},
-	"parent_status_fix":               {RowSecurityNone, reasonMachinery},
-	"document_search_backfill":        {RowSecurityNone, reasonMachinery},
-	"search_text_versions_fill":       {RowSecurityNone, reasonMachinery},
-	"priority_members_fill":           {RowSecurityNone, reasonMachinery},
-	"search_items_fill":               {RowSecurityNone, reasonMachinery},
-	"search_items_queue":              {RowSecurityNone, "machinery: the queue of (kind, item_id) pairs written by triggers on searchable item writes and drained into search_items on the system pool (store.DrainSearchItemsQueue), holding no content of a project"},
-	"session_titles_backfill":         {RowSecurityNone, reasonMachinery},
-	"issue_sessions_fill":             {RowSecurityNone, reasonMachinery},
-	"issue_resolved_fill":             {RowSecurityNone, reasonMachinery},
-	"embeddings_project_key_backfill": {RowSecurityNone, reasonMachinery},
-	"text_tree_rebuild":               {RowSecurityNone, reasonMachinery},
-	"text_trees":                      {RowSecurityNone, "an accepted residual (plan departure 9, D13): a row is found only by the sha256 of a text its reader has already read under row security"},
-	"schema_migrations":               {RowSecurityNone, reasonMachinery},
-	"search_coverage_counts":          {RowSecurityNoPrivilege, reasonMainCoverage},
-	"search_coverage_deltas":          {RowSecurityNoPrivilege, reasonMainCoverage},
-	"search_coverage_filled":          {RowSecurityNoPrivilege, reasonMainCoverage},
-	"search_items":                    {RowSecurityNoPrivilege, "holds searchable text of every project, written only on the system pool by the search items worker and fill (store.DrainSearchItemsQueue, store.FillSearchItems) and read by nothing in this release; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's text through it"},
-	"priority_members_fields_fill":    {RowSecurityNoPrivilege, "the progress of the stored-fields boot fill, read and written only on the system pool by CursorFill and api's priorityMembersFieldsFilled; dispatch_app holds no privilege on it"},
-	"pull_request_closes":             {RowSecurityNoPrivilege, "holds the stale pull request close pass's attempts on the pull requests of every project's issues (repo, number, issue_key), read and written only on the system pool by the closer (prclose) and the boot's repository rename pass (store.RewriteRenamedRepositories); dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's issue or repository through it"},
-	"merge_window_verdicts":           {RowSecurityNoPrivilege, "holds the merge-window check run Dispatch last posted to each head of every project's repositories (repo, head_sha, its conclusion and title), read and written only on the system pool by the merge window's evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's repository or verdict through it"},
-	"merge_window_passes":             {RowSecurityNoPrivilege, "holds the merge window evaluator's pass over each repository of every project (repo, the fingerprints of the inputs it completed and has pending, its retry), read and written only on the system pool by the evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's repository through it"},
-	"merge_window_post_attempts":      {RowSecurityNoPrivilege, "holds the merge window evaluator's tries to post a check run, by installation, with the repository and head of every project's pull request each posted to, read and written only on the system pool by the evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it or on its identity sequence (the role migration revokes both), so no request can read a private project's repository or head through it"},
-	"search_coverage_project_filled":  {RowSecurityNone, "the fill marker of the search coverage counts by project: one row, the moment the fill ended, with no project column for a predicate to read"},
+	"people":                    {RowSecurityNone, reasonMachinery},
+	"access_groups":             {RowSecurityNone, reasonMachinery},
+	"access_group_members":      {RowSecurityNone, reasonMachinery},
+	"agent_tokens":              {RowSecurityNone, reasonMachinery},
+	"agent_read_tokens":         {RowSecurityNone, reasonMachinery},
+	"user_sessions":             {RowSecurityNone, reasonMachinery},
+	"request_keys":              {RowSecurityNone, "an accepted residual (plan departure 9, D13): a replay needs the same (login, idempotency_key) and the same request_digest, so it answers only the login that sent that exact request, within 24 hours"},
+	"request_key_steps":         {RowSecurityNone, reasonMachinery},
+	"dpop_proofs":               {RowSecurityNone, reasonMachinery},
+	"broker_revocations":        {RowSecurityNone, reasonMachinery},
+	"machine_login_revocations": {RowSecurityNone, reasonMachinery},
+	"duty_holds":                {RowSecurityNone, reasonMachinery},
+	"duty_passes":               {RowSecurityNone, reasonMachinery},
+	"server_processes":          {RowSecurityNone, reasonMachinery},
+	"server_process_excerpts_owed_by_document": {RowSecurityNone, "machinery: each server process's excerpt-reader registration, no content of a project; processes.Live reads it on its caller's store, and docs.fleetOwesExcerptsByRow reads it in a document version's request transaction"},
+	"server_process_keyword_spec_vectors":      {RowSecurityNone, "machinery: each server process's keyword-reader version, no content of a project; processes.Live reads it on its caller's store, including request transactions for file writes and request-pool dashboard build reads"},
+	"server_build_announcements":               {RowSecurityNone, reasonMachinery},
+	"dashboard_builds":                         {RowSecurityNone, reasonMachinery},
+	"dashboard_assets":                         {RowSecurityNone, reasonMachinery},
+	"dashboard_build_assets":                   {RowSecurityNone, reasonMachinery},
+	"embeddings_rate_limit":                    {RowSecurityNone, reasonMachinery},
+	"embedder_active":                          {RowSecurityNone, reasonMachinery},
+	"delivery_settings":                        {RowSecurityNone, reasonMachinery},
+	"delivery_reconcile_progress":              {RowSecurityNone, reasonMachinery},
+	"applied_deliveries":                       {RowSecurityNone, "machinery: a GitHub delivery's id and the name of an effect it applied (delivery's appliedOnce), no content of a project"},
+	"delivery_changes_pending":                 {RowSecurityNone, "machinery: the change log's outbox queue of pending change kinds written by triggers (delivery_change_log_pending) and drained into delivery_changes on the system pool (delivery_changes_drain), holding no content a request reads"},
+	"issue_facts_computed":                     {RowSecurityNone, "machinery: per-project whole-read bookkeeping (timestamp, row count and build) of the Legion facts consumer, read and written only on the system pool and holding no content of a project"},
+	"issue_facts_cursor":                       {RowSecurityNone, "machinery: the Legion facts consumer's feed cursors (events, legion_observations, delivery_changes) with no project column; CursorAge reads min(updated_at) under the request role"},
+	"delivery_session_groups":                  {RowSecurityNone, reasonMachinery},
+	"ci_reconcile_passes":                      {RowSecurityNone, reasonMachinery},
+	"github_rate_limits":                       {RowSecurityNone, reasonMachinery},
+	"github_read_attempts":                     {RowSecurityNone, reasonMachinery},
+	"event_horizon":                            {RowSecurityNone, reasonMachinery},
+	"suggestion_outcome_cursor":                {RowSecurityNone, reasonMachinery},
+	"block_index_event_cursors":                {RowSecurityNone, reasonMachinery},
+	"graph_backfill_horizon":                   {RowSecurityNone, reasonMachinery},
+	"block_grammar_owed":                       {RowSecurityNone, reasonMachinery},
+	"refs_grammar_owed":                        {RowSecurityNone, reasonMachinery},
+	"refs_forms_owed":                          {RowSecurityNone, reasonMachinery},
+	"refs_decisions_forms_owed":                {RowSecurityNone, reasonMachinery},
+	"refs_store_forms_owed":                    {RowSecurityNone, reasonMachinery},
+	"refs_decisions_forms_seed_owed":           {RowSecurityNone, reasonMachinery},
+	"doc_compaction_owed":                      {RowSecurityNone, reasonMachinery},
+	"doc_settlements_pending":                  {RowSecurityNone, reasonMachinery},
+	"reference_excerpt_backoff":                {RowSecurityNone, reasonMachinery},
+	"outbox_kept_expiry_cursor":                {RowSecurityNone, reasonMachinery},
+	"session_projects_filled":                  {RowSecurityNone, reasonMachinery},
+	"access_events_scrubbed":                   {RowSecurityNone, reasonMachinery},
+	"owner_lock_legacy_mark":                   {RowSecurityNone, reasonMachinery},
+	"parent_status_fix":                        {RowSecurityNone, reasonMachinery},
+	"document_search_backfill":                 {RowSecurityNone, reasonMachinery},
+	"search_text_versions_fill":                {RowSecurityNone, reasonMachinery},
+	"priority_members_fill":                    {RowSecurityNone, reasonMachinery},
+	"search_items_fill":                        {RowSecurityNone, reasonMachinery},
+	"search_items_queue":                       {RowSecurityNone, "machinery: the queue of (kind, item_id) pairs written by triggers on searchable item writes and drained into search_items on the system pool (store.DrainSearchItemsQueue), holding no content of a project"},
+	"session_titles_backfill":                  {RowSecurityNone, reasonMachinery},
+	"issue_sessions_fill":                      {RowSecurityNone, reasonMachinery},
+	"issue_resolved_fill":                      {RowSecurityNone, reasonMachinery},
+	"embeddings_project_key_backfill":          {RowSecurityNone, reasonMachinery},
+	"text_tree_rebuild":                        {RowSecurityNone, reasonMachinery},
+	"text_trees":                               {RowSecurityNone, "an accepted residual (plan departure 9, D13): a row is found only by the sha256 of a text its reader has already read under row security"},
+	"schema_migrations":                        {RowSecurityNone, reasonMachinery},
+	"search_coverage_counts":                   {RowSecurityNoPrivilege, reasonMainCoverage},
+	"search_coverage_deltas":                   {RowSecurityNoPrivilege, reasonMainCoverage},
+	"search_coverage_filled":                   {RowSecurityNoPrivilege, reasonMainCoverage},
+	"search_items":                             {RowSecurityNoPrivilege, "holds searchable text of every project, written only on the system pool by the search items worker and fill (store.DrainSearchItemsQueue, store.FillSearchItems) and read by nothing in this release; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's text through it"},
+	"priority_members_fields_fill":             {RowSecurityNoPrivilege, "the progress of the stored-fields boot fill, read and written only on the system pool by CursorFill and api's priorityMembersFieldsFilled; dispatch_app holds no privilege on it"},
+	"pull_request_closes":                      {RowSecurityNoPrivilege, "holds the stale pull request close pass's attempts on the pull requests of every project's issues (repo, number, issue_key), read and written only on the system pool by the closer (prclose) and the boot's repository rename pass (store.RewriteRenamedRepositories); dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's issue or repository through it"},
+	"merge_window_verdicts":                    {RowSecurityNoPrivilege, "holds the merge-window check run Dispatch last posted to each head of every project's repositories (repo, head_sha, its conclusion and title), read and written only on the system pool by the merge window's evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's repository or verdict through it"},
+	"merge_window_passes":                      {RowSecurityNoPrivilege, "holds the merge window evaluator's pass over each repository of every project (repo, the fingerprints of the inputs it completed and has pending, its retry), read and written only on the system pool by the evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's repository through it"},
+	"merge_window_post_attempts":               {RowSecurityNoPrivilege, "holds the merge window evaluator's tries to post a check run, by installation, with the repository and head of every project's pull request each posted to, read and written only on the system pool by the evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it or on its identity sequence (the role migration revokes both), so no request can read a private project's repository or head through it"},
+	"word_records_cursor":                      {RowSecurityNoPrivilege, "the reserved deployment-wide event-classification cursor, no request reader or writer; only owner work may advance it"},
+	"writing_check_events":                     {RowSecurityNoPrivilege, "owner-run writing and rewrite audit rows containing actor, session, reader and project details; InsertWritingCheckEvent writes them outside the request transaction"},
+	"merge_group_cancel_events":                {RowSecurityNoPrivilege, "the cancellation intake and worker's durable repository and merge-group event records, read and written only on the system pool"},
+	"merge_group_cancel_calls":                 {RowSecurityNoPrivilege, "the cancellation worker's durable GitHub force-cancel attempts, read and written only on the system pool"},
+	"search_coverage_project_filled":           {RowSecurityNone, "the fill marker of the search coverage counts by project: one row, the moment the fill ended, with no project column for a predicate to read"},
 }

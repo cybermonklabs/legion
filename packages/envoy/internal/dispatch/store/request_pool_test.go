@@ -38,14 +38,15 @@ var (
 // and written only on the system pool) and main's three tables of the merge window's evaluator,
 // merge_window_verdicts (20261129143843), merge_window_passes and merge_window_post_attempts
 // (20261129191113), each read and written only on the system pool.
-// The fields fill's progress table, priority_members_fields_fill, also uses only the system pool.
+// The fields fill's progress table, priority_members_fields_fill, the word classifier's reserved
+// cursor, writing_check_events and the cancellation worker's event and call tables use it too.
 var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_items", "priority_members_fields_fill", "pull_request_closes",
-	"merge_window_verdicts", "merge_window_passes", "merge_window_post_attempts"}
+	"merge_window_verdicts", "merge_window_passes", "merge_window_post_attempts", "word_records_cursor", "writing_check_events", "merge_group_cancel_events", "merge_group_cancel_calls"}
 
 // deploymentWideCoverageSequences are the identity sequences of search_coverage_deltas,
-// pull_request_closes and merge_window_post_attempts, whose privileges the role migration revokes
-// from dispatch_app too.
-var deploymentWideCoverageSequences = []string{"search_coverage_deltas_id_seq", "pull_request_closes_id_seq", "merge_window_post_attempts_id_seq"}
+// pull_request_closes, merge_window_post_attempts, writing_check_events and merge_group_cancel_events,
+// whose privileges the role migration revokes from dispatch_app too.
+var deploymentWideCoverageSequences = []string{"search_coverage_deltas_id_seq", "pull_request_closes_id_seq", "merge_window_post_attempts_id_seq", "writing_check_events_id_seq", "merge_group_cancel_events_id_seq"}
 
 // ownerRunWriters calls each function of schema public that runs as its owner (security definer),
 // is no trigger function and writes a table, with arguments that make it write nothing a test
@@ -54,7 +55,7 @@ var deploymentWideCoverageSequences = []string{"search_coverage_deltas_id_seq", 
 // recomputes are given no issue, or an issue and a session no row holds;
 // search_coverage_issue_refresh is given a key no issue holds, so it deletes the state row it
 // made; and the question map's four bumps are given no key, so each returns before it reads a row.
-// 20261206113100_dispatch_app_role takes PUBLIC's EXECUTE from each.
+// 20261208180235_dispatch_app_role takes PUBLIC's EXECUTE from each.
 var ownerRunWriters = []string{
 	"select 1 from public.user_threads_record(null::uuid, null::text, null::text, null::text, null::timestamptz, null::uuid, false, null::text, null::uuid)",
 	"select 1 from public.delivery_change_log('settings', null::text, null::text, null::text, null::timestamptz, null::timestamptz)",

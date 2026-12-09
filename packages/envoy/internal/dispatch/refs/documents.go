@@ -16,11 +16,12 @@ import (
 // at (reference_excerpt_freshness), and the version they are owed whole at (reference_excerpt_owed,
 // OweExcerpts). None of them carries a foreign key to artifacts(id), so each would outlive the
 // document. Every one of them is keyed by the document's uuid (refs.from_id,
-// refs_grammar_owed.id, refs_forms_owed.id, refs_decisions_forms_owed.id,
-// refs_decisions_forms_seed_owed.id, reference_excerpt_backoff.artifact_id,
-// reference_excerpt_freshness.artifact_id, reference_excerpt_owed.artifact_id), and a document
-// minted later at the same reference key is a new uuid, so it inherits none of them: a row left
-// here would sit unread rather than reach anybody.
+// refs_grammar_owed.id, refs_forms_owed.id, refs_store_forms_owed.id,
+// refs_decisions_forms_owed.id, refs_decisions_forms_seed_owed.id,
+// reference_excerpt_backoff.artifact_id, reference_excerpt_freshness.artifact_id,
+// reference_excerpt_owed.artifact_id), and a document minted later at the same reference key is a
+// new uuid, so it inherits none of them: a row left here would sit unread rather than reach
+// anybody.
 //
 // What points AT the document is left where it stands: a removal is refused while another node
 // cites the document or a block of it (DocumentIsCited), and that test is read in this same
@@ -35,9 +36,16 @@ import (
 // grammar's queue - `artifact`, its own block index, and `scope`, the sources around it - so the
 // id alone is read there, where a source settling its own index reads both (settleOwed). The
 // forms queue is settled after the delete from refs, which owes it the document whose edges it
-// deletes (migration 20261117025906). The excerpt freshness and owed row share that statement.
-// The decisions queues are deleted after the forms queue's delete has relayed into the live queue
-// (migration 20261126040100), alongside the backoff, keeping the removal's xid window unchanged.
+// deletes (migration 20261117025906), with the excerpt freshness and owed row in that same
+// statement, and the queues that delete relays into after that, the store forms queue and the
+// live Decisions queue, in the statement that deletes the backoff: the delete from the forms queue
+// relays the row it removes into both while the document's row still stands (migrations
+// 20261206140100 and 20261126040100), and a delete beside it would run before the relay. The
+// Decisions bootstrap queue's row goes in that statement too, since nothing relays into it. The
+// excerpt freshness, the owed row and the relayed queues ride on statements the removal already
+// sends rather than in statements of their own because the removal holds its transaction id for
+// every statement it runs, and its window is held to a count of them (api's TestXidWindowRouteTable
+// and route_xid_window_documents_test.go).
 //
 // Delete refs as owner, as Replacement.Queue writes them: a far end the remover cannot see is
 // still the document's backlink. Queues carry no project content; freshness and owed rows follow
@@ -57,13 +65,16 @@ func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	`, artifactID); err != nil {
 		return fmt.Errorf("settle the index owed by the removed document %s and delete its excerpt freshness and owed row: %w", artifactID, err)
 	}
-	// kept for one release: decisions-ref-repair
 	if _, err := tx.Exec(ctx, `
-		with seed as (delete from refs_decisions_forms_seed_owed where kind = 'artifact' and id = $1::uuid),
-		     decisions as (delete from refs_decisions_forms_owed where kind = 'artifact' and id = $1::uuid)
+		-- kept for one release: store-forms-ref-repair
+		with store as (delete from refs_store_forms_owed where kind = 'artifact' and id = $1::uuid),
+		-- kept for one release: decisions-ref-repair
+		seed as (delete from refs_decisions_forms_seed_owed where kind = 'artifact' and id = $1::uuid),
+		-- kept for one release: decisions-ref-repair
+		decisions as (delete from refs_decisions_forms_owed where kind = 'artifact' and id = $1::uuid)
 		delete from reference_excerpt_backoff where artifact_id = $1::uuid
 	`, artifactID); err != nil {
-		return fmt.Errorf("settle the decisions index owed by the removed document %s and clear its reference excerpt backoff: %w", artifactID, err)
+		return fmt.Errorf("settle the relayed forms index owed by the removed document %s and clear its reference excerpt backoff: %w", artifactID, err)
 	}
 	return nil
 }

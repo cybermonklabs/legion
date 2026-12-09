@@ -1,18 +1,58 @@
-prosemirror-view 1.42.3 with the focus handler of 1.42.9: upstream commit 2978d100a6, "Only sync
-selection on focus if it has changed at focus time, not right after"
-(https://code.haverbeke.berlin/prosemirror/prosemirror-view/commit/2978d100a6), in both files the
-package loads. After a focus, ProseMirror's 20 ms timer writes the old selection back only while
-the page's selection still stands where it stood at the focus, so a caret move made right after
-the focus is kept when a long task holds the timer back. 1.42.9 itself needs prosemirror-model
-^1.25.12, whose attribute check refuses Milkdown 7.22.1's image with no title, so the repository
-stays on 1.42.3 and takes this one change. Delete this patch once the repository resolves
-prosemirror-view 1.42.9 or later.
+prosemirror-view 1.42.3 with two upstream changes, each in both files the package loads.
+
+The focus handler of 1.42.9: upstream commit 2978d100a6, "Only sync selection on focus if it has
+changed at focus time, not right after"
+(https://code.haverbeke.berlin/prosemirror/prosemirror-view/commit/2978d100a6). After a focus,
+ProseMirror's 20 ms timer writes the old selection back only while the page's selection still
+stands where it stood at the focus, so a caret move made right after the focus is kept when a long
+task holds the timer back.
+
+The keydown flush of 1.43.0: upstream commit 1e889aaf9c, "Fully flush the DOM selection and
+mutations on keydown" (https://code.haverbeke.berlin/prosemirror/prosemirror-view/commit/1e889aaf9c).
+Before a key's handlers run, ProseMirror reads a caret move whose `selectionchange` has not reached
+it yet, so a key it handles itself, such as Backspace or Enter at a paragraph's start, acts where
+the browser's caret stands and not at ProseMirror's older selection. On iOS, iPadOS and Android
+Chrome, Enter is handled before this flush, and `packages/proof-editor/src/caret-before-enter.ts`
+reads the caret for it. Upstream's `forceFlush(always)` calls `flush(true)`; 1.42.3's `flush()`
+takes no argument and always reads the DOM selection, which is what `flush(true)` does, so the
+patch calls `flush()`.
+
+1.42.9 and later need prosemirror-model ^1.25.12, whose attribute check refuses Milkdown 7.22.1's
+image with no title, so the repository stays on 1.42.3 and takes these changes alone. Delete this
+patch once the repository resolves prosemirror-view 1.43.0 or later.
 
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..b2fd1ec3aa7945e35b6a4c8c3c5c412659986b42 100644
+index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..77446011b413617673f18d18e96e8359ed8d00f2 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
-@@ -3667,9 +3667,15 @@ handlers.focus = function (view) {
+@@ -3018,7 +3018,6 @@ editHandlers.keydown = function (view, _event) {
+   view.input.lastKeyCode = event.keyCode;
+   view.input.lastKeyCodeTime = Date.now();
+   if (android && chrome && event.keyCode == 13) return;
+-  if (event.keyCode != 229) view.domObserver.forceFlush();
+   if (ios && event.keyCode == 13 && !event.ctrlKey && !event.altKey && !event.metaKey) {
+     var now = Date.now();
+     view.input.lastIOSEnter = now;
+@@ -3030,13 +3029,12 @@ editHandlers.keydown = function (view, _event) {
+         view.input.lastIOSEnter = 0;
+       }
+     }, 200);
+-  } else if (view.someProp("handleKeyDown", function (f) {
+-    return f(view, event);
+-  }) || captureKeyDown(view, event)) {
+-    event.preventDefault();
+-  } else {
+-    setSelectionOrigin(view, "key");
++    return;
+   }
++  if (event.keyCode != 229) view.domObserver.forceFlush(true);
++  if (view.someProp("handleKeyDown", function (f) {
++    return f(view, event);
++  }) || captureKeyDown(view, event)) event.preventDefault();else setSelectionOrigin(view, "key");
+ };
+ editHandlers.keyup = function (view, event) {
+   if (event.keyCode == 16) view.input.shiftKey = false;
+@@ -3667,9 +3665,15 @@ handlers.focus = function (view) {
      view.dom.classList.add("ProseMirror-focused");
      view.domObserver.start();
      view.focused = true;
@@ -31,11 +71,53 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..b2fd1ec3aa7945e35b6a4c8c3c5c4126
    }
  };
  handlers.blur = function (view, _event) {
+@@ -4378,10 +4382,13 @@ var DOMObserver = function () {
+   }, {
+     key: "forceFlush",
+     value: function forceFlush() {
++      var always = arguments.length > 0 && arguments[0] !== undefined ? arguments[0] : false;
+       if (this.flushingSoon > -1) {
+         window.clearTimeout(this.flushingSoon);
+         this.flushingSoon = -1;
+         this.flush();
++      } else if (always) {
++        this.flush();
+       }
+     }
+   }, {
 diff --git a/dist/index.js b/dist/index.js
-index 012237dd813a21d86d6d527263b49c5af0a0e2f0..976ae4e29cea2fdaa9d916faeaa66ded2d34720b 100644
+index 012237dd813a21d86d6d527263b49c5af0a0e2f0..0f5ab7a7484592d1096afc7a3334178ca3025641 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -3908,10 +3908,15 @@ handlers.focus = view => {
+@@ -3198,8 +3198,6 @@ editHandlers.keydown = (view, _event) => {
+     // and handling them eagerly tends to corrupt the input.
+     if (android && chrome && event.keyCode == 13)
+         return;
+-    if (event.keyCode != 229)
+-        view.domObserver.forceFlush();
+     // On iOS, if we preventDefault enter key presses, the virtual
+     // keyboard gets confused. So the hack here is to set a flag that
+     // makes the DOM change code recognize that what just happens should
+@@ -3213,13 +3211,14 @@ editHandlers.keydown = (view, _event) => {
+                 view.input.lastIOSEnter = 0;
+             }
+         }, 200);
++        return;
+     }
+-    else if (view.someProp("handleKeyDown", f => f(view, event)) || captureKeyDown(view, event)) {
++    if (event.keyCode != 229)
++        view.domObserver.forceFlush(true);
++    if (view.someProp("handleKeyDown", f => f(view, event)) || captureKeyDown(view, event))
+         event.preventDefault();
+-    }
+-    else {
++    else
+         setSelectionOrigin(view, "key");
+-    }
+ };
+ editHandlers.keyup = (view, event) => {
+     if (event.keyCode == 16)
+@@ -3908,10 +3907,15 @@ handlers.focus = view => {
          view.dom.classList.add("ProseMirror-focused");
          view.domObserver.start();
          view.focused = true;
@@ -55,3 +137,20 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..976ae4e29cea2fdaa9d916faeaa66ded
      }
  };
  handlers.blur = (view, _event) => {
+@@ -4711,12 +4715,15 @@ class DOMObserver {
+         if (this.flushingSoon < 0)
+             this.flushingSoon = window.setTimeout(() => { this.flushingSoon = -1; this.flush(); }, 20);
+     }
+-    forceFlush() {
++    forceFlush(always = false) {
+         if (this.flushingSoon > -1) {
+             window.clearTimeout(this.flushingSoon);
+             this.flushingSoon = -1;
+             this.flush();
+         }
++        else if (always) {
++            this.flush();
++        }
+     }
+     start() {
+         if (this.observer) {
