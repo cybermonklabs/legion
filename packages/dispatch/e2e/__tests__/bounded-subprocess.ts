@@ -635,10 +635,10 @@ function* killSteps({
  *  exec, whose token reads again once the exec has loaded its program. A child that starts a job
  *  and exits at once, as `bash -c 'setsid sleep 150 &'` does, can end while that job execs
  *  `setsid` or `sleep`. In a gVisor pod of 3 CPUs under nine busy loops, on 2026-11-16, a kill
- *  that stopped at its first read missed that sleep in 2 of 500 runs of its row and in 5 of
- *  2 000 runs of the same child in one loop, and at each of those 5 the sleep's process read
- *  empty, in state `R`, at that read; the row failed the same way in CI, in job 133098513525. A
- *  read made for unknown processes alone waits `execPause` first, and 500 and 2 000 such runs
+ *  that stopped at its first read missed that sleep in 2 of 500 runs of that child and in 5 of
+ *  2 000 runs of it in one loop, and at each of those 5 the sleep's process read
+ *  empty, in state `R`, at that read.
+ *  A read made for unknown processes alone waits `execPause` first, and 500 and 2 000 such runs
  *  with those reads missed nothing (`execPause`). An unknown process that started before the
  *  child cannot carry its token, and one this kill signalled is exiting, not exec'ing, so
  *  neither keeps the reads going.
