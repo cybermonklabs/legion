@@ -45,10 +45,11 @@ const (
 	MainProcessSigningKey = "K0"
 
 	// MainProcessSigningKeyFingerprint is auth's fingerprint of MainProcessSigningKey, the one
-	// fingerprint MainProcessID registers. The package holds the value rather than computing it
-	// because the module-order rule dispatch-module-order-platform refuses an import of auth from
-	// internal/dispatch/processes; processes' TestMainProcessSigningKeyFingerprintIsAuths holds it
-	// to auth.ParseSigningKeys(MainProcessSigningKey).Fingerprints().
+	// fingerprint MainProcessID registers. It matches
+	// auth.ParseSigningKeys(MainProcessSigningKey).Fingerprints(). The package holds the value
+	// rather than computing it because the module-order rule dispatch-module-order-platform
+	// refuses an import of auth from internal/dispatch/processes. Update this value manually if
+	// MainProcessSigningKey changes.
 	MainProcessSigningKeyFingerprint = "bd835cc9563c4d6c9d29d628b96d72a7"
 
 	// OriginalExcerptMigrationVersion is the excerpt registration migration rewritten in place.

@@ -17,8 +17,7 @@ import (
 
 // The members of a status change's recovery point (statusChangeRecovery), each named here once:
 // every statement that writes the point or reads it names them by these constants, and each field
-// of statusChangeRecovery has its member's constant as its json tag, which
-// TestEachFieldOfAStatusChangesRecoveryPointIsTaggedWithItsMember holds.
+// of statusChangeRecovery has its member's constant as its json tag.
 const (
 	// pointChanged is the entry of each step that wrote, which recoveryPointRead gathers from
 	// request_key_steps.

@@ -55,11 +55,16 @@ type Clock interface {
 type Timer interface {
 	// C is the channel a timer from NewTimer sends on; nil for one from AfterFunc.
 	C() <-chan time.Time
-	// Stop disarms the timer, and reports whether this call stopped it before it fired.
+	// Stop disarms the timer, and reports whether the call stopped it: true for a timer that was
+	// armed, and for one whose value nobody received, which Stop takes back, as time.Timer's Stop
+	// does since Go 1.23; false for one already stopped, or fired with its value received or its
+	// function run. So `if !t.Stop() { <-t.C() }` never waits for a value Stop took.
 	Stop() bool
-	// Reset arms the timer again for d from now, and reports whether it was armed.
+	// Reset arms the timer again for d from now, and reports what Stop would have: whether the
+	// timer was armed, or held a value nobody received, which Reset takes back.
 	Reset(d time.Duration) bool
-	// ResetAt arms the timer again for the instant at, and reports whether it was armed. An at the
+	// ResetAt arms the timer again for the instant at, and reports what Stop would have: whether
+	// the timer was armed, or held a value nobody received, which ResetAt takes back. An at the
 	// clock has already reached fires the timer at once, as a Reset of zero or less does.
 	ResetAt(at time.Time) bool
 }
