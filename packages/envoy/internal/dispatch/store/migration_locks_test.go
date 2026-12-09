@@ -15,10 +15,10 @@ import (
 )
 
 // TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation reads the older release's
-// up-migration files and SHA-256 digests from testdata/older_migrations.txt, selects every
-// embedded migration whose file name is absent from that file or whose digest differs from it,
-// and applies each selected migration in version order over a fresh store that ran every other
-// embedded migration, as a deployed database of the older release meets them as pending. It
+// up-migration files and SHA-256 digests from testdata/older_migrations.txt. It keeps a migration
+// in the initial fixture when the manifest's exact name-and-checksum identity is its current
+// identity or in its Replaces chain, and applies every other embedded migration in version
+// order over that fixture, as a deployed database of the older release meets them as pending. It
 // reads from pg_locks every lock each migration's connection holds on a table or view that
 // existed before this change's migrations ran, and it logs every lock above ACCESS SHARE. No
 // migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables
@@ -60,7 +60,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	pendingSet := map[string]bool{}
 	for _, m := range allMigrations {
 		oldSum, ok := older[m.Name]
-		if ok && oldSum == m.Checksum {
+		oldIdentity := pgmigrate.Identity{Name: m.Name, Checksum: oldSum}
+		if ok && (oldIdentity == m.Identity() || slices.Contains(m.Replaces, oldIdentity)) {
 			continue
 		}
 		stem := strings.TrimSuffix(m.Name, ".up.sql")
