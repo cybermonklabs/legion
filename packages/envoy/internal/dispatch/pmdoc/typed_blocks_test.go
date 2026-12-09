@@ -95,7 +95,7 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.Written, func(t *testing.T) {
 			if row.Written != "" {
-				value, err := parseTypedAttributeValue("duration", attr, row.Written)
+				value, err := parseTypedAttributeValue("timed", "duration", attr, row.Written)
 				if err != nil || value != row.Minutes {
 					t.Fatalf("parse minutes %q = %v, %v; want %v", row.Written, value, err, row.Minutes)
 				}
@@ -112,14 +112,14 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 				t.Fatalf("parsed duration = %v (%T), want %v", got, got, row.Minutes)
 			}
 			for _, value := range []any{row.Minutes, int64(row.Minutes)} {
-				if err := validateAttributeValue("duration", attr, value); err != nil {
+				if err := validateAttributeValue("timed", "duration", attr, value); err != nil {
 					t.Fatalf("validate %v (%T): %v", value, value, err)
 				}
 				text, err := encodeTypedAttribute("timed", "duration", attr, value)
 				if err != nil {
 					t.Fatalf("encode %v (%T): %v", value, value, err)
 				}
-				back, err := parseTypedAttributeValue("duration", attr, text)
+				back, err := parseTypedAttributeValue("timed", "duration", attr, text)
 				if err != nil || back != row.Minutes {
 					t.Fatalf("encoded %q reads as %v, %v; want %v", text, back, err, row.Minutes)
 				}
@@ -269,7 +269,7 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 	useTestBlockSchema(t, minutesTestSchema(0))
 	attr := BlockAttributeSchema{Kind: BlockAttributeMinutes}
 	for _, raw := range minutesTestCorpus(t).Invalid {
-		if _, err := parseTypedAttributeValue("duration", attr, raw); err == nil || !strings.Contains(err.Error(), "duration") {
+		if _, err := parseTypedAttributeValue("timed", "duration", attr, raw); err == nil || !strings.Contains(err.Error(), "duration") {
 			t.Errorf("parse %q = %v; want a refusal naming duration", raw, err)
 		}
 		// Attribute character references carry the trailing newline through the directive reader.
@@ -282,7 +282,7 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 		-1.0, 1.5, math.NaN(), math.Inf(1), math.Inf(-1), float64(maxWholeMinutes + 1),
 		int64(maxWholeMinutes + 1), "45m", true, []string{"45m"}, nil,
 	} {
-		if err := validateAttributeValue("duration", attr, value); err == nil || !strings.Contains(err.Error(), "duration") {
+		if err := validateAttributeValue("timed", "duration", attr, value); err == nil || !strings.Contains(err.Error(), "duration") {
 			t.Errorf("validate %v (%T) = %v; want a refusal naming duration", value, value, err)
 		}
 		if _, err := encodeTypedAttribute("timed", "duration", attr, value); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "duration") {
