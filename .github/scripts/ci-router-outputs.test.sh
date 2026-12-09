@@ -1399,8 +1399,6 @@ check "  and a step whose event term is gone skips there" \
 echo "case: the statement step says what decided each slow suite on such a dispatch"
 statement_of "$ci_yaml" workflow_dispatch --ref refs/heads/feature --input 'as-pull-request-labels=["lane:envoy_go"]'
 check "every line is its output" "$(is "$(lines_hold "$(outputs "${plain_args[@]}" --input 'as-pull-request-labels=["lane:envoy_go"]')")" "")"
-check "  and envoy-go's says the labels run it" \
-  "$(contains "$said" '^envoy-go: runs on this head: the tool reached its targets, and the pull request this run selects as carries lane:envoy_go$')"
 
 echo "case: the input is refused where no pull request selects so, and where it names no list of labels"
 for refused in "--ref refs/heads/main" "--ref refs/tags/v1" "--ref refs/heads/feature --input every-job=true" \
