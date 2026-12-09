@@ -1383,7 +1383,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return m.confirmByQuestion(ctx, news)
 		}
 	}
-	// Every role of an issue works one jj workspace, so a phase task that adopts its working copy
+	// A phase task that adopts its working copy
 	// waits while another claim of the issue is in a turn or sending, while any claim of the issue
 	// reports background work running, or while this claim's own agent says it is in a turn
 	// (adoptionHeld).

@@ -1490,7 +1490,7 @@ In a pod the image's jj wrapper hands each push to the step.
 Under tmux the `jj` in the state directory's `bin/` does, or the image's wrapper where that is the first jj on the daemon's `PATH` (`docs/deployment.md`, "What a pane's `gh`, `git` and `jj` are").
 
 **The adoption sets the author of `@`.**
-Before the daemon sends a role a phase task, it asks that role's shim to adopt the working copy under the role's App identity.
+Before the daemon sends a phase task to a role that commits in that phase, it asks that role's shim to adopt the shared working copy under the role's App identity.
 The shim runs `jj log` on `@`, which snapshots the working copy.
 Then it runs `jj metaedit --update-author` on an `@` that has no description, or `jj new` on an `@` that has one.
 The metaedit fills an author that is empty: an `@` that jj makes with no identity has an empty author.
@@ -1498,7 +1498,7 @@ The metaedit fills an author that is empty: an `@` that jj makes with no identit
 An adoption can also make one role the author of edits that another role left in `@`.
 
 **Which tasks adopt the working copy.**
-The daemon adopts only for a task that names a phase, and only for the role that owns that phase:
+The daemon adopts only for a task that names a phase, and only for the role that owns that phase and commits in it (`RoleCommitsInPhase`):
 
 - the phase start that a move into the phase sends to its role;
 
@@ -1513,7 +1513,11 @@ The daemon adopts only for a task that names a phase, and only for the role that
 
   - the daemon repairs a slot whose worker has no task, or a worker that went silent.
 
+A daemon with no GitHub Apps configured adopts nothing.
+
 These tasks adopt nothing:
+
+- a review role's phase task, including the built-in reviewer;
 
 - the ask of a pod update round or a plugin update round;
 
@@ -1529,10 +1533,13 @@ These tasks adopt nothing:
 
 Notices, hooks, merge-forward messages and phase reminders reach the agent through Envoy or through its plugin, not as a task, so they adopt nothing either.
 
-**A phase task waits for the turns of the other roles, for background work, and for a turn of its own agent.**
-The daemon does not send a phase task while another claim of the same issue is in a turn, or while a prompt is on its way to one.
-It sends the task when that turn ends, and the adoption runs then.
-It holds adoption while a live claim of the issue, including the waiting claim, reports background work running.
+**Adoption and branch starts wait for shared-working-copy activity.**
+A task that must start the shared working copy at its issue's branch (`Delivery.StartAt`) waits the same way as a task that adopts it, even if it adopts no identity.
+The daemon holds either task while another claim of the same issue that uses the shared working copy is in a turn, or while a prompt is on its way to that claim (`ClaimHoldsAdoption`).
+It sends the task when that turn ends, and the adoption or branch start runs then.
+A review claim launched in its private clone holds no writer's adoption when its nonzero `ReviewLaunchGeneration` equals its current `Generation`.
+A live legacy review process without that matching evidence still protects the shared working copy.
+The daemon also holds adoption or a branch start while a live claim of the issue that uses the shared working copy, including the waiting claim, reports background work running.
 A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
 After a turn ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
 If the report does not arrive, the daemon checks the task again at the grace deadline.

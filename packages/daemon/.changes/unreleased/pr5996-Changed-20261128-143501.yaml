@@ -12,10 +12,8 @@ body: |-
   a fresh agent or the agent of an earlier step, because it wrote the spec and the plan that the
   step checks the work against. It asks for the agent the work needs, not the agent this release
   can start: where this release cannot start that agent, or its session has ended, the owner
-  still writes that choice, and then what Legion does in its place, which is that this issue's
-  agent of the step's role works the step, which is the step's stored agent where that agent
-  belongs to that role and otherwise the agent named `<role>`, and the owner works its own
-  `acceptance:owner` step.
+  still writes that choice, and then what Legion does in its place, which is that the issue's one
+  agent of the step's role works the step, and the owner works its own `acceptance:owner` step.
 time: 2026-11-28T14:35:01Z
 custom:
     Issue: pr5996

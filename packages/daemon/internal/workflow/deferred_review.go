@@ -87,51 +87,86 @@ func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // HasDeferredReviewDue lets the daemon skip an entry sweep when no review needs it.
 func HasDeferredReviewDue(ctx context.Context, tx pgx.Tx, records record.Store, project string, at time.Time) (bool, error) {
-	return records.HasDeferredReviewRows(ctx, tx, project, deferredReviewCutoff(at))
+	reviews, err := deferredReviews(ctx, tx, records, project, at)
+	if err != nil {
+		return false, err
+	}
+	for i := range reviews {
+		if !reviews[i].skip {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func deferredReviewCutoff(at time.Time) time.Time {
 	return at.Add(-classify.NullMergeableTellAfter)
 }
 
-// expireDeferredReviews runs on the entry sweep. GitHub need not give an answer, and
-// neither the wait nor its deadline is lost on restart.
-func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
-	due, err := e.store.DeferredReviewRows(ctx, tx, e.cfg.Project, deferredReviewCutoff(e.now()))
+// A nil issue means clear the wait; skip retains a matching wait for its serial review.
+type deferredReview struct {
+	row   *record.PhaseRow
+	issue *record.Issue
+	pr    record.PullRequest
+	skip  bool
+}
+
+// The gate and sweep must share eligibility: a matching wait in serial testing belongs to the
+// serial review that follows, while a dead wait is cleared even there.
+func deferredReviews(ctx context.Context, tx pgx.Tx, records record.Store, project string, at time.Time) ([]deferredReview, error) {
+	due, err := records.DeferredReviewRows(ctx, tx, project, deferredReviewCutoff(at))
 	if err != nil || len(due) == 0 {
-		return err
+		return nil, err
 	}
 	keys := make([]string, 0, len(due))
-	for _, row := range due {
-		keys = append(keys, row.Issue)
+	for i := range due {
+		keys = append(keys, due[i].Issue)
 	}
-	issues, err := e.store.IssuesOf(ctx, tx, e.cfg.Project, keys)
+	issues, err := records.IssuesOf(ctx, tx, project, keys)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	pulls, err := e.store.PullRequestsOf(ctx, tx, keys)
+	pulls, err := records.PullRequestsOf(ctx, tx, keys)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	byKey := make(map[string]*record.Issue, len(issues))
 	for i := range issues {
 		byKey[issues[i].Key] = &issues[i]
 	}
-	for _, row := range due {
-		issue := byKey[row.Issue]
-		pr := pulls[row.Issue]
-		if issue == nil || !record.InWorkflow(*issue) || deferredReviewOf(row, &pr) == nil {
-			if err := e.clearDeferredReview(ctx, tx, row); err != nil {
+	reviews := make([]deferredReview, len(due))
+	for i := range due {
+		review := &reviews[i]
+		review.row = &due[i]
+		issue := byKey[review.row.Issue]
+		review.pr = pulls[review.row.Issue]
+		if issue == nil || !record.InWorkflow(*issue) || deferredReviewOf(*review.row, &review.pr) == nil {
+			continue
+		}
+		review.issue, review.skip = issue, !issue.ReviewOpen()
+	}
+	return reviews, nil
+}
+
+// expireDeferredReviews runs on the entry sweep. GitHub need not give an answer, and
+// neither the wait nor its deadline is lost on restart.
+func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
+	reviews, err := deferredReviews(ctx, tx, e.store, e.cfg.Project, e.now())
+	if err != nil {
+		return err
+	}
+	for i := range reviews {
+		review := &reviews[i]
+		if review.skip {
+			continue
+		}
+		if review.issue == nil {
+			if err := e.clearDeferredReview(ctx, tx, *review.row); err != nil {
 				return err
 			}
 			continue
 		}
-		// The due read also takes testing, where a stored join runs the reviewer. A wait in serial
-		// testing stays for the serial review that follows, which can still answer it.
-		if !issue.ReviewOpen() {
-			continue
-		}
-		if err := e.finishDeferredReview(ctx, tx, *issue, row, &pr, "the wait for a merge-state answer expired"); err != nil {
+		if err := e.finishDeferredReview(ctx, tx, *review.issue, *review.row, &review.pr, "the wait for a merge-state answer expired"); err != nil {
 			return err
 		}
 	}

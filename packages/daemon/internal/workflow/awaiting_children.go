@@ -1091,11 +1091,7 @@ func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack, prs []r
 // children of held that merged during the wait (mergedChildren).
 // at is the standing of the work in the phase back stands in (standingPart), which a task built
 // here carries as every start's task does, and w the walk of back's run, which the implementer's
-// row is read on (phaseRowOn). It answers the task with the report and the reason a task of this
-// return is composed from (startReport over the implementer's row and pr): what a rebuilt task
-// holds, and, for a task that goes back as it was held, that it goes back to the start it held and
-// what that start was for. A step that runs together with the step the return starts is told a
-// task of its own from them (ReturnFromChildren, Engine.start).
+// row is read on (phaseRowOn).
 func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.ChildrenWait, back record.Issue, w Walk, at Standing, pr *record.PullRequest,
 	rebuilt bool,
 ) (work, report, reason string, err error) {

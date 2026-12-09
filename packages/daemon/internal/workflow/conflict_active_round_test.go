@@ -311,6 +311,21 @@ func TestAStoredJoinedTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
 			if got := capNotices(t, pool, "review-stuck"); got != 0 {
 				t.Fatalf("joined review-stuck notices before the bound = %d, want none", got)
 			}
+			tx, err := pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			due, err := HasDeferredReviewDue(t.Context(), tx, engine.store, root.Project, firstConflictRead.Add(bound))
+			rollbackErr := tx.Rollback(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rollbackErr != nil {
+				t.Fatal(rollbackErr)
+			}
+			if !due {
+				t.Fatal("the joined review's expired wait leaves the entry-sweep gate closed")
+			}
 			for _, elapsed := range []time.Duration{bound, bound + time.Minute} {
 				applyRefusingNothing(t, pool, readsAfter(elapsed), intake.EntrySweep{})
 				if got := capNotices(t, pool, "review-stuck"); got != 1 {
@@ -349,6 +364,25 @@ func TestADeferredTechnicalReviewDoesNotExpireInUnrelatedTesting(t *testing.T) {
 	issue.Phase = phase.Testing
 	seedIssue(t, pool, issue)
 	bound := time.Minute + classify.NullMergeableTellAfter
+	hasDue := func() bool {
+		t.Helper()
+		tx, err := pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		due, err := HasDeferredReviewDue(t.Context(), tx, engine.store, issue.Project, firstConflictRead.Add(bound))
+		rollbackErr := tx.Rollback(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rollbackErr != nil {
+			t.Fatal(rollbackErr)
+		}
+		return due
+	}
+	if hasDue() {
+		t.Fatal("unrelated serial testing opened the deferred-review sweep gate")
+	}
 	applyRefusingNothing(t, pool, readsAfter(bound), intake.EntrySweep{})
 	if got := capNotices(t, pool, "review-stuck"); got != 0 {
 		t.Fatalf("an unrelated testing phase got %d review-stuck notices, want none", got)
@@ -358,6 +392,9 @@ func TestADeferredTechnicalReviewDoesNotExpireInUnrelatedTesting(t *testing.T) {
 	}
 	issue.Phase = phase.Reviewing
 	seedIssue(t, pool, issue)
+	if !hasDue() {
+		t.Fatal("the resumed serial review did not open its deferred-review sweep gate")
+	}
 	applyRefusingNothing(t, pool, readsAfter(bound+time.Minute), intake.EntrySweep{})
 	if got := capNotices(t, pool, "review-stuck"); got != 1 {
 		t.Fatalf("the resumed serial review got %d deadline notices, want one", got)

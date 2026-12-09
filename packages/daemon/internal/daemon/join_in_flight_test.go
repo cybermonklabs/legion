@@ -123,9 +123,6 @@ func (r *stepRecordsRig) testerBeforeReviewer() error {
 // migration but joinMigrations),
 // seeded with an issue in testing and an issue in implementing, each on that release's default
 // steps (seedInFlight, seedOldDefaultSteps), with this release's two migrations still pending.
-// The daemon applies the pending migrations and the old claims resume in their sessions.
-// A person then creates and hands over a third issue in Dispatch (approvedIssue, todoAgain).
-// Its newly admitted architect registers the approved spec through the gate API to start planning.
 func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))

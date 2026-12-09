@@ -3,6 +3,7 @@ body: |-
   Public plan registration and project default_steps loading refuse every join written with + through the shared plan validator. The default steps remain planner implementer tester reviewer acceptance:owner, with the tester before the reviewer.
   Join parsing, stored joined-step execution and per-step report handling remain available for existing stored plans. Migrations 20261203062644_plan_step_together and 20261203095600_join_reports retain the join marks and reports; their rollback instructions are in docs/rollbacks/, whose index docs/kubernetes.md links. Review-role clone, session-identity and adoption repairs remain active without enabling public joins.
   Deferred technical reviews on stored joins use the existing review deadline without putting reviewer-only state on a tester's report. A later joined tester validates an explicit return target at its own step, and admission records each joined member under its own numbered agent.
+  The deferred-review gate and sweep use the same eligibility rule. An outstanding review wait during unrelated serial testing neither triggers repeated empty sweeps nor consumes the wait.
 time: 2026-12-08T22:09:14Z
 custom:
   Issue: pr7675

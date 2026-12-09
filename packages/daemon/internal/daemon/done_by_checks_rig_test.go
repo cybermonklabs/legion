@@ -466,10 +466,6 @@ func (r *doneByChecksRig) walkTesting() {
 	r.walk("testing", func() { r.stepOn(claim.RoleTester, "test", testCompletion, r.testedInto(r.key)) })
 }
 
-// testedInto is the phase issue, an issue of the run, reaches at its tester's pass: testing where
-// its stored steps run the tester and the reviewer together (runsTogetherOf), since the pass moves
-// nothing until the review is in; and reviewing on serial steps, including this release's default
-// and a run with no plan rows.
 func (r *doneByChecksRig) testedInto(issue string) phase.Phase {
 	r.t.Helper()
 	if r.runsTogetherOf(issue) {
