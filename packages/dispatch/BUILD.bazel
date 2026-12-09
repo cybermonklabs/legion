@@ -231,10 +231,10 @@ filegroup(
     name = "e2e_data",
     testonly = True,
     srcs = [
-        "//.github/scripts:ci-log-guard.sh",
         ":all_files",
         ":build_inputs",
         "//:bun_install_inputs",
+        "//.github/scripts:ci-log-guard.sh",
         "//:go_work",
         "//packages/contracts:api_documents",
         "//packages/contracts:reads_dispatch_harness",

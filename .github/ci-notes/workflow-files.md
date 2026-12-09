@@ -79,3 +79,9 @@ Missing, duplicate, empty-reason and stale rows fail.
 The guarantee is local to a helper call and its immediate consumer.
 docs/research/ci-log-guard-audit.md#limits-and-measurements lists the limits that require a separate audit.
 The job has a 10-minute limit.
+
+## Why the actionlint image is assigned in shell
+
+`check-ci-images.sh` follows literal image assignments in shell text, not a step's `env.IMAGE`.
+Both callers of the actionlint image therefore assign its digest in their shell bodies.
+`pooled_shellcheck` assigns it inside its exported function so the queued child shell has the value.

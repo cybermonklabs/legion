@@ -36,8 +36,8 @@ filegroup(
     name = "action_architecture_check",
     srcs = [
         "//.github/actions/architecture-check:all_files",
-        "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:build-envoy-command.sh",
+        "//.github/scripts:ci-log-guard.sh",
         "//packages/envoy:go.mod",
         "//packages/envoy:go.sum",
     ],
@@ -246,8 +246,8 @@ filegroup(
     name = "action_spec_check",
     srcs = [
         "//.github/actions/spec-check:all_files",
-        "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:build-envoy-command.sh",
+        "//.github/scripts:ci-log-guard.sh",
         "//packages/envoy:go.mod",
         "//packages/envoy:go.sum",
     ],
@@ -400,11 +400,11 @@ filegroup(
     name = "release_push",
     srcs = [
         "//:.github/changelog-packages",
-        "//.github/scripts:ci-log-guard.sh",
         "//:.github/go-release-targets.json",
         "//:.github/private-names.toml",
         "//:.github/workflows/private-names.yaml",
         "//.github/scripts:check-private-names.sh",
+        "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:release-push.sh",
     ],
 )
@@ -1433,8 +1433,8 @@ job_steps_test(
     data = [
         ":dispatch_two_builds_same_go_srcs",
         "//:bun_install_inputs",
-        "//:go_work",
         "//.github/scripts:ci-log-guard.sh",
+        "//:go_work",
         "//packages/contracts:head_build_inputs",
         "//packages/dispatch:build_inputs",
         "//packages/envoy-client:dispatch_cli",
