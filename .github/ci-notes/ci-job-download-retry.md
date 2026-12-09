@@ -509,6 +509,18 @@ its own first request: the Envoy image's
 `go mod download` failed three attempts, go's fall-through lines at 9.1, 19.2 and 39.3 s into the
 step, and passed on the fourth, done at 84.9 s.
 
+Two more RUN lines reach listed hosts and meet no outage: the worker image's go-notices RUN and
+the Envoy image's notices RUN, each a go-licenses report through `go-third-party-notices.sh`.
+Their reads of each module path's go-get page have no retry, and need none: a page read gets no
+tool, toolchain or dependency, and a page they cannot read leaves only that module's license URL
+unknown, which the notices do not print, as the worker and Envoy host paragraphs above say. Their
+hosts are decided before they run. In run 48399627388 (at 201fbbe7f3ea), the Envoy notices RUN
+reached its go-get hosts at 155.4-156.4 s, within 190 s after outage 1 (job 148663810004); in
+run 1 the worker go-notices RUN reached its hosts at 214.4-216.3 s, within 230 s after outage 1
+(job 148663810200), and in run 2 earlier RUNs of the same build met them in outage 1 at 24.0-27.7 s
+(job 148663810238). In run 48228325138 (at 39ace74fbfbc), run 2 met them in outage 1 at
+29.4-38.9 s, and run 1 first reached them at 180.7-188.3 s, within 230 s after outage 1.
+
 The runtime stage's check that every binary runs fetches nothing from mise.jdx.dev.
 Both `mise --version` calls set `CI=true`. `show_latest` in mise's src/cli/version.rs at
 v2026.8.12 returns before the read when ci_info's `is_ci()` is true.
