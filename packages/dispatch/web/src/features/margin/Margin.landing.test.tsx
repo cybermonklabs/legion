@@ -1882,6 +1882,9 @@ for (const close of ["Close", "backdrop", "drag", "Escape"] as const) {
         if (!(backdrop instanceof HTMLElement)) throw new Error("the sheet draws no backdrop");
         await fixture.user.click(backdrop);
       } else if (close === "drag") {
+        // A downward drag of the sheet's handle, as a touch makes it: the handle reads clientY at
+        // pointerdown and pointerup alone. user-event's pointer would focus the handle as its
+        // pointer goes down and add a click after the release, which a touch drag does not.
         act(() => {
           fireEvent.pointerDown(fixture.field, { clientY: 100, pointerId: 1 });
           fireEvent.pointerUp(fixture.field, { clientY: 160, pointerId: 1 });
