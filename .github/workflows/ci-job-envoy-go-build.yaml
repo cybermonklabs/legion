@@ -85,11 +85,17 @@ jobs:
     # it the pack step would recompile the set per architecture from nothing on every push, which
     # is the runner time this change exists to cut.
     # The steps of envoy-go-checks but its script tests took 5.9 min at the median, 6.8 at p90 and
-    # 9.6 at most over 695 successful pull-request runs of 2026-11-22; half again is 15. That
-    # still leaves room for the pmdoc differential's 3-minute limit after the longest run.
-    timeout-minutes: 15
+    # 9.6 at most over 695 successful pull-request runs of 2026-11-22; half again is 15. The darwin
+    # vet re-vets every package whose own files or imports changed, under each of the eight tag
+    # sets .github/scripts/go_build_tags.py prints, so its time grows with how widely imported the
+    # changed packages are: on 2026-12-09 a pull request changing internal/pgmigrate,
+    # internal/cipher/wire, internal/cipher/policy and internal/cipher/store needed about 15.3 min
+    # (run 48347044243: the darwin vet passed in 583 s, running the 799 of its 2131 compile and
+    # vet actions that main's cache lacks); half again is 23. That still leaves room for the pmdoc
+    # differential's 3-minute limit after the longest run.
+    timeout-minutes: 23
     env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 23 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: envoy-go-build/envoy-go-build
       BAZEL_TARGETS: >-
         //packages/envoy/internal/dispatch/architecture/notes:notes_test
