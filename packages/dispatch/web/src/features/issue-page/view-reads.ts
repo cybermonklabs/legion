@@ -290,9 +290,9 @@ function countsReads(issue: ViewIssue): Omit<ViewQueries, "names"> {
  *   which its rows draw; the asks, the coverage and the comments whole; the messages its outline
  *   draws; and the names of its drawn rows.
  * - **Spec** reads the asks whole (a statement's decided-by cell draws a person's answer) and the
- *   coverage whole (its statements' words).
+ *   coverage without words; its statements' words come from the names read.
  * - **Verification** reads each check's drawn result whole (`results=drawn`) and the coverage
- *   whole (the requirements it draws as context).
+ *   without words; the requirements it draws as context take their words from the names read.
  * - **Plan** reads the counts alone and the names of its tasks and of what they serve.
  * - **Decisions** reads the asks whole (each answer word for word).
  */

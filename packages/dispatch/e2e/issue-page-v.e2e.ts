@@ -825,8 +825,10 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
     expect(command, "check 1 holds no command").not.toBe("");
 
     // From Conversation, `t k` turns the view on and leaves the focus on the issue's row
-    // inside it with the view's top on screen under the header's band. Only the drawn results,
-    // counts-sized asks and Verification's own names are new reads.
+    // inside it with the view's top on screen under the header's band. The new reads are the
+    // view's own: the drawn results, counts-sized asks and coverage without words, the names of
+    // the issue and its statements, and then the document a statement cites, which wordless
+    // coverage finds only once the statements' names answer.
     const traffic = watchApiRequests(page);
     await gotoIssue(page, presetPath(seeded.key, "conversation"));
     await expectLoadSettled(traffic);
@@ -867,18 +869,16 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
         .filter((request) => !loaded.has(request.path))
         .map((request) => `${request.method} ${request.path}`)
         .sort(),
-      "t k sent other new reads than Verification's drawn results, counts-sized asks and names"
+      "t k sent other new reads than Verification's drawn results, counts-sized asks and coverage, and its names"
     ).toEqual(
       [
         `GET /api/v1/issues/${seeded.key}/results?results=drawn`,
         `GET /api/v1/issues/${seeded.key}/asks?state=all&words=none`,
+        `GET /api/v1/issues/${seeded.key}/coverage?words=none`,
         // LatestResult's Author uses useAgentText's cached titles; it mounts no AgentName read.
-        `GET ${namesPath([
-          `dispatch://${seeded.key}`,
-          ...statements.map((statement) => statement.ref),
-          ...(results.checks ?? []).map((check) => check.ref),
-          `dispatch://${seeded.key}/artifact/${seeded.documents.cited}`,
-        ])}`,
+        // A check row that holds its own words asks no name of itself (`omitOwnChecks`).
+        `GET ${namesPath([`dispatch://${seeded.key}`, ...statements.map((statement) => statement.ref)])}`,
+        `GET ${namesPath([`dispatch://${seeded.key}/artifact/${seeded.documents.cited}`])}`,
       ].sort()
     );
 

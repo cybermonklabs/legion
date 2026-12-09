@@ -124,7 +124,7 @@ export function ViewVerificationSlot({
  * checks, and the blocks read of the Verification document, and how the three stand. They are
  * the slot's own observers, apart from `useIssueTree`'s of the same keys, so what they fetch is
  * read by their own options alone. The coverage and the results are read as the view reads them
- * (`view`, `view-reads.ts`): the coverage whole and each check's drawn result whole
+ * (`view`, `view-reads.ts`): the coverage without words and each check's drawn result whole
  * (`results=drawn`), the results whole under a words filter, so the view sends no read its tree
  * does not.
  */
