@@ -81,8 +81,9 @@ func (r *registeredInstance) get() string {
 //
 // interval is the period the loop runs the pass on, which is the pass's own bound: a pass too big
 // for one interval ends on it, logs its line and leaves the heads it did not reach unread for the
-// next, so the loop's lease is never held past the pass that is due next. The pass leaves
-// cireconcile.RequestPace between two of its requests.
+// next, so the loop's lease is never held past the pass that is due next, unless a test process
+// sets DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE (Reconciler.PassDeadline, set by the caller). The
+// pass leaves cireconcile.RequestPace between two of its requests.
 //
 // instance is the holder serve fills after registration (registeredInstance). Each pass reads
 // its current id to record its row, or records no row while the holder is empty.

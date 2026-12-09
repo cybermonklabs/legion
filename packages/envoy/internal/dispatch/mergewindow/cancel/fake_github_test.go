@@ -265,13 +265,13 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	f.setRateHeaders(w)
 	switch {
 	case answer > 0:
+		f.setStatus(req, answer)
 		w.WriteHeader(answer)
 		// net/http refuses a body after a 304 (http.ErrBodyNotAllowed) and sends the 304 with its
 		// headers alone, as GitHub does; any other failed write fails the test.
 		if _, err := fmt.Fprintf(w, `{"message":"fault %d"}`, answer); err != nil && (answer != http.StatusNotModified || !errors.Is(err, http.ErrBodyNotAllowed)) {
 			f.t.Errorf("write fault %d's answer to %s: %v", answer, req, err)
 		}
-		f.setStatus(req, answer)
 		return
 	case req.Kind == "installation" || req.Kind == "grant":
 		f.mu.Lock()
@@ -294,8 +294,8 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.forceCancel(w, req)
 	default:
-		githubtest.Unexpected(f.t, w, r)
 		f.setStatus(req, http.StatusNotFound)
+		githubtest.Unexpected(f.t, w, r)
 	}
 }
 
@@ -385,11 +385,11 @@ func (f *fakeGitHub) setRateHeaders(w http.ResponseWriter) {
 }
 
 func (f *fakeGitHub) write(w http.ResponseWriter, req *request, status int, body any) {
+	f.setStatus(req, status)
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(body); err != nil {
 		f.t.Errorf("encode the answer to %s: %v", req, err)
 	}
-	f.setStatus(req, status)
 }
 
 // mint answers a token mint: a token of one repository, acme/widgets, named for the worker, its
@@ -540,15 +540,15 @@ func (f *fakeGitHub) readRef(w http.ResponseWriter, req *request) {
 	switch {
 	case strings.HasPrefix(sha, "!"):
 		status, _ := strconv.Atoi(sha[1:])
+		f.setStatus(req, status)
 		w.WriteHeader(status)
 		if _, err := fmt.Fprint(w, `{"message":"Server Error"}`); err != nil {
 			f.t.Errorf("write the %d answer to %s: %v", status, req, err)
 		}
-		f.setStatus(req, status)
 	case sha == "":
+		f.setStatus(req, http.StatusNotFound)
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write(f.missing)
-		f.setStatus(req, http.StatusNotFound)
 	default:
 		var shaped map[string]any
 		data, _ := json.Marshal(f.ref)
@@ -601,8 +601,8 @@ func (f *fakeGitHub) forceCancel(w http.ResponseWriter, req *request) {
 	f.mu.Unlock()
 	switch status {
 	case http.StatusAccepted:
-		w.WriteHeader(status)
 		f.setStatus(req, status)
+		w.WriteHeader(status)
 	case http.StatusConflict:
 		f.write(w, req, status, map[string]any{"message": "Cannot cancel a workflow run that is completed."})
 	default:

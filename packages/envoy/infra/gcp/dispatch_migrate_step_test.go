@@ -388,6 +388,7 @@ func TestTheMigrateStepSetsTheStepSettingAndTheProbes(t *testing.T) {
 	m := runDispatchWithMigrateStep(t, nil)
 	require.Equal(t, "on", appEnv(t, m)["DISPATCH_MIGRATE_STEP"])
 	requirePodGolden(t, m, "example-dispatch", dispatchMigratePodGolden)
+	requireAppAwaitCoversItsStart(t, m)
 }
 
 func TestARolloutChangeChangesTheMigrateJobsTemplate(t *testing.T) {

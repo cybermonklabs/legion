@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	kubernetes "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	apiextensions "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
@@ -210,6 +211,37 @@ func sleepPreStop(seconds int) *corev1.LifecycleArgs {
 	return &corev1.LifecycleArgs{PreStop: &corev1.LifecycleHandlerArgs{
 		Exec: &corev1.ExecActionArgs{Command: pulumi.StringArray{pulumi.String("sleep"), pulumi.String(strconv.Itoa(seconds))}},
 	}}
+}
+
+// Keep the app's apply wait and its startup probes on the same settings. The proxy is a native
+// sidecar: its startup probe must pass before envoy-dispatch starts. Without migrateStep the app
+// allows 30 minutes, because it migrates the database before listening; with it, the migrate Job
+// has migrated before the app rolls, and the app's startup asks /livez for a minute.
+const (
+	dispatchProxyStartupPeriodSeconds  = 1
+	dispatchProxyStartupTimeoutSeconds = 5
+	dispatchProxyStartupFailures       = 60
+	dispatchAppStartupPeriodSeconds    = 10
+	dispatchAppStartupFailures         = 180
+	dispatchStepStartupSeconds         = 2
+	dispatchStepStartupFailures        = 30
+	providerDeploymentAwaitSeconds     = 10 * 60
+)
+
+// dispatchAppAwaitSeconds is the app Deployment's Create and Update timeout. It covers the old
+// pod's grace, then proxy startup, then app startup, with the provider's default ten minutes left
+// for scheduling, image pulls, readiness and any minReadySeconds. In a roll above one replica the
+// same margin also covers the pods after the first, which run no migration; the budget does not
+// grow with the replica count. Use the longer of the proxy probe's period and timeout: 60
+// attempts can each take 5 seconds, despite its 1-second period. Defaults: 35 + 300 + 1800 + 600
+// = 2735 seconds, and 35 + 300 + 60 + 600 = 995 seconds with migrateStep.
+func dispatchAppAwaitSeconds(graceSeconds int, migrateStep bool) int {
+	appStartup := dispatchAppStartupPeriodSeconds * dispatchAppStartupFailures
+	if migrateStep {
+		appStartup = dispatchStepStartupSeconds * dispatchStepStartupFailures
+	}
+	return graceSeconds + max(dispatchProxyStartupPeriodSeconds, dispatchProxyStartupTimeoutSeconds)*dispatchProxyStartupFailures +
+		appStartup + providerDeploymentAwaitSeconds
 }
 
 func resources(cpu, memory string) *corev1.ResourceRequirementsArgs {
@@ -1120,13 +1152,16 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.migrateStep {
 		ready = dispatchHTTPProbe(8766, "/readyz", 5, 2, 3)
 		ready.InitialDelaySeconds = pulumi.Int(2)
-		appContainer.StartupProbe = dispatchHTTPProbe(8766, "/livez", 2, 2, 30)
+		appContainer.StartupProbe = dispatchHTTPProbe(8766, "/livez", dispatchStepStartupSeconds, dispatchStepStartupSeconds, dispatchStepStartupFailures)
 	} else {
 		ready = readyProbe(8766, 10, 3, 3)
 		ready.InitialDelaySeconds = pulumi.Int(5)
-		appContainer.StartupProbe = answersProbe(8766, 10, 180)
+		appContainer.StartupProbe = answersProbe(8766, dispatchAppStartupPeriodSeconds, dispatchAppStartupFailures)
 	}
 	appContainer.ReadinessProbe = ready
+	// The apply waits for the app's rollout as long as its pod may take to start.
+	appWait := (time.Duration(dispatchAppAwaitSeconds(s.graceSeconds, s.migrateStep)) * time.Second).String()
+	appOpts = append(appOpts, pulumi.Timeouts(&pulumi.CustomTimeouts{Create: appWait, Update: appWait}))
 	if _, err := deployment(s.hostname, s.replicas, s.disruption.appPDBMinAvailable, appPodAnnotations, appPod, true, appOpts...); err != nil {
 		return dispatchAccountUIDs{}, err
 	}
@@ -1187,7 +1222,7 @@ func dispatchAppPod(s dispatchSettings, container *corev1.ContainerArgs, initCon
 				Resources: sizedResources(s.appResources.proxyCPU, s.appResources.proxyMemory, s.appResources.proxyEphemeralStorage), SecurityContext: &corev1.SecurityContextArgs{RunAsNonRoot: pulumi.Bool(true)},
 				StartupProbe: &corev1.ProbeArgs{
 					HttpGet:       &corev1.HTTPGetActionArgs{Path: pulumi.String("/startup"), Port: pulumi.Int(9801)},
-					PeriodSeconds: pulumi.Int(1), TimeoutSeconds: pulumi.Int(5), FailureThreshold: pulumi.Int(60),
+					PeriodSeconds: pulumi.Int(dispatchProxyStartupPeriodSeconds), TimeoutSeconds: pulumi.Int(dispatchProxyStartupTimeoutSeconds), FailureThreshold: pulumi.Int(dispatchProxyStartupFailures),
 				},
 				LivenessProbe: &corev1.ProbeArgs{
 					HttpGet:       &corev1.HTTPGetActionArgs{Path: pulumi.String("/liveness"), Port: pulumi.Int(9801)},
