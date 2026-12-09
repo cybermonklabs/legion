@@ -181,7 +181,7 @@ func TestMigrateTransactionalFailureStillRollsBackTheWholeMigration(t *testing.T
 		t.Fatal("failed transactional migration recorded its version")
 	}
 	// Both sites of this run held the key on a pooled connection - the version table's and the
-	// failing migration's - and nothing hijacked and closed one afterwards, so this is where a
+	// failing migration's - and nothing closed one out of the pool afterwards, so this is where a
 	// connection handed back to the pool while it still holds the key shows up.
 	if held := migrationKeyLocks(t, store); held != 0 {
 		t.Errorf("migration lock leaked: %d advisory locks on the key after a failed migration", held)
@@ -883,7 +883,7 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 // have armed their first pause when the key comes free, one move fires both, and the loser's next
 // pause is moved past only once the winner has returned, so the build runs while the loser waits
 // in the poll. That order holds whatever lockMigrations' pauses are: no length of
-// migrationLockMaxPause lets the key come free on fewer than two runners in the poll, and no
+// KeyPollMaxPause lets the key come free on fewer than two runners in the poll, and no
 // runner waits a pause out on the wall clock.
 func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), whose records are the only sign that each runner waits for the key.
@@ -953,7 +953,7 @@ func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testin
 	// Each runner arms its first pause once it has said so, and the fake has not moved, so the two
 	// pauses fall due at one moment: both runners are in the poll, between two tries, when the key
 	// comes free.
-	firstTries := fake.Now().Add(migrationLockFirstPause)
+	firstTries := fake.Now().Add(KeyPollFirstPause)
 	fake.AwaitArmedCountAt(t, "both runners' first pause between two tries for the key, on the store's clock", firstTries, 2)
 	if _, err := holder.Exec(ctx, "select pg_advisory_unlock($1)", migrationLockKey); err != nil {
 		t.Fatalf("release the key the test's own session holds: %v", err)
@@ -972,7 +972,7 @@ func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testin
 		t.Errorf("a runner queued for the key before the build began: %v", err)
 	}
 	// The winner's lock watch ended with its build, so a timer armed on the fake now is the loser's
-	// pause between two tries for the key, no further off than migrationLockMaxPause. The test moves
+	// pause between two tries for the key, no further off than KeyPollMaxPause. The test moves
 	// the fake to each such pause until the loser, granted the key, finds the migration recorded and
 	// returns.
 	testwait.Until(t, "the runner refused the key to finish its migration, the test moving the store's clock past each pause it arms", func() ([]time.Time, bool) {
@@ -988,7 +988,7 @@ func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testin
 			if len(pending) == 0 {
 				return now, false
 			}
-			return pending[0], pending[0].Sub(now) <= migrationLockMaxPause
+			return pending[0], pending[0].Sub(now) <= KeyPollMaxPause
 		})
 		return armed, false
 	})

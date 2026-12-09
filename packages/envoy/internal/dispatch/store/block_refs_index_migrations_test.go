@@ -80,7 +80,7 @@ type blockRefsDropWait struct {
 // code. The boot's context is the one prepareStartup (cmd/dispatch/startup_preflight.go) makes with
 // signal.NotifyContext, which carries no deadline, and openDatabase (cmd/dispatch/startup_database.go)
 // hands it to database.Migrate(ctx) with none added. Migrate and migrate (store.go) add none. The
-// one context.WithTimeout in store.go, closeBounded's, bounds only the close of a connection, and
+// one context.WithTimeout in store.go, closeAndDrop's, bounds only the close of a connection, and
 // so does pgmigrate's one bound on the wall clock, on the close of the lock watch's own
 // connection. Its other bounds run on the store's clock: a diagnosis of the holders after a lock
 // timeout (diagnoseHolders) and the rollback and close after it, and the restore of a

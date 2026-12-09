@@ -24,15 +24,6 @@ import (
 // (api.RunSearchIndexBuild).
 const searchIndexSyncLimit = 64 << 20
 
-// searchIndexSyncFirstPause and searchIndexSyncMaxPause bound the sleep between two tries of the
-// build's advisory key while another session holds it on a table small enough to build before
-// serving: another process booting on the same database builds them within seconds, so the first
-// pause is short, and the backoff keeps a long holder from being asked many times a second.
-const (
-	searchIndexSyncFirstPause = 50 * time.Millisecond
-	searchIndexSyncMaxPause   = time.Second
-)
-
 // buildSearchIndexesAtBoot runs after the boot's migrations and answers whether the search
 // indexes are left to the background task, which startStoreLoops then starts. Where every index is
 // built already, as on every boot after the first, it answers false and builds nothing. Where
@@ -40,10 +31,11 @@ const (
 // hook DISPATCH_TEST_SEARCH_INDEX_BACKGROUND), it answers true, logging the size. Otherwise it
 // builds them here, before the process serves (store.BuildSearchIndexes), and while another
 // session holds the build's key, which on so small a table is another process building them at the
-// same time, it tries again after a pause until the key is granted and finds them built. A read or
-// a build that fails leaves them to the background task, logged, rather than stop the boot:
-// everything but a search of the present serves without them, and a search of the present refuses
-// until they are built (api's searchIndexesReady).
+// same time, it tries again after a pause until the key is granted and finds them built, with the
+// pauses of the migration runner's poll for its key (store.KeyPollFirstPause,
+// store.NextKeyPollPause). A read or a build that fails leaves them to the background task, logged,
+// rather than stop the boot: everything but a search of the present serves without them, and a
+// search of the present refuses until they are built (api's searchIndexesReady).
 func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, forceBackground bool) bool {
 	ready, err := database.SearchIndexesReady(ctx)
 	if err != nil {
@@ -63,7 +55,7 @@ func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, forceB
 		return true
 	}
 	started := time.Now()
-	pause := searchIndexSyncFirstPause
+	pause := store.KeyPollFirstPause
 	waited := false
 	for {
 		built, err := database.BuildSearchIndexes(ctx)
@@ -84,7 +76,7 @@ func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, forceB
 			return true
 		case <-time.After(pause):
 		}
-		pause = min(2*pause, searchIndexSyncMaxPause)
+		pause = store.NextKeyPollPause(pause)
 	}
 }
 

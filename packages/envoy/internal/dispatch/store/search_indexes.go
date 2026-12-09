@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -154,14 +153,16 @@ const SearchIndexLockKey int64 = 0x5352434849445842
 // that was killed in mid-build, whose bm25 build runs on to the end of its scan.
 var ErrSearchIndexBuildHeld = errors.New("another session holds the search index build's advisory lock (store.SearchIndexLockKey), so this process builds nothing now")
 
-// searchIndexUnlock frees SearchIndexLockKey.
-const searchIndexUnlock = "select pg_advisory_unlock($1)"
+// searchIndexKeyName is how an error names SearchIndexLockKey.
+const searchIndexKeyName = "the search index build's advisory lock"
 
 // BuildSearchIndexes builds each of searchIndexes that is not yet valid, in order, and answers the
-// names of those it built. It runs on one connection of the shared pool, which it closes when it
-// returns rather than give back, so no session state of the build reaches the pool's next caller.
-// Its builds' lock watch, and a holder's diagnosis after a timed-out wait, read on a second
-// connection of that pool (searchIndexWatchConn), so a build holds at most two of the shared pool's
+// names of those it built. It runs on one connection of the shared pool, which it ends as the
+// migration runner ends the connection it holds its key on: it frees the key, then closes the
+// connection and drops it from the pool rather than give it back (freeKeyThenClose), so no session
+// state of the build reaches the pool's next caller. Its builds' lock watch, and a holder's
+// diagnosis after a timed-out wait, read on a second connection of that pool, which they close and
+// drop the same way (searchIndexWatchConn). So a build holds at most two of the shared pool's
 // connections and none outside it, and adds no connection to ConnectionsPerProcess however long it
 // waits (TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool). On its connection, it first tries
 // SearchIndexLockKey, session-level, and returns ErrSearchIndexBuildHeld, building nothing, where
@@ -180,7 +181,8 @@ const searchIndexUnlock = "select pg_advisory_unlock($1)"
 // once, with the names built before it; the next call drops the INVALID index it left and builds it
 // again.
 //
-// It frees the key before it closes the connection, so the key is free when it returns. Where ctx
+// It frees the key before it closes the connection, so the key is free when it returns; a try
+// another session's key refused takes nothing, so its connection goes back to the pool. Where ctx
 // ends in mid-build, pgx closes the connection at once and asks Postgres to cancel the statement;
 // a bm25 build does not stop for that, so its backend goes on holding the key and the table's lock
 // until its scan ends, and only then aborts, leaving the index INVALID for the next call to drop.
@@ -190,19 +192,19 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) (built []string, err err
 		return nil, fmt.Errorf("take a connection for the search index build: %w", err)
 	}
 	conn := pooled.Conn()
-	defer func() {
-		s.closeBounded(ctx, conn)
-		pooled.Release()
-	}()
 	var granted bool
 	if err := conn.QueryRow(ctx, "select pg_try_advisory_lock($1)", pgx.QueryExecModeExec, SearchIndexLockKey).Scan(&granted); err != nil {
+		// As the migration runner's failed lock (inMigrationLockTx): the key may have been
+		// granted, and no unlock can tell, so the close alone ends it.
+		s.closeAndDrop(ctx, pooled)
 		return nil, fmt.Errorf("try the search index build's advisory lock: %w", err)
 	}
 	if !granted {
+		pooled.Release()
 		return nil, ErrSearchIndexBuildHeld
 	}
 	defer func() {
-		if keyErr := freeSearchIndexKey(conn); keyErr != nil {
+		if keyErr := s.freeKeyThenClose(ctx, pooled, SearchIndexLockKey, searchIndexKeyName); keyErr != nil {
 			err = errors.Join(err, keyErr)
 		}
 	}()
@@ -245,7 +247,8 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) (built []string, err err
 // ErrNestedAcquire refuses. The build waits only for the diagnosis, which that same bound ends, and
 // no caller of the pool waits for the build, whose SHARE UPDATE EXCLUSIVE no read or write of
 // search_items waits on. The release gives the connection back once the watch or the diagnosis has
-// closed it, so the pool drops it, as it drops the builds' own.
+// closed it, so the pool drops it: closeAndDrop's protocol, which ends the builds' own connection
+// too, with the close pgmigrate's own.
 func (s *Store) searchIndexWatchConn(ctx context.Context) (*pgx.Conn, func(), error) {
 	waiting, cancel := s.clk().WithTimeout(ctx, cmp.Or(s.locking.Timeout, pgmigrate.LockTimeout))
 	defer cancel()
@@ -254,26 +257,6 @@ func (s *Store) searchIndexWatchConn(ctx context.Context) (*pgx.Conn, func(), er
 		return nil, nil, fmt.Errorf("take a connection of the shared pool for the search index build's lock watch: %w", err)
 	}
 	return pooled.Conn(), pooled.Release, nil
-}
-
-// freeSearchIndexKey frees SearchIndexLockKey on conn under a duty.LeaseCall of its own, never on
-// the build's context, so a build whose caller is shutting down frees it too where conn is still
-// open. It cannot free it on a connection pgx has closed, as it closes one whose context ended in a
-// statement: the key then goes with the session, once Postgres ends it.
-func freeSearchIndexKey(conn *pgx.Conn) error {
-	if conn.IsClosed() {
-		return fmt.Errorf("the search index build's advisory lock %d was not freed: its connection was closed, so it is held until Postgres ends that session", SearchIndexLockKey)
-	}
-	unlock, cancel := duty.LeaseCall()
-	defer cancel()
-	var freed bool
-	if err := conn.QueryRow(unlock, searchIndexUnlock, pgx.QueryExecModeExec, SearchIndexLockKey).Scan(&freed); err != nil {
-		return fmt.Errorf("free the search index build's advisory lock %d: %w", SearchIndexLockKey, err)
-	}
-	if !freed {
-		return fmt.Errorf("the search index build's advisory lock %d was not freed: pg_advisory_unlock answered false", SearchIndexLockKey)
-	}
-	return nil
 }
 
 // searchIndexCondition is what the catalog holds of one of searchIndexes.
