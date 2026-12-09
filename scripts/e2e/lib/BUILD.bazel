@@ -1,6 +1,6 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 
-# Job test: the live proofs' libraries, the root manifest's test:e2e-lib script
+# Job test (unit test/test): the live proofs' libraries, the root manifest's test:e2e-lib script
 # (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without
 # nats-image.test.ts and worker-tar.test.ts, which are lint's (bun_test_nats_image,
 # bun_test_worker_tar). Eight
@@ -89,7 +89,7 @@ bun_test(
     tags = ["no-sandbox"],
 )
 
-# Job tooling-checks: the typecheck of the e2e scripts and
+# Job tooling-checks (unit tooling-checks/tooling-checks): the typecheck of the e2e scripts and
 # their tests (`bunx tsc --noEmit -p scripts/e2e/lib` from the root), whose tsconfig.json
 # includes the drivers of scripts/e2e.
 bun_script_test(
@@ -166,14 +166,18 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The port holder the browser legs of //packages/dispatch and the docs site's build
-# (//docs/site:build) start.
+# Files .github/scripts/check-ci-images.sh reads image references out of, for the step targets of
+# //.github/ci/jobs, and the port holder the browser legs of //packages/dispatch and the docs site's
+# build (//docs/site:build) start.
 # keep
 exports_files(
     [
         "held-port.py",
+        "kind-sandbox.sh",
+        "nats-image.sh",
     ],
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
     ],

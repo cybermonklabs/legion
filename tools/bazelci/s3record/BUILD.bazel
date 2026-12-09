@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "s3record",
+    srcs = [
+        "proxy.go",
+        "s3record.go",
+        "transport.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/s3record",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "s3record_test",
+    srcs = ["s3record_test.go"],
+    deps = [":s3record"],
+)
