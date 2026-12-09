@@ -2511,9 +2511,12 @@ function layOut(height: number): () => void {
     configurable: true,
     get: () => height,
   });
-  const box = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 600, height)
-  );
+  const laid = new DOMRect(0, 0, 600, height);
+  const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this instanceof HTMLElement ? laid : new DOMRect();
+  });
   return () => {
     if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
     else Object.defineProperty(HTMLElement.prototype, "scrollHeight", own);

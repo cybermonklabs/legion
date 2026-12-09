@@ -4,12 +4,11 @@
  *  until the row lets it through, with the shell's Stop trying for a pick gone late; each read of
  *  a list or of the issue with when it was sent and answered, what the server stored from the
  *  issue's own events, every value a control, a table's cell or any element shows at every
- *  animation frame, and the issue page's own picker, with the controls that reach it and the
- *  Inbox drawer on either issue page: the one with the sidebar, which holds Peek, and whose
- *  `main` holds every picker, and that of dispatch://INFRA-1196, whose icon rail opens the
- *  navigation that holds Peek and whose Details holds the repository. The rows live in the spec
- *  files of the pages they drive (`project.e2e.ts`, `board.e2e.ts`, `issues-table.e2e.ts`,
- *  `inbox-drawer.e2e.ts`, `inbox-reading-pane.e2e.ts`); this module holds no row. */
+ *  animation frame, and the issue page's own picker and Inbox drawer, with the controls that
+ *  reach them. Today's sidebar holds Peek; the outline page's navigation holds Peek and its
+ *  page sidebar holds Repository. The rows live in `project.e2e.ts`, `board.e2e.ts`,
+ *  `issues-table.e2e.ts`, `inbox-drawer.e2e.ts` and `inbox-reading-pane.e2e.ts`; this module
+ *  holds no row. */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
@@ -254,10 +253,12 @@ export function expectReadWhileHeld(
   ).toBe(true);
 }
 
-/** Where the issue page draws its own pickers, as a CSS selector: `main`, and Details, the drawer
- *  beside `main` in which the issue page of dispatch://INFRA-1196 keeps the repository. The Inbox
- *  drawer draws outside both. */
-export const ISSUE_PAGE_PICKERS = ':is(main, aside[aria-label="Details"])';
+/** Where the issue page draws its own pickers, as a CSS selector: `main`, the sidebar of the
+ *  page of dispatch://INFRA-1196, which holds every property the header's Details panel held
+ *  (the design's Part 2, 11.2) and which stands outside `main` where the width folds it under
+ *  the header, and Details, the drawer beside `main` that page replaced. The Inbox drawer draws
+ *  outside them all. */
+export const ISSUE_PAGE_PICKERS = ':is(main, aside[aria-label="Details"], [data-issue-sidebar])';
 
 /** The issue page's own picker named `name` (such as `Priority of CORE-1`), inside
  *  `ISSUE_PAGE_PICKERS`: the shared list's single pick (`MultiSelect`), whose trigger is named
@@ -265,27 +266,6 @@ export const ISSUE_PAGE_PICKERS = ':is(main, aside[aria-label="Details"])';
  *  (`listTrigger`). */
 export function pagePicker(page: Page, name: string): Locator {
   return listTrigger(page.locator(ISSUE_PAGE_PICKERS), name);
-}
-
-/**
- * Brings the issue page's own picker named `name` into view, as a reader does: the issue page
- * with the sidebar draws it in `main`; that of dispatch://INFRA-1196 keeps the repository in
- * Details, which the Details control in the issue's header opens. Settles on which of the two
- * the page draws (`settledState`), the picker first, since a picker that shows needs no press
- * even where the Details control shows beside it; presses Details only where the control showed
- * and the picker did not, and returns once the picker is visible.
- */
-export async function revealPagePicker(page: Page, name: string): Promise<void> {
-  const picker = pagePicker(page, name);
-  const details = page
-    .locator("header[data-issue-header]")
-    .getByRole("button", { exact: true, name: "Details" });
-  const shown = await settledState(`the picker ${name}`, [
-    ["picker", picker],
-    ["Details", details],
-  ]);
-  if (shown === "Details") await details.click();
-  await expect(picker).toBeVisible();
 }
 
 /**

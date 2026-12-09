@@ -15,7 +15,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { answeredPost, refusePosts, WRITE_REFUSED } from "./sends";
 import { expect, type Page, test } from "./test";
 
@@ -194,7 +194,7 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
   let holding = false;
   let inboxReads = 0;
   try {
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await holdReadMarks(page);
     await page.goto("/?type=reply");
     await expect.poll(() => listState(page)).toEqual({ empty: [], refused: false, rows: both });

@@ -2,12 +2,14 @@
  *  reads again; a thread arrives live inside a run, and another tab's dismiss reaches the open
  *  page */
 import type { MyRepliesResponse } from "../web/src/api/types";
+import { DONE_WORDS } from "../web/src/features/inbox/done-words";
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, patchIssue } from "./api";
 import { isDismissedPage, pageIds, seedDismissedThreads } from "./dismissed-seed";
-import { listTrigger, openDisplayMenu, openFilterPanel, pickFromList } from "./filters";
+import { listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus, tabTo } from "./focus";
-import { drawer } from "./inbox-drawer";
+import { drawer, openDrawerRow } from "./inbox-drawer";
+import { showDone } from "./inbox-filter";
 import {
   inboxList,
   inboxPane,
@@ -24,8 +26,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { bandHeadings, drawnIds } from "./inbox-view";
-import { READING_PANE_WIDTH } from "./reading-pane";
-import { expandedState } from "./settled";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
@@ -46,11 +47,12 @@ const DISMISS_PATH = "/api/v1/me/inbox/dismiss";
 /** The route one ask's snooze is written to. */
 const SNOOZE_PATH = /^\/api\/v1\/me\/asks\/([^/]+)\/snooze$/;
 
-/** The Inbox, 900 pixels tall, by default at a width that draws the reading column. */
+/** The Inbox, 900 pixels tall, by default at a width that draws the reading column: this part's
+ *  split width, from which the list and the column stand side by side (`reading-pane.ts`). */
 async function inboxPage(
   context: BrowserContext,
   address = "/",
-  width = READING_PANE_WIDTH
+  width = SPLIT_WIDTH
 ): Promise<Page> {
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width });
@@ -62,7 +64,7 @@ async function inboxPage(
 async function dismissedPage(
   context: BrowserContext,
   count: number,
-  width = READING_PANE_WIDTH
+  width = SPLIT_WIDTH
 ): Promise<{ page: Page; loaded: string[] }> {
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width });
@@ -80,12 +82,12 @@ async function showLoadedRow(page: Page, loaded: readonly string[], id: string):
   expect(index).toBeGreaterThanOrEqual(0);
   await page.mouse.move(0, 0);
   await inboxList(page).evaluate(
-    (list, { count, index }) => {
+    (list, { count, index, split }) => {
       const offset = (list.scrollHeight * index) / count;
-      if (window.innerWidth >= 1280) list.scrollTop = offset;
+      if (window.innerWidth >= split) list.scrollTop = offset;
       else window.scrollTo(0, window.scrollY + list.getBoundingClientRect().top + offset);
     },
-    { count: loaded.length, index }
+    { count: loaded.length, index, split: SPLIT_WIDTH }
   );
   await row(page, id).scrollIntoViewIfNeeded();
 }
@@ -354,9 +356,14 @@ async function rootWords(page: Page, id: string, what: string): Promise<string> 
 }
 
 /** Reads row `id` as the item in hand where the reading pane is shown: the one row the list draws
- *  that reads `aria-current`, and the pane showing its thread, whose subject line is the root's
+ *  that reads `aria-current`, and the pane showing its thread, whose first message is the root's
  *  words the row draws. `what` names the row for a failure. The mark is read once, as the landing
- *  left it; the pane's subject, which is no part of the landing, is waited for. */
+ *  left it; the pane's first message, which is no part of the landing, is waited for.
+ *
+ *  `main` read the bold subject line the pane drew over the thread. This part draws no such
+ *  line: the root's own words stood there and again as the thread's first message, so a reader
+ *  read them twice (`ThreadBody.tsx`'s `ThreadBodyContent`, c-fixes row 19). The words are read
+ *  where the thread draws them now. */
 async function expectSelected(page: Page, id: string, what: string): Promise<void> {
   const current = await inboxList(page)
     .locator('[data-inbox-row][aria-current="true"]')
@@ -366,9 +373,9 @@ async function expectSelected(page: Page, id: string, what: string): Promise<voi
   ]);
   const words = await rootWords(page, id, what);
   await expect(
-    inboxPane(page).locator("[data-inbox-thread-subject]"),
+    inboxPane(page).locator("[data-inbox-thread-turn]").first().getByText(words, { exact: true }),
     `the reading pane shows ${what}'s thread`
-  ).toHaveText(words);
+  ).toBeVisible();
 }
 
 /** What each press `watchDismisses` recorded asked for: whether it put its threads back in the
@@ -380,17 +387,7 @@ function pressesOf(posted: readonly Request[]): { restore: boolean; threads: str
   });
 }
 
-/** Picks one choice of the **View** menu's **Show** section and shuts the menu again. */
-async function chooseShow(page: Page, label: string): Promise<void> {
-  const menu = await openDisplayMenu(page);
-  const trigger = page.getByRole("button", { exact: true, name: "View" });
-  await menu.getByRole("group", { name: "Show" }).getByRole("radio", { name: label }).click();
-  if ((await expandedState("the View menu", trigger)) === "open") await trigger.click();
-  await expect(menu).toHaveCount(0);
-}
-
-/** Marks the last three loaded Dismissed rows, in reverse pointer order, and hands back their
- *  logical order and the preceding row. The window need not draw every loaded row. */
+/** Marks the last three loaded Dismissed rows; the window need not mount every loaded row. */
 async function markListEnd(
   page: Page,
   loaded: string[]
@@ -407,17 +404,17 @@ async function markListEnd(
   expect(await markedIds(page)).toEqual(range);
   await expect(
     bar(page).getByRole("button", { name: "Move to Inbox selected threads" }),
-    "the Dismissed view's bar offers Move to Inbox"
+    "Done's bar offers Move to Inbox"
   ).toHaveCount(1);
   await expect(
     bar(page).getByRole("button", { name: "Dismiss selected threads" }),
-    "the Dismissed view's bar offers no Dismiss"
+    "Done's bar offers no Dismiss"
   ).toHaveCount(0);
   return { drawn, landing: drawn.at(-4) ?? "", range };
 }
 
 // SLOW(>=2s): a Dismiss, three snoozes and a Move to Inbox over ten seeded rows, then 300
-// dismissed threads seeded and the Dismissed view scrolled to its 150th row.
+// dismissed threads seeded and Done scrolled to its 150th row.
 test("a shift-click selects the drawn rows between two checkboxes", async ({ browser }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -444,7 +441,11 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     const page = await inboxPage(alice);
     const dismisses = watchDismisses(page);
     await expect(rows(page)).toHaveCount(10);
-    expect(await bandHeadings(page)).toEqual(["P1 (3)", "P2 (3)", "P3 (4)"]);
+    // The first band draws no heading at this width: its first row shows its own band's marks,
+    // and the heading is one 44 px control that would push that row past the 128 px R2 v12
+    // holds it to (`Inbox.tsx`'s `groupItems` call, c-fixes row 27). The bands under it keep
+    // theirs, so this seed's three bands read as the two headings below the first.
+    expect(await bandHeadings(page)).toEqual(["P2 (3)", "P3 (4)"]);
     const drawn = await drawnIds(inboxList(page));
 
     // From the second row of the first band to the second row of the second band: the run is
@@ -488,10 +489,10 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     expect(dismisses).toHaveLength(1);
     await bar(page).getByRole("button", { name: "Clear selection" }).click();
 
-    // In the Dismissed view a range runs over the rows it has loaded, and one press of Move to
-    // Inbox names exactly those, which leave the view and stand in the Inbox again.
-    await chooseShow(page, "Dismissed");
-    await expect(page).toHaveURL(/show=dismissed/);
+    // In Done a range runs over the rows it has loaded, and one press of Move to Inbox names
+    // exactly those, which leave Done and stand in the Inbox again.
+    await showDone(page, true);
+    await expect(page).toHaveURL(/show=done/);
     await expect(rows(page)).toHaveCount(run.length);
     const loaded = await drawnIds(inboxList(page));
     const back = loaded.slice(0, 3);
@@ -505,7 +506,7 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     expect([...restored].sort()).toEqual([...back].sort());
     expect(dismisses).toHaveLength(2);
     await expect(rows(page)).toHaveCount(loaded.length - back.length);
-    await chooseShow(page, "Inbox");
+    await showDone(page, false);
     for (const id of back) await expect(row(page, id)).toBeVisible();
 
     // The range covers loaded rows even after its anchor has left the drawn window.
@@ -561,7 +562,7 @@ test("the anchor of a range is the row marked last without the shift key", async
     const page = await alice.newPage();
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(`${error.name}: ${error.message}`));
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await page.goto("/");
     await expect(rows(page)).toHaveCount(14);
     const drawn = await drawnIds(inboxList(page));
@@ -668,7 +669,10 @@ test("the anchor of a range is the row marked last without the shift key", async
     await expectCount(page, 3);
     expect(await markedIds(page)).toEqual(filtered.slice(1, 4));
     await expect(alerts, "no alert after changing the range with the anchor hidden").toHaveCount(0);
-    await page.getByRole("button", { name: "Clear filters" }).click();
+    const filter = await openFilterPanel(page);
+    await filter.getByRole("button", { exact: true, name: "Clear filters" }).click();
+    await page.keyboard.press("Escape");
+    await expect(filter).toHaveCount(0);
     await expect(rows(page)).toHaveCount(drawn.length);
     await clear();
 
@@ -744,7 +748,8 @@ test("one Dismiss over a range of 300 rows is one request", async ({ browser }) 
       await page.locator('[data-inbox-show-more="P2"]').click();
       await expect(rows(page)).toHaveCount(shown);
     }
-    expect(await bandHeadings(page)).toEqual(["P2 (300)"]);
+    // The one band is the first, which draws no heading at this width (c-fixes row 27, above).
+    expect(await bandHeadings(page)).toEqual([]);
     const drawn = await drawnIds(inboxList(page));
     await mark(page, drawn[0] ?? "").click();
     await mark(page, drawn[299] ?? "").click({ modifiers: ["Shift"] });
@@ -776,7 +781,7 @@ test("one Dismiss over a range of 300 rows is one request", async ({ browser }) 
     await inboxList(page)
       .getByRole("button", { name: /^P2 \(/ })
       .click();
-    expect(await bandHeadings(page)).toEqual(["P1 (60)", "P2 (4)", "P3 (4)"]);
+    expect(await bandHeadings(page)).toEqual(["P2 (4)", "P3 (4)"]);
     await expect(rows(page)).toHaveCount(50 + 1 + 4);
     await expect(row(page, ask)).toBeVisible();
     const across = await drawnIds(inboxList(page));
@@ -981,7 +986,9 @@ test("a shift-click selects no text and keeps the focus on its checkbox", async 
   try {
     // Drag a drawer card's title to select text. The Inbox page uses links for row titles,
     // so dragging there would drag the link instead.
-    const page = await inboxPage(alice, "/agents", READING_PANE_WIDTH - 256);
+    // At the split width, where the page draws its reading column and the drawer opens over
+    // the Agents page; `main` read it 256 px under its own 1280 px column width.
+    const page = await inboxPage(alice, "/agents", SPLIT_WIDTH);
     await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await page.keyboard.press("i");
@@ -990,7 +997,10 @@ test("a shift-click selects no text and keeps the focus on its checkbox", async 
     const drawn = await drawnIds(inboxList(page));
     const selectedText = () => page.evaluate(() => window.getSelection()?.toString() ?? "");
 
-    // The third row's quoted words: the root's words the card quotes.
+    // The third row's quoted words: the root's words the card quotes. A row of this part's
+    // drawer is closed until a press opens it (`Inbox.tsx`'s `openInDrawer`), so it is opened
+    // first, as the drawer's other rows are (`openDrawerRow`).
+    await openDrawerRow(page, drawn[2] ?? "");
     const words = row(page, drawn[2] ?? "")
       .getByRole("paragraph")
       .filter({ hasText: /^Mirror root \d+$/ });
@@ -1125,7 +1135,7 @@ test("a range Dismiss hands the focus to a row that stays", async ({ browser }) 
   }
 });
 
-// SLOW(>=2s): thirty-two dismissed threads seeded and the Dismissed view loaded, a range of four
+// SLOW(>=2s): thirty-two dismissed threads seeded and Done loaded, a range of four
 // marked, the list scrolled and one Move to Inbox pressed.
 test("a range action whose rows stood above the view hands the focus to the row after them and shows it whole", async ({
   browser,
@@ -1154,7 +1164,7 @@ test("a range action whose rows stood above the view hands the focus to the row 
     expect(await markedIds(page)).toEqual(range);
     await expect(
       bar(page).getByRole("button", { name: "Move to Inbox selected threads" }),
-      "the Dismissed view's bar offers Move to Inbox"
+      "Done's bar offers Move to Inbox"
     ).toHaveCount(1);
 
     // The list is scrolled until the four stand wholly above the view and the row after them
@@ -1243,7 +1253,7 @@ test("a range action whose rows stood above the view hands the focus to the row 
   }
 });
 
-// SLOW(>=2s): thirty-two dismissed threads seeded and the Dismissed view loaded, its last three
+// SLOW(>=2s): thirty-two dismissed threads seeded and Done loaded, its last three
 // rows marked, the list scrolled and one Move to Inbox pressed.
 test("a range action on the list's last rows hands the focus to the row before them and shows it whole", async ({
   browser,
@@ -1395,7 +1405,7 @@ test("the return to the row marked last takes the least scroll to its checkbox",
   }
 });
 
-// SLOW(>=2s): thirty-two dismissed threads seeded and the Dismissed view loaded, its last three
+// SLOW(>=2s): thirty-two dismissed threads seeded and Done loaded, its last three
 // rows marked, the list scrolled to leave the row before them wholly below the view, and one Move
 // to Inbox pressed.
 test("a range action whose next row stands wholly out of sight lands on that row and shows it whole", async ({
@@ -1415,24 +1425,24 @@ test("a range action whose next row stands wholly out of sight lands on that row
     const previous = drawn.at(-5) ?? "";
 
     // The seed and the press are the third test's, but the list is scrolled back up until the
-    // row before the three, which lands, stands wholly below the view, its top edge more than its
-    // own height below the view's bottom edge. The row before it stands partly in sight, so a
-    // landing that passes over a row out of sight lands on a row in sight. Once the three have
-    // gone, the landing row is the list's last, and the list can still scroll down by its cut.
+    // row before the three, which lands, stands wholly below the view, its top edge CUT_PX below
+    // the view's bottom edge. The rows stand with no gap between them (spec R15), so the row
+    // before it stands partly in sight: a landing that passes over a row out of sight lands on a
+    // row in sight. Once the three have gone, the landing row is the list's last, and the list
+    // can still scroll down by its cut.
     const placing = await sightOf(page, landing, "row");
-    const height = placing.bottom - placing.top;
     await inboxList(page).evaluate(
       (list, by) => {
         list.scrollTop += by;
       },
-      placing.top - (placing.seenBottom + height + CUT_PX)
+      placing.top - (placing.seenBottom + CUT_PX)
     );
     await frameAndTask(page);
     const out = await sightOf(page, landing, "row");
     expect(
       out.top - out.seenBottom,
-      `the row before the three stands wholly below the view, its top edge at least its own height of ${height} px below the view's bottom edge; ${sightWords(out)}`
-    ).toBeGreaterThanOrEqual(height);
+      `the row before the three stands wholly below the view, its top edge at least ${CUT_PX} px below the view's bottom edge; ${sightWords(out)}`
+    ).toBeGreaterThanOrEqual(CUT_PX - EDGE_SLACK_PX);
     const near = await sightOf(page, previous, "row");
     expect(
       near.top < near.seenBottom && near.bottom > near.seenTop,
@@ -1483,7 +1493,7 @@ test("a range action whose next row stands wholly out of sight lands on that row
   }
 });
 
-// SLOW(>=2s): sixteen seeded short rows at 390x664, two marked, the window scrolled, one Dismiss
+// SLOW(>=2s): twenty seeded short rows at 390x664, two marked, the window scrolled, one Dismiss
 // pressed and the row it lands on marked with `x`.
 test("at 390 px a landing the press leaves cut at the window's foot scrolls by the cut alone", async ({
   browser,
@@ -1492,7 +1502,12 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
   await createProject({ key: "CORE", name: "Core" });
   const mirror = await createIssue({ project: "CORE", title: "Mirror retries" });
   await patchIssue(mirror.key, { priority: 2 });
-  const count = 16;
+  // Twenty rows, the two marked the first and the fifteenth: fifteen rows reach past the
+  // window's 664 px, so the first stands wholly above it once row 16 stands at its foot. Moved
+  // from sixteen rows and the eleventh, whose eleven rows reached past it only while each row's
+  // age, "32 minutes ago", wrapped onto a second line in its 80 px column; the rows say "32m"
+  // now, one line (INFRA-6758's Inbox list item 5), and eleven of them stand 93 px short.
+  const count = 20;
   await seedBulkReplyThreads({ count, issueKey: mirror.key, prefix: "Mirror" });
 
   const alice = await asUser(browser, "alice");
@@ -1511,13 +1526,13 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
       "the page's scroll padding at its foot"
     ).toBe(`${FOOT_PADDING_PX}px`);
 
-    // The first row marked with its checkbox, then row 11 with `x` on the focused row, as the
-    // keys act below the reading column's width. Once both have gone, row 12 stands at row 11's
+    // The first row marked with its checkbox, then row 15 with `x` on the focused row, as the
+    // keys act below the reading column's width. Once both have gone, row 16 stands at row 15's
     // place, moved up by the space the two take, each from its own top to the top of the row
     // after it.
     const above = drawn[0] ?? "";
-    const last = drawn[10] ?? "";
-    const landing = drawn[11] ?? "";
+    const last = drawn[14] ?? "";
+    const landing = drawn[15] ?? "";
     await mark(page, above).click();
     await page.mouse.move(0, 0);
     await expectCount(page, 1);
@@ -1528,10 +1543,10 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     const up = (await spaceOf(page, above, drawn[1] ?? "")) + (await spaceOf(page, last, landing));
     expect(up, `the two marks take ${up} px of the page`).toBeGreaterThan(0);
 
-    // The window is scrolled until, once both have gone, row 12 stands cut by the window's bottom
+    // The window is scrolled until, once both have gone, row 16 stands cut by the window's bottom
     // edge by a pixel more than CUT_PX, so a scroll by whole pixels still cuts it by at least
     // CUT_PX, with the rest of it in sight. The first row then stands wholly above the window, and
-    // row 11 just below it, the first row wholly below it. Below the window the page holds room to
+    // row 15 just below it, the first row wholly below it. Below the window the page holds room to
     // scroll by the cut and by the foot padding too, so neither scroll is held at the page's end,
     // and the window's scroll tells the one from the other.
     const placing = await sightOf(page, landing, "row", up);
@@ -1541,15 +1556,15 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     const coming = await sightOf(page, landing, "row", up);
     expect(
       coming.seenBottom,
-      `the list reaches below the window, so the window's bottom edge cuts row 12; ${sightWords(coming)}`
+      `the list reaches below the window, so the window's bottom edge cuts row 16; ${sightWords(coming)}`
     ).toBe(phone.height);
     expect(
       coming.cutBelow,
-      `once both have gone, row 12 stands cut by the window's bottom edge by at least ${CUT_PX} px; ${sightWords(coming)}`
+      `once both have gone, row 16 stands cut by the window's bottom edge by at least ${CUT_PX} px; ${sightWords(coming)}`
     ).toBeGreaterThanOrEqual(CUT_PX);
     expect(
       coming.top,
-      `once both have gone, part of row 12 stands in sight above the window's bottom edge; ${sightWords(coming)}`
+      `once both have gone, part of row 16 stands in sight above the window's bottom edge; ${sightWords(coming)}`
     ).toBeLessThan(coming.seenBottom);
     const aboveFoot = await row(page, above).evaluate((box) => box.getBoundingClientRect().bottom);
     expect(
@@ -1558,7 +1573,7 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     ).toBeLessThanOrEqual(0);
     expect(
       (await rowsBelowSight(page))[0],
-      "row 11, the row marked last, is the first row wholly below the window"
+      "row 15, the row marked last, is the first row wholly below the window"
     ).toBe(last);
     const room = await page.evaluate(
       () => document.documentElement.scrollHeight - window.innerHeight - window.scrollY
@@ -1573,7 +1588,7 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     for (const id of [above, last]) await expect(row(page, id)).toHaveCount(0);
     await frameAndTask(page);
 
-    // Row 12's own row holds the focus, and is shown whole with its bottom edge at the window's:
+    // Row 16's own row holds the focus, and is shown whole with its bottom edge at the window's:
     // the window scrolled down by the cut alone. A scroll that kept the foot padding would leave
     // that edge about the padding above the window's.
     expect(
@@ -1582,12 +1597,12 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     ).toEqual(drawn.filter((id) => id !== above && id !== last));
     expect(
       await holdsFocus(row(page, landing)),
-      `the focus is on row 12's own row (${landing}), the row after the two, and not on its checkbox; it is on ${await focusWords(page, drawn)}`
+      `the focus is on row 16's own row (${landing}), the row after the two, and not on its checkbox; it is on ${await focusWords(page, drawn)}`
     ).toBe(true);
     const shown = await sightOf(page, landing, "row");
     expect(
       wholeInSight(shown),
-      `row 12 stands whole in the window, shown by a scroll down of the cut of ${coming.cutBelow} px read before the press; ${sightWords(shown)}`
+      `row 16 stands whole in the window, shown by a scroll down of the cut of ${coming.cutBelow} px read before the press; ${sightWords(shown)}`
     ).toBe(true);
     const after = await scrollPositions(page);
     expect(
@@ -1596,7 +1611,7 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     ).toBeLessThanOrEqual(EDGE_SLACK_PX);
     expect(
       Math.abs(shown.bottom - shown.seenBottom),
-      `row 12 stands with its bottom edge at the window's bottom edge; ${sightWords(shown)}`
+      `row 16 stands with its bottom edge at the window's bottom edge; ${sightWords(shown)}`
     ).toBeLessThanOrEqual(EDGE_SLACK_PX);
 
     // At this width no row is drawn as selected, so no row carries `aria-current`: the row that
@@ -1609,7 +1624,7 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     await expectCount(page, 1);
     expect(
       await markedIds(page),
-      "x marks row 12, the row that holds the focus, and no other row"
+      "x marks row 16, the row that holds the focus, and no other row"
     ).toEqual([landing]);
   } finally {
     await alice.close();
@@ -1666,7 +1681,7 @@ test("a range action with an unmarked row between its last rows hands the focus 
   }
 });
 
-// SLOW(>=2s): three dismissed threads seeded and the Dismissed view loaded, all three marked, one
+// SLOW(>=2s): three dismissed threads seeded and Done loaded, all three marked, one
 // Move to Inbox pressed and the shortcut help opened.
 test("a range action that leaves no row hands the focus to the list's empty message", async ({
   browser,
@@ -1679,7 +1694,7 @@ test("a range action that leaves no row hands the focus to the list's empty mess
 
   const alice = await asUser(browser, "alice");
   try {
-    const page = await inboxPage(alice, "/?show=dismissed");
+    const page = await inboxPage(alice, "/?show=done");
     await expect(rows(page)).toHaveCount(count);
     // The count above waited for every row, and nothing moves them before the marks do.
     const drawn = await drawnIds(inboxList(page));
@@ -1698,7 +1713,7 @@ test("a range action that leaves no row hands the focus to the list's empty mess
     // No row is left: the view's empty message, drawn by the commit that took the last rows away,
     // holds the focus, and the Inbox's keys still work from there.
     expect(await empty.allTextContents(), "the view draws its one empty message").toEqual([
-      "Nothing dismissed",
+      DONE_WORDS.empty,
     ]);
     expect(
       await holdsFocus(empty),
@@ -1776,10 +1791,15 @@ test("at 390 px a range action that takes the row the reading view shows hands t
       await holdsFocus(paneScroller(page)),
       `the focus is on the reading view's scroll area; it is on ${await focusWords(page, drawn)}`
     ).toBe(true);
+    // The view draws no subject line over the thread either: the root's own words are its first
+    // message (`ThreadBody.tsx`'s `ThreadBodyContent`, c-fixes row 19).
     await expect(
-      readingView(page).locator("[data-inbox-thread-subject]"),
+      readingView(page)
+        .locator("[data-inbox-thread-turn]")
+        .first()
+        .getByText(thirdWords, { exact: true }),
       "the reading view shows row 3's thread"
-    ).toHaveText(thirdWords);
+    ).toBeVisible();
   } finally {
     await alice.close();
   }
@@ -1839,7 +1859,7 @@ test("the drawer makes the same range by click and by key", async ({ browser }) 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await page.goto("/agents");
     await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
     await page.locator("body").focus();

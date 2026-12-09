@@ -138,8 +138,12 @@ test("an ask's reply in the Inbox names the issue it is on, and the issue page's
     .locator("[data-reply]")
     .filter({ hasText: reply });
   await expect(pageReply).toHaveCount(1);
-  // The head is the reply's last line, under its body.
-  await expect(pageReply.locator(":scope > p").last()).toHaveText(
+  // The head is the reply's first line, over its body, and its words - the author, what the
+  // thread is on and the time - stand in one span after the author's avatar (the design's Part
+  // 2, 9.2 row 8). That span is read by its own mark, `data-reply-byline`: the copy control of
+  // the reply's own reference stands after it on the line (`inbox/AskThread.tsx`'s `AskReply`,
+  // #6310), so the line's last span is that control's and not the byline.
+  await expect(pageReply.locator("[data-reply-byline]")).toHaveText(
     new RegExp(`^${literal(THREAD_SESSION.title)} · \\S`)
   );
   await expect(pageReply.getByRole("link", { name: named, exact: true })).toHaveCount(0);

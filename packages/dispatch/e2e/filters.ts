@@ -170,18 +170,87 @@ export async function chooseDisplay(
   await displayChoice(await openDisplayMenu(page, label), section, value).click();
 }
 
-/** Picks one choice of the Inbox's **View** menu's **Show** section from the trigger inside
- *  `within` - the page, or the Inbox drawer - and shuts the menu again, and **More** where the
- *  menu stood among its items. */
+/** One section's row in the Inbox's **View**, a field list (`DisplayMenu`'s `layout="fields"`;
+ *  the panels design, 5): the row naming the section and its taken choice, which opens the
+ *  section's choices under it. `container` is what draws the rows: the View panel, or on a phone
+ *  the Inbox options sheet, which draws the same rows itself. A held section (Done's Sort and
+ *  Group) is no such row: it takes no press. */
+export function viewFieldRow(container: Locator, section: string): Locator {
+  return container
+    .locator("[data-field-row][aria-expanded]")
+    .filter({ has: container.page().getByText(section, { exact: true }) });
+}
+
+/** Opens one section's row of the Inbox's **View** inside `container` (`viewFieldRow`) unless it
+ *  is open, and hands back its choices: the `group` named by the section, whose radios carry the
+ *  values, as `displayChoice` reads them in a menu that lists every choice. */
+export async function openViewField(container: Locator, section: string): Promise<Locator> {
+  const row = viewFieldRow(container, section);
+  if ((await expandedState(`the View's ${section} row`, row)) === "shut") await row.click();
+  const choices = container.getByRole("group", { exact: true, name: section });
+  await expect(choices).toHaveCount(1);
+  return choices;
+}
+
+/** Takes one choice of one section of the Inbox's **View** inside `container`: opens its row,
+ *  presses the choice's row (the label around its radio, which is drawn for a screen reader
+ *  alone and stands under another row's label), and waits until the section closes on it, as a
+ *  choice closes it; the panel itself stays open. */
+export async function chooseViewField(
+  container: Locator,
+  section: string,
+  value: string
+): Promise<void> {
+  const choices = await openViewField(container, section);
+  await choices
+    .locator("label", {
+      has: container.page().locator(`input[type="radio"][value="${value}"]`),
+    })
+    .click();
+  await expect(choices).toHaveCount(0);
+}
+
+/** Selects the retained Inbox/Dismissed list through the page's Dismissed toggle, or the
+ *  drawer's Dismissed check item in its existing More menu, outside View. */
 export async function chooseShow(
   page: Page,
-  label: string,
+  label: "Inbox" | "Dismissed",
   within: Locator | Page = page
 ): Promise<void> {
-  const menu = await openDisplayMenu(page, "View", within);
-  await menu.getByRole("group", { name: "Show" }).getByRole("radio", { name: label }).click();
-  // The pick leaves the menu open on its trigger, which is pressed again to shut it.
-  await shutDisplayMenu(page, within);
+  const wantDismissed = label === "Dismissed";
+  const back = within.getByRole("button", { exact: true, name: "Back to the Inbox list" });
+  if ((await back.count()) > 0) await back.click();
+  if (within !== page) {
+    const more = control(controlRow(within), CONTROL.moreMenu);
+    if ((await expandedState("the drawer's More", more)) === "shut") await more.click();
+    const dismissed = page
+      .getByRole("menu", { exact: true, name: "More" })
+      .getByRole("menuitemcheckbox", { exact: true, name: "Dismissed" });
+    await expect(dismissed).toHaveCount(1);
+    if ((await dismissed.getAttribute("aria-checked")) !== String(wantDismissed)) {
+      await dismissed.click();
+      await expect(dismissed).toHaveAttribute("aria-checked", String(wantDismissed));
+    }
+    await shutMore(within);
+    return;
+  }
+  const phoneOptionsTrigger = within.getByRole("button", { name: /^Inbox options/ });
+  const phone = within === page && (await phoneOptionsTrigger.count()) > 0;
+  if (phone) await phoneOptionsTrigger.click();
+  const sheet = page.getByRole("dialog", { name: "Inbox options" });
+  const host = phone ? sheet : within;
+  const dismissed = host.locator("[data-dismissed-control]");
+  await expect(dismissed).toHaveCount(1);
+  if ((await dismissed.getAttribute("aria-pressed")) === String(wantDismissed)) {
+    if (phone) {
+      await page.keyboard.press("Escape");
+      await expect(sheet).toHaveCount(0);
+    }
+  } else {
+    await dismissed.click();
+    if (phone) await expect(sheet).toHaveCount(0);
+    else await expect(dismissed).toHaveAttribute("aria-pressed", String(wantDismissed));
+  }
 }
 
 /** A Board strip picker or the List table's header filter, by the name it carries. */

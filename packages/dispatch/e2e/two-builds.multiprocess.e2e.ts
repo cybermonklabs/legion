@@ -380,10 +380,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
+      // This route must load the existing lazy AnswersPage chunk in both build directions.
       route: "/answers",
       shows: (page) => [
         heading(page, "Answered by you"),
-        page.getByRole("region", { name: "Answers empty state" }),
+        page.getByText("You have not answered or replied on an ask yet."),
       ],
       url: "/answers",
     },

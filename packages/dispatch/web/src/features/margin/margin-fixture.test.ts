@@ -2,9 +2,9 @@ import { beforeAll, expect, test } from "bun:test";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   COMPACT_VIEWPORT_QUERY,
+  INBOX_PHONE_VIEWPORT_QUERY,
   MD_VIEWPORT_QUERY,
   PHONE_VIEWPORT_QUERY,
-  READING_PANE_QUERY,
 } from "../shell/useDialog";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "./margin-fixture";
 
@@ -15,8 +15,8 @@ beforeAll(async () => {
 });
 
 // The phone rows of the draft matrix draw a phone only if the stub answers as a phone does: the
-// phone and compact queries true, and the `md:` and reading pane queries, which are `rem` widths,
-// false. A wide desktop answers each the other way.
+// phone, compact and Inbox phone layout queries true, and the `md:` query, a `rem` width, false.
+// A wide desktop answers each the other way.
 for (const [name, width, phone] of [
   ["phone", PHONE_WIDTH, true],
   ["desktop", DESKTOP_WIDTH, false],
@@ -27,7 +27,7 @@ for (const [name, width, phone] of [
       expect(window.matchMedia(PHONE_VIEWPORT_QUERY).matches).toBe(phone);
       expect(window.matchMedia(COMPACT_VIEWPORT_QUERY).matches).toBe(phone);
       expect(window.matchMedia(MD_VIEWPORT_QUERY).matches).toBe(!phone);
-      expect(window.matchMedia(READING_PANE_QUERY).matches).toBe(!phone);
+      expect(window.matchMedia(INBOX_PHONE_VIEWPORT_QUERY).matches).toBe(phone);
     } finally {
       restore();
     }

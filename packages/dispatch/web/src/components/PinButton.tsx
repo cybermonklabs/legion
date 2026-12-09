@@ -14,10 +14,17 @@ import {
 } from "../theme/shell-classes";
 import { useTooltips } from "./tooltips";
 
-/** The one pin glyph: an outline that fills with `currentColor` once pinned. */
-function PinIcon({ pinned }: { pinned: boolean }): ReactNode {
+/** The one pin glyph: an outline that fills with `currentColor` once pinned. It is drawn by the
+ *  pin toggle below, and by the new issue page's own header control, which draws it alone below
+ *  768 px and its words beside it above (`features/issue-page/IssueHeader.tsx`). */
+export function PinIcon({ className, pinned }: { className?: string; pinned: boolean }): ReactNode {
   return (
-    <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 16 16">
+    <svg
+      aria-hidden="true"
+      className={`h-4 w-4 shrink-0 ${className ?? ""}`}
+      fill="none"
+      viewBox="0 0 16 16"
+    >
       <path
         d="M5 2.5h6v3l1.5 2v1H9v4.75L8 14.5l-1-1.25V8.5H3.5v-1L5 5.5z"
         fill={pinned ? "currentColor" : "none"}
@@ -29,13 +36,22 @@ function PinIcon({ pinned }: { pinned: boolean }): ReactNode {
   );
 }
 
-/** A pin toggle: 44 px tap target that shrinks to 32 px on desktop, `aria-pressed` for the
- *  pinned state, filled primary once pinned. `quiet` is for hosts that show one per row
+/** A pin toggle: `main`'s is a 44 px tap target that shrinks to 32 px on desktop, `aria-pressed`
+ *  for the pinned state, filled primary once pinned. `quiet` is for hosts that show one per row
  *  (conversation turns): no resting border, so a list is not a column of boxes, and the 44 px
  *  target on every breakpoint, so a turn's height never depends on its asynchronously rendered
- *  Markdown body (`ViewportAnchor` compensates React commits, not that later DOM swap). */
+ *  Markdown body (`ViewportAnchor` compensates React commits, not that later DOM swap).
+ *
+ *  `design` is this part's own look, taken by the surfaces its design draws - the issue header,
+ *  the issue's sidebar and its history, the margin's pinned list, the Activity tab and a
+ *  conversation turn: the design language's one control height (Part 3, 15.1), 28 px from
+ *  768 px up and 36 px below it, with the 44 px press square `ds-control` hangs off it as an
+ *  `::after` that takes no room in the line. It is a prop and never the component's own, so a
+ *  surface this part does not govern - the Agents page, an agent's conversation, the shell's
+ *  sidebar - keeps `main`'s box, which an R8 row reads at the base. */
 export function PinButton({
   className,
+  design = false,
   disabled = false,
   label,
   onClick,
@@ -44,6 +60,8 @@ export function PinButton({
   title,
 }: {
   className?: string;
+  /** Whether the toggle takes this part's own control height (above). */
+  design?: boolean;
   disabled?: boolean;
   label: string;
   onClick: () => void;
@@ -73,8 +91,15 @@ export function PinButton({
     <button
       aria-label={label}
       aria-pressed={pinned}
-      className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 ${
-        quiet ? "" : "md:min-h-8 md:min-w-8"
+      // This part's own height where its design draws the toggle (`design`): the design
+      // language's one control height at each width (Part 3, 15.1), 28 px from 768 px up and
+      // 36 px below it, with the 44 px press square `ds-control` draws around it under a
+      // finger. Everywhere else `main`'s box, the 44 px target that shrinks to 32 px on a
+      // desktop.
+      className={`flex shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 ${
+        design
+          ? "ds-control h-7 w-7 max-md:h-9 max-md:w-9"
+          : `min-h-11 min-w-11 ${quiet ? "" : "md:min-h-8 md:min-w-8"}`
       } ${look} ${className ?? ""}`}
       disabled={disabled}
       onClick={onClick}

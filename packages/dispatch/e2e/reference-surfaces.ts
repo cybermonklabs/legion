@@ -501,37 +501,45 @@ export async function closeMarginThread(page: Page, project: string): Promise<vo
 }
 
 /**
- * The one-line preview a reader still meets: an answered ask's question on the Answers page
- * (`web/src/features/answers/AnswersPage.tsx`, a `MarkdownPreview`). Its host is a record a
- * reader reads (`DISPATCH_READING_SURFACES`'s `answers-subject`), so its references are live
+ * The one-line preview a reader still meets: an answered ask's question on its row in Done, the
+ * Inbox's view of what the reader dismissed and answered, which `/answers` opens
+ * (`web/src/features/inbox/Inbox.tsx`'s answered row, a `MarkdownPreview`). Its host is a record
+ * a reader reads (`DISPATCH_READING_SURFACES`'s `answers-subject`), so its references are live
  * links (`ReferenceHostIs`).
  *
  * The Replies page's own row carried this before INFRA-450, and that page is gone: `/replies`
- * lands on the Inbox, and the Inbox draws a thread row's thread whole with `MarkdownBody` and
- * live links (`features/inbox/ThreadBody.tsx`), so no one-line preview of a reply is left to
- * read.
+ * lands on the Inbox, which draws a thread row's thread whole with `MarkdownBody` and live links
+ * (`features/inbox/ThreadBody.tsx`). Its compact rows draw a thread's newest reply as one line
+ * ending in an ellipsis (spec R9 and R15; `RowParts.tsx`'s `ThreadReplyLine`, the
+ * `inbox-phone-reply` host), which `reading-inbox-threads.e2e.ts` reads.
  */
 export function answeredQuestionPreview(page: Page, askId: string): Locator {
-  return page.locator(`[data-answer-row="${askId}"]`).locator("[data-markdown-preview]").first();
+  return page.locator(`[data-inbox-row="${askId}"]`).locator("[data-markdown-preview]").first();
 }
 
-/** The reply preview follows the question preview in the same Answers row. */
+/** A reply's preview in the record of its ask's card in Done (`data-answer-row` on the reply's
+ *  entry; `web/src/features/inbox/DoneRecord.tsx`): the entry's one preview, its first line. */
 export function answeredReplyPreview(row: Locator): Locator {
-  return row.locator("[data-markdown-preview]").nth(1);
+  return row.locator("[data-markdown-preview]").first();
 }
 
-/** Opens the Inbox drawer, whose every row is the card that draws its own thread rather than a
- *  title alone: the Inbox page draws short rows at every width and reads one row at a time
- *  (`e2e/inbox-pane.ts`). The drawer opens over another page, so this navigates to one. */
+/** Opens the Inbox drawer, over another page, which this navigates to. Its rows are the short
+ *  rows of the list, each with its mark checkbox; the one row a press opens is the card
+ *  (`features/inbox/Inbox.tsx`; the design's Part 2, 9.1, and INFRA-6758's architect,
+ *  dispatch://INFRA-6758/comment/42920208-8f79-4f6f-8a54-49c835ad93ab, read in
+ *  `e2e/header-ask-card.e2e.ts` row 58). `openDrawerRow` (`e2e/inbox-drawer.ts`) opens the one
+ *  a row reads, by its `replyRowId`: a closed row draws the short row's one-line preview, whose
+ *  references are no links, and the open one draws the thread's turns. */
 export async function openInboxReplies(page: Page): Promise<void> {
   await openAgents(page);
   await page.keyboard.press("i");
   await expect(page.getByRole("dialog", { name: "Inbox" })).toBeVisible();
 }
 
-/** One turn of the thread an Inbox Reply row draws: the row is `[data-inbox-row="reply:<thread
- *  id>"]` (`features/inbox/list-row.ts`, `replyRowId`) and each turn in it carries the comment's
- *  or message's own id, as `refresh-freshness.e2e.ts` reads the same row. The turn's body is
+/** One turn of the thread an Inbox Reply row draws, once the row is open
+ *  (`openDrawerRow`): the row is `[data-inbox-row="reply:<thread id>"]`
+ *  (`features/inbox/list-row.ts`, `replyRowId`) and each turn in it carries the comment's or
+ *  message's own id, as `refresh-freshness.e2e.ts` reads the same row. The turn's body is
  *  rendered rather than previewed, so a reference there is a live link. */
 export function inboxReplyTurn(page: Page, threadId: string, turnId: string): Locator {
   return page

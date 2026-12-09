@@ -90,10 +90,10 @@ export async function renderRecipients({
   };
   const view = render(recipients(props));
   const user = userEvent.setup();
-  // The heading names no count while the owner's subscriber read is out, so the harness waits for
-  // that read to answer, or to fail, and each test reads the card as that read left it. The
-  // routing list is open at rest, under its `Reaches N` heading, in the popover the asker's
-  // chevron opens on the card (`AskCard`).
+  // The disclosure names no count while the owner's subscriber read is out, so the harness waits
+  // for that read to answer, or to fail, and each test reads the card as that read left it. The
+  // routing list is folded at rest behind its `Reaches N` disclosure, in the popover the asker's
+  // chevron opens on the card (`AskCard`); a test that reads its rows opens it.
   await waitFor(() => expect(queryClient.isFetching({ queryKey: ["subscribers"] })).toBe(0));
   return {
     getArtifactSubscribers,

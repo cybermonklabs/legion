@@ -1,11 +1,12 @@
 /** @stack real answers an ask in the drawer */
 import { getAsk, getIssue, patchIssue, setAgentStreamResponder } from "./api";
 import { listOf, listTrigger, pickFromList } from "./filters";
-import { attachShot, drawer, seedAsk } from "./inbox-drawer";
+import { attachShot, drawer, openDrawerRow, seedAsk } from "./inbox-drawer";
 import {
   detailRead,
   expectReadWhileHeld,
   holdIssuePatches,
+  ISSUE_PAGE_PICKERS,
   inboxRead,
   lastEventSeq,
   logReads,
@@ -45,6 +46,10 @@ test("a half-typed message in a live conversation survives opening the drawer, a
 
     await page.keyboard.press("i");
     await expect(drawer(page)).toBeVisible();
+    // The drawer's rows are closed short rows with their mark checkboxes, and the one row a
+    // press opens is the card (the design's Part 2, 9.1): the question's own row is opened
+    // before its options are answered.
+    await openDrawerRow(page, askId);
     const card = drawer(page).getByTestId(`ask-${askId}`);
     await expect(card).toBeVisible();
     await attachShot(page, testInfo, "inbox-drawer-over-agent-conversation");
@@ -66,11 +71,12 @@ test("a half-typed message in a live conversation survives opening the drawer, a
   }
 });
 
-// The rows of dispatch://INFRA-299 where the Inbox drawer opens over an issue page: the drawer's
-// card rows carry a priority picker of their own (`InboxDrawer`, `pane={false}`), so the issue's
-// priority has a second picker beside the page's own, and the drawer lists the reader's own rows,
-// so an assignee picked on the page decides whether the issue's row is listed there. The drawer
-// opens through the control the issue page draws for it (`openInboxDrawer`), and is modal: the
+// The rows of dispatch://INFRA-299 where the Inbox drawer opens over an issue page: the row the
+// drawer opens as its card carries a priority picker of its own (`InboxDrawer`, `pane={false}`),
+// so the issue's priority has a second picker beside the page's own, and the drawer lists the
+// reader's own rows, so an assignee picked on the page decides whether the issue's row is listed
+// there. The drawer opens through the control the issue page draws for it (`openInboxDrawer`)
+// and its row through a press on the row itself (`openDrawerRow`), and it is modal: the
 // page under it is not pressed while it is open. Each save is held by Playwright's route control
 // at least `PICK_HOLD_MS` (`holdIssuePatches`), what the server received is read from the
 // issue's own events (`storedValues`), and the value stored from a fresh read once every save
@@ -88,7 +94,7 @@ async function issueWithQuestion(assignee: string): Promise<{ askId: string; key
 test("picker keeps the newest pick: a pick in the Inbox drawer's row after two in the issue page's own picker is the one the server stores last", async ({
   browser,
 }) => {
-  const { key } = await issueWithQuestion("alice");
+  const { askId, key } = await issueWithQuestion("alice");
   const seq = await lastEventSeq(key);
   const context = await asUser(browser, "alice");
   try {
@@ -105,6 +111,8 @@ test("picker keeps the newest pick: a pick in the Inbox drawer's row after two i
     await pickFromList(headerPicker, "P2");
     await expect(headerPicker).toHaveAccessibleName(`Priority of ${key} P2`);
     await openInboxDrawer(page);
+    // The pickers stand in the row's card, which one press opens (the design's Part 2, 9.1).
+    await openDrawerRow(page, askId);
     const rowPicker = listTrigger(drawer(page), `Priority of ${key}`);
     await expect(rowPicker).toHaveAccessibleName(`Priority of ${key} P2`);
     await pickFromList(rowPicker, "P0");
@@ -145,7 +153,11 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const shownOnPage = await watchShown(page, `Assignee of ${key}`, "main");
+    // The page's own picker, wherever today's page draws it: this part gives today's page the
+    // sidebar of dispatch://INFRA-1196, which holds the assignee and stands outside `main`
+    // where the width folds it under the header, so the reading is `ISSUE_PAGE_PICKERS` - the
+    // same place `pagePicker` below makes the pick in.
+    const shownOnPage = await watchShown(page, `Assignee of ${key}`, ISSUE_PAGE_PICKERS);
     // The drawer lists the reader's own rows: the issue's row is listed, and draws its priority
     // picker, while the issue's question waits on her - while she is its assignee. Its card names
     // whose turn it is only where the turn is not the reader's own: a question
@@ -168,6 +180,7 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     const fromPick = shownOnPage.values.length - 1;
     await expect.poll(() => held.sent.length).toBe(1);
     await openInboxDrawer(page);
+    await openDrawerRow(page, askId);
     await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
     // A rename of the issue, straight to the server, with the issue's row painted in the drawer
     // and the save held: its live event has the page read the issue and its Inbox rows again, and

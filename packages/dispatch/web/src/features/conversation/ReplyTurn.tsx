@@ -125,7 +125,7 @@ export function ReplyTurn({
   return (
     <li
       aria-current={current ? "true" : undefined}
-      className="flex gap-3 rounded-lg py-1"
+      className="flex gap-2 rounded-lg py-1"
       data-reply=""
       data-turn={turnID}
       ref={markRef}

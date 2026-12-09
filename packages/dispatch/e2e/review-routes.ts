@@ -7,15 +7,13 @@
  *  or excluded with a reason, never silently unreviewed.
  *
  *  This module holds data, locators, the one wait built from them, and the two sources that wait
- *  reads requests in flight from, each saying what answers its page: `listedRequests`, Playwright's
- *  own list, for a real server, and `trackDocumentRequests`, which opens a CDP session on the
- *  test's own page, for routes. The visual review runs in a container that carries no `psql`
- *  binary, so nothing here may reach `./psql`, `./seed` or `./delivery-seed`: its only imports are
- *  `@playwright/test` - its types and `expect`, which `waitForRouteSettled` asserts with - and
- *  `./two-builds-routes`'s route paths, a type, from a module whose one import,
- *  `web/src/route-data.ts`, imports nothing. */
+ *  reads requests in flight from: `listedRequests` for a real server, and CDP's
+ *  `trackDocumentRequests` for routed responses. The visual review has no `psql`; this module
+ *  imports only Playwright, the route-path type derived from `route-data.ts`, and
+ *  `reading-pane`'s runtime split-width predicate. None reaches seed or database modules. */
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
+import { hasReadingPane } from "./reading-pane";
 import type { WalkRoutePath } from "./two-builds-routes";
 
 /** The ids the review layers' seed makes, which a route's path is built from. */
@@ -96,9 +94,9 @@ export type ReviewRoute =
  *  A row that is shot on a phone too spreads this and adds `"shoot-phone"`. */
 const bothLayers: readonly ReviewLayer[] = ["scan", "shoot"];
 
-/** The width from which the shell draws its wide layout - the Inbox's reading pane beside the
- *  list, the document margin as a column rather than a bottom sheet. Two rows below branch on
- *  it, so the number lives here and a change to the breakpoint is one edit. */
+/** The width from which the shell draws its wide layout - the sidebar beside the page, the
+ *  document margin as a column rather than a bottom sheet. A row and the Inbox count's wait below
+ *  branch on it, so the number lives here and a change to the breakpoint is one edit. */
 const WIDE_LAYOUT_MIN_PX = 1280;
 
 /** Whether `page`'s viewport is wide enough for that layout, which decides what a row has to
@@ -149,17 +147,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // is about ("Skip to the answer", `web/src/features/inbox/PaneDocument.tsx`). The column
     // waits `DOCUMENT_SETTLE_MS` before it reads its document, so a page read on the heading
     // alone caught the head without that control in one run of the drift probe and with it in
-    // the next. The column shows from the wide layout's width and nowhere narrower
-    // (`READING_PANE_QUERY`, `web/src/features/shell/useDialog.ts`): below it the Inbox lists
-    // short rows and opens none by itself, so the phone row has nothing there to wait for. A
-    // phone's heading is its one bar's name, with the Inbox count after it, and a phone draws no
-    // heading over a row the reader opened, where the view's Back stands. An approval request the
-    // reader opens in the column offers no Skip to the answer; it has settled once it is drawn
-    // (`inboxApprovalDrawn`).
+    // the next. The column shows from the split width and nowhere narrower (`hasReadingPane`,
+    // `INBOX_PHONE_VIEWPORT_QUERY` in `web/src/features/shell/useDialog.ts`): below it the Inbox
+    // draws its phone layout and opens no row by itself, so the phone row has nothing there to
+    // wait for. A phone's heading is its one bar's name, with the Inbox count after it, and a
+    // phone draws no heading over a row the reader opened, where the view's Back stands. An
+    // approval request the reader opens in the column offers no Skip to the answer; it has
+    // settled once it is drawn (`inboxApprovalDrawn`).
     ready: (page) => {
       const heading = page.getByRole("heading", { level: 1, name: /^Inbox( \d+)?$/ });
-      const wideEnoughForPane = wideLayout(page);
-      return wideEnoughForPane
+      return hasReadingPane(page)
         ? [
             heading,
             page.getByRole("button", { name: "Skip to the answer" }).or(inboxApprovalDrawn(page)),
@@ -177,7 +174,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "answers",
     path: () => "/answers",
     pattern: "/answers",
-    ready: (page) => [page.getByRole("heading", { name: "Answered by you" })],
+    ready: (page) => [page.getByRole("heading", { exact: true, name: "Answered by you" })],
   },
   {
     kind: "reviewed",

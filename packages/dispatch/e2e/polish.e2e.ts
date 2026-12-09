@@ -2,6 +2,7 @@
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, patchIssue } from "./api";
 import { openAskRecipients } from "./ask-card";
+import { askCard } from "./inbox-pane";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -71,17 +72,30 @@ test("an untitled session reads the same on the Agents page, the ask card, its f
     await expect(page.getByRole("heading", { level: 2, name: label })).toBeVisible();
 
     await page.goto("/");
-    const card = page.getByTestId(`ask-${ask.id}`);
-    // The author line carries the label, and so does the follower chip in the popover the
-    // chevron beside the author's name opens - the same text in both places.
-    await expect(card.getByText(label, { exact: true })).toHaveCount(1);
+    const card = await askCard(page, ask.id);
+    await expect(
+      card.locator("[data-ask-byline]").getByText("An agent", { exact: true })
+    ).toHaveCount(1);
     const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 1");
-    await expect(recipients.getByText(label, { exact: true })).toHaveCount(1);
+    // The card's byline and follower chip both name an untitled session "An agent", with its
+    // full id as the tooltip and its own live destination. The Agents page keeps its short-id
+    // label.
+    for (const [where, host] of [
+      ["the card's source line", card.locator("[data-ask-byline]")],
+      ["the follower chip", recipients.getByRole("list", { exact: true, name: "Followers" })],
+    ] as const) {
+      const agent = host.locator(`[data-agent-name="${sessionId}"][title="${sessionId}"]`, {
+        hasText: "An agent",
+      });
+      await expect(agent, where).toHaveCount(1);
+      const live = agent.getByRole("link", { exact: true, name: "An agent" });
+      await expect(live, where).toHaveAttribute("href", `/agents/${sessionId}/live`);
+    }
 
     await page.goto(`/issues/${issue.key}/conversation`);
     const conversation = page.getByRole("region", { name: "Conversation" });
-    await expect(conversation.getByTestId(`ask-${ask.id}`)).toContainText(label);
+    await expect(conversation.getByTestId(`ask-${ask.id}`)).toContainText("An agent");
   } finally {
     await context.close();
   }

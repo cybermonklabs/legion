@@ -181,6 +181,15 @@ export const artifactBlocksQuery = (id: string) =>
     queryFn: () => api.getArtifactBlocks(id),
   });
 
+/** One document's own read (`GET /api/v1/artifacts/{id}`), under the document page's own key:
+ *  the Inbox's reading column, an approval request's documents and the ask body's links to them
+ *  read the same entry. */
+export const artifactQueryOptions = (artifactId: string) =>
+  queryOptions({
+    queryFn: () => api.getArtifact(artifactId),
+    queryKey: ["artifact", artifactId],
+  });
+
 /** The batches `referenceTargetsQuery` reads `named` in, in its order: each at most
  *  `REFERENCE_TARGETS_MAX` references and at most `REFERENCE_TARGETS_MAX_QUERY_CHARS` characters
  *  of query string, written as the client writes it - `ref=<encoded>` for each reference, joined
@@ -643,6 +652,18 @@ export const nextOffsetPage = (last: {
   const read = last.offset + (last.rows ?? []).length;
   return read < last.total ? read : undefined;
 };
+
+/** The pages of the answers read (`GET /api/v1/me/answers`), newest first, 50 a page: Done's
+ *  second set, every ask the reader answered or replied to, and its record of them. The answers
+ *  read's key, which the answer and reply events refresh (`api/event-refresh.ts`). */
+export const MY_ANSWERS_PAGE = 50;
+export const myAnswersQuery = () =>
+  infiniteQueryOptions({
+    getNextPageParam: nextOffsetPage,
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => api.listMyAnswers({ limit: MY_ANSWERS_PAGE, offset: pageParam }),
+    queryKey: ["me", "answers"],
+  });
 
 /** One project's Legion daemon, or `null` for a project that names none — not a failure. Each
  *  project is its own entry: the Settings page's Legion section reads one entry per project

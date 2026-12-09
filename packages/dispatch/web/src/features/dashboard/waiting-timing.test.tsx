@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { asksWithNoReplies } from "../../__tests__/waiting-reads";
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { handoffsQuery, myRepliesKey } from "../../api/queries";
@@ -26,6 +27,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { PublishedReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
+import DashboardTab from "./DashboardTab";
 import asksOpenBody from "./fixtures/asks-open.json";
 import changesBody from "./fixtures/changes.json";
 import coverageBody from "./fixtures/coverage.json";
@@ -127,6 +129,12 @@ function serve(store: Store): void {
     spyOn(api, "whoAmI").mockImplementation(async () => ({ login: READER }) as never),
     spyOn(api, "getIssue").mockImplementation(async () => store.issue),
     spyOn(api, "listIssueAsks").mockImplementation(async () => store.asks),
+    // The one read every host of the ask card shares, the issue's asks with their threads
+    // (`issue-page/AskRowCard.tsx`): each ask the store holds, with no reply, so each item's
+    // card is seeded from it and reads no thread of its own.
+    spyOn(api, "listIssueAskThreads").mockImplementation(
+      async () => asksWithNoReplies(store.asks) as never
+    ),
     spyOn(api, "getIssueDecisions").mockImplementation(async () => store.decisions),
     spyOn(api, "listComments").mockImplementation(async () => store.changes as never),
     spyOn(api, "getIssueCoverage").mockImplementation(async () => store.coverage),
@@ -572,6 +580,39 @@ test("H1: the header's count is the list's length on every render through the ev
     }
     await expectCount(0);
     expect(mismatches).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// The tab and its count of what waits read the issue's asks once, whole (`issueAsksQuery`,
+// `asks?state=all`), and the tab's tiles and references take the open ones from that read
+// (`DashboardTab.tsx`'s `openAsks`): a read of the open asks of the tab's own was a second
+// request on every mount, and every ask event refetched both.
+test("a Dashboard mount sends one read of the issue's asks, all of them", async () => {
+  const store = questions(2);
+  serve(store);
+  spies.push(
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+    spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
+    spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never)
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const inPlanning: LegionIssueResponse = planningBody;
+  client.setQueryData(legionIssueQuery(KEY).queryKey, inPlanning);
+  const view = render(
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <DashboardTab issueKey={KEY} page="today" />
+      </AppProviders>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() =>
+      expect(screen.getByTestId("dashboard-waiting-count").textContent).toBe("2")
+    );
+    expect(api.listIssueAsks).toHaveBeenCalledTimes(1);
+    expect(api.listIssueAsks).toHaveBeenCalledWith(KEY, "all");
   } finally {
     view.unmount();
   }

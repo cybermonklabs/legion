@@ -261,7 +261,7 @@ test("a thread row whose refetch fails after its post's edit and delete reads as
     return (
       <>
         <ThreadTitles show="inbox" />
-        <ThreadTitles show="dismissed" />
+        <ThreadTitles show="done" />
       </>
     );
   }

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The issue a reply row names (`OpenAskIssue`, in `GET /api/v1/me/replies`) may carry the issue's
+  `status`, as an Inbox row's issue does, so a reply row can draw the status as an icon. The field
+  is optional, and the other reads that share the shape leave it out.
+  `MyReplyReply` may also carry `first_line_tree`, the display tree of its `first_line`, when a
+  caller sends `Dispatch-Trees: 1` to `GET /api/v1/me/replies`. Callers without that header receive
+  no `first_line_tree` field.
+time: 2026-12-05T20:47:21Z
+custom:
+    Issue: INFRA-6758

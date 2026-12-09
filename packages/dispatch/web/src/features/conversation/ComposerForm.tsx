@@ -40,6 +40,11 @@ export function ComposerForm({
     <form
       aria-label={ariaLabel}
       className={className}
+      // Today's composer carries a mark of its own, which the audits of
+      // `e2e/header-ask-card.e2e.ts` read its Send by: the control stood 36 px tall on a
+      // desktop against the design language's 28 px, and no audited part held it (the triage's
+      // item 29).
+      data-comment-composer={outlined ? undefined : ""}
       data-issue-composer={outlined ? "" : undefined}
       {...(heldSend ? ARM_ON_PRESS : undefined)}
       onClickCapture={(event) => {

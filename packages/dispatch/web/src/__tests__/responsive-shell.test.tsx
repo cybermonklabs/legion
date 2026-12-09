@@ -9,6 +9,7 @@ import type { Agent, InboxRow, IssueDetails, UserAgentState } from "../api/types
 import { AuthGate } from "../app";
 import { jump, onFakeClock } from "./fake-clock";
 import { answerAgentStates } from "./send-answers";
+import { noCoverage, noDecisions } from "./waiting-reads";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
 // of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on every
 // route). A module's first compile is not what a wait is for, and a load a row starts and ends
@@ -92,6 +93,8 @@ const originalApi = {
   getCredentialPending: api.getCredentialPending,
   getInbox: api.getInbox,
   getIssue: api.getIssue,
+  getIssueCoverage: api.getIssueCoverage,
+  getIssueDecisions: api.getIssueDecisions,
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
   getMyState: api.getMyState,
@@ -190,6 +193,10 @@ function renderShellAt(
     },
   ];
   api.listIssueAsks = async () => [];
+  // The header counts what waits on the reader from its own reads (`useWaitingItems`, the
+  // design's 11.1 row 6): nothing waits on the reader here.
+  api.getIssueDecisions = async () => noDecisions();
+  api.getIssueCoverage = async () => noCoverage("CORE-1");
   api.listComments = async () => [];
   api.listAgents = async () => listedAgents;
   // The issue page under the shell reads these of its own; no test here asserts them.
@@ -219,7 +226,19 @@ function renderShellAt(
   return queryClient;
 }
 
-afterEach(() => {
+// The issue page stands under the shell on every row that draws an issue route, and its sidebar
+// holds the Review group's place with a line that says it is loading until what stands above the
+// group has settled: a quiet window of its own on a timer (`features/issue/IssueSidebarGroups.tsx`,
+// `useSettledAboveIt`, 200 ms). A row that ends before that window closes - and the rows here end
+// on the shell's own landmarks, in about 140 ms - leaves the state it sets to land in whichever
+// row runs next, outside act, which fails that row (about one run in three, each time a different
+// row). So each row waits here for the group's settled state, the controls in place of that line,
+// before it ends. A row that draws no issue page draws no group and waits for nothing.
+afterEach(async () => {
+  await waitFor(() => {
+    const group = screen.queryByTestId("issue-review");
+    if (group !== null) expect(group.querySelector("[data-approval-loading]")).toBeNull();
+  });
   cleanup();
   Object.assign(api, originalApi);
   window.matchMedia = originalMatchMedia;

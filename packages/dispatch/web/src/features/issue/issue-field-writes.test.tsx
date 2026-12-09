@@ -2600,9 +2600,8 @@ test("a refused repository pick puts back the repository Dispatch last confirmed
       "aria-selected",
       "true"
     );
-    expect(trigger()).toHaveAccessibleDescription(
-      "acme/widgets, inherited or the project's default"
-    );
+    // The design's words for where it comes from (11.2, Code; step 9's review, fix 29).
+    expect(trigger()).toHaveAccessibleDescription("acme/widgets, from the project");
     const [row] = client.getQueryData<IssueSummary[]>(listKey) ?? [];
     expect([row?.repo, row?.resolved_repo]).toEqual([null, "acme/widgets"]);
     // The issue is read again, as Dispatch holds it.
@@ -2625,18 +2624,14 @@ test("an Inherit pick of the repository shows the repository the issue showed be
     await waitFor(() => expect(suggestions()).toEqual(["acme/widgets", "acme/gadgets"]));
     await pickRepo(user, trigger, "");
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ repo: null }]));
-    expect(trigger()).toHaveAccessibleDescription(
-      "acme/gadgets, inherited or the project's default"
-    );
+    expect(trigger()).toHaveAccessibleDescription("acme/gadgets, from the project");
 
     await act(async () => {
       save.resolve({ ...issue, repo: null, resolved_repo: "acme/widgets" });
       await save.promise;
     });
     await waitFor(() =>
-      expect(trigger()).toHaveAccessibleDescription(
-        "acme/widgets, inherited or the project's default"
-      )
+      expect(trigger()).toHaveAccessibleDescription("acme/widgets, from the project")
     );
   } finally {
     unmount();

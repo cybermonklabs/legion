@@ -8,6 +8,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api } from "../../api/client";
 import type { ExternalLink } from "../../api/types";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 
 function renderLink(link: ExternalLink) {
@@ -74,6 +75,40 @@ test("a pull request whose checks could not be read says so beside its title and
     expect(await within(link).findByText("checks: unavailable")).toBeDefined();
     expect(within(link).getByText("Ship the header")).toBeDefined();
     expect(within(link).getByText("open")).toBeDefined();
+  } finally {
+    view.unmount();
+    githubRest.mockRestore();
+  }
+});
+
+// Inside `NoTooltips` the page says a pull request's state in its own word, and a state it has no
+// word for as GitHub gives it - a state named as a property every object inherits among them.
+// The page looked that word up in its table with `in`, which answers for those inherited names
+// too, and drew the inherited function in place of the state: the chip was left empty.
+test.each([
+  ["open", "Open"],
+  ["toString", "toString"],
+])("inside NoTooltips a pull request GitHub answers %s reads %s", async (state, word) => {
+  const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
+    if (path === "repos/owner/repository/pulls/7") {
+      return json({ head: { sha: "abc123" }, state, title: "Ship the header" });
+    }
+    throw new Error(`GitHub refused ${path}`);
+  });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <NoTooltips>
+        <GitHubLink
+          link={{ kind: "github_pr", url: "https://github.com/owner/repository/pull/7" }}
+        />
+      </NoTooltips>
+    </QueryClientProvider>
+  );
+  try {
+    const link = within(view.container).getByRole("link");
+    await within(link).findByText("Ship the header");
+    expect(within(link).getByText(word), `the state ${state} is not read as ${word}`).toBeDefined();
   } finally {
     view.unmount();
     githubRest.mockRestore();

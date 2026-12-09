@@ -12,9 +12,9 @@ import {
   listIssueMessages,
   markThreadRead,
 } from "./api";
-import { displayChoice, displayTrigger } from "./filters";
+import { displayChoice, displayTrigger, openViewField, viewFieldRow } from "./filters";
 import { settledScrollTop } from "./frames";
-import { showPhoneOptions } from "./inbox-filter";
+import { phoneOptions, showPhoneOptions } from "./inbox-filter";
 import {
   backToList,
   inboxList,
@@ -24,7 +24,7 @@ import {
   selectRow,
 } from "./inbox-pane";
 import { asSession, holdReadMarks, replyRowId, THREAD_SESSION } from "./inbox-threads";
-import { PHONE_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { verticalOrder } from "./threads-order";
@@ -36,10 +36,11 @@ import { asUser } from "./users";
  * the screen reverses its replies and moves its reply box to the other end, with no page load
  * and no scroll, and a fold the reader opened stays open. This holds for a comment thread, an
  * issue message thread and an open ask's thread in the reading pane at 1440 px, and for each of
- * them in the reading view that takes the list's place at 768 px and in the phone layout 2 px
- * below it. The reading view hides the Inbox's header, View with it, so there a second tab of the
- * same browser picks the order while the first shows the thread. An open ask's box is its answer
- * box, which sits where a reply box would.
+ * them in the phone layout's reading view, which takes the list's place below the split width,
+ * at its widest (2 px below the split) and at a phone's 390 px. The reading view hides the
+ * Inbox's header, View with it, so there a second tab of the same browser picks the order while
+ * the first shows the thread. An open ask's box is its answer box, which sits where a reply box
+ * would.
  * The pick leaves the View menu open. On the phone's list, View is inside Inbox options.
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
@@ -214,10 +215,11 @@ function scriptClick(target: Locator): Promise<void> {
 }
 
 /**
- * Picks Newest first, then Oldest first again, in `writer`'s View menu. `page` keeps `thread`
- * open, even when the menu is in a different tab. After each pick the thread reads in the
- * order picked, its fold is still open, neither the window nor the pane scrolled, the page
- * did not load again, and the menu is still open with the order picked.
+ * Picks Newest first, then Oldest first again, in `writer`'s View menu, whose Thread order is a
+ * row of its field list that opens its choices under it (the panels design, 5). `page` keeps
+ * `thread` open, even when the menu is in a different tab. After each pick the thread reads in
+ * the order picked, its fold is still open, neither the window nor the pane scrolled, the page
+ * did not load again, and the menu is still open, its Thread order row reading the order picked.
  *
  * The scroll is recorded before the menu opens, so the reads after a pick cover the whole
  * switch, the menu's opening too. The test opens and shuts the menu with a script click on the
@@ -248,13 +250,16 @@ async function switchBothWays(
   await expect(trigger, "the View menu before it opens").toHaveAttribute("aria-expanded", "false");
   await scriptClick(trigger);
   await expect(menu).toHaveCount(1);
+  const row = viewFieldRow(menu, "Thread order");
   for (const order of orders) {
+    // A script click too, so Playwright does not scroll the menu to the row or the choice.
+    if ((await row.getAttribute("aria-expanded")) !== "true") await scriptClick(row);
     const choice = displayChoice(menu, "Thread order", order);
-    // A script click too, so Playwright does not scroll the menu to the choice.
     await scriptClick(choice);
     await expectAfterSwitch(order);
     await expect(menu, `the View menu after ${order}`).toBeVisible();
-    await expect(choice).toBeChecked();
+    // The choice closes its section on it, and its row reads the order taken.
+    await expect(row).toContainText(order === "newest" ? "Newest first" : "Oldest first");
   }
   // Shut again, so the panel covers nothing the test drives next.
   await scriptClick(trigger);
@@ -338,16 +343,17 @@ test("the thread order switch reorders the open thread with no reload", async ({
       await switchBothWays(page, page, thread);
     }
 
-    // Below 1280 px the opened row's reading view hides the Inbox's header, View with it, at
-    // both widths. The first tab keeps the thread open while a second tab of the same signed-in
-    // browser picks the order in its own View menu at 1440 px. Its read marks are held too, so
-    // the row its reading column selects marks nothing read under the first tab.
+    // Below the split width the opened row's reading view, under its one strip, hides the Inbox's
+    // header, View with it, at both widths. The first tab keeps the thread open while a second
+    // tab of the same signed-in browser picks the order in its own View menu at 1440 px. Its read
+    // marks are held too, so the row its reading column selects marks nothing read under the first
+    // tab.
     const writer = await alice.newPage();
     await holdReadMarks(writer);
     await writer.setViewportSize({ height: 900, width: 1440 });
     await writer.goto("/");
     await expect(inboxList(writer)).toBeVisible();
-    for (const width of [PHONE_WIDTH, PHONE_WIDTH - 2]) {
+    for (const width of [PHONE_LAYOUT_WIDTH, 390]) {
       await page.setViewportSize({ height: 900, width });
       for (const [row, drawn] of paneThreads) {
         const thread = { ...drawn, name: `${drawn.name} at ${width} px` };
@@ -355,9 +361,7 @@ test("the thread order switch reorders the open thread with no reload", async ({
           await selectRow(page, row);
           const view = readingViewOf(page, row);
           await expect(inboxList(page)).toBeHidden();
-          await expect(view.locator("[data-inbox-reading-bar]")).toHaveCount(
-            width < PHONE_WIDTH ? 1 : 0
-          );
+          await expect(view.locator("[data-inbox-reading-bar]")).toHaveCount(1);
           await openFold(thread);
           await switchBothWays(page, writer, thread, view);
           await backToList(page);
@@ -365,17 +369,13 @@ test("the thread order switch reorders the open thread with no reload", async ({
       }
     }
 
-    // The page is on the phone's list now, whose one bar holds View under Inbox options.
+    // The page is on the phone's list now, whose Inbox options sheet draws View's sections
+    // itself, as rows of its field list (the panels design, 9).
     await test.step("read Thread order inside Inbox options on the phone list", async () => {
       await showPhoneOptions(page);
-      const options = page.getByRole("dialog", { name: "Inbox options" });
-      const view = options.getByRole("button", { exact: true, name: "View" });
-      await expect(view).toHaveText("View");
-      await view.click();
-      // The shared display menu portals its panel to the body, outside Inbox options.
-      const order = page
-        .getByRole("dialog", { exact: true, name: "View" })
-        .getByRole("group", { exact: true, name: "Thread order" });
+      const options = phoneOptions(page);
+      await expect(viewFieldRow(options, "Thread order")).toContainText("Oldest first");
+      const order = await openViewField(options, "Thread order");
       await expect(order.getByRole("radio", { name: "Oldest first" })).toBeChecked();
       await expect(order.getByRole("radio", { name: "Newest first" })).toBeVisible();
       // As on main, Thread order is read with Inbox options still open over the list.

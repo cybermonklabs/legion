@@ -17,12 +17,14 @@ import {
   type ControlSize,
   NARROW_BELOW,
 } from "../web/src/components/control-names";
-import { control, controlRow, openFilterPanel, rowControls, shutDisplayMenu } from "./filters";
+import { control, controlRow, openFilterPanel, shutDisplayMenu } from "./filters";
 import { nextFrames } from "./frames";
+import { openDrawerRow } from "./inbox-drawer";
 import { stubbed } from "./stub/stub-test";
 import {
   closeControlPanel,
   drawnControlNames,
+  escapeFilterPanel,
   expectBarDesign,
   expectNoGrowth,
   expectOneBarOn,
@@ -60,10 +62,10 @@ import { assertNoSidewaysScroll, assertPageFits } from "./unclipped";
  *  with a first row and a narrowing that keeps it. */
 const test = stubbed(seedSurfaces);
 
-/** The share of the two columns the Inbox's reading pane takes, which is
- *  `DEFAULT_PANE_WIDTH` in `web/src/features/inbox/PaneDivider.tsx` - a file this change does
- *  not touch, so it is the share the pane has at the commit before it. */
-const PANE_SHARE = 0.6;
+/** The width the Inbox's list opens at beside its reading pane, `DEFAULT_LIST_WIDTH` in
+ *  `web/src/features/inbox/PaneDivider.tsx`, which this file does not import: the component
+ *  pulls in React and the theme, which Playwright's Node does not load for a test. */
+const LIST_WIDTH = 440;
 
 /** One part of a header line as the row reads it: what it is, and its box. */
 interface HeaderLinePart {
@@ -151,11 +153,17 @@ async function expectOneHeaderLine(
   ).toBeLessThanOrEqual(line.room);
 }
 
-/** The page's header line: its `h1`, the search box, and the link to the answers page. */
-const PAGE_HEADER_LINE = ['h1 "Inbox"', "search box", 'link "Answered by you"'] as const;
+/** The page's header line: its `h1`, the search box, Answered by you, Dismissed and Done. */
+const PAGE_HEADER_LINE = [
+  'h1 "Inbox"',
+  "search box",
+  'link "Answered by you"',
+  'button "Dismissed"',
+  'button "Done"',
+] as const;
 
-/** The drawer's header line: its title, the search box, and its close button. */
-const DRAWER_HEADER_LINE = ['h2 "Inbox"', "search box", 'button "Close"'] as const;
+/** The drawer's header line: its title, the search box, Done and its close button. */
+const DRAWER_HEADER_LINE = ['h2 "Inbox"', "search box", 'button "Done"', 'button "Close"'] as const;
 
 /** The height each size draws a control at from `md` up and at 1280 px and over, where
  *  `web/src/styles.css` stops raising every button to 44 px (`@media (max-width: 1279px)`): the
@@ -348,14 +356,7 @@ async function expectUnmovedFirstRow(
         // Shut as a reader shuts it: the panel holds the focus once it opens, and Escape from
         // inside it closes it. Left open, it covers the display menu's trigger on a phone, and
         // the next act's press lands on the panel until one of its retries scrolls it away.
-        if (run === surface.panel) {
-          await page.keyboard.press("Escape");
-          await expect(
-            control(rowControls(surface.root), CONTROL.panelTrigger),
-            `${where}: Escape left the filter panel open`
-          ).toHaveAttribute("aria-expanded", "false");
-          await surface.shutOptions?.();
-        }
+        if (run === surface.panel) await escapeFilterPanel(page, surface, where);
         if (run === surface.display) {
           await shutDisplayMenu(page, surface.root);
           await surface.shutOptions?.();
@@ -374,6 +375,15 @@ test("each page draws every shared control its design gives it, and no other @pr
     const surface = await openSurface(page, name, scene, {
       searchTerm: SURFACE_SEARCH_TERM,
     });
+    if (name === "Inbox drawer") {
+      // Only the drawer's open row draws its question's card and split button. The seed's asks
+      // are newer than its thread, so its second row is another ask; keep the first row closed
+      // for `surface.select`, since an open card draws no mark checkbox.
+      const question = surface.root.locator("[data-inbox-row]").nth(1);
+      const id = await question.getAttribute("data-inbox-row");
+      if (id === null) throw new Error("the drawer's second question has no row id");
+      await openDrawerRow(page, id);
+    }
     // An issue's Artifacts tab draws its two actions as `bar-action`s where its bar is 640 px wide
     // or wider and as items of **More** below (R8), so the one of the two its bar's width does not
     // give it is not looked for. The Inbox's bar below 640 px, the drawer's at every window this
@@ -409,7 +419,7 @@ test("each page draws every shared control its design gives it, and no other @pr
       ).toBeVisible();
       await page.keyboard.press("Escape");
     }
-    // Every control the page draws as it opens, read before anything is pressed, so a page
+    // Every control the opened surface draws, before any narrowing or selection, so a page
     // pointed at a copy of a control is named here rather than found missing by the act that
     // would have driven it. The chip and the selection bar are not among them: a chip is drawn
     // only under a narrowing and a selection bar only under a selection.
@@ -424,10 +434,24 @@ test("each page draws every shared control its design gives it, and no other @pr
     await surface.narrow();
     if ((await readLayout()).chipsInPanel) {
       const panel = await openFilterPanel(page, surface.root);
-      await expect(
-        control(panel, CONTROL.chip),
-        `${name}: its Filter panel lists no chip`
-      ).not.toHaveCount(0);
+      if (INBOXES.includes(name)) {
+        // The Inbox's panel is one field list: its narrowing stands as the ticked value of its
+        // own field, and the panel draws no chip for it (the panels design, F14), as
+        // `table-controls.e2e.ts` reads the drawer's. Each Inbox surface narrows by project.
+        await expect(
+          panel.getByRole("button", { exact: true, name: "Filter by project" }),
+          `${name}: its Filter panel does not show its narrowing in its field`
+        ).toContainText("CORE");
+        await expect(
+          control(panel, CONTROL.chip),
+          `${name}: its Filter panel draws a chip`
+        ).toHaveCount(0);
+      } else {
+        await expect(
+          control(panel, CONTROL.chip),
+          `${name}: its Filter panel lists no chip`
+        ).not.toHaveCount(0);
+      }
       await closeControlPanel(surface.root);
     }
     if (surface.select !== undefined) await surface.select();
@@ -632,17 +656,25 @@ test("the Inbox is rows with their marks and no table, and opening one opens the
   // list's own box reaches 20 px left of its column into the page's inset, so that its rows'
   // checkboxes are not clipped (`Inbox.tsx`): the list's width is the column's, the grid's own
   // first track.
-  const share = await pane.evaluate((node) => {
+  const widths = await pane.evaluate((node) => {
     const columns = node.closest<HTMLElement>("div.grid");
     const tracks = columns === null ? [] : getComputedStyle(columns).gridTemplateColumns.split(" ");
-    const paneWidth = node.getBoundingClientRect().width;
-    const listWidth = Number.parseFloat(tracks[0] ?? "0");
-    return { listWidth, paneWidth, share: paneWidth / (paneWidth + listWidth) };
+    return {
+      listWidth: Number.parseFloat(tracks[0] ?? "0"),
+      paneWidth: node.getBoundingClientRect().width,
+    };
   });
+  // The columns open at the list's own width, 440 px, and the pane takes the rest, the wider of
+  // the two (`DEFAULT_LIST_WIDTH` in `inbox/PaneDivider.tsx`, as `inbox-view.stub.e2e.ts`'s
+  // divider row reads it): `main` opened the pane at a 0.6 share of the two instead, which this
+  // part's Inbox layout replaced.
   expect(
-    share.share,
-    `the reading pane takes ${share.paneWidth}px beside a ${share.listWidth}px list, a share of ${share.share.toFixed(3)} rather than the ${PANE_SHARE} it has at the commit before this change`
-  ).toBeCloseTo(PANE_SHARE, 2);
+    Math.round(widths.listWidth),
+    `the reading pane takes ${widths.paneWidth}px beside a ${widths.listWidth}px list, not the ${LIST_WIDTH}px list the columns open at`
+  ).toBe(LIST_WIDTH);
+  expect(widths.paneWidth, "the reading pane is narrower than the list").toBeGreaterThan(
+    widths.listWidth
+  );
   await expect(surface.row, "the control row went with the reading pane").toHaveCount(1);
 });
 
@@ -699,7 +731,7 @@ test("k-one-row: each page on the bar's slots draws one bar of one line above it
   });
 
   if (phone) return;
-  await test.step("the Inbox's header line is one line, its search box after the h1 and before Answered by you", async () => {
+  await test.step("the Inbox's header line is one line, its search box after the h1 and before Done", async () => {
     for (const size of widthsOf(page, testInfo)) {
       await page.setViewportSize(size);
       const surface = await openSurface(page, "Inbox", scene);

@@ -22,8 +22,8 @@ import {
   patchIssue,
   requestApproval,
 } from "./api";
-import { chooseDisplay } from "./filters";
-import { openFilterFields, showPhoneOptions } from "./inbox-filter";
+import { chooseViewField } from "./filters";
+import { openFilterFields, openViewFields } from "./inbox-filter";
 import { inboxList } from "./inbox-pane";
 import {
   agentRowId,
@@ -373,9 +373,9 @@ export async function openField(page: Page, field: string): Promise<Locator> {
   return options;
 }
 
-/** Picks one choice of one **View** section (`chooseDisplay`). On a phone the menu is under the
- *  bar's Inbox options, which this opens first. */
+/** Takes one choice of one **View** section (`chooseViewField`), named as its row names it -
+ *  **Sort**, **Group** or **Thread order** (the panels design, 5): in the View panel, or on a
+ *  phone in the Inbox options sheet, which draws the sections itself (`openViewFields`). */
 export async function chooseView(page: Page, section: string, value: string): Promise<void> {
-  await showPhoneOptions(page);
-  await chooseDisplay(page, section, value);
+  await chooseViewField(await openViewFields(page), section, value);
 }

@@ -36,27 +36,22 @@ export interface InboxThreadRows {
    *  page is in, and a count counts those pages while **Show more** has more to read. A list
    *  narrowed to asks lists no thread whatever the read says, so its none is the answer. */
   readonly answered: boolean;
+  /** Whether the read of the list showing failed, so the list says so, with `retry`. */
+  readonly failed: boolean;
   /** Whether the list draws every thread row it will draw from this read: the read of the list
    *  showing has settled with an error, or with rows the pointer hold has handed on (`rows`), or
    *  this list reads none - asks only, or a principal that is no person. A read that lands while
    *  a pointer travels over the list is not drawn until the pointer settles, and until then the
    *  list holds none of its rows. */
   readonly ready: boolean;
-  /** Whether the read of the list showing - the Inbox read, or the Dismissed view's paged read -
-   *  stands refused: the newest of its fetches to settle failed after its retries, so the list
-   *  cannot say which of the reader's threads it holds, and `rows` are what an earlier read
-   *  answered (in the Dismissed view, the pages before a refused **Show more**), or none. A write
-   *  by hand into the read's answer - a dismiss or **Mark all read**, either one's rollback, a
-   *  post's correction - and a cancel that gives up a fetch and puts back an earlier state change
-   *  no fetch's outcome and leave the refusal standing, and so does each fetch that starts after
-   *  it, until one answers. False where this list reads none: asks only, or a principal that is
-   *  no person. */
+  /** Reads the list showing again after a refused fetch. */
+  readonly retry: () => void;
+  /** The newest settled fetch failed, even if a later manual cache write cleared its error. */
   readonly refused: boolean;
   readonly rows: readonly InboxListRow[];
-  /** The next Dismissed cursor, exposed to automatic paging once its rows are in the list. */
+  /** The next Dismissed cursor, once the list has adopted the pages already loaded. */
   readonly nextCursor: string | undefined;
-  /** Reads the next page of the Dismissed view, or undefined where there is none to read: the
-   *  Inbox's own list is unpaged, and the last dismissed page names no next cursor. */
+  /** Reads the next dismissed page, where there is one. */
   readonly showMore: (() => void) | undefined;
   /** Whether the page **Show more** asks for is already on its way. */
   readonly showingMore: boolean;
@@ -176,10 +171,9 @@ function useFetchRefusal(hash: string): boolean {
  * The reader's own threads as Inbox rows: the unpaged read of their Inbox, the paged read of what
  * they have dismissed out of it, and the pointer hold over whichever is showing.
  *
- * A thread stays in the Inbox, read or not, until it is dismissed explicitly or by an own
- * answer or reply. Reading a thread alone takes nothing away. The Dismissed read answers newest
- * dismissal first, `INBOX_DISMISSED_PAGE` rows at a time. Scrolling near the end or pressing
- * **Show more** follows its cursor.
+ * Threads leave through explicit dismissal or the reader's own answer or reply, never through
+ * reading alone. Dismissed pages keep their snapshot and cursor; near-end scrolling and Show
+ * more read the next page.
  */
 export function useInboxThreadRows({
   asksOnly,
@@ -208,7 +202,7 @@ export function useInboxThreadRows({
   });
   const dismissed = useInfiniteQuery({
     ...dismissedThreadsQuery(),
-    enabled: human && !asksOnly && show === "dismissed",
+    enabled: human && !asksOnly && show !== "inbox",
   });
   const pages = dismissed.data?.pages;
   // One array per set of pages, and the same array until they change: the motion hold adopts what
@@ -217,39 +211,45 @@ export function useInboxThreadRows({
   // query cache keeps for it. Either is undefined only while it has no answer.
   const paged = useMemo(() => pages?.flatMap((page) => page.rows ?? []), [pages]);
   const read =
-    show === "dismissed"
+    show !== "inbox"
       ? paged
       : threads.data === undefined
         ? undefined
         : (threads.data.rows ?? NO_THREADS);
   // A refetch can land while a pointer travels between rows; adopt it once that pointer settles.
   const adopted = useMotionHold(read, listRef);
-  const listed = asksOnly ? [] : (adopted ?? []);
+  // The same rows until the threads they wrap change, so what the Inbox works out from them
+  // (Done's list) is worked out once per change rather than on every render.
+  const rows = useMemo(
+    () =>
+      (asksOnly ? [] : (adopted ?? [])).map((thread): InboxListRow => ({ kind: "thread", thread })),
+    [adopted, asksOnly]
+  );
   const reads = human && !asksOnly;
-  const shownRead = show === "dismissed" ? dismissed : threads;
-  const refused = reads && (show === "dismissed" ? dismissedRefused : threadsRefused);
+  const shownRead = show !== "inbox" ? dismissed : threads;
+  const refused = reads && (show !== "inbox" ? dismissedRefused : threadsRefused);
   return {
     adopting: read !== adopted,
     answered: asksOnly || adopted !== undefined,
+    failed: reads && shownRead.isError,
     // The mark of the read these rows came from: the Dismissed view's is its first page's, the
     // one snapshot its cursor walks on from.
-    asOf: show === "dismissed" ? pages?.[0]?.as_of : threads.data?.as_of,
+    asOf: show !== "inbox" ? pages?.[0]?.as_of : threads.data?.as_of,
     // A settled read whose rows the hold still keeps back is not ready: the hold's first value
     // is the `undefined` from before the read landed. A read that answered no rows at all (`rows:
     // null`) has nothing to keep back.
     ready:
       !reads ||
       (shownRead.isFetched && (shownRead.isError || read === undefined || adopted !== undefined)),
+    retry: () => void shownRead.refetch(),
     refused,
-    rows: listed.map((thread): InboxListRow => ({ kind: "thread", thread })),
+    rows,
     nextCursor:
-      show === "dismissed" && read === adopted && !dismissed.isFetching
+      show !== "inbox" && read === adopted && !dismissed.isFetching
         ? (pages?.at(-1)?.next_cursor ?? undefined)
         : undefined,
     showMore:
-      show === "dismissed" && dismissed.hasNextPage
-        ? () => void dismissed.fetchNextPage()
-        : undefined,
+      show !== "inbox" && dismissed.hasNextPage ? () => void dismissed.fetchNextPage() : undefined,
     showingMore: dismissed.isFetchingNextPage,
   };
 }

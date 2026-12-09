@@ -62,7 +62,7 @@ import { presetPath } from "../issue-address";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import { NodeGlyph } from "../NodeGlyph";
-import { NodeEdges, useRowOnScreen } from "../NodeRow";
+import { NodeEdges, RowReport, useRowOnScreen } from "../NodeRow";
 import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";
 import type { OutlineReads } from "../outline-reads";
@@ -950,52 +950,20 @@ const CELL_STEPS: Readonly<Partial<Record<string, 1 | -1>>> = {
  * page's `scroll-padding-top`: it moves only a row whose top lies above that padding, and the
  * heads stand under the band, outside it, so on the tester's build a statement the arrows moved
  * up to stood with its top 27 px down, under heads 31 px tall. Where the item stands under the
- * heads it is scrolled down by the rest, by the rule's own clearance (`CLEARANCE`), again
- * whenever it grows - after the rule has placed it, since its observer is made first - and never
- * while a press inside it is held, as the rule holds its own placing. At 901 px and below the
- * heads are not drawn, and the rule alone places it.
+ * heads it is scrolled down by the rest, by the rule's own clearance (`CLEARANCE`): the rule's
+ * own step after its placing (`placeAfter`, `clearOfHeads`), so it runs right after the rule
+ * each time the rule places the item, again whenever it grows, and never while a press inside
+ * it is held. At 901 px and below the heads are not drawn, and the rule alone places it.
  *
  * Answers the item's own `onPointerDown`, as `useRowOnScreen` does, which marks the press for
- * the rule's step and for this one.
- *
- * It is a copy of `useRowOnScreen`'s own press tracking and of its layout effect with a resize
- * observer (`NodeRow.tsx`), so a focused statement runs both: two observers, and two pairs of
- * window listeners for each press. It goes once `useRowOnScreen` takes an optional placing
- * step, which this view then passes.
+ * the rule and for its step.
  */
 function useOnScreenUnderHeads(
   item: RefObject<HTMLElement | null>,
   focused: boolean,
   placesItself = true
 ): () => void {
-  const placeByRule = useRowOnScreen(item, focused, undefined, placesItself);
-  const pressed = useRef(false);
-  // As in `useRowOnScreen`, a change in who places the row does not itself move the page.
-  const placing = useRef(placesItself);
-  placing.current = placesItself;
-  useLayoutEffect(() => {
-    const element = item.current;
-    if (!focused || element === null) return;
-    const place = () => {
-      if (placing.current && !pressed.current) clearOfHeads(element);
-    };
-    place();
-    if (typeof ResizeObserver === "undefined") return;
-    const grown = new ResizeObserver(place);
-    grown.observe(element);
-    return () => grown.disconnect();
-  }, [focused, item]);
-  return () => {
-    placeByRule();
-    pressed.current = true;
-    const ended = new AbortController();
-    const release = () => {
-      pressed.current = false;
-      ended.abort();
-    };
-    window.addEventListener("pointerup", release, { capture: true, signal: ended.signal });
-    window.addEventListener("pointercancel", release, { capture: true, signal: ended.signal });
-  };
+  return useRowOnScreen(item, focused, undefined, placesItself, clearOfHeads);
 }
 
 /** Scrolls what carries `element` - the page, on the issue page - until `element` stands below
@@ -1690,23 +1658,6 @@ function OtherRow({
       )}
       <RowReport line={report} />
     </div>
-  );
-}
-
-/** What a key pressed on a row reported when it had nowhere to go, under the row's words, in the
- *  words the outline says it in (the tester's F16, `NodeRow`'s `report`); nothing where it
- *  reported nothing. */
-function RowReport({ line }: { line: string | undefined }): ReactNode {
-  if (line === undefined) return null;
-  return (
-    <p
-      className={`text-xs leading-5 ${pageMutedText}`}
-      data-row-report=""
-      role="status"
-      {...pageChrome}
-    >
-      {line}
-    </p>
   );
 }
 

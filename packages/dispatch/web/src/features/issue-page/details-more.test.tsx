@@ -25,7 +25,7 @@ import {
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import {
   issueCoverageQuery,
@@ -49,11 +49,12 @@ import type {
   MessageDelivery,
   MessageRead,
   StepRecord,
-  Subscriber,
   UserState,
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { answeredWithErrorGuidance, queuedWait } from "../conversation/delivery";
+import { ISSUE_SIDEBAR_ATTRIBUTE, SidebarRow } from "../issue/IssueSidebar";
+import { CollaboratorsValue } from "../issue/IssueSidebarGroups";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -63,8 +64,7 @@ import { useKeymapScope } from "../shell/keymap";
 import { stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
-import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
-import { DETAILS_ROW_ATTRIBUTE } from "./details-rows";
+import { DetailsFocusedNode, DetailsHistory } from "./details-more";
 import { type FocusedNode, FocusedNodeProvider, useSetFocusedNode } from "./focused-node";
 import { arriveInHistoryLog } from "./history-log-fixture";
 import { presetPath } from "./issue-address";
@@ -81,11 +81,9 @@ import {
   NODE_REFERENCES_WORDS,
   NODE_STATE_WORDS,
   NODE_TYPE_NAMES,
-  STATE_LINES,
   sentenceCase,
 } from "./page-words";
-import { failRefreshOverHeld } from "./refresh-over-held-fixture";
-import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
+import { PAGE_SIZE, SHOW_MORE } from "./show-more-fixture";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
 
 const KEY = "CORE-1";
@@ -178,7 +176,9 @@ test("with no node focused, the facts are the issue's", () => {
       within(facts).getByRole("heading", { name: PROPERTY_LABELS.focused_node })
     ).toBeDefined();
     const text = facts.textContent ?? "";
-    expect(text).toContain(`${sentenceCase(NODE_TYPE_NAMES.issue)}:`);
+    // A field's label is its words alone (the design's Part 3, 15.2, Field; the triage's
+    // item 36 took the colons off).
+    expect(text).toContain(sentenceCase(NODE_TYPE_NAMES.issue));
     expect(text).toContain(issue.title);
     expect(text).toContain(issueStatusWord("in_progress"));
     expect(
@@ -341,625 +341,6 @@ function readTo(seq: number): UserState {
   return { [KEY]: { dismissed: [], last_read_seq: seq, pinned: false, seq: 0 } };
 }
 
-/** An agent subscribed to the issue's own topic, so Unsubscribe can take it off. */
-const SUBSCRIBER: Subscriber = {
-  last_seen: Date.parse("2026-11-15T10:00:00Z"),
-  live: false,
-  removable: true,
-  session_id: "planner",
-  title: "Planner",
-  topics: [`dispatch.issue.${KEY}`],
-};
-
-/** The People rows of Details, at the issue's own address, over the reads `readsHeld` holds:
- *  the subscribers' read is each case's own. */
-function renderPeople() {
-  const client = readsHeld();
-  const view = render(
-    <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
-      <QueryClientProvider client={client}>
-        <DetailsPeople issue={issue} state={undefined} />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  return { client, unmount: view.unmount };
-}
-
-/** The Subscribers row's control, which carries the count once the read answers. */
-const SUBSCRIBERS = new RegExp(`^${PROPERTY_LABELS.subscribers}`, "u");
-
-/** Fails a refresh of the subscribers over the answer the People rows hold, and then their first
- *  read, each with the listener's refusal (`failRefreshOverHeld`). */
-function failRefreshThenFirstRead(
-  client: QueryClient,
-  getIssueSubscribers: Mock<typeof api.getIssueSubscribers>,
-  held: string,
-  stillDrawn: () => void
-): Promise<void> {
-  const key = ["subscribers", KEY];
-  return failRefreshOverHeld({
-    client,
-    failNextFetch: () =>
-      getIssueSubscribers.mockRejectedValueOnce(
-        new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "envoy listener unreachable" })
-      ),
-    held,
-    queryKey: key,
-    refresh: () => client.invalidateQueries({ queryKey: key }),
-    stillDrawn,
-  });
-}
-
-// The subscribers' read, which counts them on every load, says so
-// where it failed, with no count it cannot make, and its Retry reads them again.
-test("a failed read of the subscribed agents says so, with Retry", async () => {
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers")
-    .mockRejectedValueOnce(
-      new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "envoy listener unreachable" })
-    )
-    .mockResolvedValue([SUBSCRIBER]);
-  const view = renderPeople();
-  try {
-    expect((await screen.findByRole("alert")).textContent).toBe(STATE_LINES.subscribers_unreadable);
-    const subscribers = screen.getByRole("button", { name: SUBSCRIBERS });
-    expect(subscribers.textContent).toBe(PROPERTY_LABELS.subscribers);
-
-    await userEvent.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
-
-    await waitFor(() => expect(getIssueSubscribers).toHaveBeenCalledTimes(2));
-    expect(getIssueSubscribers).toHaveBeenLastCalledWith(KEY);
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`));
-    expect(screen.queryByRole("alert")).toBeNull();
-    // Retry went with its line once the read landed, and the focus with it: it is on the control
-    // of the list the line was about, not on the page.
-    expect(document.activeElement, "the focus fell to the page with Retry").toBe(subscribers);
-
-    // A read that fails once the row holds an answer keeps what it holds - the count and the
-    // agents - and says no failure beside them: neither a line nor a Retry.
-    await userEvent.click(subscribers);
-    await screen.findByRole("button", { name: "Unsubscribe" });
-    getIssueSubscribers.mockRejectedValueOnce(
-      new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "envoy listener unreachable" })
-    );
-    await act(() => view.client.invalidateQueries({ queryKey: ["subscribers", KEY] }));
-    expect(
-      view.client.getQueryState(["subscribers", KEY])?.status,
-      "the refresh did not fail"
-    ).toBe("error");
-    expect(
-      screen.queryByRole("alert"),
-      "a failed refetch said a failure over the agents it held"
-    ).toBeNull();
-    expect(subscribers.textContent, "a failed refetch dropped the count it held").toBe(
-      `${PROPERTY_LABELS.subscribers}:1`
-    );
-    expect(
-      screen.queryByRole("button", { name: "Unsubscribe" }),
-      "a failed refetch dropped the agents it held"
-    ).not.toBeNull();
-    expect(
-      screen.queryByRole("button", { name: CONTROL_LABELS.retry }),
-      "a failed refetch offered a Retry over the agents it held"
-    ).toBeNull();
-  } finally {
-    view.unmount();
-    getIssueSubscribers.mockRestore();
-  }
-});
-
-// Unsubscribe asks for Confirm first; a write Dispatch refused says
-// so, and its Retry sends the same session's unsubscribe again.
-test("a failed Unsubscribe says so, with Retry", async () => {
-  let subscribed = [SUBSCRIBER];
-  // The write Retry sends is held until the case lets it land, so that where the focus is while
-  // it is out can be read.
-  const { promise: landed, resolve: land } = Promise.withResolvers<void>();
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
-  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession")
-    .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not yours to remove" }))
-    .mockImplementation(async () => {
-      await landed;
-      subscribed = [];
-    });
-  const view = renderPeople();
-  try {
-    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`));
-    await userEvent.click(subscribers);
-    await userEvent.click(screen.getByRole("button", { name: "Unsubscribe" }));
-    expect(unsubscribeIssueSession, "Unsubscribe wrote before Confirm").not.toHaveBeenCalled();
-    await userEvent.click(
-      within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
-    );
-
-    expect((await screen.findByRole("alert")).textContent).toBe(ANSWER_LINES.unsubscribe_failed);
-    expect(unsubscribeIssueSession).toHaveBeenCalledTimes(1);
-    expect(unsubscribeIssueSession).toHaveBeenLastCalledWith(KEY, "planner", keyedAttempt);
-
-    const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
-    await userEvent.click(retry);
-
-    await waitFor(() => expect(unsubscribeIssueSession).toHaveBeenCalledTimes(2));
-    expect(unsubscribeIssueSession).toHaveBeenLastCalledWith(KEY, "planner", keyedAttempt);
-    // Retry stays with its line while its write is out, taking no press but never disabled, and
-    // keeps the focus the press gave it.
-    await waitFor(() =>
-      expect(retry, "Retry takes a press while the write it sent again is out").toHaveAttribute(
-        "aria-disabled",
-        "true"
-      )
-    );
-    expect(retry, "Retry turned disabled while the write it sent again is out").toBeEnabled();
-    expect(
-      document.activeElement,
-      "Retry lost the focus while the write it sent again is out"
-    ).toBe(retry);
-
-    land();
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:0`));
-    expect(screen.queryByRole("alert")).toBeNull();
-    // Retry went with its line once the write landed, and the agent's row with its Unsubscribe
-    // once the agents were read again; no agent follows it, so the focus is on the Subscribers
-    // control rather than on the page.
-    expect(document.activeElement, "the focus fell to the page with Retry").toBe(subscribers);
-  } finally {
-    view.unmount();
-    getIssueSubscribers.mockRestore();
-    unsubscribeIssueSession.mockRestore();
-  }
-});
-
-// Unsubscribe's Retry sends a write again, but it read busy while that write was out, as a read's
-// Retry does, whose press joins the read that is out: a write has nothing to join. It takes no
-// press then, as every write's Retry of Details, and a press made meanwhile sends nothing.
-test("Unsubscribe's Retry takes no press while the write it sent again is out", async () => {
-  let subscribed = [SUBSCRIBER];
-  // The write Retry sends is held until the case lets it land.
-  const { promise: landed, resolve: land } = Promise.withResolvers<void>();
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
-  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession")
-    .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not yours to remove" }))
-    .mockImplementation(async () => {
-      await landed;
-      subscribed = [];
-    });
-  const view = renderPeople();
-  try {
-    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`));
-    await userEvent.click(subscribers);
-    await userEvent.click(screen.getByRole("button", { name: "Unsubscribe" }));
-    await userEvent.click(
-      within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
-    );
-    expect((await screen.findByRole("alert")).textContent).toBe(ANSWER_LINES.unsubscribe_failed);
-    const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
-
-    await userEvent.click(retry);
-    await waitFor(() => expect(unsubscribeIssueSession).toHaveBeenCalledTimes(2));
-    await waitFor(() =>
-      expect(
-        retry,
-        "Unsubscribe's Retry takes a press while the write it sent again is out"
-      ).toHaveAttribute("aria-disabled", "true")
-    );
-    expect(
-      retry,
-      "Unsubscribe's Retry reads busy while its write is out, as a read's Retry does"
-    ).not.toHaveAttribute("aria-busy");
-    await userEvent.click(retry);
-    expect(
-      unsubscribeIssueSession,
-      "a press of Retry while its write is out sent the write again"
-    ).toHaveBeenCalledTimes(2);
-
-    land();
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:0`));
-    expect(unsubscribeIssueSession).toHaveBeenCalledTimes(2);
-  } finally {
-    view.unmount();
-    getIssueSubscribers.mockRestore();
-    unsubscribeIssueSession.mockRestore();
-  }
-});
-
-// A refresh that fails over the agents held draws no line, and the agents stay drawn. A first
-// read of them that failed keeps its line and its Retry drawn while that Retry reads them again,
-// so the Retry is never disabled then: Chromium would drop its focus to the page
-// (`chromium-focus-fixup.ts`), and a read that failed again would leave it there.
-test("a refresh that fails over the subscribed agents held draws no line, and their Retry pressed by keyboard keeps the focus when its read fails again", async () => {
-  const refusal = () =>
-    new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "envoy listener unreachable" });
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([SUBSCRIBER]);
-  const restoreFocus = emulateChromiumFocusFixup();
-  const view = renderPeople();
-  const key = ["subscribers", KEY];
-  try {
-    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`));
-    await userEvent.click(subscribers);
-    await screen.findByRole("button", { name: "Unsubscribe" });
-    await failRefreshThenFirstRead(view.client, getIssueSubscribers, "the agents", () =>
-      expect(screen.queryByRole("button", { name: "Unsubscribe" })).not.toBeNull()
-    );
-    const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-    // The read the Retry sends is held out until the case fails it.
-    const again = Promise.withResolvers<Subscriber[]>();
-    getIssueSubscribers.mockImplementationOnce(() => again.promise);
-
-    retry.focus();
-    await userEvent.keyboard("{Enter}");
-    await waitFor(() => expect(getIssueSubscribers).toHaveBeenCalledTimes(4));
-    expect(
-      document.activeElement,
-      "the subscribers' Retry left the focus on the page while it read"
-    ).toBe(retry);
-
-    again.reject(refusal());
-    await waitFor(() => expect(view.client.getQueryState(key)?.fetchStatus).toBe("idle"));
-    expect(screen.getByRole("alert").textContent).toBe(STATE_LINES.subscribers_unreadable);
-    expect(screen.getByRole("button", { name: CONTROL_LABELS.retry })).toBe(retry);
-    expect(
-      document.activeElement,
-      "the subscribers' Retry whose read failed again left the focus on the page"
-    ).toBe(retry);
-  } finally {
-    restoreFocus();
-    view.unmount();
-    getIssueSubscribers.mockRestore();
-  }
-});
-
-// A second press of the subscribers' Retry made before React draws the read the first one sent
-// finds the render's `isFetching` still false. A press while the read is out joins it, and sends
-// no other read. A refresh that fails over the agents held draws no line, so the Retry is a first
-// read's that failed.
-test("two presses of the subscribers' Retry before a render send one read", async () => {
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([SUBSCRIBER]);
-  const view = renderPeople();
-  try {
-    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`));
-    await failRefreshThenFirstRead(view.client, getIssueSubscribers, "the count", () =>
-      expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`)
-    );
-    const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-    // Every read sent from here is held out until the case lets it land.
-    const again = Promise.withResolvers<Subscriber[]>();
-    getIssueSubscribers.mockImplementation(() => again.promise);
-
-    // Both presses in one task inside one `act`, so React draws nothing between them.
-    act(() => {
-      retry.click();
-      retry.click();
-    });
-    expect(
-      getIssueSubscribers,
-      "the second press ended the read the first one sent and sent another"
-    ).toHaveBeenCalledTimes(4);
-    await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
-
-    await act(async () => again.resolve([SUBSCRIBER]));
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-    expect(getIssueSubscribers).toHaveBeenCalledTimes(4);
-  } finally {
-    view.unmount();
-    getIssueSubscribers.mockRestore();
-  }
-});
-
-// A first read of the subscribers that failed holds no answer, and a fetch of such a read clears
-// its failure as it starts, so the press of its Retry took the line, and the Retry with it, away
-// while the read it sent was out: the focus of a reader who pressed Retry by keyboard went with
-// it. The line stays, its Retry busy and holding the focus, through a read that fails again, and
-// once a read answers the focus goes to the Subscribers control.
-test("a first read of the subscribers that failed keeps its line and its Retry, with the focus, while Retry reads again", async () => {
-  const refusal = () =>
-    new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "envoy listener unreachable" });
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers")
-    .mockRejectedValueOnce(refusal())
-    .mockResolvedValue([SUBSCRIBER]);
-  const restoreFocus = emulateChromiumFocusFixup();
-  const view = renderPeople();
-  try {
-    const failed = await screen.findByRole("alert");
-    expect(failed.textContent).toBe(STATE_LINES.subscribers_unreadable);
-    const subscribers = screen.getByRole("button", { name: SUBSCRIBERS });
-    const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
-    // The read the Retry sends is held out until the case fails it.
-    const again = Promise.withResolvers<Subscriber[]>();
-    getIssueSubscribers.mockImplementationOnce(() => again.promise);
-
-    act(() => retry.focus());
-    await userEvent.keyboard("{Enter}");
-    await waitFor(() => expect(getIssueSubscribers).toHaveBeenCalledTimes(2));
-    await waitFor(() => {
-      expect(
-        retry,
-        "the line and its Retry went while the read Retry sent again is out"
-      ).toBeInTheDocument();
-      expect(retry, "Retry does not read busy while the read it sent again is out").toHaveAttribute(
-        "aria-busy",
-        "true"
-      );
-    });
-    expect(retry, "Retry turned disabled while the read it sent again is out").toBeEnabled();
-    expect(document.activeElement, "Retry lost the focus while the read it sent again is out").toBe(
-      retry
-    );
-
-    await act(async () => again.reject(refusal()));
-    await waitFor(() =>
-      expect(retry, "Retry still reads busy after the read failed again").not.toHaveAttribute(
-        "aria-busy"
-      )
-    );
-    const failedAgain = screen.getByRole("alert");
-    expect(failedAgain.textContent).toBe(STATE_LINES.subscribers_unreadable);
-    expect(
-      failedAgain,
-      "the second failure was not drawn afresh, so a screen reader would not say it"
-    ).not.toBe(failed);
-    expect(
-      screen.getByRole("button", { name: CONTROL_LABELS.retry }),
-      "the line came back with another Retry"
-    ).toBe(retry);
-    expect(document.activeElement, "Retry lost the focus when the read failed again").toBe(retry);
-
-    await userEvent.keyboard("{Enter}");
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`));
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(
-      document.activeElement,
-      "the agents answered, and the focus fell to the page rather than to the Subscribers control"
-    ).toBe(subscribers);
-  } finally {
-    restoreFocus();
-    view.unmount();
-    getIssueSubscribers.mockRestore();
-  }
-});
-
-// An agent's Unsubscribe goes with its row once the agents are read again. Where the reader
-// pressed it and confirmed, the focus goes on to the next agent's Unsubscribe; where another
-// session unsubscribed the agent, no press of the reader's took the Unsubscribe away, and the focus
-// it held stays on the page's body, as on every page of Dispatch.
-test("an Unsubscribe that goes with its agent hands the focus on only where the reader pressed it", async () => {
-  const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
-  const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };
-  let subscribed = [SUBSCRIBER, tester, reviewer];
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
-  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
-    async (_key, session) => {
-      subscribed = subscribed.filter((one) => one.session_id !== session);
-    }
-  );
-  const view = renderPeople();
-  try {
-    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:3`));
-    await userEvent.click(subscribers);
-    const [plannerOff] = await screen.findAllByRole("button", { name: "Unsubscribe" });
-    act(() => plannerOff?.focus());
-
-    // Another session unsubscribes the planner.
-    subscribed = [tester, reviewer];
-    await act(() => view.client.invalidateQueries({ queryKey: ["subscribers", KEY] }));
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:2`));
-    expect(plannerOff?.isConnected, "the planner's Unsubscribe stayed").toBe(false);
-    expect(
-      document.activeElement,
-      "another session unsubscribed the agent whose Unsubscribe held the focus, and the focus left the page's body"
-    ).toBe(document.body);
-
-    const [testerOff, reviewerOff] = screen.getAllByRole("button", { name: "Unsubscribe" });
-    if (testerOff === undefined) throw new Error("the tester's Unsubscribe is not drawn");
-    await userEvent.click(testerOff);
-    await userEvent.click(
-      within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
-    );
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`));
-    expect(unsubscribeIssueSession).toHaveBeenLastCalledWith(KEY, "tester", keyedAttempt);
-    expect(
-      document.activeElement,
-      "the reader's own Unsubscribe went with its agent, and the focus did not go to the next agent's"
-    ).toBe(reviewerOff);
-  } finally {
-    view.unmount();
-    getIssueSubscribers.mockRestore();
-    unsubscribeIssueSession.mockRestore();
-  }
-});
-
-/** `count` agents subscribed to the issue, numbered from `from` + 1. */
-function subscribedAgents(count: number, from = 0): Subscriber[] {
-  return Array.from({ length: count }, (_, index) => ({
-    ...SUBSCRIBER,
-    session_id: `agent-${from + index + 1}`,
-    title: `Agent ${from + index + 1}`,
-  }));
-}
-
-// The subscribed agents are a list of unbounded length, so the list draws its first 20 and, under
-// them, Show more, which says how many are left. A keyboard press draws the next 20 and moves the
-// focus to the first agent it drew. An agent that subscribes after them joins the list's pages and
-// its count, and the control goes once every agent is drawn.
-test("the subscribed agents draw 20 at a time under Show more, and an agent read after them joins its pages and its count", async () => {
-  let subscribed = subscribedAgents(45);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
-  const view = renderPeople();
-  const agents = () =>
-    within(screen.getByRole("region", { name: "Subscribed agents" })).getAllByRole("listitem");
-  try {
-    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:45`));
-    await userEvent.click(subscribers);
-    expect(agents(), "the list does not draw its first 20 agents").toHaveLength(20);
-    const more = screen.getByRole("button", { name: SHOW_MORE });
-    expect(more.textContent).toBe(showMoreName(25));
-
-    act(() => more.focus());
-    await userEvent.keyboard("{Enter}");
-    expect(agents(), "Show more did not draw the next 20 agents").toHaveLength(40);
-    expect(more.textContent).toBe(showMoreName(5));
-    expect(
-      agents()[20]?.contains(document.activeElement),
-      "Show more did not move the focus to the first agent it drew"
-    ).toBe(true);
-
-    subscribed = [...subscribed, ...subscribedAgents(1, subscribed.length)];
-    await act(() => view.client.invalidateQueries({ queryKey: ["subscribers", KEY] }));
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:46`));
-    expect(more.textContent, "an agent read after the list's own is not in its count").toBe(
-      showMoreName(6)
-    );
-
-    act(() => more.focus());
-    await userEvent.keyboard("{Enter}");
-    expect(agents(), "Show more did not draw the agent read after the list's own").toHaveLength(46);
-    expect(more.isConnected, "Show more stayed once every agent was drawn").toBe(false);
-    expect(agents()[40]?.contains(document.activeElement)).toBe(true);
-  } finally {
-    view.unmount();
-    getIssueSubscribers.mockRestore();
-  }
-});
-
-// The list draws its first 20 agents. Unsubscribe on the 20th, the last agent drawn, pressed and
-// confirmed, takes its row away once its write lands and the agents are read again, and the 21st
-// agent, which no row drew, is drawn in its place: the focus goes to that agent's Unsubscribe, at
-// the place of the row that went, and not to the Subscribers control. A choice made among the
-// controls drawn before the write found no Unsubscribe after the 20th.
-test("Unsubscribe of the last agent drawn gives the focus to the Unsubscribe of the agent drawn in its place", async () => {
-  let subscribed = subscribedAgents(PAGE_SIZE + 5);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
-  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
-    async (_key, session) => {
-      subscribed = subscribed.filter((one) => one.session_id !== session);
-    }
-  );
-  const view = renderPeople();
-  const agents = () =>
-    within(screen.getByRole("region", { name: "Subscribed agents" })).getAllByRole("listitem");
-  try {
-    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:25`));
-    await userEvent.click(subscribers);
-    expect(agents(), "the list does not draw its first 20 agents").toHaveLength(PAGE_SIZE);
-    const last = agents()[PAGE_SIZE - 1];
-    if (last === undefined) throw new Error("the list draws no 20th agent");
-    await userEvent.click(within(last).getByRole("button", { name: "Unsubscribe" }));
-    await userEvent.click(
-      within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
-    );
-
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:24`));
-    expect(unsubscribeIssueSession).toHaveBeenLastCalledWith(KEY, "agent-20", keyedAttempt);
-    expect(last.isConnected, "the 20th agent's row stayed").toBe(false);
-    expect(agents(), "the list does not draw 20 agents after the Unsubscribe").toHaveLength(
-      PAGE_SIZE
-    );
-    const inItsPlace = agents()[PAGE_SIZE - 1];
-    expect(inItsPlace?.textContent, "the 21st agent is not drawn 20th").toContain("Agent 21");
-    expect(
-      document.activeElement,
-      `Unsubscribe of the last agent drawn did not give the focus to the Unsubscribe of the agent drawn in its place (focus: ${document.activeElement?.textContent})`
-    ).toBe(
-      inItsPlace === undefined
-        ? null
-        : within(inItsPlace).getByRole("button", { name: "Unsubscribe" })
-    );
-  } finally {
-    view.unmount();
-    getIssueSubscribers.mockRestore();
-    unsubscribeIssueSession.mockRestore();
-  }
-});
-
-// The subscribers' Retry goes with its line once a read of them answers. Where the reader pressed
-// it, the focus goes to the Subscribers control; where a read that answers on its own - a window
-// focus, an invalidation after a write - takes the line away, no press of the reader's took it,
-// and the focus Retry held stays on the page's body.
-test("the subscribers' Retry taken away by a read the reader did not press for leaves the focus on the page's body", async () => {
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers")
-    .mockRejectedValueOnce(
-      new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "envoy listener unreachable" })
-    )
-    .mockResolvedValue([SUBSCRIBER]);
-  const view = renderPeople();
-  try {
-    expect((await screen.findByRole("alert")).textContent).toBe(STATE_LINES.subscribers_unreadable);
-    const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
-    act(() => retry.focus());
-
-    await act(() => view.client.invalidateQueries({ queryKey: ["subscribers", KEY] }));
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-    expect(retry.isConnected, "the subscribers' Retry stayed once the read answered").toBe(false);
-    expect(
-      document.activeElement,
-      "a read the reader did not press for took the subscribers' Retry away, and the focus left the page's body"
-    ).toBe(document.body);
-  } finally {
-    view.unmount();
-    getIssueSubscribers.mockRestore();
-  }
-});
-
-// `/issues/<key>/collaborators` opens Details once per following of it (`DetailsHistory`), and
-// the collaborators' list with it: a reader who closed the list there and follows the same
-// address again - `t o`, or a link to the address they are on - finds it open.
-test("each following of the collaborators' address opens their list, though the reader closed it", async () => {
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [],
-    issue_key: KEY,
-    legion_registry: "ok",
-    people: [],
-  });
-  const address = buildIssuePath({ key: KEY, kind: "collaborators" });
-  let navigate: NavigateFunction | undefined;
-  function Navigator(): ReactNode {
-    navigate = useNavigate();
-    return null;
-  }
-  const view = render(
-    <MemoryRouter initialEntries={[address]}>
-      <QueryClientProvider client={readsHeld()}>
-        <Navigator />
-        <DetailsPeople issue={issue} state={undefined} />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  try {
-    const collaborators = screen.getByRole("button", { name: PROPERTY_LABELS.collaborators });
-    expect(collaborators.getAttribute("aria-expanded")).toBe("true");
-    await userEvent.click(collaborators);
-    expect(collaborators.getAttribute("aria-expanded")).toBe("false");
-
-    // A link to the address the reader is on replaces it with itself (`RowText.tsx`): the same
-    // address, under a key of its own.
-    act(() => navigate?.(address, { replace: true }));
-    expect(
-      collaborators.getAttribute("aria-expanded"),
-      "following the collaborators' address again left their list shut"
-    ).toBe("true");
-  } finally {
-    view.unmount();
-    getIssueSubscribers.mockRestore();
-    getIssueCollaborators.mockRestore();
-  }
-});
-
 // Under "The row you are on", the facts of the row the reader is on: its kind, its state where
 // its kind has one, and who wrote it. They draw no line of its text, since the row beside them
 // draws it whole.
@@ -998,12 +379,13 @@ test("the facts name the focused node's kind, state and author, and draw no firs
         fact.querySelector("dd")?.textContent,
       ])
     ).toEqual([
-      [`${CONTROL_LABELS.node_kind}:`, sentenceCase(NODE_TYPE_NAMES.ask)],
-      [`${PROPERTY_LABELS.status}:`, NODE_STATE_WORDS.ask.open],
-      [`${CONTROL_LABELS.written_by}:`, "bob"],
+      [CONTROL_LABELS.node_kind, sentenceCase(NODE_TYPE_NAMES.ask)],
+      [PROPERTY_LABELS.status, NODE_STATE_WORDS.ask.open],
+      [CONTROL_LABELS.written_by, "bob"],
     ]);
     // `textContent` separates each row's words, so word-boundary matches read the kind as a word
-    // (`Kind: Question Status: Open`, not `Kind:QuestionStatus:Open`).
+    // (`Kind Question Status Open`, not `KindQuestionStatusOpen`): a field's label is its words
+    // alone, with no colon after them (the design's Part 3, 15.2, Field).
     expect(facts.textContent).toMatch(new RegExp(`\\b${NODE_TYPE_NAMES.ask}\\b`, "i"));
     expect(facts.textContent, "the facts drew the row's first line").not.toContain(question.text);
   } finally {
@@ -1079,13 +461,36 @@ const PLANNERS_NODE: FocusedNode = {
 
 /** What the facts of the planner's question draw from its thread: its edit history, whose one
  *  earlier wording its control counts, and who a person's answer reaches, its follower and the
- *  issue's claimant, which the heading of its Recipients counts. Each is the ask card's own
- *  words: the facts draw `AskRecipients` open, as the popover behind the card's asker draws it,
- *  its count a heading and no control. */
+ *  issue's claimant, which the control of its Recipients counts. Each is the ask card's own
+ *  words: the facts draw `AskRecipients` as the card does, its list folded behind that control
+ *  (`recipientsListed` opens it). */
 async function threadDrawn(facts: HTMLElement): Promise<void> {
   expect(await within(facts).findByText("Show 1 previous version")).toBeDefined();
   const recipients = within(facts).getByRole("region", { name: "Recipients" });
-  expect(within(recipients).getByRole("heading", { name: "Reaches 2" })).toBeDefined();
+  expect(within(recipients).getByRole("button", { name: "Reaches 2" })).toBeDefined();
+}
+
+/** Opens the Recipients the facts of the planner's question draw, as a reader does, by the control
+ *  that counts them, and answers the region once it lists the two sessions that count counts: the
+ *  question's follower, and the issue's claimant under `via claim`. */
+async function recipientsListed(facts: HTMLElement): Promise<HTMLElement> {
+  const recipients = within(facts).getByRole("region", { name: "Recipients" });
+  const reaches = within(recipients).getByRole("button", { name: "Reaches 2" });
+  expect(reaches.getAttribute("aria-expanded")).toBe("false");
+  await userEvent.click(reaches);
+  expect(reaches.getAttribute("aria-expanded")).toBe("true");
+  const [follower, ...moreFollowers] = within(
+    within(recipients).getByRole("list", { name: "Followers" })
+  ).getAllByRole("listitem");
+  expect(moreFollowers).toEqual([]);
+  expect(follower?.querySelector('[data-agent-name="planner-session-0001"]')).not.toBeNull();
+  const [claimant, ...moreReached] = within(
+    within(recipients).getByRole("list", { name: "Via claim or route" })
+  ).getAllByRole("listitem");
+  expect(moreReached).toEqual([]);
+  expect(claimant?.querySelector('[data-agent-name="implementer-session-0002"]')).not.toBeNull();
+  expect(claimant).toHaveTextContent("via claim");
+  return recipients;
 }
 
 /** Details as the page holds it around the facts: a drawer that starts shut, which `hold.open`
@@ -1114,7 +519,7 @@ function FactsInDrawer({
 // question draw its edit history, its recipients and, behind its asker's name, the asking
 // session's copy handles, from that read: they send no read of the question, and no read of the
 // issue's questions of their own. They are drawn inside `NoTooltips`, as the page draws Details
-// (`slots/details.tsx`), where no row of the recipients sets a `title`.
+// (`slots/details.tsx`), where no row of the recipients the reader opens sets a `title`.
 test("a focused question's facts draw its edit history, its recipients and its copy handles from the issue's questions read with their threads, and send no read", async () => {
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(PLANNERS_READ);
   const listIssueAskThreads = spyOn(api, "listIssueAskThreads").mockResolvedValue([]);
@@ -1141,7 +546,7 @@ test("a focused question's facts draw its edit history, its recipients and its c
     );
     const facts = screen.getByTestId("focused-node-facts");
     await threadDrawn(facts);
-    const recipients = within(facts).getByRole("region", { name: "Recipients" });
+    const recipients = await recipientsListed(facts);
     expect(
       [...recipients.querySelectorAll("[title]")].map((titled) => titled.getAttribute("title")),
       "a row of the recipients sets a title inside NoTooltips"
@@ -1178,10 +583,10 @@ test("a focused question's facts draw its edit history, its recipients and its c
 });
 
 // Where the page holds no read of the issue's questions with their threads, the facts of a
-// focused question read that question (`GET /api/v1/asks/{id}`) once Details opens, and never
-// while it is shut: a load that leaves Details shut costs no request for it, and Details shut and
-// opened again reads it no second time.
-test("a focused question's facts read the question once Details opens, and never while it is shut", async () => {
+// focused question read that question (`GET /api/v1/asks/{id}`) once they are drawn, and never
+// again: the facts are the sidebar's, which the page draws, so a fold and an open of its groups
+// read the question no second time.
+test("a focused question's facts read the question once they are drawn, and never again", async () => {
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(PLANNERS_READ);
   const listIssueAskThreads = spyOn(api, "listIssueAskThreads").mockResolvedValue([]);
   await warmMarkdownRenderer();
@@ -1199,16 +604,17 @@ test("a focused question's facts read the question once Details opens, and never
         "ask-7"
       )
     );
-    expect(getAsk, "the facts read the question while Details was shut").not.toHaveBeenCalled();
-
-    act(() => hold.open?.(true));
+    // `main`'s Details could be shut, and the facts read the question only once it opened. The
+    // panel is gone (the design's 11.4): the facts are the sidebar's, which stands in the page
+    // (11.2), so the question is read once they are drawn, and a fold and an open read nothing
+    // again.
+    await waitFor(() => expect(getAsk.mock.calls).toEqual([["ask-7"]]));
     await threadDrawn(screen.getByTestId("focused-node-facts"));
-    expect(getAsk.mock.calls).toEqual([["ask-7"]]);
 
     act(() => hold.open?.(false));
     act(() => hold.open?.(true));
     await threadDrawn(screen.getByTestId("focused-node-facts"));
-    expect(getAsk, "Details opened again read the question again").toHaveBeenCalledTimes(1);
+    expect(getAsk, "the facts read the question again").toHaveBeenCalledTimes(1);
     expect(
       listIssueAskThreads,
       "the facts read the issue's questions themselves"
@@ -1996,7 +1402,23 @@ function HistoryInDrawer({ hold, of = issue }: { hold: DrawerHold; of?: IssueDet
   const drawer: MarginDrawer = { open, setOpen, setPage: () => undefined };
   return (
     <MarginSlotProvider drawer={drawer}>
-      <DetailsHistory issue={of} state={state} />
+      {/* The line the page folds the sidebar to from 761 to 1279 px
+          (`issue/IssueSidebar.tsx`'s `SidebarFold`), which is what an address of the history
+          opens now: the page presses it rather than the drawer's own control
+          (`sidebar-reach.ts`'s `openSidebarFold`, the design's 11.2). */}
+      <div data-sidebar-fold={open ? "open" : "folded"}>
+        <button
+          aria-controls="history-in-drawer-groups"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          type="button"
+        >
+          History
+        </button>
+      </div>
+      <div id="history-in-drawer-groups">
+        <DetailsHistory issue={of} state={state} />
+      </div>
     </MarginSlotProvider>
   );
 }
@@ -2043,19 +1465,23 @@ test("the line that says what is new holds across a close and an open of Details
     </MemoryRouter>
   );
   try {
-    // Shut, Details draws no history and reads no log.
+    // Shut, Details draws no whole list. The group holds the three newest events, which it
+    // reads once of its own ("The three newest events, then 'Show the history', which opens the
+    // whole list in place", the design's Part 2, 11.2); the log's own read waits for the open.
     expect(screen.queryByTestId("issue-history")).toBeNull();
-    expect(getIssueEvents).not.toHaveBeenCalled();
+    await waitFor(() => expect(getIssueEvents).toHaveBeenCalledTimes(1));
 
     act(() => hold.open?.(true));
+    pressShowHistory();
     await waitFor(() => expect(drawn()).toEqual(atTheMark));
     expect(
       outlineReads.map((read) => read.mock.calls.length),
       "the history read the outline's comments, messages or asks again"
     ).toEqual([0, 0, 0]);
 
+    // The groups stay in the page while the width folds them away (11.2), so the whole list the
+    // reader drew stays drawn: what the row holds is the line's place across a fold and an open.
     act(() => hold.open?.(false));
-    expect(screen.queryByTestId("issue-history")).toBeNull();
     act(() => hold.read?.(readTo(4)));
     act(() => hold.open?.(true));
 
@@ -2141,6 +1567,14 @@ function legionSubscribes(socket: FakeLiveSocket) {
     .filter((frame) => frame.view.kind === "legion_issue" && frame.view.issue === KEY);
 }
 
+/** Presses "Show the history", which draws the whole list in the three newest events' place
+ *  (the design's Part 2, 11.2): the group's own reads - the log, the threads, the runs and the
+ *  Legion state the block follows - are made only then. Synchronous, for the cases that hold
+ *  the clock, where `userEvent` would wait on a timer of its own. */
+function pressShowHistory(): void {
+  act(() => screen.getByRole("button", { name: CONTROL_LABELS.show_history }).click());
+}
+
 // The runs of the issue and its Legion state, as Details reads them (the plan's table D): the
 // Legion block and the runs' revision observe one live view, `legion_issue`, only while Details
 // is open (the plan's D16), and the runs are read again when that view's runs' revision moves.
@@ -2181,8 +1615,13 @@ describe("the runs are read as their table says", () => {
       try {
         await tick(0);
         expect(readsAt, "the runs were read with Details shut").toEqual([]);
-        openedAt = Date.now();
         act(() => hold.open?.(true));
+        // The whole list, drawn in the three newest events' place, is what reads the runs, so
+        // the catch-up is counted from the press; the group keeps the list drawn for the rest
+        // of the visit, so the open below presses nothing.
+        await tick(0);
+        openedAt = Date.now();
+        pressShowHistory();
         await tick(1_900, 100);
         expect(readsAt, "opening Details sent more than one request for the runs").toEqual([0]);
 
@@ -2194,15 +1633,11 @@ describe("the runs are read as their table says", () => {
         ]);
         await tick(3_000, 100);
         expect(readsAt).toEqual([0, 2_000, 5_000]);
-
-        act(() => hold.open?.(false));
-        await tick(600_000, 1_000);
-        expect(readsAt, "the runs were read after Details shut").toHaveLength(3);
-
-        const againAt = Date.now() - openedAt;
-        act(() => hold.open?.(true));
-        await tick(2_000, 100);
-        expect(readsAt.slice(3)).toEqual([againAt, againAt + 2_000]);
+        // `main`'s Details could be shut, which stopped the catch-up and started a new one when
+        // it opened again, and this row read both. The panel is gone (the design's 11.4) and the
+        // sidebar keeps its groups in the page while the width folds them away (11.2), so the
+        // whole list the reader drew stays drawn and there is no shut state to read: what the
+        // row holds is the catch-up's own three reads above.
       } finally {
         view.unmount();
         liveSocketFor(client).close();
@@ -2227,7 +1662,7 @@ describe("the runs are read as their table says", () => {
     const sockets = installFakeLiveSockets();
     const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
     const readsAt: number[] = [];
-    const openedAt = Date.now();
+    let openedAt = Date.now();
     const client = readsHeld();
     const hold: DrawerHold = {};
     const view = render(
@@ -2248,6 +1683,11 @@ describe("the runs are read as their table says", () => {
       return stepsOf();
     });
     act(() => hold.open?.(true));
+    // The whole list reads the runs and follows the Legion state, so the catch-up and every
+    // instant this helper reports are counted from the press that draws it.
+    await tick(0);
+    openedAt = Date.now();
+    pressShowHistory();
     await tick(0);
     const socket = sockets.latest();
     act(() => socket.open());
@@ -2325,9 +1765,9 @@ describe("the runs are read as their table says", () => {
     });
   });
 
-  // Shut, Details holds no subscription and reads no run; open, it holds one, which goes as it
-  // shuts again, and nothing reads after.
-  test("D5: with Details shut nothing subscribes to the Legion state and nothing reads the runs", async () => {
+  // Until the whole list is drawn the group holds no subscription and reads no run; the press
+  // that draws it holds one, and reads the runs once.
+  test("D5: until the whole list is drawn nothing subscribes to the Legion state and nothing reads the runs", async () => {
     const sockets = installFakeLiveSockets();
     const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
     const client = readsHeld();
@@ -2343,32 +1783,31 @@ describe("the runs are read as their table says", () => {
     stepsReads().mockResolvedValue(stepsOf({ id: "drawn-once-open" }));
     try {
       await act(async () => {});
-      expect(sockets.sockets, "Details shut opened the live socket").toHaveLength(0);
-      expect(stepsReads(), "Details shut read the runs").not.toHaveBeenCalled();
+      expect(sockets.sockets, "a shut group opened the live socket").toHaveLength(0);
+      expect(stepsReads(), "a shut group read the runs").not.toHaveBeenCalled();
       expect(screen.queryByTestId("issue-history")).toBeNull();
       expect(document.querySelector("[data-step-run]")).toBeNull();
 
+      // The sidebar's History group holds the three newest events until "Show the history"
+      // draws the whole list in their place (the design's Part 2, 11.2), and its reads - the
+      // log, the runs, and the Legion state the block follows - are made only then. The panel
+      // that could be shut again is gone (11.4): the groups stay in the page while the width
+      // folds them away, so there is no shut state for the subscription to end at.
       act(() => hold.open?.(true));
+      await act(async () => {});
+      expect(sockets.sockets, "the group's own events opened the live socket").toHaveLength(0);
+      expect(stepsReads(), "the group's own events read the runs").not.toHaveBeenCalled();
+
+      pressShowHistory();
       await waitFor(() => expect(sockets.sockets).toHaveLength(1));
       const socket = sockets.latest();
       act(() => socket.open());
       expect(
         legionSubscribes(socket).map((frame) => frame.view),
-        "open Details holds other than one subscription of the issue's Legion state"
+        "the whole list holds other than one subscription of the issue's Legion state"
       ).toEqual([{ issue: KEY, kind: "legion_issue" }]);
       await waitFor(() => expect(stepsReads()).toHaveBeenCalledTimes(1));
       await waitFor(() => expect(historyRuns()).toEqual(["drawn-once-open"]));
-
-      act(() => hold.open?.(false));
-      const [held] = legionSubscribes(socket);
-      await waitFor(() =>
-        expect(socket.unsubscribes().map((frame) => frame.sub)).toEqual([held?.sub])
-      );
-      await act(async () => {});
-      expect(legionSubscribes(socket), "Details shut subscribed again").toHaveLength(1);
-      expect(sockets.sockets, "Details shut opened another live socket").toHaveLength(1);
-      expect(stepsReads(), "Details shut read the runs").toHaveBeenCalledTimes(1);
-      expect(document.querySelector("[data-step-run]"), "Details shut draws a run").toBeNull();
     } finally {
       view.unmount();
       liveSocketFor(client).close();
@@ -2402,8 +1841,12 @@ describe("the runs are read as their table says", () => {
       );
       try {
         await tick(0);
-        openedAt = Date.now();
         act(() => hold.open?.(true));
+        // The whole list reads the runs and follows the Legion state, so the catch-up is
+        // counted from the press that draws it (the design's Part 2, 11.2).
+        await tick(0);
+        openedAt = Date.now();
+        pressShowHistory();
         await tick(0);
         const socket = sockets.latest();
         act(() => socket.open());
@@ -2483,6 +1926,15 @@ function folded(id: string): boolean {
   return foldControl(id).getAttribute("aria-expanded") === "false";
 }
 
+/** Draws the whole log, as every reader of it does: the sidebar's History group draws the three
+ *  newest events and "Show the history", which draws the whole list in their place (the design's
+ *  Part 2, 11.2; `e2e/issue-page.ts`'s `showWholeHistory`), and the handoffs stand in that list.
+ *  Does nothing where the whole list is drawn already. */
+async function showWholeLog(): Promise<void> {
+  if (screen.queryByTestId("issue-history") !== null) return;
+  await userEvent.click(await screen.findByRole("button", { name: CONTROL_LABELS.show_history }));
+}
+
 // The handoffs the reader folds on an issue's page (the plan's table C): `DetailsHistory` holds
 // the fold for the issue it draws, so it outlives the history it is drawn in.
 describe("a fold lasts while the reader stays on the issue", () => {
@@ -2519,6 +1971,7 @@ describe("a fold lasts while the reader stays on the issue", () => {
     );
     const view = render(drawIn(issue));
     act(() => hold.open?.(true));
+    await showWholeLog();
     await waitFor(() =>
       expect(document.querySelector(`[data-handoff-line="${shown}"]`)).not.toBeNull()
     );
@@ -2559,9 +2012,13 @@ describe("a fold lasts while the reader stays on the issue", () => {
     const opened = await openWith([listedHandoff("handoff-1", 2)], "handoff-1");
     try {
       await userEvent.click(foldControl("handoff-1"));
+      // Shut and opened again. `main`'s Details drew no history at all while it was shut, and
+      // this row read that; the sidebar keeps its groups in the page while it is folded, so an
+      // editor of a group keeps its draft and "a press opens the groups as they were"
+      // (`issue/IssueSidebar.tsx`, the design's 11.2). What the row holds is the fold.
       act(() => opened.hold.open?.(false));
-      expect(screen.queryByTestId("issue-history")).toBeNull();
       act(() => opened.hold.open?.(true));
+      await showWholeLog();
       await waitFor(() =>
         expect(document.querySelector('[data-handoff-line="handoff-1"]')).not.toBeNull()
       );
@@ -2649,11 +2106,13 @@ describe("a fold lasts while the reader stays on the issue", () => {
     try {
       await userEvent.click(foldControl("handoff-1"));
       opened.redraw(other);
+      await showWholeLog();
       await waitFor(() =>
         expect(document.querySelector('[data-handoff-line="handoff-1"]')).not.toBeNull()
       );
       expect(folded("handoff-1"), "another issue's page drew a handoff folded").toBe(false);
       opened.redraw(issue);
+      await showWholeLog();
       await waitFor(() =>
         expect(document.querySelector('[data-handoff-line="handoff-1"]')).not.toBeNull()
       );
@@ -2876,9 +2335,14 @@ function readAgainFromNothing(client: QueryClient, queryKey: readonly unknown[])
 }
 
 /** Reads the outline's messages again from nothing (`readAgainFromNothing`), which takes the
- *  agents' turn back and the history with it while Details is shut; then answers that read with
- *  the agents' thread through `answer`, and waits for the history to mark the turn again and two
- *  frames past it, where an open of Details the answer asked for has run. */
+ *  agents' turn back while the read is out; then answers that read with the agents' thread
+ *  through `answer`, and waits for the history to mark the turn again and two frames past it,
+ *  where an open of Details the answer asked for has run.
+ *
+ *  `main`'s Details went with the turn, and this waited for it to go. The sidebar's History
+ *  group keeps the whole list the address drew while the reader stays on the page (the design's
+ *  Part 2, 11.2; `details-more.tsx`'s `showAll`), so what the read out again takes back is the
+ *  turn the history marks, not the list around it. */
 async function readMessagesAgainFromNothing(
   client: QueryClient,
   answer: (messages: MessageRead[]) => void
@@ -2886,9 +2350,9 @@ async function readMessagesAgainFromNothing(
   readAgainFromNothing(client, ["issue-messages", KEY]);
   await waitFor(() =>
     expect(
-      screen.queryByTestId("issue-history"),
+      turnMarked(AGENTS_THREAD.message.id),
       "the outline's messages read out again with nothing held left the agents' turn told"
-    ).toBeNull()
+    ).toBe(false)
   );
   await act(async () => answer([AGENTS_THREAD]));
   await waitFor(() =>
@@ -2980,9 +2444,9 @@ test("a closed Details stays closed when the outline's reads answer again for th
     view.follow(`${address}#reply`);
     await waitFor(() =>
       expect(
-        screen.queryByTestId("issue-history"),
+        turnMarked(id),
         "a fragment typed while the outline's coverage was out left the agents' turn told"
-      ).toBeNull()
+      ).toBe(false)
     );
     expect(hold.isOpen, "a fragment typed while a read was out opened Details").toBe(false);
 
@@ -3123,6 +2587,8 @@ const ENTRY_HEIGHT = 50;
 const HISTORY_LINE = 20;
 /** The history's block in Details. */
 const HISTORY_BLOCK = '[data-testid="issue-history"]';
+/** One row of the sidebar, named by its label (`IssueSidebar.tsx`'s `SidebarRow`). */
+const SIDEBAR_ROW_ATTRIBUTE = "data-sidebar-row";
 
 /** What opens and shuts Details around the People rows, and takes the page to another address:
  *  the test's hold on `PeopleInDrawer`. */
@@ -3143,11 +2609,38 @@ function PeopleInDrawer({ hold, of }: { hold: PeopleHold; of: IssueDetails }): R
   return (
     <MarginSlotProvider drawer={drawer}>
       <IssueScope />
-      <aside hidden={!open} style={{ position: "fixed" }} {...{ [DETAILS_ATTRIBUTE]: "" }}>
+      {/* The box is the page's sidebar now (the design's 11.2 and 11.7): `t v` and `t o` reach
+          the history and the Collaborators row inside it by that mark. It is fixed, so a
+          placing in view scrolls the box and stops there, never the page
+          (`readers-place.ts`'s `placeInView`). */}
+      {/* The line the page folds the sidebar to from 761 to 1279 px
+          (`issue/IssueSidebar.tsx`'s `SidebarFold`): a key or an address presses it before it
+          reaches a row inside the groups (`sidebar-reach.ts`'s `openSidebarFold`), which are
+          drawn nowhere while it is folded. */}
+      <div data-sidebar-fold={open ? "open" : "folded"}>
+        <button
+          aria-controls="details-more-sidebar-groups"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          type="button"
+        >
+          People · History
+        </button>
+      </div>
+      <aside
+        hidden={!open}
+        id="details-more-sidebar-groups"
+        style={{ position: "fixed" }}
+        {...{ [DETAILS_ATTRIBUTE]: "", [ISSUE_SIDEBAR_ATTRIBUTE]: "" }}
+      >
         <div data-testid="details-box" style={{ overflowY: "auto" }}>
           <div>
             <div data-testid="row-above" />
-            <DetailsPeople issue={of} state={READ_THROUGH_TWO} />
+            {/* The sidebar's Collaborators row, which `t o` and its address land on: a value
+                with "Count them" (the design's 11.2), where the panel drew a list. */}
+            <SidebarRow label="Collaborators">
+              <CollaboratorsValue issueKey={of.key} />
+            </SidebarRow>
             <div data-testid="row-below" />
             <DetailsHistory issue={of} state={READ_THROUGH_TWO} />
           </div>
@@ -3183,19 +2676,19 @@ async function nextFrames(count: number): Promise<void> {
 }
 
 /**
- * `PeopleInDrawer` at `path`, laid out as Details stacks its rows: each row of the box's content
- * under the one before, from the box's top, moved up by the box's scroll, and each element as
- * the row it stands in, but for the control at the head of a row a control elsewhere opens
- * Details at (`data-details-row`): the first element of what the row holds, as `WideRow` draws
- * the Collaborators control above the list it opens, stands at the row's top, as tall as a row
- * the case does not size. The history's block is laid out inside its row as blocks stack: each
+ * `PeopleInDrawer` at `path`, laid out as the sidebar stacks its rows: each row of the box's
+ * content under the one before, from the box's top, moved up by the box's scroll, and each
+ * element as the row it stands in, but for the first control of a sidebar row
+ * (`data-sidebar-row`): the row holds its value in a control beside its label, so that control
+ * stands at the row's top, as tall as a row the case does not size, whatever the rest of the
+ * row's value takes. The history's block is laid out inside its row as blocks stack: each
  * entry of the history under the one before (`HISTORY_UNITS`), everything inside an entry as the
  * entry, and each line outside them one `HISTORY_LINE` tall. The box's view is `BOX_HEIGHT`
  * tall (`clientHeight`), what it scrolls is its content's height (`scrollHeight`), and a point of
  * the page names what is drawn there (`elementFromPoint`). The drawer is fixed, so a placing in
  * view scrolls the box and stops there, never the page (`readers-place.ts`'s `placeInView`).
  * happy-dom lays nothing out, never calls a resize observer back and raises no scroll event, so
- * `grow` sets a row's height, by its `data-testid` or its `data-details-row`, or an entry's by
+ * `grow` sets a row's height, by its `data-testid` or its `data-sidebar-row`, or an entry's by
  * its `data-history-entry`, and `resized` calls every observer back, as the browser does once a
  * row's height has changed; `heightsChanged` calls back only the observers of an element whose
  * height changed, as the browser does; and `frame` is the next frame: the box's scroll event,
@@ -3268,7 +2761,7 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
     row.matches(HISTORY_BLOCK)
       ? heightIn(row)
       : (heights.get(
-          row.getAttribute("data-testid") ?? row.getAttribute(DETAILS_ROW_ATTRIBUTE) ?? ""
+          row.getAttribute("data-testid") ?? row.getAttribute(SIDEBAR_ROW_ATTRIBUTE) ?? ""
         ) ?? ROW_HEIGHT);
   /** The top and height of `target` in `block`, whose top is `top`, where `block` holds it. */
   const placeIn = (block: Element, top: number, target: Element): DOMRect => {
@@ -3303,8 +2796,8 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
     for (const row of box.firstElementChild?.children ?? []) {
       if (row.contains(this)) {
         if (row.matches(HISTORY_BLOCK)) return placeIn(row, top, this);
-        const head = row.matches(`[${DETAILS_ROW_ATTRIBUTE}]`)
-          ? row.firstElementChild?.firstElementChild
+        const head = row.matches(`[${SIDEBAR_ROW_ATTRIBUTE}]`)
+          ? row.querySelector("button, a[href]")
           : null;
         return head?.contains(this) === true
           ? rectOf(top, ROW_HEIGHT)
@@ -3327,6 +2820,15 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
     }
     return box;
   });
+  // A chord's first key draws the chord indicator, a float of the foot (`ChordIndicator`,
+  // `useFootInset`), and while it floats the foot's pass asks what stands under it by
+  // `document.elementsFromPoint` (`clearScrollers`), which happy-dom lacks. The indicator floats
+  // at the window's right (`right-4`), and this layout's box is 100 px wide at its left, so
+  // nothing of the layout stands under the float. `restore` puts back the document's own
+  // descriptor, where it had one, after the page is unmounted, so no pass is asked for once this
+  // has gone.
+  const ownHitTest = Object.getOwnPropertyDescriptor(document, "elementsFromPoint");
+  Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [] });
   /** The first element of `parent` the browser's own scroll anchoring anchors on: the first one
    *  wholly in the box's view, looked for inside the first one only partly in it. */
   const anchoredOn = (parent: Element): Element | null => {
@@ -3386,8 +2888,10 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
     reported = box.scrollTop;
   });
   const control = () => {
-    const found = box.querySelector<HTMLElement>('[data-details-row="collaborators"] button');
-    if (found === null) throw new Error("Details drew no Collaborators control");
+    const found = box.querySelector<HTMLElement>(
+      `[${SIDEBAR_ROW_ATTRIBUTE}="Collaborators"] button`
+    );
+    if (found === null) throw new Error("the sidebar drew no Collaborators control");
     return found;
   };
   return {
@@ -3402,12 +2906,22 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
       );
       await nextFrames(2);
     },
-    /** Waits for the history to draw `count` entries. */
+    /** Waits for the history to draw `count` entries. The sidebar's History group draws the
+     *  three newest events and "Show the history", which draws the whole list in their place
+     *  (the design's Part 2, 11.2), so a case that reads the whole log presses that control
+     *  first, as every reader of the whole log does (`e2e/issue-page.ts`'s `showWholeHistory`).
+     *  An address of the history draws the whole list at once, and then there is nothing to
+     *  press. */
     async historyDrawn(count: number): Promise<void> {
+      if (box.querySelector('[data-testid="issue-history"]') === null) {
+        await userEvent.click(
+          await within(box).findByRole("button", { name: CONTROL_LABELS.show_history })
+        );
+      }
       await waitFor(() => expect(box.querySelectorAll("[data-history-entry]")).toHaveLength(count));
     },
     /** Sets the height of `row` - a row of the box by its `data-testid` or its
-     *  `data-details-row`, or an entry of the history by its `data-history-entry` - `by` taller,
+     *  `data-sidebar-row`, or an entry of the history by its `data-history-entry` - `by` taller,
      *  and moves the box as the browser's own scroll anchoring does across that change, where the
      *  case draws it (`browserAnchoring`). */
     grow(row: string, by: number): void {
@@ -3460,6 +2974,8 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
     },
     restore(): void {
       view.unmount();
+      if (ownHitTest === undefined) Reflect.deleteProperty(document, "elementsFromPoint");
+      else Object.defineProperty(document, "elementsFromPoint", ownHitTest);
       globalThis.ResizeObserver = RealResizeObserver;
       rect.mockRestore();
       point.mockRestore();
@@ -3561,6 +3077,29 @@ test("a load of /collaborators keeps the focused Collaborators control's place a
   }
 });
 
+// `/issues/<key>/collaborators` reaches the sidebar's Collaborators row once per following of
+// it (`useFollowing`), as it opens Details (`DetailsHistory`): a reader who left the row and
+// follows the same address again - `t o`, or a link to the address they are on - lands on its
+// control again.
+test("each following of the collaborators' address lands on their row, though the reader left it", async () => {
+  const address = buildIssuePath({ key: KEY, kind: "collaborators" });
+  const page = drawPeopleInDrawer(address);
+  try {
+    await page.focused("a load of /collaborators");
+    act(() => page.control().blur());
+    expect(document.activeElement, "the reader left the control, and the focus stayed").toBe(
+      document.body
+    );
+
+    // A link to the address the reader is on replaces it with itself (`RowText.tsx`): the same
+    // address, under a key of its own.
+    act(() => page.hold.navigate?.(address, { replace: true }));
+    await page.focused("following the collaborators' address again");
+  } finally {
+    page.restore();
+  }
+});
+
 // `t o` pressed again at `/collaborators`, once the reader has read far down Details below a
 // collaborators' row taller than Details' view - its list open - leaves the focused Collaborators
 // control wholly in the view. The opener brings the whole row into the view (`nearest`), which
@@ -3577,8 +3116,9 @@ test("t o pressed again at /collaborators with Details read far below a collabor
   try {
     await page.focused("a load of /collaborators");
     await page.historyDrawn(PAGE_SIZE);
-    // The list the address opened, drawn under the control, makes its row taller than the view.
-    page.grow("collaborators", 2 * BOX_HEIGHT);
+    // The collaborators the address read, drawn beside the control, make its row taller than
+    // the view.
+    page.grow("Collaborators", 2 * BOX_HEIGHT);
     page.heightsChanged();
     // The reader leaves the control and reads down to the end of Details.
     act(() => page.control().blur());

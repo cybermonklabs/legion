@@ -69,6 +69,7 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
+import { answerWaitingReads } from "../../__tests__/waiting-reads";
 import { api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
@@ -178,6 +179,9 @@ async function openIssuePage(
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
   ];
+  // The header counts what waits on the reader from its own reads (`answerWaitingReads`); these
+  // rows are about the composer's drafts, so nothing waits.
+  const waitingReads = answerWaitingReads(issue);
   // The header's own reads, each answered with the API's empty shape.
   answerRequests(
     http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))
@@ -216,6 +220,7 @@ async function openIssuePage(
       restoreViewport();
       createComment.mockRestore();
       for (const read of reads) read.mockRestore();
+      waitingReads();
     },
     user,
   };

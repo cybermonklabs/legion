@@ -921,6 +921,9 @@ test("a title another person's change refused goes once the page reads it, so le
   await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
   expect(keptWrites()).toEqual([]);
   expect(screen.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
+  // The description's editor finishes after its first batch, and its text goes in then
+  // (`PriorityDescription`'s `reveal`): the row waits for it before it leaves the page, so no
+  // render of the page lands outside the row.
   await description();
 
   await user.click(screen.getByRole("link", { name: "‹ Priorities" }));
@@ -935,16 +938,21 @@ test("a title another person's change refused goes once the page reads it, so le
 test("going to another priority's page hands the title another person's change refused back to the line", async () => {
   const { client, description, patch, priorities } = page();
   const { user } = await refusedTitle(priorities, patch);
+  // The description's editor finishes after its first batch, and its text goes in then
+  // (`PriorityDescription`'s `reveal`): the row waits for it on the page it leaves and on the
+  // page it arrives at, so no render of either lands outside the row.
   await description();
   await user.click(screen.getByRole("link", { name: "The runbook's page" }));
   await waitFor(() => expect(titleHeading().textContent).toBe("The fleet has a runbook"));
+  // The arriving page's own editor, waited for the same way: `description` finds the box by its
+  // name, as a bare `findByRole` would, and lets the editor it belongs to commit inside the row.
+  await description();
   const line = await screen.findByTestId("pending-writes");
   expect(within(line).getByRole("note", { name: "Your text:" }).textContent).toBe(
     `${ROWS[1]?.title}, mine`
   );
   expect(writesOf(client).rows()).toMatchObject([{ claimed: false, status: "refused" }]);
   expect(screen.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
-  await description();
 });
 
 // The title's field writes what the reader typed as it leaves with the page, which happens after

@@ -1,5 +1,12 @@
 import { type MutationKey, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
@@ -10,20 +17,22 @@ import { compareTimestamps } from "../../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { newestAttempt } from "../../agents/exchange-delivery";
 import { deliveryMode } from "../../conversation/delivery";
-import { DashboardAskBody } from "../../dashboard/DashboardAskBody";
 import { placeInView } from "../../doc/readers-place";
+import { AskCard } from "../../inbox/AskCard";
+import { AskSnoozeWritesProvider } from "../../inbox/useAskSnooze";
 import { isViewer } from "../../refs/actor";
 import { postDeletion } from "../../refs/post-marks";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { takesText } from "../../shell/keymap";
-import { quoteInto, useQuoteTargetRef } from "../../threads/quote-reply";
+import { quoteInto } from "../../threads/quote-reply";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
+import { useIssueRowAsk } from "../AskRowCard";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { type MessageAddress, MessageBox } from "./MessageBox";
-import { depthStyle, ENTRY_CONTROL, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
+import { depthStyle, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
 import { useRowNames } from "./ThreadList";
 import { KindWords } from "./ThreadRow";
 import { nodeLink, type ThreadRecord } from "./thread-records";
@@ -42,10 +51,13 @@ interface Placed {
  * The entries of `record` in the order an opened record draws them (R9): each reply under the
  * entry it answers, after that entry's earlier replies, at one depth more, to every depth the
  * record holds. A reply that answers an entry the record does not hold - a record a reply with a
- * quote begins, whose root answers its post - stands under the root. An ask's root is the ask
- * itself, which the record draws apart, so its replies start at depth 1 under it.
+ * quote begins, whose root answers its post - stands under the root.
+ *
+ * A question's record places none: it is the ask card, whose own thread draws every reply (the
+ * design's 9.1), so no reply is drawn twice.
  */
 function placedEntries(record: ThreadRecord): readonly Placed[] {
+  if (record.kind === "ask") return [];
   const rootId = record.root.id;
   const ids = new Set([rootId, ...record.replies.map((post) => post.id)]);
   const children = new Map<string, Post[]>();
@@ -63,7 +75,7 @@ function placedEntries(record: ThreadRecord): readonly Placed[] {
       walk(post.id, depth + 1);
     }
   };
-  if (record.kind !== "ask") placed.push({ depth: 0, post: record.root });
+  placed.push({ depth: 0, post: record.root });
   walk(rootId, 1);
   return placed;
 }
@@ -90,33 +102,57 @@ function messageThread(
 type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
 
 /**
- * The opened record (dispatch://INFRA-5704/spec#b-r-open, R9), in the main column: its kind as
- * its row names it, the words a record on text quotes above its root and the link to its node
- * where a view draws that node (R8, `nodeLink`), then each entry whole in R9's order
- * (`placedEntries`), siblings at their depths, then the box at its foot.
+ * Escape with the caret in a box takes the caret out of it, and the record and the box's words
+ * stay (R12): the page's Escape that closes the record waits for the next press, with no caret
+ * in a box (`ThreadsView`).
  *
- * An ask is drawn by the ask body (`DashboardAskBody`, `rowText` as its renderer and its writes
- * from `ask-body/ask-writes.ts`) in the new page's palette (`palette="page"`), as Dashboard on the
- * new page draws one (`dashboard/WaitingList.tsx`), then its replies from its thread in the
- * `asks?thread=1` page. While the ask is open the ask body's answer box is the record's one box at
- * rest, and no box stands at its foot or under the ask itself.
+ * A `MentionComposer` box takes Escape on its own form and marks it handled, so the page's keys
+ * never hear it: the record takes the caret out here, and marks the press handled so the page's
+ * Escape does not close the record on it as well. A field holds the caret where it takes typed
+ * text as the page's keys read it (`takesText`), so Escape on a checkbox or a button is
+ * the page's.
+ */
+function escapeTakesTheCaret(event: KeyboardEvent<HTMLElement>): void {
+  if (event.key !== "Escape" || inputMethodKey(event)) return;
+  if (!(event.target instanceof HTMLElement) || !takesText(event.target)) return;
+  event.preventDefault();
+  event.target.blur();
+}
+
+/**
+ * The opened record (dispatch://INFRA-5704/spec#b-r-open, R9), in the main column.
+ *
+ * A question's record is the one ask card (`inbox/AskCard.tsx`, the design's 9.1 and 17.7) and
+ * nothing else: its head holds the kind, the urgency, the issue's priority, Snooze and the "⋯"
+ * menu, with no issue line, since the page is that issue; its body the question, what it is
+ * about and its options; its thread "N replies", the order control, the fold and the replies;
+ * then whose turn it is, Reaches and the answer controls. The card is handed the ask and its
+ * thread from the page's one read of the issue's asks (`issue-page/AskRowCard.tsx`'s
+ * `useRowAsk`), the read the new page's other hosts of the card draw from, so the record reads
+ * nothing of its own and draws no reply twice.
+ *
+ * Every other record is its kind as its row names it, the words a record on text quotes above
+ * its root and the link to its node where a view draws that node (R8, `nodeLink`), then each
+ * entry whole in R9's order (`placedEntries`), siblings at their depths, then the box at its
+ * foot.
  *
  * The box at the foot writes a reply to the record's root. A reply control opens a box under its
  * entry, which writes a reply to that entry and goes when it sends or the reader leaves it, and
  * Edit opens the reader's own comment in an editor in its words' place. One such box is open at a
  * time, so opening one closes the other, and the draft of the one that goes is kept under its send
- * name as the box keeps it (`CommentBox`, `MessageBox`).
+ * name as the box keeps it (`CommentBox`, `MessageBox`). A question takes its replies and its
+ * answer in the card's own boxes, which write by the routes every other card writes by.
  *
  * The read mark: once the record's newest entry has stood on screen for a second, the page marks
  * the thread read through that entry's time (`useMarkThreadRead`, with the issue as owner and the
- * server's thread id). Nothing else in Threads writes a mark, and a row drawn writes none. A row
- * the reader pressed far down the list leaves the page scrolled past the top of the main column,
- * where the record stands, so the record is brought into view as it opens: its entries stand on
- * screen, and the newest of them can dwell (R9).
+ * server's thread id), and for a question once the foot under its card has. Nothing else in
+ * Threads writes a mark, and a row drawn writes none. A row the reader pressed far down the list
+ * leaves the page scrolled past the top of the main column, where the record stands, so the
+ * record is brought into view as it opens: its entries stand on screen, and the newest of them
+ * can dwell (R9).
  *
- * Escape with the caret in a box takes the caret out of it, and the record and the box's words
- * stay (R12): the page's Escape that closes the record waits for the next press, with no caret in
- * a box (`ThreadsView`). A box that goes on Escape, one under an entry, goes as it does.
+ * A box that goes on Escape, one under an entry, goes as it does
+ * (`escapeTakesTheCaret` says what Escape in a box does).
  *
  * `thread` is every record the view holds of the record's thread on the server, which a record a
  * reply with a quote begins reads its thread's target from. `focus` is the entry the address the
@@ -159,7 +195,11 @@ export function OpenedRecord({
     threadId: record.thread,
   });
   const leave = () => setOpen(undefined);
-  const askOpen = record.kind === "ask" && record.root.state === "open";
+  // The ask a question's record is drawn as the card from, with its thread: the one read of the
+  // issue's asks with their threads that every host of the card on this page shares
+  // (`useIssueRowAsk`), so the card reads no thread of its own, and a record of any other kind
+  // reads nothing here.
+  const cardRead = useIssueRowAsk(issue.key, record.kind === "ask" ? record.root.id : undefined);
   const messageTarget = record.kind === "message" ? messageThread(record, thread) : undefined;
   const link = nodeLink(record, issue.key);
   // Quote reply (`threads/quote-reply.ts`): an entry's words and a settled ask's
@@ -174,21 +214,9 @@ export function OpenedRecord({
     [record.id, record.kind]
   );
   const { sending: footSending } = useSending(footKey);
-  const quoteInstance = useId();
-  const answerQuoteKey = useMemo<MutationKey>(
-    () => ["ask-answer-quote", record.root.id, quoteInstance],
-    [quoteInstance, record.root.id]
-  );
-  const quoteEntry = askOpen
-    ? (blocks: readonly string[]) => quoteInto(answerQuoteKey, blocks)
-    : footSending
-      ? undefined
-      : (blocks: readonly string[]) => quoteInto(footKey, blocks);
-  const recordQuoteRef = useQuoteTargetRef(
-    record.kind === "ask" && !askOpen && !footSending
-      ? { quote: (blocks) => quoteInto(footKey, blocks) }
-      : null
-  );
+  const quoteEntry = footSending
+    ? undefined
+    : (blocks: readonly string[]) => quoteInto(footKey, blocks);
 
   /** The box a reply control opens under `post`, at one depth more than it. */
   const replyBox = (post: Post, depth: number): ReactNode => (
@@ -269,7 +297,7 @@ export function OpenedRecord({
         label={CONTROL_LABELS.reply}
         sendKey={footKey}
       />
-    ) : askOpen ? null : (
+    ) : record.kind === "ask" ? null : (
       <div {...authorText}>
         <CommentBox
           closed={closed}
@@ -281,21 +309,64 @@ export function OpenedRecord({
       </div>
     );
 
+  // A question's record is the one ask card and nothing above it (the design's 9.1 and 17.7):
+  // the card's head names the kind the record's own head said, its body draws the quote of an
+  // anchored question, and its thread the replies. The card stands at the record's top, which
+  // is where the head of the card in Threads is measured from, against the head of the same
+  // card in the Inbox (c-fixes row 1, ruling 3). The 1 px foot under it is what the record's
+  // read mark watches (`ReadMarkFoot`), as the newest entry's foot is in every other record.
+  if (record.kind === "ask") {
+    return (
+      <article
+        className="min-w-0"
+        data-thread-record={record.id}
+        onKeyDown={escapeTakesTheCaret}
+        ref={article}
+      >
+        {cardRead === undefined ? null : (
+          // Snooze is the Inbox's write, which the head draws for a host that provides it
+          // (`AskSnoozeWritesProvider`, as `issue-page/AskRowCard.tsx` does): Threads lists one
+          // card per ask and folds no row away, so nothing holds a snoozed row here.
+          <AskSnoozeWritesProvider>
+            <AskCard
+              ask={cardRead.ask}
+              // The head the Inbox's reading pane draws, without the issue line, since the page
+              // is that issue (the design's 9.1): the kind, the urgency, the issue's priority,
+              // Snooze and the "⋯" menu. The asks read carries no priority, so the page's issue
+              // hands the head its own (`AskCardHead.priority`).
+              head={{
+                issueLine: false,
+                // The record is the one question on this address, so its "⋯" is named "More"
+                // and not after the question (`AskCardHead.oneQuestion`).
+                oneQuestion: true,
+                priority: {
+                  priority: issue.priority,
+                  priority_from: issue.priority_from,
+                  resolved_priority: issue.resolved_priority,
+                },
+                snoozes: true,
+                // Threads is a view of the new issue page alone, whose header draws P0 as bars.
+                urgentMark: "bars",
+              }}
+              initialThread={{ ask: cardRead.ask, ...cardRead.ask.thread }}
+              initialThreadUpdatedAt={cardRead.updatedAt}
+              variant="full"
+            />
+          </AskSnoozeWritesProvider>
+        )}
+        <ReadMarkFoot markRef={markRef} />
+      </article>
+    );
+  }
+
   return (
+    // 8 px between the record's parts, its head among them, where main put 12: the owner found
+    // the thread view's head too tall (dispatch://INFRA-6758 R2), so a comment's words stand
+    // nearer the record's top than on main.
     <article
-      className="min-w-0 space-y-3"
+      className="min-w-0 space-y-2"
       data-thread-record={record.id}
-      onKeyDown={(event) => {
-        // A `MentionComposer` box takes Escape on its own form and marks it handled, so the
-        // page's keys never hear it: the record takes the caret out here, and marks the press
-        // handled so the page's Escape does not close the record on it as well. A field holds
-        // the caret where it takes typed text as the page's keys read it (`takesText`), so
-        // Escape on a checkbox or a button is the page's.
-        if (event.key !== "Escape" || inputMethodKey(event)) return;
-        if (!(event.target instanceof HTMLElement) || !takesText(event.target)) return;
-        event.preventDefault();
-        event.target.blur();
-      }}
+      onKeyDown={escapeTakesTheCaret}
       ref={article}
     >
       <h2 className={`text-[15px] font-semibold ${pageInkText}`} {...pageChrome}>
@@ -324,48 +395,7 @@ export function OpenedRecord({
           </Link>
         </p>
       )}
-      <ol className="min-w-0 space-y-3">
-        {record.kind === "ask" ? (
-          <li className="min-w-0 space-y-1" data-depth={0} data-thread-entry={record.root.id}>
-            <DashboardAskBody
-              ask={record.root}
-              palette="page"
-              quote={{ answer: answerQuoteKey, record: recordQuoteRef }}
-            />
-            {askOpen ? null : (
-              <p className="flex gap-2 text-xs">
-                <button
-                  className={ENTRY_CONTROL}
-                  onClick={() => setOpen({ id: record.root.id, kind: "reply" })}
-                  type="button"
-                  {...pageChrome}
-                >
-                  {CONTROL_LABELS.reply}
-                </button>
-              </p>
-            )}
-            {newest.id === record.root.id ? <ReadMarkFoot markRef={markRef} /> : null}
-          </li>
-        ) : null}
-        {record.kind === "ask" && open?.kind === "reply" && open.id === record.root.id ? (
-          <li
-            className={`min-w-0 ${ENTRY_INDENT}`}
-            data-thread-box={record.root.id}
-            style={depthStyle(1)}
-            {...authorText}
-          >
-            <CommentBox
-              closed={closed}
-              issueKey={issue.key}
-              onLeave={leave}
-              parent={record.root}
-              parentKind="ask"
-              sendKey={["threads-reply", record.id, record.root.id]}
-            />
-          </li>
-        ) : null}
-        {entries}
-      </ol>
+      <ol className="min-w-0 space-y-3">{entries}</ol>
       {foot === null ? null : <div data-thread-box="foot">{foot}</div>}
     </article>
   );

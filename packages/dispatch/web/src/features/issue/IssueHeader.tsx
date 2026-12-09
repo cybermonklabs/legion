@@ -1,6 +1,7 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useId, useState } from "react";
+import { createPortal } from "react-dom";
 
 import {
   AGENT_LIST_REFILLING,
@@ -14,83 +15,65 @@ import {
 import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type {
-  Artifact,
-  ExternalLink,
-  IssueDetails,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
-import { CappedGroup } from "../../components/CappedGroup";
-import { ARM_ON_PRESS, focusOnMount, useFocusPlace } from "../../components/focus-place";
+import type { Artifact, IssueDetails, UserIssueState, UserState } from "../../api/types";
+import {
+  ChevronDownIcon,
+  CloseIssueIcon,
+  dsGhostControl,
+  dsGhostTrigger,
+} from "../../components/design-controls";
+import { focusOnMount } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
+import { StatusGlyph } from "../../components/StatusGlyph";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
-  badgePrimary,
   bgTransparent,
   borderStrongHover,
+  dsOrangeText,
   focusBorder,
-  hasFocusVisibleRing,
-  statusPill,
-  statusPillDot,
-  surfaceMutedStrongBg,
   textPrimaryOnSurface,
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
 import {
   borderDefault,
   borderTransparent,
-  calloutWarningBg,
-  calloutWarningBorder,
-  calloutWarningText,
-  card,
   dangerText,
-  focusVisibleRing,
-  secondaryButtonBorder,
   secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
+  surfaceMutedBg,
   textMutedOnSurface,
+  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { ApprovalChip } from "../doc/ApprovalChip";
-import { waitingOnHuman } from "../inbox/BlockedOnYou";
-import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
+import { EDIT_TITLE_CONTROL } from "../issue-page/IssueTitleRow";
+import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
 import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
-import { AgentName, useAgentText } from "../refs/AgentName";
-import { CopyRefButton } from "../refs/CopyRefButton";
-import { ReferencedBy } from "../refs/ReferencedBy";
-import { buildDispatchReference } from "../refs/routes";
+import { useAgentText } from "../refs/AgentName";
 import { useKeymap } from "../shell/keymap";
+import { useMediaQuery } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { ApprovalSteps } from "./ApprovalSteps";
-import { AssigneeControl } from "./AssigneeControl";
-import { ClaimChip } from "./ClaimChip";
-import { DueDateControl } from "./DueDateControl";
-import { GitHubLink, isPullRequestLink } from "./GitHubLink";
-import { gatedStepEntries } from "./gated-steps";
-import { HeaderDetails, type HeaderDetailsRow } from "./HeaderDetails";
-import { IssueComponentsLine } from "./IssueComponentsLine";
-import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
-import { IssueLabels } from "./IssueLabels";
+import { HeaderPullRequest } from "./HeaderPullRequest";
+import { HeaderTree } from "./HeaderTree";
+import { IssueHeaderMenu } from "./IssueHeaderMenu";
+import { SidebarRefusals, useRowRefusals } from "./IssueSidebar";
+import { IssueSidebarGroups, PARENT_ERROR_ID } from "./IssueSidebarGroups";
 import { PriorityEditor } from "./PriorityControl";
-import { ProgressChips } from "./ProgressChips";
 import { IssueStatusNotes } from "./parent-status/IssueStatusNotes";
 import { useIssueStatusMove } from "./parent-status/useIssueStatusMove";
 import { stateForIssue } from "./pins";
-import { RepoControl } from "./RepoControl";
 import {
   RouteReachUnknownMarker,
   UnreachableRouteMarker,
   UnresponsiveRouteMarker,
 } from "./RouteReach";
 import { SubscribedAgents } from "./SubscribedAgents";
+import { useSidebarBlockedBy } from "./useIssueBlockedBy";
 import { type IssueUpdateInput, useIssueDrafts } from "./useIssueDrafts";
 import type { IssuePriorityWrite } from "./useIssuePriority";
+import { useWhoseTurn } from "./useWhoseTurn";
 
 const titleRefusals = new Set(["CAP_EXCEEDED", "ISSUE_CLOSED"]);
 
@@ -120,53 +103,67 @@ function issueUpdateLabel(key: string, input: IssueUpdateInput): string {
   return input.status === undefined ? `${key}: ${field} saved` : `${key} set to ${input.status}`;
 }
 
-const headerGroup = "flex min-w-0 max-w-full flex-wrap items-center gap-2";
-
 /**
- * Today's issue header. It draws its elements in these groups, in this order, each element in one
- * group; when the header is too narrow a group moves to the next line whole (`headerGroup`), and
- * nothing in it scrolls sideways:
+ * Today's issue header, in the reviewed design (dispatch://INFRA-6758; the design's Part 2, 11.1):
  *
- * 1. Identity: the issue's key and its copy control, the title, and the pin. A closed issue reads
- *    "This issue is closed." above it, with Reopen.
- * 2. State: the status, the priority, the assignee, the progress of its tasks and children, and the
- *    approval chip of the primary document or the gate's steps.
- * 3. Attention: whose turn it is (waiting on you, or on agents), a route that reaches nobody
- *    (unreachable, unresponsive, or unknown and why), and the claim with Release beside it.
- * 4. Labels: the labels, at most 10 and then "+N", and the control that edits them, at the left
- *    of the header's last line.
- * 5. Actions: Close issue, at the right end of that line.
- * 6. Details: one disclosure (`HeaderDetails`) beside Actions, whose panel holds every other
- *    property as a name and a value, each with the control that edits it.
+ * 1. The tree (`HeaderTree`): the project, the parent with its title, the issue's key and its
+ *    copy control; at its right the pin and Close issue. A closed issue reads "This issue is
+ *    closed." above it, with Reopen.
+ * 2. The title, whole, at the page-title size; a press or `e` edits it.
+ * 3. One line of state: the status as one icon, the priority, the pull request with its state and
+ *    checks and "+N more", whose turn it is, and a route that reaches nobody.
+ *
+ * Every other property stands in the sidebar (the design's 11.2), which this header draws into
+ * the page's `sidebar` slot in named groups: People, Labels, Where it sits, Review, Code and
+ * About. Nothing is behind a Details panel.
  */
 export function IssueHeader({
   documentArtifact,
   isClosed,
   issue,
+  onRevealSidebar,
   priorityWrite,
+  sidebar = null,
+  sidebarFolded = false,
   state,
 }: {
   documentArtifact: Artifact | undefined;
   isClosed: boolean;
   issue: IssueDetails;
+  /** Opens the sidebar's place where it is folded, so an editor the header opens in it shows
+   *  (`IssuePage`); absent where the place never folds. */
+  onRevealSidebar?: () => void;
   /** The page's one priority write, shared with the keyboard's `0`–`3` and the palette's Set
    *  priority rows, so a refusal of any of them is reported once and by this header. */
   priorityWrite: IssuePriorityWrite;
+  /** Where the page places the sidebar (`IssuePage`); null until it is mounted, and on a host
+   *  that draws no sidebar. */
+  sidebar?: HTMLElement | null;
+  /** Whether the page has folded the sidebar away (`SidebarFold`, closed): a refusal a row of it
+   *  holds is then said under this header's state line, named by its row. */
+  sidebarFolded?: boolean;
   state: UserIssueState;
 }): ReactNode {
   const queryClient = useQueryClient();
   const [editingTitle, setEditingTitle] = useState(false);
-  // Whether the route's and the parent's editors in Details are open: the header holds them,
-  // since Details closing closes them. The Advances picker saves its draft as it closes, which a
-  // press outside it does, so it needs no such hold.
+  // Whether the route's and the parent's editors in the sidebar are open: the header holds
+  // them, so the "⋯" menu's Set the parent opens one of them in a sidebar the header does not
+  // own. The Advances picker saves its draft as it closes, which a press outside it does, so it
+  // needs no such hold.
   const [routeEditing, setRouteEditing] = useState(false);
   const [parentEditing, setParentEditing] = useState(false);
+  // The issues this one waits on, which the sidebar's Blocked by row edits (root R13, "nothing
+  // becomes read-only"): its draft and its write are held here with the other editors', so the
+  // row keeps what the reader typed and the refusal that landed while the sidebar was folded.
+  const blockedBy = useSidebarBlockedBy(issue.key);
+  // What each row of the sidebar holds that Dispatch refused, by that row's label: said under
+  // the state line below while the sidebar is folded out of sight.
+  const sidebarRefusals = useRowRefusals();
   /** The route a save landed with when Dispatch kept no answer for it, and the issue's sequence
    *  then, until the issue is read again (`onSuccess`): the route's warnings would otherwise
    *  judge the route the issue held before the save. */
   const [routeUnread, setRouteUnread] = useState<{ route: string; seq: number } | null>(null);
   const [subscribersOpen, setSubscribersOpen] = useState(false);
-  const [referencesOpen, setReferencesOpen] = useState(false);
   const agentText = useAgentText();
   const subscribers = useQuery({
     queryKey: ["subscribers", issue.key],
@@ -205,16 +202,6 @@ export function IssueHeader({
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
     },
   });
-  // The Attention group, whose own hand-off (`useFocusPlace`) answers a focus a press of the
-  // reader's took away with a control of the group: Release, once its release has landed and the
-  // claim has gone with it. No Claim control takes its place, so the focus goes to the control
-  // now at Release's place, else to the nearest one before it that the reader can see, walking
-  // back over the page's main content where the group holds none, rather than to the page's body.
-  const attention = useRef<HTMLDivElement>(null);
-  const noteAttentionFocus = useFocusPlace(
-    () => attention.current,
-    () => null
-  );
   // Every status write of the header - the Status pick, Close, Reopen and the palette's rows - goes
   // through the rule's question (`useIssueStatusMove`): a dry run first for an issue with a
   // parent or an open child, then the write below, or the question where Dispatch's rule would
@@ -325,29 +312,19 @@ export function IssueHeader({
   // Either way it is held (`aria-disabled`), never disabled: it keeps the focus the reader's pick
   // handed back to it, and a press of it opens nothing.
   const statusHeld = isClosed || statusBusy;
-  const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
-  // The detail carries waiting_on on every open ask; a response without it cannot say whose
-  // turn it is, so the indicator stays off rather than shown wrong.
-  const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
-  const waitingForHuman = waitingOnHuman(openAsks);
-  const waitingOnAgents = openAsks.length - waitingForHuman.length;
+  // What waits on the reader is the Dashboard's items - the open questions, the approval items,
+  // the review decisions waiting on them and the unread threads
+  // (`dashboard/useWaitingItems.ts`) - which is the new page's count and the approved one (the
+  // design's 11.1 row 6; its section 5 recorded that the two pages counted this differently,
+  // today's from the open asks waiting on a person alone). Both pages write it the same way
+  // now, "Waiting on you · N", with the design language's middle dot where brackets stood.
+  const { agentsTurn, waitingOnYou } = useWhoseTurn(issue);
   const whoseTurn =
-    openAsks.length === 0 || !knowsWhoseTurn
-      ? null
-      : waitingForHuman.length > 0
-        ? `Waiting on you (${waitingForHuman.length})`
-        : `Waiting on agents (${waitingOnAgents})`;
-  const approvalRequestOpen = openAsks.some((ask) => ask.kind === "approval");
-  const entries = gatedStepEntries(issue);
-  // Which document a step reviews is `gated-steps.ts`'s to say, so the chip asks the drawn
-  // entries rather than the gate's words: a gate that names no step for the primary document
-  // leaves that document's own state and its two controls to the chip.
-  const stepHoldsPrimaryDocument = entries.some(
-    (entry) => entry.document?.id === issue.primary_artifact_id
-  );
-  const showApprovalActions =
-    documentArtifact?.approval !== undefined &&
-    (documentArtifact.approval.state !== "draft" || approvalRequestOpen);
+    waitingOnYou > 0
+      ? `Waiting on you · ${waitingOnYou}`
+      : agentsTurn > 0
+        ? `Waiting on agents · ${agentsTurn}`
+        : null;
   const pinGuard = useSubmitGuard();
   const updateState = useKeyedWrite({
     // A read of the state asked while the pin is out could be answered before Dispatch takes it,
@@ -393,16 +370,6 @@ export function IssueHeader({
       event.currentTarget.blur();
     }
   };
-  // The one way each editor of Details gives up an edit: its own Cancel and Escape, and Details
-  // closing over it.
-  const cancelRouteEdit = () => {
-    drafts.discardRoute();
-    setRouteEditing(false);
-  };
-  const cancelParentEdit = () => {
-    drafts.discardParent();
-    setParentEditing(false);
-  };
   // A refused parent save (PARENT_INPUT, ISSUE_CLOSED) renders the server's reason inline,
   // like a route validation error, instead of the generic update failure line. One the reader
   // stopped may have been saved; the editor has closed, and saving it again is a press of its own
@@ -423,178 +390,85 @@ export function IssueHeader({
     apiErrorCodeIn(updateIssue.error, titleRefusals)
       ? updateIssue.error.message
       : null;
-  const issueReference = buildDispatchReference({ key: issue.key, kind: "issue" });
-  const referencesPanelId = useId();
   const titleId = useId();
-  const pullRequests: ExternalLink[] = [];
-  const otherLinks: ExternalLink[] = [];
-  for (const link of issue.external_links ?? []) {
-    (isPullRequestLink(link) ? pullRequests : otherLinks).push(link);
-  }
-  const discardUnsavedDetailsEdits = () => {
-    if (routeEditing) cancelRouteEdit();
-    if (parentEditing) cancelParentEdit();
-  };
-  const detailsRows: HeaderDetailsRow[] = [
-    {
-      // The priorities the issue advances, each the chip of its place in the order, and the
-      // picker's "+". Advances is one of the properties Details holds; the State group holds the
-      // issue's own status and priority, not the priorities it advances (dispatch://INFRA-5200,
-      // which moves them from the state row and the old details row #4316 placed them in).
-      id: "advances",
-      label: "Advances",
-      value: <IssuePriorityLine disabled={isClosed} issue={issue} />,
-    },
-    ...(issue.created_by == null
-      ? []
-      : [
-          {
-            id: "opened-by",
-            label: "Opened by",
-            value: (
-              <span title={agentText.label(issue.created_by)}>
-                <AgentName actor={issue.created_by} inline />
-              </span>
-            ),
-          },
-        ]),
-    {
-      id: "route",
-      label: "Message route",
-      value: (
-        <IssueRouteDetails
-          drafts={drafts}
-          editing={routeEditing}
-          isClosed={isClosed}
-          onCancel={cancelRouteEdit}
-          onEditingChange={setRouteEditing}
-          saving={updateIssue.isPending}
-        />
-      ),
-    },
-    {
-      id: "subscribers",
-      label: "Subscribers",
-      value: (
-        <button
-          aria-expanded={subscribersOpen}
-          aria-label={subscribersCounted ? `Subscribers: ${subscriberList.length}` : "Subscribers"}
-          className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
-          onClick={() => setSubscribersOpen((open) => !open)}
-          type="button"
-        >
-          {subscribersCounted ? subscriberList.length : "Subscribers"}
-        </button>
-      ),
-    },
-    {
-      id: "referenced-by",
-      label: "Referenced by",
-      value:
-        issue.referenced_by_count === 0 ? (
-          <span className={textMutedOnSurface}>0</span>
-        ) : (
-          <button
-            aria-controls={referencesPanelId}
-            aria-expanded={referencesOpen}
-            aria-label={`Referenced by (${issue.referenced_by_count})`}
-            className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
-            onClick={() => setReferencesOpen((open) => !open)}
-            type="button"
-          >
-            {issue.referenced_by_count}
-          </button>
-        ),
-    },
-    {
-      id: "parent",
-      label: "Parent",
-      value: (
-        <IssueParentDetails
-          drafts={drafts}
-          editing={parentEditing}
-          isClosed={isClosed}
-          onCancel={cancelParentEdit}
-          onEditingChange={setParentEditing}
-          parent={issue.parent}
-          project={issue.project}
-          saving={updateIssue.isPending}
-        />
-      ),
-    },
-    {
-      id: "repository",
-      label: "Repository",
-      value: (
-        <RepoControl
-          disabled={isClosed || updateIssue.isPending}
-          issueKey={issue.key}
-          project={issue.project}
-          repo={issue.repo}
-          resolvedRepo={issue.resolved_repo}
-        />
-      ),
-    },
-    {
-      // The day the issue is due, beside the repository. Dispatch refuses it on a closed issue
-      // (`ISSUE_CLOSED`), as it refuses the repository there.
-      id: "due-date",
-      label: "Due date",
-      value: <DueDateControl disabled={isClosed} dueDate={issue.due_date} issueKey={issue.key} />,
-    },
-    {
-      id: "components",
-      label: "Components",
-      value: <IssueComponentsLine issue={issue} />,
-    },
-    ...[
-      { id: "pull-requests", label: "Pull requests", links: pullRequests },
-      { id: "links", label: "Links", links: otherLinks },
-    ]
-      .filter((row) => row.links.length > 0)
-      .map((row) => ({
-        id: row.id,
-        label: row.label,
-        value: (
-          <CappedGroup
-            className="flex min-w-0 flex-col items-start gap-1"
-            label={row.label.toLowerCase()}
-            name={row.id}
-          >
-            {row.links.map((link) => (
-              <span className="flex min-w-0 max-w-full items-center" key={link.url}>
-                <GitHubLink link={link} />
-              </span>
-            ))}
-          </CappedGroup>
-        ),
-      })),
-  ];
-  // The title slot has one flex-basis whether it shows the heading or the editor: below 2xl the
-  // title always takes its own row (basis-full) and the State and Attention groups share the row
-  // beneath it; from 2xl the slot is content-sized (basis-auto) so they join the title's row when
-  // they fit. A basis that changed between view and edit mode would move every other control on
-  // the blur a mousedown causes, and Chromium would deliver the mouseup — and so the click — to a
-  // different element, swallowing the first click after a title edit.
+  // The pull request is drawn once, where the width puts it (the design's 11.1, "Order"): in the
+  // state line from 761 px up, and under the title at 760 px and below, as the new page's header
+  // places it (`issue-page/IssueHeader.tsx`).
+  const narrow = useMediaQuery(HEADER_SCROLLS_QUERY);
+  const pullRequestNode = <HeaderPullRequest issue={issue} />;
+  const quietRouteMarkers =
+    routeSaving || routeAwaitsRead ? null : (
+      <>
+        <UnresponsiveRouteMarker issue={issue} showRoute />
+        {issue.route !== null && issue.route_status === "unknown" ? (
+          issue.route_status_reason === "refilling" ? (
+            <span
+              className={`text-xs ${textMutedOnSurface}`}
+              data-testid="issue-route-refilling"
+              title="The Envoy listener is refilling its agent list, so Dispatch cannot tell yet whether anyone receives this route."
+            >
+              Route reach unknown: {AGENT_LIST_REFILLING}
+            </span>
+          ) : (
+            <RouteReachUnknownMarker testId="issue-route-unknown" />
+          )
+        ) : null}
+      </>
+    );
+  // The sidebar (the design's Part 2, 11.2): every property Details held, in the groups both
+  // issue pages draw (`IssueSidebarGroups`). The page places it (`IssuePage`): in the margin's
+  // column above Comments and Pinned on a desktop, beside the body while that margin is
+  // collapsed, under the header folded to one line from 761 to 1279 px, after the body on a
+  // phone. It is drawn from here because its editors - the route, the parent - share this
+  // header's one write of the issue. Today's page keeps Referenced by in About; the new page
+  // has the foot of its own page for it (the design's 11.4).
+  const sidebarContent = (
+    <SidebarRefusals.Provider value={sidebarRefusals.report}>
+      <IssueSidebarGroups
+        blockedBy={blockedBy}
+        claim={{ release: () => releaseClaim.mutate(), releasing: releaseClaim.isPending }}
+        documentArtifact={documentArtifact}
+        drafts={drafts}
+        isClosed={isClosed}
+        issue={issue}
+        labels={{
+          save: (next) => labelsMutation.mutateAsync(next),
+          saving: labelsMutation.isPending,
+        }}
+        onParentEditing={setParentEditing}
+        onRouteEditing={setRouteEditing}
+        parentEditing={parentEditing}
+        routeEditing={routeEditing}
+        routeMarkers={quietRouteMarkers}
+        saving={updateIssue.isPending}
+      />
+    </SidebarRefusals.Provider>
+  );
 
   return (
     // `data-issue-header` is load-bearing for the keyboard: the `issue` scope's bindings find
     // the Status, priority, labels, title and pin controls through it, and scoping to it is
     // what keeps a child issue's row in the Children tab, which carries the same accessible
     // names, out of their reach.
-    <header
-      className={`mb-3 min-w-0 rounded-xl border p-3 ${card}`}
-      data-issue-header=""
-      data-testid="issue-header"
-    >
+    //
+    // The title's rule and the padding inside it stand 5 px to each side of the column, which
+    // the title pulls itself out by so its words start at the column's edge. That pull is
+    // given back here and on each box between, so no box of the header draws past its own
+    // (Part 5, 21.2): the rule stands in the page's own inset, as it does on the new page,
+    // where the header's inset holds it.
+    <header className="-mx-1 mb-4 min-w-0 px-1" data-issue-header="" data-testid="issue-header">
       {isClosed ? (
+        // The closed line stands on the card's neutral surface, never on a yellow fill: yellow
+        // says an issue in progress or in review and nothing else (the design's Part 5, 21.2
+        // rule 7, and 15 "the closed line is neutral"; step 9's review, fix 32). Reopen is a
+        // ghost control, as every act of the header is (rule 3; fix 17).
         <div
-          className={`mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg p-3 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+          className={`mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnSurface}`}
         >
           <span>This issue is closed.</span>
           <button
             aria-label="Reopen issue"
-            className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
+            className={dsGhostControl}
             // Held, not disabled, while a write of the header's fields or the rule's question is
             // out (`statusBusy`): the pressed Reopen keeps the keyboard focus, and a second press
             // sends nothing.
@@ -606,274 +480,238 @@ export function IssueHeader({
           </button>
         </div>
       ) : null}
-      <div className="flex flex-wrap items-center gap-2">
-        <div
-          className="flex min-w-0 grow basis-full flex-col gap-2 sm:flex-row sm:items-start 2xl:basis-auto"
-          data-testid="issue-identity"
-        >
-          <div className="flex shrink-0 items-center gap-1 self-start">
-            <p
-              className={`rounded-md px-2.5 py-1.5 font-mono text-sm font-semibold ${badgePrimary.bg} ${badgePrimary.text}`}
+      {/* Line one: the tree, then at its right the pin and Close issue (the design's 11.1 rows
+          1 and 9). */}
+      <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="issue-identity">
+        <HeaderTree issue={issue} />
+        <span className="ml-auto flex shrink-0 items-center gap-2" data-testid="issue-actions">
+          <PinButton
+            design
+            disabled={updateState.isPending}
+            label={state.pinned ? "Unpin issue" : "Pin issue"}
+            onClick={() => pinGuard.guard(() => updateState.mutate(!state.pinned))}
+            pinned={state.pinned}
+          />
+          {isClosed ? null : (
+            // Below 768 px it is its mark alone, with its words in its name and drawn nowhere,
+            // as the pin beside it is: drawn, "Close issue" took more room than the row has at
+            // 390 px and fell onto a row of its own under the tree (step 9's review, fix 7; the
+            // design's Part 5, 21.2 rule 9). `ds-control` keeps its 44 px press square.
+            <button
+              aria-label="Close issue"
+              className={`ds-control flex h-7 shrink-0 items-center justify-center rounded-md px-2 text-sm font-medium max-md:h-9 max-md:w-9 ${textSecondaryHoverToPrimary} ${secondaryButtonDisabledText}`}
+              // Held, not disabled, while a write of the header's fields or the rule's question
+              // is out (`statusBusy`): the pressed Close keeps the keyboard focus, and a second
+              // press sends nothing.
+              {...heldPress(statusBusy, () => requestStatus("done"))}
+              type="button"
             >
-              {issue.key}
-            </p>
-            <CopyRefButton
-              primary={{ label: `issue key ${issue.key}`, value: issue.key }}
-              route={{ key: issue.key, kind: "issue" }}
-            />
-          </div>
-          <div className="flex min-w-0 flex-1 items-start gap-2">
-            {editingTitle ? (
-              <input
-                aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
-                aria-label="Issue title"
-                className={`min-w-0 flex-1 rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight outline-none md:py-0 ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
-                disabled={isClosed}
-                maxLength={ISSUE_TITLE_MAX}
-                onBlur={() => {
-                  drafts.requestTitleSubmit();
-                  setEditingTitle(false);
-                }}
-                onChange={(event) => drafts.writeTitle(event.target.value)}
-                onKeyDown={(event) => {
-                  // A key that ends an input method's composition - the Enter that takes the word
-                  // composed, the Escape that drops it - is no key of the reader's: it neither
-                  // writes the title nor closes its editor. Safari sends it after its
-                  // compositionend, with `isComposing` false and keyCode 229 (`inputMethodKey`).
-                  if (inputMethodKey(event)) return;
-                  if (event.key === "Escape") {
-                    drafts.discardTitle();
-                    setEditingTitle(false);
-                    return;
-                  }
-                  saveTitleOnEnter(event);
-                }}
-                ref={focusOnMount}
-                value={drafts.title}
-              />
-            ) : (
-              // The heading holds the title and takes no Tab stop and no press. The Edit title
-              // button laid over the heading's box is the control: a screen reader reads it as
-              // "Edit title, button", with the title as its description. The button shows no text
-              // of its own, since a button that showed the title under the name "Edit title" would
-              // leave its visible words out of its name (WCAG 2.5.3, Label in Name). It stands
-              // beside the heading and not inside it, since a heading's name is computed from
-              // what it holds, a button's `aria-label` included. It opens the editor when the
-              // reader activates it - a click, Enter or Space - and never as it takes the focus:
-              // an editor that opens on focus changes the page on focus (WCAG 2.2, 3.2.1 On
-              // Focus), and a focus can come to the button with no act of the reader's. A closed
-              // issue's title edits nothing, so it is the heading alone.
-              <div className="relative min-w-0 flex-1">
-                <h1
-                  className={`break-words rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight md:py-0 ${borderTransparent} ${textPrimaryOnSurface}`}
-                  id={titleId}
-                  {...{ elementtiming: "issue-page-content" }}
-                >
-                  {drafts.title}
-                </h1>
-                {isClosed ? null : (
-                  <button
-                    aria-describedby={titleId}
-                    aria-label="Edit title"
-                    className={`absolute inset-0 cursor-text rounded-lg border outline-none focus-visible:ring-2 ${borderTransparent} ${borderStrongHover} ${focusVisibleRing}`}
-                    onClick={() => setEditingTitle(true)}
-                    type="button"
-                  />
-                )}
-              </div>
-            )}
-            <PinButton
-              disabled={updateState.isPending}
-              label={state.pinned ? "Unpin issue" : "Pin issue"}
-              onClick={() => pinGuard.guard(() => updateState.mutate(!state.pinned))}
-              pinned={state.pinned}
-            />
-          </div>
-        </div>
-        <div
-          className="flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2 md:w-auto"
-          data-testid="issue-state-actions"
-        >
-          <div className={headerGroup} data-testid="issue-state">
-            {/* The Status is the shared list's single pick, whose text box narrows the statuses
-                as the reader types. Its trigger fills the pill, which draws the keyboard focus
-                ring round it as `badge-select.ts`'s wrappers do. A pick goes through the rule's
-                question (`requestStatus`) and then writes through `updateIssueGuard`
-                (`requestStatusSubmit`), and a pick of the status it shows writes nothing, as a
-                select set to the value it holds fires nothing. A list that stood open as the hold
-                began picks nothing. */}
-            <span
-              className={`flex min-h-11 shrink-0 items-center rounded-full border text-sm font-semibold uppercase tracking-wide md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing} ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
-            >
-              <MultiSelect
-                ariaDisabled={statusHeld}
-                chevron={false}
-                emptyMessage="No status matches that."
-                label="Status"
-                marks={statusMarks(shownStatus)}
-                mode="single"
-                onOpenChange={(next) => setStatusOpen(next && !statusHeld)}
-                onPick={(picked) => {
-                  if (!statusHeld && picked !== shownStatus) requestStatus(picked);
-                }}
-                open={statusOpen}
-                optionLabel={statusText}
-                options={selectableStatuses}
-                searchLabel="Search statuses"
-                triggerClassName="flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50"
-                value={shownStatus}
-              >
-                <span className="flex items-center gap-2">
-                  <span
-                    aria-hidden="true"
-                    className={`hidden h-2 w-2 rounded-full sm:block ${statusPillDot}`}
-                  />
-                  {statusText(shownStatus)}
-                </span>
-              </MultiSelect>
-            </span>
-            <PriorityEditor
-              disabled={isClosed || updateIssue.isPending}
-              issueKey={issue.key}
-              write={priorityWrite}
-            />
-            <AssigneeControl
-              assignee={issue.assignee}
-              disabled={isClosed || updateIssue.isPending}
-              issueKey={issue.key}
-            />
-            <ProgressChips bar progress={issue.progress} />
-            {/* A root issue of a gated project reads its gate step by step, after the chip's
-                place; the chip itself stays beside those steps whenever no step drawn reviews the
-                primary document, since otherwise an open request on that document could not be
-                answered on this page at all. An issue read with no named steps keeps that
-                chip for the primary document alone. */}
-            {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : (
-              <ApprovalChip
-                artifact={documentArtifact}
-                layout="contents"
-                showActions={showApprovalActions}
-                variant="header"
-              />
-            )}
-            {entries.length === 0 ? null : (
-              <ApprovalSteps entries={entries} primaryArtifactId={issue.primary_artifact_id} />
-            )}
-          </div>
-          {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the group took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the group (`armOnPress`), so the group needs no role of its own. */}
-          <div
-            className={`${headerGroup} empty:hidden`}
-            data-testid="issue-attention"
-            {...ARM_ON_PRESS}
-            onFocus={noteAttentionFocus}
-            ref={attention}
-          >
-            {whoseTurn === null ? null : (
-              <span
-                className={`inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-semibold ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
-                data-testid="issue-whose-turn"
-              >
-                {whoseTurn}
+              <CloseIssueIcon className="md:hidden" />
+              <span className="max-md:sr-only">
+                {pendingStatus === "done" ? "Closing…" : "Close issue"}
               </span>
-            )}
-            {!routeSaving && !routeAwaitsRead ? (
-              <>
-                <UnreachableRouteMarker issue={issue} showRoute />
-                <UnresponsiveRouteMarker issue={issue} showRoute />
-                {issue.route !== null && issue.route_status === "unknown" ? (
-                  issue.route_status_reason === "refilling" ? (
-                    <span
-                      className={`shrink-0 text-xs ${textMutedOnSurface}`}
-                      data-testid="issue-route-refilling"
-                      title="The Envoy listener is refilling its agent list, so Dispatch cannot tell yet whether anyone receives this route."
-                    >
-                      Route reach unknown: {AGENT_LIST_REFILLING}
-                    </span>
-                  ) : (
-                    <RouteReachUnknownMarker className="shrink-0" testId="issue-route-unknown" />
-                  )
-                ) : null}
-              </>
-            ) : null}
-            {issue.claim === null ? null : (
-              <span className="flex min-w-0 max-w-full grow basis-64 items-center gap-2">
-                <ClaimChip claim={issue.claim} liveness={issue} />
-                <button
-                  aria-label={`Release the claim on ${issue.key}`}
-                  className={`min-h-11 shrink-0 rounded-lg px-2 py-2 text-sm font-medium sm:px-3 md:min-h-8 md:py-1 xl:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-                  // Held, not disabled, while its release is out: the pressed Release keeps the
-                  // keyboard focus, and a second press sends nothing. Once the release lands, the
-                  // claim goes and Release with it, and the header draws no Claim control in their
-                  // place, so the group's hand-off (`noteAttentionFocus`) sends the focus on.
-                  {...heldPress(releaseClaim.isPending, () => releaseClaim.mutate())}
-                  title="Release this claim so another agent can take the issue"
-                  type="button"
-                >
-                  {releaseClaim.isPending ? "Releasing…" : "Release"}
-                </button>
-              </span>
-            )}
-          </div>
-        </div>
+            </button>
+          )}
+          <IssueHeaderMenu
+            agentsFollowing={subscribersCounted ? subscriberList.length : undefined}
+            issueKey={issue.key}
+            onAgentsFollowing={() => setSubscribersOpen((open) => !open)}
+            onSetParent={() => {
+              setParentEditing(true);
+              onRevealSidebar?.();
+            }}
+            setParentDisabled={isClosed}
+          />
+        </span>
       </div>
-      <HeaderDetails
-        after={
-          <>
-            {subscribersOpen ? (
-              <SubscribedAgents
-                onUnsubscribe={(sessionId) => unsubscribe.mutate(sessionId)}
-                ownerLabel={issue.key}
-                subscribers={subscriberList}
-              />
-            ) : null}
-            {referencesOpen ? (
-              <ReferencedBy
-                className="mt-3"
-                reference={issueReference}
-                toggle={{ id: referencesPanelId }}
-              />
-            ) : null}
-          </>
-        }
-        leading={
-          <div className="min-w-0 max-w-full" data-testid="issue-labels-group">
-            <IssueLabels
+      {subscribersOpen ? (
+        <div className="mt-2">
+          <SubscribedAgents
+            onUnsubscribe={(sessionId) => unsubscribe.mutate(sessionId)}
+            ownerLabel={issue.key}
+            subscribers={subscriberList}
+          />
+        </div>
+      ) : null}
+      {/* The title, then the one line of state. At 760 px and below the state stands before the
+          title and the pull request after it, so a 1,000-character title never pushes the
+          status off the first screen (the design's 11.1, "Order"). Below 768 px the two lines
+          stand 12 px apart, not 8: each control there is 36 px with a 44 px press square, which
+          reaches 4 px past it above and below, and `styles.css` centres that square a pixel
+          above its box, so at 8 px the status's square and Edit title's overlapped by a pixel
+          (the audit of press squares, Part 5, 22.3). */}
+      <div className="-mx-1 mt-1 flex min-w-0 flex-col gap-2 px-1 max-md:gap-3">
+        <div className="-mx-1 flex min-w-0 items-start px-1">
+          {editingTitle ? (
+            <input
+              aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
+              aria-label="Issue title"
+              className={`-mx-1 min-w-0 flex-1 rounded-md border px-1 text-xl leading-7 font-semibold outline-none ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
               disabled={isClosed}
-              externalLinks={issue.external_links ?? []}
-              labels={issue.labels ?? []}
-              onSave={(labels) => labelsMutation.mutateAsync(labels)}
-              project={issue.project}
-              saving={labelsMutation.isPending}
+              maxLength={ISSUE_TITLE_MAX}
+              onBlur={() => {
+                drafts.requestTitleSubmit();
+                setEditingTitle(false);
+              }}
+              onChange={(event) => drafts.writeTitle(event.target.value)}
+              onKeyDown={(event) => {
+                // A key that ends an input method's composition - the Enter that takes the word
+                // composed, the Escape that drops it - is no key of the reader's: it neither
+                // writes the title nor closes its editor. Safari sends it after its
+                // compositionend, with `isComposing` false and keyCode 229 (`inputMethodKey`).
+                if (inputMethodKey(event)) return;
+                if (event.key === "Escape") {
+                  drafts.discardTitle();
+                  setEditingTitle(false);
+                  return;
+                }
+                saveTitleOnEnter(event);
+              }}
+              ref={focusOnMount}
+              value={drafts.title}
             />
-          </div>
-        }
-        onClose={discardUnsavedDetailsEdits}
-        trailing={
-          isClosed ? null : (
-            <div className={headerGroup} data-testid="issue-actions">
-              <button
-                aria-label="Close issue"
-                className={`min-h-11 shrink-0 rounded-lg px-2 py-2 text-sm font-medium sm:px-3 md:min-h-8 md:py-1 xl:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-                // Held, not disabled, while a write of the header's fields or the rule's question
-                // is out (`statusBusy`): the pressed Close keeps the keyboard focus, and a second
-                // press sends nothing.
-                {...heldPress(statusBusy, () => requestStatus("done"))}
-                type="button"
+          ) : (
+            <div className="relative -mx-1 min-w-0 flex-1">
+              {/* The heading holds the title and is no control: a press on it opens the editor
+                  (the design's 11.1 row 2), and it takes no Tab stop and answers no key of its
+                  own. Edit title below is the control the keyboard and a voice reader reach,
+                  since a heading that took a Tab stop and opened the editor itself would be a
+                  control with no role (WCAG 2.2, 4.1.2). A closed issue's title is a heading
+                  alone. The new page's title row draws the same pair the same way
+                  (`IssueTitleRow`).
+                  biome-ignore lint/a11y/useKeyWithClickEvents: Edit title below takes the Tab
+                  stop and the keys for this press; a key handler here would make the heading a
+                  second control. */}
+              <h1
+                className={`break-words rounded-md border px-1 text-xl leading-7 font-semibold ${borderTransparent} ${textPrimaryOnSurface} ${
+                  isClosed ? "" : `cursor-text ${borderStrongHover}`
+                }`}
+                id={titleId}
+                {...{ elementtiming: "issue-page-content" }}
+                onClick={isClosed ? undefined : () => setEditingTitle(true)}
               >
-                {pendingStatus === "done" ? (
-                  "Closing…"
-                ) : (
-                  <>
-                    <span className="sm:hidden">Close</span>
-                    <span className="hidden sm:inline">Close issue</span>
-                  </>
-                )}
-              </button>
+                {drafts.title}
+              </h1>
+              {isClosed ? null : (
+                // Edit title, the control the keys and a voice reader name, at the design
+                // language's one control height (Part 3, 15.1) at the start of the heading's
+                // own box: a press on the title itself lands on the heading, which opens the
+                // same editor, so the control takes no room of its own and hides none of the
+                // title. It holds no words: its name is its label and the heading's words are
+                // its description, so a screen reader reads "Edit title, button" and then the
+                // title (WCAG 2.5.3, Label in Name). It opens the editor when the reader
+                // activates it - a click, Enter or Space - and never as it takes the focus: an
+                // editor that opens on focus changes the page on focus (WCAG 2.2, 3.2.1 On
+                // Focus). `!` wins over the shared control's own `position: relative`, which
+                // every design control takes under a coarse pointer so that its 44 px press
+                // square can hang off it (`styles.css`).
+                <button
+                  aria-describedby={titleId}
+                  aria-label="Edit title"
+                  className={EDIT_TITLE_CONTROL}
+                  onClick={() => setEditingTitle(true)}
+                  type="button"
+                />
+              )}
             </div>
-          )
-        }
-        rows={detailsRows}
-      />
+          )}
+        </div>
+        <div
+          className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 max-[760px]:order-first"
+          data-testid="issue-state"
+        >
+          {/* The status as one compact icon with no word beside it (dispatch://INFRA-6758 R2;
+              the architect's ruling of 2026-11-30: the header too): the status is the list's
+              value, which a screen reader reads with the list's name, and the list's panel names
+              each status by its word. On a closed issue it is a value to read, held and with no
+              chevron over it; Reopen is its one act. */}
+          <span
+            // A ghost control, with no outline of its own among the header's other ghosts (the
+            // design's Part 5, 21.2 rule 3; the triage's item 28). The pick is the shared list
+            // (`MultiSelect`, #3729), whose trigger carries the status it shows
+            // (`STATUS_TRIGGER_ATTRIBUTE`), which the page's `s` and Escape find it by. The
+            // mark speaks the word itself (`StatusGlyph`'s `aria-label`), so the trigger's name
+            // reads "Status In progress" and a screen reader says the status once.
+            className="inline-flex shrink-0"
+            data-header-status={shownStatus}
+            title={statusText(shownStatus)}
+          >
+            <MultiSelect
+              ariaDisabled={statusHeld}
+              chevron={false}
+              emptyMessage="No status matches that."
+              label="Status"
+              marks={statusMarks(shownStatus)}
+              mode="single"
+              onOpenChange={(next) => setStatusOpen(next && !statusHeld)}
+              onPick={(picked) => {
+                if (!statusHeld && picked !== shownStatus) requestStatus(picked);
+              }}
+              open={statusOpen}
+              optionLabel={statusText}
+              options={selectableStatuses}
+              searchLabel="Search statuses"
+              triggerClassName={dsGhostTrigger}
+              value={shownStatus}
+            >
+              {/* One inline row: the shared trigger draws the words it is given inside a box
+                  of its own, which lays them out inline, so a squeezed head wrapped the mark
+                  and the chevron onto lines of their own. */}
+              <span className="inline-flex items-center gap-1">
+                <StatusGlyph set="chosen" status={shownStatus} />
+                {isClosed ? null : <ChevronDownIcon />}
+              </span>
+            </MultiSelect>
+          </span>
+          <PriorityEditor
+            disabled={isClosed || updateIssue.isPending}
+            issueKey={issue.key}
+            variant="design"
+            write={priorityWrite}
+          />
+          {narrow ? null : pullRequestNode}
+          {/* Whose turn it is: what waits on the reader in the one orange, as a dot and words
+              with no fill, and what waits on agents in the quiet grey (the design's Part 5,
+              21.2 rule 7, and 22.4 row 9). */}
+          {whoseTurn === null ? null : (
+            <span
+              className={`inline-flex h-7 shrink-0 items-center gap-2 text-xs font-semibold ${
+                waitingOnYou > 0 ? dsOrangeText : textMutedOnSurface
+              }`}
+              data-testid="issue-whose-turn"
+            >
+              {waitingOnYou > 0 ? (
+                <span aria-hidden="true" className="size-2 rounded-full bg-current" />
+              ) : null}
+              {whoseTurn}
+            </span>
+          )}
+          {routeSaving || routeAwaitsRead ? null : (
+            <UnreachableRouteMarker issue={issue} showRoute />
+          )}
+        </div>
+        {/* The pull request's own line is its flex item here, so an issue with none draws no
+            empty item, which the column's gap would stand beside. */}
+        {narrow ? pullRequestNode : null}
+      </div>
+      {/* A refusal a sidebar row holds, while that sidebar is folded away: its words under the
+          state line, in red, named by its row ("Repository: …"), with no Retry, which nothing
+          here can press (the design's Part 2, 11.6). Opened again, the row says it itself. A
+          failed read is no refusal and stays in its row. */}
+      {!sidebarFolded || sidebarRefusals.rows.length === 0 ? null : (
+        <div className="mt-2 min-w-0 space-y-1" data-testid="issue-sidebar-refusals">
+          {sidebarRefusals.rows.map(([label, refusal]) => (
+            <p
+              className={`text-sm [overflow-wrap:anywhere] ${dangerText}`}
+              key={label}
+              role="alert"
+            >
+              {label}: {refusal}
+            </p>
+          ))}
+        </div>
+      )}
+      {sidebar === null ? null : createPortal(sidebarContent, sidebar)}
       {drafts.titleError === null ? null : (
         <p className={`mt-1 text-sm ${dangerText}`} id="issue-title-help">
           {drafts.titleError}
@@ -927,9 +765,16 @@ export function IssueHeader({
       ) : null}
       {updateIssue.isError && !statusPickOnly(updateIssue.variables) ? (
         parentSaveFailed ? (
-          <p className={`mt-1 text-sm ${dangerText}`} id="issue-parent-error">
-            {parentError}
-          </p>
+          // The parent's editor stands in the sidebar, which the page may have folded away, so
+          // its refusal is said here, named by its field as every refusal of a sidebar row is
+          // ("Repository: …", the design's 11.6), with the field's own submit as its Retry.
+          <div id={PARENT_ERROR_ID}>
+            <QueryError
+              message={`Parent: ${parentError}`}
+              onRetry={drafts.retry}
+              retrying={updateIssue.isPending}
+            />
+          </div>
         ) : titleRefusal !== null ? (
           <p className={`mt-1 text-sm ${dangerText}`} id="issue-title-error" role="alert">
             {titleRefusal}

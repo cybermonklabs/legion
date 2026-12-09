@@ -4,9 +4,10 @@
  *  approval it is marked against */
 import { type Browser, expect, test } from "@playwright/test";
 
+import { CHANGED_TEXT_SENTENCE } from "../web/src/features/doc/changed-text";
 import { createArtifactComment, editArtifact } from "./api";
 import { blockId } from "./editor";
-import { inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
+import { inboxList, inboxPane, openPageLink, selectedRow, selectRow } from "./inbox-pane";
 import {
   ANCHORED_LINE,
   APPROVAL_FOOT,
@@ -227,12 +228,10 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     }
     if (run === "thread") {
       // The section's own block is read for the life of the column too: Open page now names
-      // the heading the edit put immediately above the anchored block.
+      // the heading the edit put immediately above the anchored block. It stands in the frame
+      // head's "⋯" menu (the design's Part 2, 9.4; step 9's review, fix 5).
       const heading = await blockId(seed.artifactId, `### ${INSERTED_HEADING}`);
-      await expect(pane.getByRole("link", { name: "Open page" })).toHaveAttribute(
-        "href",
-        new RegExp(`#b-${heading}$`)
-      );
+      await expect(await openPageLink(page)).toHaveAttribute("href", new RegExp(`#b-${heading}$`));
     }
 
     // Two: a row added above the open one in the Inbox list.
@@ -337,13 +336,47 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
         session
       );
       const firstUnread = pane.locator("[data-inbox-thread-first-unread]");
-      await expect(pane.locator("[data-inbox-pane-fallback]")).toBeVisible();
+      const fallback = pane.locator("[data-inbox-pane-fallback]");
+      await expect(fallback).toBeVisible();
+      // The block's section bar goes with the block: left beside the fall-back, it stood far
+      // below the thread and kept the document's old height as blank scroll under it.
+      await expect(pane.getByTestId("pane-section-bar")).toHaveCount(0);
+      // The fall-back is the thread's own card, under its frame head, which carries Dismiss as
+      // the pane head over the fall-back did before the card's frame took the head over.
+      const card = pane.locator("article", { has: page.locator("[data-inbox-pane-fallback]") });
+      const head = card.locator("[data-ask-card-head]");
+      await expect(head.getByRole("button", { name: /^Dismiss: / })).toBeVisible();
       await expect(firstUnread).toBeVisible();
       await expect(firstUnread).toContainText(THREAD_REPLY);
       await expect
         .poll(() => offsetInColumn(page, "[data-inbox-thread-first-unread]"))
         .toBeLessThanOrEqual(8);
       expect(await offsetInColumn(page, "[data-inbox-thread-first-unread]")).toBeGreaterThan(-8);
+
+      // The reader reads on down the thread. Then the Inbox's rows are read again, as a late
+      // read of them lands, and the row now says the anchor is orphaned: the pane says the text
+      // changed over the same card, in the same column, and opens the thread no second time, so
+      // what the reader is reading stays on the line it stood on.
+      await moveColumnTo(page, (await restingColumn(page)).top + 120);
+      await restingColumn(page);
+      const reading = await offsetInColumn(page, "[data-inbox-thread-first-unread]");
+      await focusAfterStaleness(page);
+      await expect(card.getByText(CHANGED_TEXT_SENTENCE)).toBeVisible();
+      await restingColumn(page);
+      const read = await offsetInColumn(page, "[data-inbox-thread-first-unread]");
+      expect(
+        Math.abs(read - reading),
+        `the first unread message stood ${reading} px down the column and stands ${read} px now`
+      ).toBeLessThanOrEqual(1);
+
+      // Open page, in the head's "⋯" menu, opens the thread on its own page. It is read last:
+      // the press brings the head into view, which moves the column.
+      await head.locator("[data-ask-more]").click();
+      await expect(head.getByRole("link", { exact: true, name: "Open page" })).toHaveAttribute(
+        "href",
+        new RegExp(`\\?comment=${threadId}$`)
+      );
+      await expect(head.getByRole("link", { exact: true, name: "Open page" })).toBeVisible();
     }
   } finally {
     await alice.close();
@@ -511,8 +544,13 @@ test("Next change moves the column to the next changed block", async ({ browser 
     // say that.
     await expect.poll(async () => (await restingColumn(page)).top).toBe(0);
 
-    // The first marked block stands far down the document, so the step is a real move.
-    await pane.locator("header").getByRole("button", { exact: true, name: "Next change" }).click();
+    // The first marked block stands far down the document, so the step is a real move. Next
+    // change stands in the document's own head, beside the line that counts what it steps, not
+    // on a loose line over the card (the design's Part 2, 9.6 row 3; step 9's review, fix 5).
+    await pane
+      .locator("[data-approval-marking]")
+      .getByRole("button", { exact: true, name: "Next change" })
+      .click();
     await expect.poll(() => offsetInColumn(page, ".dispatch-change-block")).toBeLessThanOrEqual(8);
     expect(await offsetInColumn(page, ".dispatch-change-block")).toBeGreaterThan(-8);
     expect((await restingColumn(page)).top).toBeGreaterThan(200);
@@ -605,7 +643,9 @@ test("an approval whose answers carry no reading still marks what changed @pr", 
     await expect(pane.getByRole("region", { name: "Document version 2" })).toBeVisible();
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(seed.changedBlocks);
     await expect(
-      pane.locator("header").getByRole("button", { exact: true, name: "Next change" })
+      pane
+        .locator("[data-approval-marking]")
+        .getByRole("button", { exact: true, name: "Next change" })
     ).toBeEnabled();
     await expect(pane.getByText("Could not load this document version.")).toHaveCount(0);
   } finally {

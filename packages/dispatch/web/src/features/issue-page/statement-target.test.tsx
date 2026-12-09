@@ -102,6 +102,9 @@ function renderPage(
 ) {
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   client.setQueryData(["asks", KEY], asks);
+  // The threaded asks a question's card is drawn from (`AskRowCard.tsx`), answered with none,
+  // so a question's row keeps its own words, as it does until that read answers.
+  client.setQueryData(["asks", KEY, "thread"], []);
   for (const read of ["comments", "issue-messages"]) client.setQueryData([read, KEY], []);
   client.setQueryData(["agents"], []);
   const held: { writer?: OutlineWriter } = {};

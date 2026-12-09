@@ -1,5 +1,6 @@
 import { type Mock, spyOn } from "bun:test";
 
+import { noCoverage, noDecisions } from "../../__tests__/waiting-reads";
 import { api } from "../../api/client";
 
 /** Pinned's reads of the issue's questions, comments and messages (`emptyDetailsReads`), which a
@@ -33,13 +34,18 @@ export function emptyDetailsReads(): DetailsReads {
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
-    // Details' People rows count the issue's subscribed agents on every load (`details-more.tsx`).
+    // The header's "⋯" reads the issue's subscribed agents once a reader opens it
+    // (`useIssueSubscribers`).
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     // Details' history reads the issue's log while Details is open (`IssueHistory.tsx`), its step
     // records, each run an entry, and the list of its handoffs.
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listSteps").mockResolvedValue({ issue: "CORE-1", tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
+    // The sidebar's Review group reads the issue's decision records and what its spec's
+    // requirements lack (the design's 11.2), where Details read neither.
+    spyOn(api, "getIssueDecisions").mockResolvedValue(noDecisions()),
+    spyOn(api, "getIssueCoverage").mockResolvedValue(noCoverage("CORE-1")),
   ];
   const pinReads: PinReads = {
     asks: spyOn(api, "listIssueAsks").mockResolvedValue([]),

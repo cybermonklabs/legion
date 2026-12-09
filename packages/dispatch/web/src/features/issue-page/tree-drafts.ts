@@ -412,11 +412,11 @@ function holderOf(
 
 /**
  * The issue's children, each a node of the tree and a row of the outline, one group of them in
- * the issue read's order: its title as its words, and how it stands, what blocks it, who holds it
- * and its key as the tag drawn from the child itself (`IssueChildren.tsx`). The model places a
- * child under the words that filed it once it holds that edge; today's reads hold no such edge,
- * so the group sits under the issue. A child's own tree is its own page, so a child holds no
- * node below it.
+ * the issue read's order: its title as its words, how it stands, what blocks it and who holds it,
+ * and its key before the title, in `ChildIssueLead` (`[data-child-lead]`, `IssueChildren.tsx`),
+ * each drawn from the child itself. The model places a child under the words that filed it once
+ * it holds that edge; today's reads hold no such edge, so the group sits under the issue. A
+ * child's own tree is its own page, so a child holds no node below it.
  */
 function addChildren(drafts: Map<string, Draft>, reads: IssueTreeReads): void {
   const children = reads.issue.children ?? [];

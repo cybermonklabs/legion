@@ -7,24 +7,13 @@ import { apiErrorMessage, issuePatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { Issue, PriorityRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
+import { dsGhostControl, dsGhostControlStart } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
-import {
-  pageFailedText,
-  pagePaneBg,
-  secondaryButtonGroupDisabledText,
-  secondaryButtonGroupHoverBorder,
-} from "../../theme/classes";
-import {
-  dangerText,
-  focusVisibleRing,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-  secondaryButtonBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
-import { useDetailsRefusal } from "../issue/HeaderDetails";
+import { pageFailedText, pageRowHoverBg } from "../../theme/classes";
+import { dangerText, pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { useSidebarRefusal } from "../issue/IssueSidebar";
+import { CONTROL_LABELS } from "../issue-page/page-words";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 import { PriorityChip } from "./PriorityChip";
@@ -53,13 +42,12 @@ export function addPriorityControlName(issueKey: string): string {
 }
 
 /** The name of the picker's trigger on `issueKey`'s line: the add name (`addPriorityControlName`)
- *  where the trigger `adds` - in a row of the new issue page's Details while the issue advances
+ *  where the trigger `adds` - in a row of the new issue page's sidebar while the issue advances
  *  none, where it draws "Add a priority" - and "Edit priorities" everywhere else, since there it
  *  adds and takes off alike, as the labels' trigger is named "Edit labels". That is the page's
  *  word `edit_priorities` (`shared-writes.test.ts` holds the two equal), written out here for the
  *  same reason. Inside `NoTooltips`, while a write of the line and the reads after it are out,
- *  the trigger is named for its save instead (`savingPriorityTriggerName`). The hand-offs of
- *  Details find the trigger by this name (`usePriorityHandOffs`). */
+ *  the trigger is named for its save instead (`savingPriorityTriggerName`). */
 export function priorityTriggerName(issueKey: string, adds: boolean): string {
   return adds ? addPriorityControlName(issueKey) : "Edit priorities";
 }
@@ -250,20 +238,20 @@ export function IssuePriorityLine({
       })
     : apiErrorMessage(write.error, notSaved);
   const failureIsPageWords = stopped || saveFailure === notSaved;
-  // A refused save stands under the header while Details is closed, named by its row; a stopped
-  // write is no refusal.
-  useDetailsRefusal(write.error !== null && !stopped ? saveFailure : null);
-  // In a row of Details, with no priority to stand beside, the trigger says what it does, as the
-  // labels' says "Add a label", because that panel raises no tooltip that could say it instead.
-  // Its name then begins with the words it draws and ends with the joining word and the issue's
-  // key ("Add a priority to CORE-1"), so a voice user says what they read (WCAG 2.5.3 Label in
-  // Name). Everywhere else it draws "+" and is named "Edit priorities", as the labels' trigger is
-  // named "Edit labels". Inside `NoTooltips`, while the write and the reads after it hold the
-  // trigger, it says "Saving priorities…" in place of either, as the labels' says "Saving
-  // labels…", and is named by those words (`savingPriorityTriggerName`); `priorityTriggerName`
-  // gives every other name.
-  const addWords =
-    page !== null && inRow && advances.length === 0 ? page.CONTROL_LABELS.add_priority : null;
+  // A refused save stands under the header while the sidebar is folded, named by its row; a
+  // stopped write is no refusal.
+  useSidebarRefusal(write.error !== null && !stopped ? saveFailure : null);
+  // In a row of the sidebar, with no priority to stand beside, the trigger says what it does,
+  // as the labels' says "Add a label": a bare "+" says nothing, and the row raises no tooltip
+  // that could say it instead. It says it on today's page as well as on the new one (the
+  // design's 11.2, Where it sits; step 9's review, fix 29), from the one word list. Its name
+  // then begins with the words it draws and ends with the joining word and the issue's key
+  // ("Add a priority to CORE-1"), so a voice user says what they read (WCAG 2.5.3 Label in
+  // Name). Everywhere else it draws "+" and is named "Edit priorities", as the labels' trigger
+  // is named "Edit labels". While the write and the reads after it hold the trigger, it says
+  // "Saving priorities…" in place of either, as the labels' says "Saving labels…", and is named
+  // by those words (`savingPriorityTriggerName`); `priorityTriggerName` gives every other name.
+  const addWords = inRow && advances.length === 0 ? CONTROL_LABELS.add_priority : null;
   const savingWords = page !== null && saving ? page : null;
   const triggerName =
     savingWords === null
@@ -318,16 +306,23 @@ export function IssuePriorityLine({
       // itself is never disabled.
       triggerClassName={
         page === null
-          ? `group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative ${PRIORITY_TRIGGER_AFTER_CHIP} md:min-h-8 md:min-w-8 ${focusVisibleRing}`
-          : `inline-flex min-h-11 shrink-0 items-center rounded-full px-2 py-2 text-sm whitespace-nowrap outline-none ${pagePaneBg} ${pageMutedText} hover:text-page-ink md:min-h-7 md:py-1`
+          ? // A ghost control at the design language's one control height, never an outlined
+            // 22 px square among ghost controls (21.2 rule 3; step 9's review, fix 17). With
+            // no words it is the square its mark needs; with them it takes its words' width.
+            // Where it starts the line - "Add a priority", with no chip before it - it hangs
+            // its own padding outside the line, so its words stand on the value's column
+            // (21.2 rule 1 and 22.4 fault 5; the triage's item 30).
+            `${addWords === null ? dsGhostControl : dsGhostControlStart} group max-md:relative ${
+              addWords === null ? "w-7 justify-center px-0 max-md:w-9" : ""
+            } ${PRIORITY_TRIGGER_AFTER_CHIP}`
+          : // The same control inside `NoTooltips`: a ghost in the page's own colours, with no
+            // fill until the pointer is on it, where it drew a filled grey pill (the design's
+            // 21.2 rules 3 and 7; the triage's item 31).
+            `ds-control inline-flex h-7 shrink-0 items-center rounded-md px-2 text-sm whitespace-nowrap outline-none max-md:h-9 ${addWords === null ? "" : "-ml-2 "}${pageMutedText} ${pageRowHoverBg} hover:text-page-ink`
       }
     >
       {page === null ? (
-        <span
-          className={`inline-flex size-5.5 items-center justify-center rounded-lg border text-xs leading-none font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonGroupHoverBorder} ${secondaryButtonGroupDisabledText}`}
-        >
-          +
-        </span>
+        <span>{addWords ?? "+"}</span>
       ) : (
         <span {...page.pageChrome}>
           {savingWords === null ? (addWords ?? "+") : savingWords.ANSWER_LINES.saving_priorities}

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { pageHairBorder, pageRowHoverBg, pageWaitingChip } from "../../../theme/classes";
+import { pageHairBorder, pageRowHoverBg, unreadDotBg } from "../../../theme/classes";
 import {
   focusVisibleRing,
   pageInkText,
@@ -105,11 +105,19 @@ export function ThreadRow({
               <Timestamp at={text.activity} />
             </span>
             {mark === undefined ? null : (
+              // What the count says is that the reader has not read those writes - it stands on
+              // a Comment, a Message and a "Comment on text" record alike - and unread is the
+              // blue dot, never the orange of what waits on the reader (the design's Part 5,
+              // 22.5 fault 7 and 21.2 rule 7; the triage's item 47).
               <span
-                className={`rounded-full border px-1.5 font-semibold tabular-nums ${pageWaitingChip}`}
+                className="inline-flex items-center gap-1 font-semibold tabular-nums"
                 data-thread-mark=""
                 {...authorText}
               >
+                <span
+                  aria-hidden="true"
+                  className={`size-1.5 shrink-0 rounded-full ${unreadDotBg}`}
+                />
                 {mark}
               </span>
             )}

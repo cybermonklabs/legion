@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useRef } from "react";
 
+import { outsideAskCard } from "../inbox/ask-card";
 import { type KeyBinding, useKeymap } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
 import { quotableSelection } from "../threads/quote-reply";
@@ -9,6 +10,7 @@ import type { TreeNode } from "./issue-tree";
 import { type OutlineWriter, replyItemOf, takesAnswer } from "./outline-writer";
 import { KEY_REPORTS } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
+import { focusedRowOptions } from "./row-options";
 import { type DrawnRow, pathTo } from "./tree-fold";
 import { decisionBehind, nextQuestion, rowKeyOf } from "./tree-keys";
 
@@ -232,10 +234,15 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     rows: tree.rows.filter((row): row is NodeRow => row.kind === "node"),
   });
   /** Which row the reader is on, or -1 when the focus is not on one. A control inside a row
-   *  answers with that row: the keys that move the reader are hers wherever she stands in it. */
+   *  answers with that row: the keys that move the reader are hers wherever she stands in it.
+   *  An ask's own card, which a question's row draws (`AskRowCard.tsx`), is the one thing in a
+   *  row that answers with no row: its options and its actions take single keys of their own,
+   *  and a page whose keys write something says for itself that they are not pressed inside a
+   *  card (`inbox/ask-card.ts`). */
   const at = (elements: readonly HTMLElement[]): number => {
     const active = document.activeElement;
-    return active === null ? -1 : elements.findIndex((row) => row.contains(active));
+    if (active === null || !outsideAskCard()) return -1;
+    return elements.findIndex((row) => row.contains(active));
   };
   /** Which row holds the focus itself, or -1 when a control inside one holds it instead: the
    *  row is the reader's place in the tree, and a control in it - a chip, Keep, Change, the
@@ -244,7 +251,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     elements.indexOf(document.activeElement as HTMLElement);
   const inTheTree = (): boolean => {
     const active = document.activeElement;
-    return active !== null && tree.container.current?.contains(active) === true;
+    return active !== null && outsideAskCard() && tree.container.current?.contains(active) === true;
   };
   /** Whether the reader is reading: on the page itself, or on a row of the tree. A key that
    *  moves the tree is not taken from a control somewhere else on the page. */
@@ -629,6 +636,21 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
         const node = focusedRow()?.node;
         return tree.writer !== undefined && node !== undefined && takesAnswer(node);
       },
+    },
+    {
+      // The focused question's own options, picked by the number the row draws them in, as the
+      // Inbox's list picks the options of the ask it has in hand (`inbox/Inbox.tsx`'s `option`).
+      // The key presses the control the row draws, so a pick by key is the pick a press makes
+      // (`NodeRow.tsx`'s `NodeOptions`), and the answer the writer holds carries it into the
+      // card that Answer opens and that sends it (`AskRowCard.tsx`). The issue's priority leaves
+      // `1` to `3` to the question while the reader stands on one (`row-options.ts`).
+      // It ticks the option where it stands and the focus stays on the row, as Answer does.
+      effect: "moves nothing",
+      id: "tree-option",
+      keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
+      label: "Pick option 1–9 of the focused question",
+      run: (event) => focusedRowOptions()[Number(event.key) - 1]?.click(),
+      when: () => focusedRowOptions().length > 0,
     },
     {
       // It moves no focus, but draws rows above the focused row and scrolls that row back on

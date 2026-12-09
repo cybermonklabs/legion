@@ -52,6 +52,7 @@ import {
 } from "./api";
 import { countDocumentSockets, cursorLabel } from "./editor";
 import { nextFrames } from "./frames";
+import { issueReferencedBy } from "./issue-details";
 import {
   seedNoChildren,
   seedReplyNesting,
@@ -107,8 +108,10 @@ import {
   branchMoreIndents,
   branchMoreRows,
   bulletBoxes,
+  type ChildKeys,
   caretInNode,
   caretInRowBlock,
+  childKeys,
   childRow,
   childRows,
   childrenSection,
@@ -141,6 +144,7 @@ import {
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { expectIssueReference } from "./reference-surfaces";
+import { settledValue } from "./settled";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -393,13 +397,18 @@ const UNTYPED_KINDS: readonly string[] = ["comment", "message"];
 
 /**
  * Every row of a typed kind carries its kind's word and its kind's shape on its one tag, but a
- * child issue, whose tag is its key; a turn of the conversation carries neither, its author's
- * name and shape saying whose words it is; and every row its state word and its state's shape
- * where the model holds a state, and nothing where it holds none. Every word and token comes
- * from `page-words.ts`, so a type or state the page draws without declaring one fails here.
- * `tags` is each row's tag by its node's id (`rowTags`).
+ * child issue, which draws no tag and names itself by its key, once, before its title; a turn of
+ * the conversation carries neither, its author's name and shape saying whose words it is; and
+ * every row its state word and its state's shape where the model holds a state, and nothing
+ * where it holds none. Every word and token comes from `page-words.ts`, so a type or state the
+ * page draws without declaring one fails here. `tags` is each row's tag by its node's id
+ * (`rowTags`), and `children` what each child's row names it by (`childKeys`).
  */
-function expectRowVocabulary(rows: readonly DrawnRow[], tags: ReadonlyMap<string, string>): void {
+function expectRowVocabulary(
+  rows: readonly DrawnRow[],
+  tags: ReadonlyMap<string, string>,
+  children: ReadonlyMap<string, ChildKeys>
+): void {
   for (const row of rows) {
     const type = row.type ?? "";
     expect(
@@ -415,12 +424,22 @@ function expectRowVocabulary(rows: readonly DrawnRow[], tags: ReadonlyMap<string
       ).not.toContain(typeGlyph);
       expect(row.author, `row ${row.id} is a ${typeName} and names no author`).not.toBeNull();
     } else if (type === "child_issue") {
-      // G draws the key alone, a link to the child's own page, with no shape beside it: how the
-      // child stands is its facts after its title (`NodeRow.tsx`'s `RowMargin`).
+      // G draws the key alone, a link to the child's own page, before the child's title, with
+      // its status mark and its status word as one unit (`IssueChildren.tsx`'s
+      // `ChildIssueLead`; the triage's item 54), and draws no tag in its margin, where the key
+      // stood as the row's tag before. How the child stands is its facts after its title.
       expect(
         tags.get(row.id ?? ""),
-        `row ${row.id} is a child issue whose tag is not its key`
-      ).toBe(row.id);
+        `row ${row.id} is a child issue and draws a tag in its margin beside its key`
+      ).toBeUndefined();
+      expect(
+        children.get(row.id ?? "")?.keys,
+        `row ${row.id} is a child issue that does not name its key once`
+      ).toEqual([row.id]);
+      expect(
+        children.get(row.id ?? "")?.lead,
+        `row ${row.id} is a child issue whose key does not stand before its title`
+      ).toBe(true);
     } else {
       expect(row.text.toLowerCase(), `row ${row.id} does not say it is a ${typeName}`).toContain(
         typeName
@@ -763,7 +782,7 @@ test("with no filter the page is the conversation, each node edited once, folded
       folded.filter((row) => row.role !== "treeitem").map((row) => row.id),
       "these rows of the tree are no treeitem"
     ).toEqual([]);
-    expectRowVocabulary(folded, await rowTags(page));
+    expectRowVocabulary(folded, await rowTags(page), await childKeys(page));
 
     // No row repeats the issue: the first row is the first node under it (row 2), and it starts
     // at most 15 px under the view row's foot - the prototype's 14 px gap under `#tabs`, and 1 px
@@ -1583,6 +1602,31 @@ test("an issue opened by a link lands on Dashboard with its question waiting, an
         .first();
       await expect(link, `the Inbox draws no link to ${seeded.key} at ${at}`).toBeVisible();
       await link.click();
+      // Below 1280 px a row of the Inbox opens in place, in the reading view the list gives way
+      // to (INFRA-5200), and the issue is one more press away: the link the card's head draws
+      // for it. That link is the issue's own address, which opens Dashboard with its waiting
+      // items (R2), so the reader moves on to Conversation from there, as they do from the
+      // parent's outline below. From 1280 px the row's own link opens the question's address,
+      // which names a node, and the page opens Conversation on it at once.
+      if (!new RegExp(`/issues/${seeded.key}\\b`).test(page.url())) {
+        await page.locator(`a[href$="/issues/${seeded.key}"]`).first().click();
+      }
+      // Where the press landed, so one run says whether the Inbox's link opened the issue at
+      // all or left the reader in the Inbox.
+      await expect(page, `the Inbox's link to ${seeded.key} opened no issue at ${at}`).toHaveURL(
+        new RegExp(`/issues/${seeded.key}\\b`)
+      );
+      if (new RegExp(`/issues/${seeded.key}$`).test(page.url())) {
+        await expect(waiting, `the Inbox's link drew no Dashboard at ${at}`).toBeVisible();
+        await expect(
+          questionItem,
+          `the waiting question is not drawn on Dashboard at ${at}`
+        ).toBeVisible();
+        await focusThePage(page);
+        await page.keyboard.press("t");
+        await page.keyboard.press("c");
+        await expect(page).toHaveURL(new RegExp(`${presetPath(seeded.key, "conversation")}$`));
+      }
       await expectIssuePageDrawn(page);
       await expectOpeningLanded(page);
       await expect
@@ -3202,10 +3246,18 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
       "a[href]:visible, [data-dispatch-ref]:visible, [data-dispatch-href]:visible"
     );
     // The page's reads went quiet before the walk over the rows, and the poll above saw the
-    // pinned decision draw the links in its words, so one count holds every link drawn.
-    const linkCount = await links.count();
+    // pinned decision draw the links in its words. The sidebar's own reads - its blockers, its
+    // documents, its pull requests - land after the page draws (the design's 11.2), and each
+    // brings links of its own, so the count is taken once it holds still: a count taken before
+    // them named a link that was gone by the time the walk reached it.
+    const linkCount = await settledValue("the links the issue page draws", () => links.count());
     for (let index = 0; index < linkCount; index += 1) {
-      await links.nth(index).hover();
+      const link = links.nth(index);
+      // A link the sidebar's own reads draw can go while the walk is under way - a blocker's
+      // list redrawn, a document's name landing (the design's 11.2) - and a link that is no
+      // longer drawn opens no card either, so the walk passes over it.
+      if ((await link.count()) === 0) continue;
+      await link.hover();
       // A pointer resting on the link past the delay a card opens after on every other page:
       // the absence is the claim, so the wait is the span the card would have taken to open.
       await page.waitForTimeout(resting);
@@ -3223,7 +3275,7 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
     // and the reading holds with the colours forced. A greyscale filter is not the test - today's
     // three muted states already differ in luminance and would pass one.
     const drawn = await drawnRows(page);
-    expectRowVocabulary(drawn, await rowTags(page));
+    expectRowVocabulary(drawn, await rowTags(page), await childKeys(page));
     const states = statesDrawn(drawn);
     expect(
       [...new Set(states.values())].length,
@@ -3246,7 +3298,7 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
     // colour they take away, such as a box's background.
     await page.emulateMedia({ forcedColors: "active" });
     const forced = await drawnRows(page);
-    expectRowVocabulary(forced, await rowTags(page));
+    expectRowVocabulary(forced, await rowTags(page), await childKeys(page));
     // The rows were drawn and read just above with the colours forced, and the assertion below
     // holds this read to those rows before the loop walks them.
     const painted = await shapesPainted(page);
@@ -4607,8 +4659,14 @@ test("a statement of a document the server admits read-only shows no cue that it
 // reader, would have chosen what stands near the lost place. The comments read is answered
 // without that comment as the server's answer reaches the page. The half the reader causes is
 // the last row of `issue-page-l.e2e.ts`.
-// SLOW(>=2s): the whole issue seeded and loaded, then waited on until the read after the event
-// has drawn the outline without the comment.
+// The row the read drops takes 51 px off the page's content, and a reader standing within that
+// much of the end of the page is pulled back to the new end by the browser itself, which is no
+// scroll of the page's and would read here as one. So the row stages the page to run on well
+// past the focused row: ten comments of its own stand under the seed's two threads, below the
+// row the read drops, and the row reads how far the reader stands from the end before the
+// event and fails where that staging no longer holds.
+// SLOW(>=2s): the whole issue seeded with ten comments more, loaded, then waited on until the
+// read after the event has drawn the outline without the comment.
 test("a read that drops the focused row with no act of the reader's leaves the focus on the page's body and scrolls nothing", async ({
   browser,
 }) => {
@@ -4616,6 +4674,13 @@ test("a read that drops the focused row with no act of the reader's leaves the f
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     const [gone = "", other = ""] = seeded.comments.threads;
     expect(other, "the seed holds fewer than two comment threads").not.toBe("");
+    // Ten comments of this row's own, written after the seed's two threads, so they stand under
+    // the row the read drops and the page runs on well past where the reader lands.
+    for (let index = 1; index <= 10; index += 1) {
+      await createComment(seeded.key, {
+        body: `A comment standing under the thread the read drops (${index}).`,
+      });
+    }
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectIssuePageDrawn(page);
@@ -4640,6 +4705,15 @@ test("a read that drops the focused row with no act of the reader's leaves the f
     // Where the page stands once the row holds the focus, before the event.
     await nextFrames(page);
     const scrolled = await page.evaluate(() => window.scrollY);
+    // The staging this row rests on: the reader stands further from the end of the page than the
+    // 51 px the dropped row takes off its content, so nothing but the page can move the scroll.
+    const room = await page.evaluate(
+      () => Math.max(0, document.documentElement.scrollHeight - window.innerHeight) - window.scrollY
+    );
+    expect(
+      room,
+      `the reader stands ${Math.round(room)} px from the end of the page, inside the 51 px the dropped row takes off its content, so the browser's own pull-back to the new end would read as a scroll of the page's`
+    ).toBeGreaterThan(51);
     await resolveComment(other);
     await expect(
       nodeRow(page, gone),
@@ -4712,6 +4786,11 @@ test("the keys of a row's editor move its caret and edit inside the node's own b
 }) => {
   test.setTimeout(120_000);
   const { context, page, seeded } = await openTree(browser);
+  // The sidebar stands beside the body from 1280 px up (the design's 11.2) and takes 352 px of
+  // the column, so a statement that was one line in `openTree`'s 1280 px window wraps there,
+  // and one ArrowDown no longer moves from its last line. The window is widened by the
+  // sidebar's column, so the body is as wide as it was and the statement is one line again.
+  await page.setViewportSize({ height: 900, width: 1632 });
   try {
     await expectTreeDrawn(page);
     const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
@@ -4975,9 +5054,17 @@ test("Tab from a row's editor passes over the controls of an ask another block d
       `Tab from the row's editor left the focus in an editor's box, on ${afterTab.name}`
     ).toBe(false);
     expect(afterTab.inAsk, `Tab stopped on the ask's ${afterTab.name}`).toBe(false);
+    // What references the issue stands at the foot of the page now, under the body and over the
+    // box the reader writes in (the design's 11.3: "'Referenced by (N)' at the foot of the
+    // page"), so it is the first tab stop after the row's box, and the box is the next.
+    await expect(
+      issueReferencedBy(page).getByRole("button"),
+      `Tab from the row's editor went to ${afterTab.name}, not the first tab stop after its box`
+    ).toBeFocused();
+    await page.keyboard.press("Tab");
     await expect(
       composerField(page),
-      `Tab from the row's editor went to ${afterTab.name}, not the first tab stop after its box`
+      "a second Tab from the row's editor did not reach the box at the foot"
     ).toBeFocused();
     await expect(editable, "Tab from the row's editor did not end the editing").toHaveCount(0);
     expect(await caretInNode(page), "a caret stayed in a row after Tab").toBe(false);
@@ -5075,9 +5162,16 @@ test("Tab from a row's editor stops at the references button of the node's own b
         1
       );
       await page.keyboard.press("Tab");
+      // What references the issue is the stop between the body and the box at the foot (the
+      // design's 11.3), so the box is one Tab further on.
+      await expect(
+        issueReferencedBy(page).getByRole("button"),
+        "Tab from the statement's references button did not go past every other block's to what references the issue"
+      ).toBeFocused();
+      await page.keyboard.press("Tab");
       await expect(
         composerField(page),
-        "Tab from the statement's references button did not go past every other block's to the first tab stop after the editor's box"
+        "Tab from what references the issue did not reach the box at the foot"
       ).toBeFocused();
       await expect(editable, "Tab out of the editor's box did not end the editing").toHaveCount(0);
     }

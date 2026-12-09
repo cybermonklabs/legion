@@ -1,7 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 
 import type { Actor } from "../web/src/api/types";
-import type { MarginSection } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE } from "../web/src/features/issue-page/show-more-fixture";
 import { setLiveSessions } from "./agents";
@@ -27,52 +26,41 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { issueSidebar } from "./issue-page";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
 
 /**
- * What the browser rows of `issue-page-h.e2e.ts` read of Details: the locators of its panel and
- * the one seed its rows open. The rows of `issue-page-m.e2e.ts` read its locators too.
+ * What the browser rows of `issue-page-h.e2e.ts` read of the sidebar, where every property the
+ * Details panel held now stands (the design's Part 2, 11.2): the locators inside it and the one
+ * seed its rows open. The rows of `issue-page-m.e2e.ts` read its locators too.
  *
- * `e2e/issue-page.ts` opens the new page and Details (`phase`, `gotoIssue`, `openDetails`,
- * `closeDetails`); this file adds what reads the panel inside it.
+ * `e2e/issue-page.ts` opens the new page and the sidebar (`phase`, `gotoIssue`, `openDetails`,
+ * `closeDetails`) and finds the sidebar itself, `[data-issue-sidebar]` (`issueSidebar`); this
+ * file adds what reads inside it.
  *
- * - **The panel** `[data-testid="issue-margin"]`, the host the details slot's panel is appended to
- *   inside the drawer (`IssueMargin.tsx`'s `IssueMarginCards`).
- * - **A section** `[data-margin-section="<name>"]`, whose heading is the one button that closes
- *   and opens it, with `aria-expanded`.
- * - **A row** of a section: the label column and the value, found by the label's words.
+ * - **A group** `[data-sidebar-group="<name>"]` (`SidebarGroup`).
+ * - **A row** of a group, `[data-sidebar-row="<label>"]`, by the label it stands under
+ *   (`SidebarRow`).
  * - **Pinned** `[data-testid="issue-pins"]`.
- * - **Files and documents** `[data-testid="issue-files"]`, the list of the issue's documents
- *   and files inside the panel, one link each.
+ * - **Files and documents** `[data-sidebar-row="Files and documents"]`, the Code group's row of
+ *   the issue's documents and files: its count (`[data-sidebar-files-count]`) is the control
+ *   that opens them, one link each.
  * - **The Legion block**, the region named `CONTROL_LABELS.legion.heading` directly above the
  *   history, whose lines are `[data-legion-line="phase|place|read"]` (`LegionBlock.tsx`).
  */
 
-/** The details slot's panel, inside Details. */
-export function marginSlot(page: Page): Locator {
-  return page.getByTestId("issue-margin");
+/** One group of the sidebar, by its name (`SidebarGroup`). */
+export function marginSection(page: Page, group: string): Locator {
+  return issueSidebar(page).locator(`[data-sidebar-group="${group}"]`);
 }
 
-export function marginSection(page: Page, section: MarginSection): Locator {
-  return marginSlot(page).locator(`[data-margin-section="${section}"]`);
-}
-
-/** The one control that opens and closes a section: its heading. */
-export function marginSectionDisclosure(page: Page, section: MarginSection): Locator {
-  return marginSection(page, section).getByRole("button").first();
-}
-
-/** One row of Details, by the words of its label column: the row's label and its value. */
+/** One property of the sidebar, by the name it stands under: a row of a group (`SidebarRow`),
+ *  or a group of its own where the design gives the property one - the labels (11.2). */
 export function detailsRow(page: Page, label: string): Locator {
-  return marginSlot(page)
-    .locator("[data-margin-section] > div > div")
-    .filter({ has: page.getByText(label, { exact: true }) });
-}
-
-/** The one control that adds a property with no value yet, under Development's rows. */
-export function addControl(page: Page): Locator {
-  return marginSlot(page).getByRole("button", { exact: true, name: CONTROL_LABELS.add });
+  return issueSidebar(page).locator(
+    `[data-sidebar-row="${label}"], [data-sidebar-group="${label}"]`
+  );
 }
 
 /** The reader's pins, under the sections. */
@@ -80,9 +68,11 @@ export function pinsList(page: Page): Locator {
   return page.getByTestId("issue-pins");
 }
 
-/** Files and documents' list, inside the panel: one entry, a link, for each. */
+/** Files and documents, the sidebar's row of the Code group: its count, as the control that
+ *  opens the issue's documents and files, and the list that press draws, one link each (the
+ *  design's 11.2, Code; step 9's review, fix 29). Details drew them under `issue-files`. */
 export function filesList(page: Page): Locator {
-  return marginSlot(page).getByTestId("issue-files");
+  return issueSidebar(page).locator('[data-sidebar-row="Files and documents"]');
 }
 
 /** The project every issue of the seed is in. */
@@ -361,7 +351,7 @@ export async function seedLegionBlock(): Promise<LegionBlockSeed> {
 
 /** The Legion block, inside Details, by its heading (`LegionBlock.tsx`). */
 export function legionBlock(page: Page): Locator {
-  return marginSlot(page).getByRole("region", {
+  return issueSidebar(page).getByRole("region", {
     exact: true,
     name: CONTROL_LABELS.legion.heading,
   });

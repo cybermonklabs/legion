@@ -194,36 +194,32 @@
  /*
   * @sjawhar/proof-editor additions.
   * Comment/Suggest/Ask selection bar (see ../dispatch-action-bar.ts), the
-@@ -948,3 +955,48 @@ span[data-dispatch="ask"] {
+@@ -948,3 +955,44 @@ span[data-dispatch="ask"] {
    animation: dispatch-mark-pulse 1.2s ease-out;
    border-radius: 2px;
  }
 +
 +/*
-+ * A reference drawn as its target's title (see ../reference-decorations.ts). The stored text
-+ * stays in the document and is only hidden while its title stands in its place, so the title
-+ * takes one line however long it is: a paragraph a reference sits in must not reflow around a
-+ * document's name, and a title too long for the line is cut with an ellipsis. It is never wider
-+ * than the block it sits in, so a narrow column (a phone) cuts it there rather than scroll. In a
-+ * table cell the cap is 24em alone: a cell's width comes from what it holds, so a percentage of
-+ * it is ignored while the column is sized, which would size the column to the whole title.
++ * A reference drawn as its target's title (see ../reference-decorations.ts). The title stands in
++ * the document's own flow, where the stored address stood, and the stored text is taken out of
++ * it: so the title covers none of the words after it, leaves no blank where it is shorter than
++ * the address it stands for, and is never cut inside its key (the design's 21.2 rules 4, 5 and
++ * 10). A title too long for the room its line has left wraps between its words, as the words
++ * around it do, and the mark and the key it begins with keep one line of their own
++ * (`titleWidget`), so no key is ever broken after its hyphen (22.4 fault 3).
 + */
 +.dispatch-reference-text {
 +  display: none;
 +}
 +
 +.dispatch-reference {
-+  display: inline-block;
-+  max-width: min(24em, 100%);
-+  overflow: hidden;
-+  text-overflow: ellipsis;
-+  white-space: nowrap;
-+  vertical-align: bottom;
 +  cursor: pointer;
 +}
 +
-+:is(td, th) .dispatch-reference {
-+  max-width: 24em;
++/* The mark and the key a title begins with are one word: they never break apart, and no line
++   ends inside the key. */
++.dispatch-reference-key {
++  white-space: nowrap;
 +}
 +
 +/*

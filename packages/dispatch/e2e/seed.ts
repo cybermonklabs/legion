@@ -108,6 +108,17 @@ const tables = [
   // by its state and its node row stays.
   "priority_tuples",
   "priority_nodes",
+  // The stored projection of the `advances` walk, which a priority's reads take their member
+  // issues from once the boot fill has recorded itself done (migration
+  // 20261203101732_priority_members, `api/priority_queries.go`). It declares no foreign key to
+  // `issues` or `priority_nodes`, so the closure below does not find it: a membership a row
+  // wrote - by reparenting an issue under one that advances a priority, or by stating an
+  // `advances` of its own - would otherwise stand in the next row's work table and off its
+  // fault lists, under the issue key and the priority id that row seeds again
+  // (dispatch://INFRA-6758). The fill's own row stays (`priority_members_fill`, migration
+  // 20261203101734): it records that the fill finished, and a reset that took it would leave
+  // every read walking the issues and the server reporting a progress row that is gone.
+  "priority_members",
   // The step records Legion's daemon writes of an issue, and their tuple log (the
   // `workflow_nodes` migration). No foreign key reaches either table, so the closure below does
   // not find them: a step a row wrote would otherwise stand in the next row's Steps tab, under
@@ -123,6 +134,31 @@ const tables = [
   "search_text_versions",
   "search_text_versions_spec",
   "search_text_versions_fill",
+  // The projection of the five searched kinds, and the queue its worker fills it from
+  // (migrations 20261201082431_search_items and 20261201082432_search_items_queue). Neither
+  // declares a foreign key, so the closure below does not find them: an item a row wrote would
+  // otherwise stand under the issue key the next row's issues take again - nothing reads the
+  // table in this release, and the release that moves search onto it would read the row of an
+  // issue that is gone - and a write a row left queued would be drained into the next row's
+  // projection. `search_items_fill` stays, as `priority_members_fill` does: it is where the
+  // boot fill recorded that it finished.
+  "search_items",
+  "search_items_queue",
+  // The term-count changes a pass has not applied yet (migration
+  // 20261101182508_search_term_queue). The counts themselves (`search_term_stats`,
+  // `search_term_totals`) cascade from `projects`, which the closure below finds; the queue
+  // declares no foreign key, so a change a row left queued would be applied by the next row's
+  // pass to the counts of the project key that row seeds again, as a pending delivery change
+  // would land in the next row's log.
+  "search_term_queue",
+  // The CI results recorded of a check, and the runs the intake has read (migrations
+  // 20261116094741_spec_check_results and 20261201131239_spec_check_run_reads). Neither
+  // declares a foreign key, so the closure below does not find them: a result a row recorded
+  // would otherwise stand among the next row's results for the project, repository and commit
+  // it seeds again, and a run a row read would make the next row's intake refuse that run as
+  // one it has read already.
+  "spec_check_results",
+  "spec_check_run_reads",
   "user_sessions",
   // The stored projections, queues and memos of the rows above, keyed by an issue key, a
   // priority id, a document's or a text's uuid, a session id, a person or a pull request the fake

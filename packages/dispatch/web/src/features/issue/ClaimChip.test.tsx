@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
@@ -7,10 +7,10 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
+import { answerWaitingReads } from "../../__tests__/waiting-reads";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { ClaimHolderLiveness, Issue, IssueDetails, Subscriber } from "../../api/types";
 import { runningAgent } from "../credentials/agent-fixture";
@@ -20,9 +20,8 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { claimIsTakeable } from "./ClaimChip";
-import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
-import { IssueHeader } from "./IssueHeader";
-import { stateForIssue } from "./pins";
+import { mockHeaderReads } from "./header-fixture";
+import { HeaderWithSidebar } from "./header-host-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -52,6 +51,9 @@ function header(
   };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const restoreReads = mockHeaderReads();
+  // The header counts what waits on the reader from its own reads (`answerWaitingReads`); these
+  // rows are about the claim, so nothing waits.
+  const waitingReads = answerWaitingReads(details);
   const wrapper = ({ children }: { children: ReactNode }) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -60,21 +62,13 @@ function header(
     </MemoryRouter>
   );
   const user = userEvent.setup();
-  const view = render(
-    <IssueHeader
-      documentArtifact={undefined}
-      isClosed={false}
-      issue={details}
-      priorityWrite={idlePriorityWrite}
-      state={stateForIssue(undefined, issue.key)}
-    />,
-    { wrapper }
-  );
+  const view = render(<HeaderWithSidebar issue={details} />, { wrapper });
   return {
     client,
     unmount: () => {
       view.unmount();
       restoreReads();
+      waitingReads();
     },
     user,
   };
@@ -104,7 +98,9 @@ test("a claimed issue names its holder and releases the claim from the header", 
       ).toBe("running")
     );
     expect(screen.queryByText("not running")).not.toBeInTheDocument();
-    await view.user.click(screen.getByRole("button", { name: "Release the claim on CORE-1" }));
+    // The sidebar's control says in words what a tooltip would, so its name runs on past the
+    // key: "Release the claim on CORE-1 so another agent can take the issue" (R6).
+    await view.user.click(screen.getByRole("button", { name: /^Release the claim on CORE-1/ }));
     await waitFor(() => expect(release).toHaveBeenCalledWith("CORE-1", keyedAttempt));
   } finally {
     view.unmount();
@@ -148,7 +144,7 @@ test("a release that fails says so and offers a retry", async () => {
   const view = header({ ...base, claim });
   try {
     await view.user.click(
-      await screen.findByRole("button", { name: "Release the claim on CORE-1" })
+      await screen.findByRole("button", { name: /^Release the claim on CORE-1/ })
     );
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Could not release this claim.");
@@ -414,13 +410,12 @@ const planner: Subscriber = {
   topics: [],
 };
 
-afterEach(() => window.localStorage.removeItem(ALICE_DETAILS_KEY));
-
-/** Opens the header's subscriber list, in Details, and presses Planner's Unsubscribe and the
- *  dialog's Confirm, the Confirm on the held clock when `held`. */
+/** Opens the header's subscriber list, which its "⋯" menu holds (the design's Part 2, 11.1),
+ *  and presses Planner's Unsubscribe and the dialog's Confirm, the Confirm on the held clock
+ *  when `held`. */
 async function unsubscribePlanner(user: UserEvent, held: boolean) {
-  await openIssueDetails(user);
-  await user.click(await screen.findByRole("button", { name: /^Subscribers: 1/ }));
+  await user.click(await screen.findByRole("button", { name: "More" }));
+  await user.click(await screen.findByRole("button", { name: "Agents following (1)" }));
   const subscribed = screen.getByRole("region", { name: "Subscribed agents" });
   await user.click(within(subscribed).getByRole("button", { name: "Unsubscribe" }));
   const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" });
@@ -439,7 +434,7 @@ test("a release the reader stopped says Retry sends it again, not that it failed
   const release = spyOn(api, "releaseIssueClaim").mockRejectedValue(dropped());
   const view = header({ ...base, claim });
   try {
-    const button = await screen.findByRole("button", { name: "Release the claim on CORE-1" });
+    const button = await screen.findByRole("button", { name: /^Release the claim on CORE-1/ });
     jest.useFakeTimers();
     await userOnFakeClock().click(button);
     await stopTheLateWrite(view.client);
@@ -565,8 +560,10 @@ test("an unsubscribe answered SUBSCRIBER_NOT_FOUND is the unsubscribe done, not 
   const view = header(base);
   try {
     await unsubscribePlanner(view.user, false);
+    // Choosing a row closes the menu, so the count is read where it stands, in the menu.
+    await view.user.click(await screen.findByRole("button", { name: "More" }));
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^Subscribers: 0/ })).toBeDefined()
+      expect(screen.getByRole("button", { name: "Agents following (0)" })).toBeDefined()
     );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   } finally {

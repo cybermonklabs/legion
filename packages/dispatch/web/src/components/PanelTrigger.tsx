@@ -14,6 +14,13 @@ import { heldPress } from "./held-press";
 export const PANEL_FRAME =
   "flex max-h-[min(20rem,calc(100dvh-16px))] w-64 max-w-[calc(100vw-16px)] flex-col overflow-y-auto rounded-lg border shadow-lg";
 
+/** The frame of a field list (`field-list.tsx`; the panels design, 4.1 and 4.5): as wide as its
+ *  rows, 294 px with its 4 px inset and its 1 px edge, and as tall as the window's room under the
+ *  trigger rather than 20 rem, so a field's choices open in place with no scroll of their own
+ *  but a long list's. The Inbox's **Filter** and **View** and the phone's options sheet. */
+export const FIELDS_FRAME =
+  "flex max-h-[calc(100dvh-16px)] w-[294px] max-w-[calc(100vw-16px)] flex-col overflow-y-auto rounded-lg border p-1 shadow-lg";
+
 /**
  * How a trigger is drawn where it does not keep its own look, a bordered button on the muted
  * surface that says its count after its label, at zero as well:
@@ -58,6 +65,11 @@ export interface PanelTriggerProps {
    *  that opens its panel by itself, from a choice it stored, passes false for that open, so the
    *  focus starts where the page starts (the Board). Read as the panel opens. */
   readonly focusOnOpen?: boolean;
+  /** Whether the panel is a field list (`field-list.tsx`) rather than a list of rows or of
+   *  stacked controls: its frame is the list's own width (`FIELDS_FRAME`) in place of 16 rem,
+   *  with no 20 rem cap, and the trigger keeps its pressed look, the muted fill, while the panel
+   *  stands open (the panels design, 4.1). Off by default, so every other panel keeps its frame. */
+  readonly fields?: boolean;
   readonly label: ReactNode;
   readonly onOpenChange: (open: boolean) => void;
   /** The host owns it, so a page keeps one panel open at a time rather than a row of them. */
@@ -126,6 +138,7 @@ export function PanelTrigger({
   control = CONTROL.panelTrigger,
   count,
   describedBy,
+  fields = false,
   focusOnOpen,
   label,
   onOpenChange,
@@ -190,7 +203,8 @@ export function PanelTrigger({
       </>
     );
   }
-  const tone: BarTone = look?.filled === true ? "filled" : counted ? "tint" : "quiet";
+  const tone: BarTone =
+    look?.filled === true ? "filled" : counted ? "tint" : fields && open ? "pressed" : "quiet";
   const corners = look?.joined === true ? "rounded-l-lg" : "rounded-lg";
   const className =
     look !== undefined
@@ -236,7 +250,9 @@ export function PanelTrigger({
           anchorRef={trigger}
           className={
             panelClassName ??
-            `${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`
+            (fields
+              ? `${FIELDS_FRAME} text-sm font-normal ${card}`
+              : `${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`)
           }
           focusOnOpen={focusOnOpen}
           label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}

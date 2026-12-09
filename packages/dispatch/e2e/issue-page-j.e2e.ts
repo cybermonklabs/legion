@@ -1996,10 +1996,16 @@ test("the Spec view's column heads stay under the header's band after a scroll",
       .toBeGreaterThan(0);
     await page.evaluate(() => window.scrollBy(0, 800));
     await nextFrames(page);
+    // The band is slim once the page has scrolled - the key and the title stand on one line
+    // (the design's 11.1, the paragraph under the table) - and publishes that height, which is
+    // what the heads stick under; the one read at the page's top is the whole band's.
+    const stuck = await page.evaluate(() =>
+      getComputedStyle(document.documentElement).getPropertyValue("--issue-identity-height").trim()
+    );
     const top = (await body.locator("[data-spec-head]").boundingBox())?.y ?? Number.NaN;
     expect(
-      Math.abs(top - Number.parseFloat(band)),
-      `after a scroll of 800 px the heads' top is not --issue-identity-height (${band})`
+      Math.abs(top - Number.parseFloat(stuck)),
+      `after a scroll of 800 px the heads' top is not --issue-identity-height (${stuck}), the band being ${band} at the page's top`
     ).toBeLessThanOrEqual(1);
   });
 });

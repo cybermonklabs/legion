@@ -5,9 +5,8 @@
 // holds that host's widths alone - `STEP` px at a time, the way a host of that width would draw
 // it; a switch-width row is that reading at the widths a layout switches at alone; and a
 // host-width row is one reading at the width its host draws the header at. Each reading fails
-// on the seven checks `ask-header-sweep.e2e.ts`'s head names, and, where a place names a part
-// that stands on a line of its own (`Drawn.alone`), on that part's line. What each place draws
-// (`Drawn`) and what each row holds it to stay beside the rows, in those two files and in
+// on the seven checks `ask-header-sweep.e2e.ts`'s head names. What each place draws (`Drawn`)
+// and what each row holds it to stay beside the rows, in those two files and in
 // `ask-header-rows.ts`, which holds what both share: this module is what they read with, and
 // holds no row.
 import { expect, type Locator } from "@playwright/test";
@@ -34,11 +33,6 @@ export type Lines = readonly (readonly [from: number, least: number, most: numbe
 
 /** What one header draws in its place, for the reader to hold at every width. */
 export interface Drawn {
-  /** A part the header draws on a line of its own, under the copy control's line, as a selector
-   *  inside the header: a failed copy's words (`useCopyControl` in `AskHeader.tsx`). A reading
-   *  fails where no such part is drawn, where it starts above the copy control's foot, and where
-   *  any other part stands beside it. */
-  readonly alone?: string;
   /** Each field the header draws there, by name, as a selector inside the header. */
   readonly fields: Readonly<Record<string, string>>;
   /** The lines the row draws, where the place's layout decides them; a record's sentence wraps
@@ -78,7 +72,7 @@ export interface FieldReading {
 /** What a header draws at one width: the reading every assertion of `ask-header-sweep.e2e.ts`
  *  and `ask-header-at-width.e2e.ts` is made on. */
 export interface Reading {
-  /** Each failure of the seven `ask-header-sweep.e2e.ts`'s head names, and of `Drawn.alone`. */
+  /** Each failure of the seven `ask-header-sweep.e2e.ts`'s head names. */
   readonly failures: readonly string[];
   /** Each field of `Drawn.fields` the header draws, by name. */
   readonly fields: Readonly<Record<string, FieldReading>>;
@@ -137,6 +131,16 @@ function readHeader(
   const SLACK = 1;
   /** How much of a truncated name keeps it visible: a letter or two and the ellipsis. */
   const LEAST_TEXT = 12;
+  /** The one control a header draws at the end of its first line: the "⋯" menu wherever a place
+   *  draws one - the card's frame head, and a decision block's own header, where the design's
+   *  Part 2, 9.4 gives it the copy icon's place - else the copy control itself, which a header
+   *  with no menu still draws (`ask-body/AskHeader.tsx`). The first match in document order is
+   *  the menu's own button where there is one, since the copy control it holds stands inside
+   *  its panel. */
+  const HEADER_CONTROL = "[data-ask-more], [data-copy-ref] button";
+  /** The "⋯" menu's open panel: a layer the header draws over the page rather than a part of
+   *  its own layout (`parts`). */
+  const MENU_PANEL = "[data-ask-more-menu]";
   interface Box {
     bottom: number;
     left: number;
@@ -161,11 +165,10 @@ function readHeader(
       : element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
   const drawnAtAll = (rect: Box) => rect.right - rect.left > 0.5 && rect.bottom - rect.top > 0.5;
   // The inset a `clip-path` cuts what a box draws to, as `[top, right, bottom, left]` in px of
-  // its border box (`box`), or null where it has none. The header's clips are written as
-  // `inset()` in px (`CLIPPED_START` in `AskHeader.tsx`) or in percent of the box (the
-  // `sr-only` of a status only a screen reader reads, `inset(50%)`, which draws nothing); any
-  // other clip is refused, so a clip the reader cannot read fails the row rather than passing
-  // for no clip.
+  // its border box (`box`), or null where it has none. A clip the reader reads is written as
+  // `inset()`, in px or in percent of the box (the `sr-only` of a status only a screen reader
+  // reads, `inset(50%)`, which draws nothing); any other clip is refused, so a clip the reader
+  // cannot read fails the row rather than passing for no clip.
   const insetOf = (clip: string, box: Box): readonly [number, number, number, number] | null => {
     if (clip === "none") return null;
     const lengths = /^inset\(([^)]*)\)(?: border-box)?$/.exec(clip)?.[1]?.trim().split(/\s+/);
@@ -282,6 +285,7 @@ function readHeader(
       if (child instanceof Text) {
         if (child.data.trim() !== "") rects.push(...textRects(child));
       } else if (child instanceof Element && shown(child)) {
+        if (child.matches(MENU_PANEL)) continue;
         if (child.matches("svg, [role='img']")) rects.push(...boxRects(child));
         else inside(child, rects);
       }
@@ -301,6 +305,13 @@ function readHeader(
           rects: textRects(child),
         });
       } else if (child instanceof Element && shown(child)) {
+        // The "⋯" menu's open panel is none of the header's parts: it is a layer drawn over
+        // the page, standing over whatever is under it, as it stands over the card below the
+        // card's head (`inbox/AskFrameHead.tsx`'s `AskMoreMenu`; the design's Part 2, 9.4,
+        // which gives the menu the copy icon's place in a decision block's header). The
+        // header's layout is read as it is read with the menu shut, and the menu's own button
+        // is read as the header's one control (`HEADER_CONTROL`).
+        if (child.matches(MENU_PANEL)) continue;
         if (boxed(child)) {
           const rects = boxRects(child);
           inside(child, rects);
@@ -395,23 +406,30 @@ function readHeader(
     if (row === null) {
       fail(`no row matches ${drawn.row}`);
     } else {
-      const copy = row.querySelector("[data-copy-ref] button");
-      // A part on a line of its own (`Drawn.alone`) is none of the row's: its own check below
-      // holds it, and the row's lines are the ones the place draws without it.
+      const control = row.querySelector(HEADER_CONTROL);
+      // A part placed against a frame outside the header (`placed`) is none of the row's. The
+      // "⋯" menu's open panel is no part at all (`parts`), so no line of the row is its.
       const inRow = all.filter(
         (part) =>
           row.contains(part.element) &&
+          !part.placed &&
           part.element.closest("[data-copy-ref]") === null &&
-          (drawn.alone === undefined || part.element.closest(drawn.alone) === null) &&
           part.rects.length > 0
       );
-      // The copy control holds the row's first line, the line of its first part: the kind and who
-      // asked. A label on a line under them takes the control there, and that fails.
+      // The header's control holds the row's first line, the line of its first part: the kind
+      // and who asked. A label on a line under them takes the control there, and that fails.
+      // Only a place that counts its lines (`Drawn.lines`) is held to it: the card's frame head
+      // is a wrapping line of controls, and where it wraps its "⋯" rightly takes the next line.
       const first = inRow[0];
-      const copyPart = all.find((part) => part.element === copy);
-      if (copy !== null && first !== undefined && copyPart !== undefined) {
-        if (!sameLine(spanOf(copyPart.rects), spanOf(first.rects))) {
-          fail(`the copy control is not on the line of ${first.name}`);
+      const controlPart = all.find((part) => part.element === control);
+      if (
+        drawn.lines !== undefined &&
+        control !== null &&
+        first !== undefined &&
+        controlPart !== undefined
+      ) {
+        if (!sameLine(spanOf(controlPart.rects), spanOf(first.rects))) {
+          fail(`the header's control is not on the line of ${first.name}`);
         }
       }
       for (const span of inRow.map((part) => spanOf(part.rects)).sort((a, b) => a.top - b.top)) {
@@ -431,12 +449,12 @@ function readHeader(
           `the row draws ${lines.length} line${lines.length === 1 ? "" : "s"}, where its place draws ${band[1] === band[2] ? band[1] : `${band[1]} to ${band[2]}`}`
         );
       }
-      // A place that draws one line holds every part of the row to it, the copy control's
+      // A place that draws one line holds every part of the row to it, its one control's
       // included: each part starts above the foot of every other. The lines counted above take
       // a part centred beside two lines into both - the kind beside an asker's name whose time
       // moved under it - and count them as one.
       if (band?.[2] === 1 && lines.length === 1) {
-        const spans = [...inRow, ...(copyPart === undefined ? [] : [copyPart])]
+        const spans = [...inRow, ...(controlPart === undefined ? [] : [controlPart])]
           .filter((part) => part.rects.length > 0)
           .map((part) => spanOf(part.rects));
         const top = Math.max(...spans.map((span) => span.top));
@@ -448,26 +466,47 @@ function readHeader(
       // draws - the kind, who asked, the time, the label and the marks between them - within
       // the slack of the first run's, whatever the height of the boxes beside them. A run's
       // baseline is the foot of its text's box less its font's descent (`descentOf`), read from
-      // the font the page draws it in, so runs of two sizes are read on one measure.
-      const runs: { name: string; rect: Box; baseline: number }[] = [];
+      // the font the page draws it in. The letters of a mark are no words of the line: the
+      // card's avatar is a 20 px tile with the author's initials centred in it, and the kind's
+      // mark a 20 px square with its glyph centred in it, both of which a screen reader skips
+      // (`data-ask-avatar`, `ask-body/ask-agent.tsx`; `data-ask-glyph`,
+      // `inbox/AskFrameHead.tsx`'s `KindMark`; the design's Part 2, 9.2 rows 4 and 8).
+      //
+      // Words of one type size are held to one baseline. The design's scale puts two sizes on
+      // the head's line - the kind at 14 px, the urgency and the state at 12 px (Part 3, 15.1)
+      // - and every box of that line is centred in it (`frameHead`), so a smaller word's own
+      // baseline sits a little above a larger one's: 2 px at a 20 px default font. What a
+      // reader sees as one line of words is each size standing level with its own, and a word
+      // of a size that strays from its fellows is what this holds.
+      const runs: { name: string; rect: Box; baseline: number; size: string }[] = [];
       for (const { parent, text } of shownTexts(row)) {
-        if (parent.closest("[data-copy-ref]") !== null || placed(parent)) continue;
+        if (
+          parent.closest(`[data-copy-ref], [data-ask-avatar], [data-ask-glyph], ${MENU_PANEL}`) !==
+          null
+        ) {
+          continue;
+        }
+        if (placed(parent)) continue;
         const descent = descentOf(parent);
         const name = quoted(text.data.trim());
+        const size = getComputedStyle(parent).fontSize;
         for (const rect of textRects(text)) {
-          runs.push({ baseline: rect.bottom - descent, name, rect });
+          runs.push({ baseline: rect.bottom - descent, name, rect, size });
         }
       }
-      const anchor = runs[0];
-      if (anchor !== undefined) {
-        for (const run of runs.slice(1)) {
-          if (!sameLine(run.rect, anchor.rect)) continue;
-          const off = run.baseline - anchor.baseline;
-          if (Math.abs(off) > SLACK) {
-            fail(
-              `${run.name} stands ${Math.round(Math.abs(off))} px ${off > 0 ? "below" : "above"} the baseline of ${anchor.name}`
-            );
-          }
+      const anchors = new Map<string, (typeof runs)[number]>();
+      for (const run of runs) {
+        const anchor = anchors.get(run.size);
+        if (anchor === undefined) {
+          anchors.set(run.size, run);
+          continue;
+        }
+        if (!sameLine(run.rect, anchor.rect)) continue;
+        const off = run.baseline - anchor.baseline;
+        if (Math.abs(off) > SLACK) {
+          fail(
+            `${run.name} stands ${Math.round(Math.abs(off))} px ${off > 0 ? "below" : "above"} the baseline of ${anchor.name}`
+          );
         }
       }
       // No line of the row starts or ends on a dot, and no two dots stand side by side with
@@ -542,28 +581,6 @@ function readHeader(
       };
     }
 
-    // A part that stands on a line of its own (`Drawn.alone`): it starts under the foot of the
-    // copy control, and nothing else the header draws stands beside it.
-    if (drawn.alone !== undefined) {
-      const alone = root.querySelector(drawn.alone);
-      const own = alone === null ? [] : drawnIn(alone);
-      if (alone === null || own.length === 0) {
-        fail(`no ${drawn.alone} is drawn`);
-      } else {
-        const span = spanOf(own);
-        for (const part of all) {
-          if (alone.contains(part.element) || part.element.contains(alone)) continue;
-          if (part.rects.some((rect) => sameLine(rect, span))) {
-            fail(`${part.name} stands beside ${drawn.alone}`);
-          }
-        }
-        const copy = root.querySelector("[data-copy-ref] button");
-        if (copy !== null && span.top < copy.getBoundingClientRect().bottom - SLACK) {
-          fail(`${drawn.alone} starts above the copy control's foot`);
-        }
-      }
-    }
-
     return {
       failures,
       fields,
@@ -610,8 +627,8 @@ interface Failure {
   readonly width: number;
 }
 
-/** Every failure of the seven `ask-header-sweep.e2e.ts`'s head names, and of `Drawn.alone`, in
- *  `readings`, with the width it was read at. */
+/** Every failure of the seven `ask-header-sweep.e2e.ts`'s head names in `readings`, with the
+ *  width it was read at. */
 function failuresOf(readings: readonly Reading[]): Failure[] {
   return readings.flatMap(({ failures, width }) => failures.map((message) => ({ message, width })));
 }

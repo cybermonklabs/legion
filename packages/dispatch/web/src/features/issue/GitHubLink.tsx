@@ -16,6 +16,7 @@ import {
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
+import { PULL_REQUEST_STATE_WORDS } from "../issue-page/page-words-n";
 
 interface GitHubReference {
   head?: { sha?: string };
@@ -103,6 +104,16 @@ function newestCheckRuns(checkRuns: CheckRun[], workflowRuns: WorkflowRun[]): Ch
  *  that way is told by its address alone. */
 export function isPullRequestLink(link: ExternalLink): boolean {
   return parseGitHubAddress(link.url)?.kind === "pull";
+}
+
+/** The page's own word for a pull request's state, inside `NoTooltips` (the design's 11.1 row
+ *  5): "Open", "Merged" or "Closed". GitHub may answer with a state the page has no word for,
+ *  which reads as GitHub gives it - a state named as a property every object inherits
+ *  (`toString`, `constructor`) among them, which the table's own words alone answer. */
+function pullRequestStateWord(state: string): string {
+  return Object.hasOwn(PULL_REQUEST_STATE_WORDS, state)
+    ? PULL_REQUEST_STATE_WORDS[state as keyof typeof PULL_REQUEST_STATE_WORDS]
+    : state;
 }
 
 /**
@@ -234,31 +245,56 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       ? link.url
       : `${repository}${number}: ${reference.title}`;
   return (
+    // The parts wrap on both pages: today's page draws the link in the sidebar's column (the
+    // design's 11.2, Code), 312 px wide at 360 px and 384 px in the review margin, where the
+    // repository and number, the title, the state and the checks on one unbroken line ran past
+    // the column and the window (the layout rule's 2 and 4; `layout-rule.stub.e2e.ts`).
     <a
-      className={`inline-flex max-w-full ${page === null ? `items-center gap-2 text-sm underline ${linkText} ${linkHoverText}` : `flex-wrap items-center gap-2 text-sm underline ${pageInkText}`}`}
+      className={`inline-flex max-w-full flex-wrap items-center gap-2 text-sm underline ${page === null ? `${linkText} ${linkHoverText}` : pageInkText}`}
       href={href}
       title={tooltips ? linkTitle : undefined}
     >
       {page === null ? (
         <>
-          <span className="shrink-0 font-medium">{number}</span>
-          <TruncatedText className="max-w-[18ch] sm:max-w-[32ch]">
-            {reference === undefined ? repository : reference.title}
-          </TruncatedText>
+          {/* One link that names the pull request whole, `owner/repo#N`, as the new page draws
+              it (the design's 11.1 row 5, 21.2 rule 5; step 9's review, fix 23): the
+              repository and the number come from the address, so the link names it before the
+              live read answers, and the title stands beside it once that read lands. Today's
+              page drew the number alone, with the repository in the title's place while the
+              read was out. The number keeps a text of its own, as the new page's does, so a
+              reader of the link finds the repository and the number each as it is. */}
+          <span className="shrink-0 font-medium">
+            {repository}
+            <span>{number}</span>
+          </span>
+          {reference === undefined ? null : (
+            <TruncatedText className="max-w-[18ch] sm:max-w-[32ch]">
+              {reference.title}
+            </TruncatedText>
+          )}
         </>
-      ) : reference === undefined && !unavailable ? (
-        <span className="min-w-0 [overflow-wrap:anywhere]" {...page.authorText}>
-          {link.url}
-        </span>
       ) : (
         <>
+          {/* The repository and the number come from the address itself, so the header names
+              the pull request at once (the design's 11.1 row 5: the title, the state and the
+              checks are the live read's); the address alone stood here while that read was
+              out. */}
+          {/* The repository gives way and the number never does: a line that broke after the
+              "#" drew "cybermonklabs/legion#" over "2813", and a number cut from its "#"
+              names no pull request (`sidebar-1196-new-1440x900-whole-2.png`; the triage's
+              item 25; the design's Part 5, 22.4 fault 3, and 21.2 rule 5). */}
           <span className="min-w-0 font-medium [overflow-wrap:anywhere]" {...page.authorText}>
-            {`${repository}${number}`}
+            {repository}
+            <span className="whitespace-nowrap" data-pr-number="">
+              {number}
+            </span>
           </span>
           {reference === undefined ? (
-            <span className="min-w-0 [overflow-wrap:anywhere]" {...page.pageChrome}>
-              {page.STATE_LINES.github_unreadable}
-            </span>
+            unavailable ? (
+              <span className="min-w-0 [overflow-wrap:anywhere]" {...page.pageChrome}>
+                {page.STATE_LINES.github_unreadable}
+              </span>
+            ) : null
           ) : (
             <span className="min-w-0 [overflow-wrap:anywhere]" {...page.authorText}>
               {reference.title}
@@ -272,9 +308,12 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       {state === undefined ? null : (
         <span
           className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-0.5 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
-          {...page?.authorText}
+          {...page?.pageChrome}
         >
-          {state}
+          {/* Inside `NoTooltips` the page says each state in its own word, "Open", "Merged" or
+              "Closed" (the design's 11.1 row 5), so the words are the page's own and wear its
+              mark; elsewhere it reads as GitHub gives it. */}
+          {page === null ? state : pullRequestStateWord(state)}
         </span>
       )}
       {/* A checks read that failed says so where its result would stand, beside the title and the

@@ -2,20 +2,14 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 
 import type { ApiError } from "../../api/client";
 import { focusIsFreeFor } from "../doc/form-refusals";
-import { useSendFormRef } from "./own-send-landing";
+import { formOwnsControl, useSendFormRef } from "./own-send-landing";
 
-/** Moves focus from inside the form to the nearest focusable ancestor outside the ask's card
- *  instead of letting it fall to the document body, so j/k/Enter/Escape still start from the same
- *  place: whoever caused the loss, and with no scroll. In the Inbox's list layout that ancestor is
- *  the ask's own row, the reader's own place, so the focus goes to no other row; a row whose ask
- *  was answered or withdrawn elsewhere stays in the list, with the card's closed state, while it
- *  holds the focus. In the reading column it is the column's own focus stop. The Inbox's j, k and
- *  Enter answer from either. The card itself - its article, or the ask body where no card stands
- *  around it - takes the focus of a press on its own text (`tabIndex` -1, the card in hand), and
- *  the form's leaving can take it off the page too, as an answer that lands swaps the card for its
- *  record: so the search starts past the card. */
+/** Moves focus from a form control to the nearest focusable ancestor outside the ask's card,
+ *  with no scroll. Controls outside the form that name it belong to it too. The card itself
+ *  takes focus for Quote reply and can leave with the form, so the search starts past it. */
 export function handOffFocus(form: HTMLElement): void {
-  if (!form.contains(document.activeElement)) return;
+  const active = document.activeElement;
+  if (!formOwnsControl(form, active)) return;
   const card = form.closest("[data-ask-card]") ?? form.closest("[data-ask-body]") ?? form;
   card.parentElement?.closest<HTMLElement>("[tabindex]")?.focus({ preventScroll: true });
 }
@@ -34,6 +28,10 @@ interface AnswerFormFocusOptions {
   onFormAttached: (form: HTMLFormElement) => void;
   /** Whether the card's answer is out. */
   pending: boolean;
+  /** Whether the form now asks for a reason, which the refusal filled: its next step is to read
+   *  that reason and add to it, so the focus a refused press owes goes to the box rather than to
+   *  the press that sends it (the design's Part 2, 9.2 row 10d). */
+  reasonRequired: boolean;
   /** Whether this card takes the focus that the kept refusal owes (`useAskAnswerForm`). */
   takeFormRefusalFocus: (root: Element | null) => boolean;
 }
@@ -50,6 +48,7 @@ export function useAnswerFormFocus({
   formRefusal,
   onFormAttached,
   pending,
+  reasonRequired,
   takeFormRefusalFocus,
 }: AnswerFormFocusOptions): AnswerForm {
   // The form's callback ref (`useSendFormRef`). When the form leaves while a control inside it
@@ -77,7 +76,12 @@ export function useAnswerFormFocus({
   useLayoutEffect(() => {
     const form = formRef.current;
     const active = document.activeElement;
-    if (form !== null && active instanceof HTMLElement && active.matches(":disabled")) {
+    if (
+      form !== null &&
+      active instanceof HTMLElement &&
+      active.matches(":disabled") &&
+      formOwnsControl(form, active)
+    ) {
       handedOffFrom.current = active;
       handOffFocus(form);
     }
@@ -98,17 +102,30 @@ export function useAnswerFormFocus({
     const pressed = handedOffFrom.current;
     handedOffFrom.current = null;
     if (formRefusal === null || !takeFormRefusalFocus(formRef.current)) return;
-    if (pressed === null && formRef.current?.contains(document.activeElement) === true) return;
+    if (
+      pressed === null &&
+      formRef.current !== null &&
+      formOwnsControl(formRef.current, document.activeElement)
+    )
+      return;
     if (pressed === null && !focusIsFreeFor(formRef.current)) return;
+    // The card stands the controls that send the box under its whole thread, outside the form
+    // they name (`ask-body/AskBody.tsx`, c-fixes row 12), so a control is looked for by the form
+    // it sends as well as inside it.
+    const form = formRef.current;
+    const named = (selector: string): HTMLElement | null =>
+      form?.querySelector<HTMLElement>(selector) ??
+      (form !== null && form.id !== ""
+        ? document.querySelector<HTMLElement>(`${selector}[form="${form.id}"]`)
+        : null);
+    // A form that asks for a reason was refused into that state, so its box is where the reader
+    // reads what Dispatch wrote and adds to it; a question's form stands for its Answer.
+    const wantsBox = reasonRequired || (pressed !== null && !pressed.matches('[type="submit"]'));
     const control =
       pressed?.isConnected === true
         ? pressed
-        : formRef.current?.querySelector<HTMLElement>(
-            pressed === null || pressed.matches('[type="submit"]')
-              ? '[type="submit"]'
-              : "[data-ask-answer]"
-          );
+        : named(wantsBox ? "[data-ask-answer]" : '[type="submit"]');
     if (control?.matches(":disabled") === false) control.focus();
-  }, [formRef, formRefusal, pending, takeFormRefusalFocus]);
+  }, [formRef, formRefusal, pending, reasonRequired, takeFormRefusalFocus]);
   return [formRef, trackForm];
 }

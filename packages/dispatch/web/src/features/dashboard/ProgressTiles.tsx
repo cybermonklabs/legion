@@ -16,6 +16,7 @@ import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
 import { citesPost } from "../refs/post-citation";
 import { useKnownReferences } from "../refs/reference-names";
 import { buildDispatchReference, parseNodeReference, referenceHref } from "../refs/routes";
+import { DashboardPartHeading } from "./DashboardPartHeading";
 import { childrenTile, metTile, passedTile, questionsTile, tileList } from "./tiles";
 import type { DashboardPage } from "./WaitingList";
 
@@ -134,7 +135,6 @@ function Bar({ name, tile }: { name: string; tile: TileView }): ReactNode {
         : tile.bar.map((part, index) => (
             <span
               className={`block h-full ${part.className}`}
-              // biome-ignore lint/suspicious/noArrayIndexKey: a bar's parts are its order and nothing else
               key={index}
               style={{ width: `${(part.count / tile.whole) * 100}%` }}
             />
@@ -220,7 +220,10 @@ function Tile({ tile }: { tile: TileView }): ReactNode {
         </span>
         <span className="flex items-baseline gap-1">
           <span
-            className={`text-2xl leading-none font-semibold tabular-nums ${pageInkText}`}
+            // 20 px, the largest of the design language's three sizes, where 24 px made a
+            // fourth (the design's Part 5, 21.2 rule 4; the triage's item 46).
+            className={`text-xl leading-none font-semibold tabular-nums ${pageInkText}`}
+            data-dashboard-tile-count=""
             {...authorText}
           >
             {tile.count}
@@ -251,12 +254,7 @@ export function Tiles(reads: Parameters<typeof tileViews>[0] & { page: Dashboard
   );
   return (
     <section aria-label={DASHBOARD_WORDS.parts.progress} className="space-y-2">
-      <h2
-        className={`text-xs font-semibold tracking-wide uppercase ${pageQuietText}`}
-        {...pageChrome}
-      >
-        {DASHBOARD_WORDS.parts.progress}
-      </h2>
+      <DashboardPartHeading>{DASHBOARD_WORDS.parts.progress}</DashboardPartHeading>
       <div
         className={`grid grid-cols-2 gap-3 ${page === "new" ? "@min-[64rem]/frame:grid-cols-4" : "lg:grid-cols-4"}`}
       >

@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { projectsQuery } from "../../api/queries";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import type { PageWords } from "../../components/tooltips";
@@ -29,6 +30,7 @@ import {
   pageQuietText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { CONTROL_LABELS } from "../issue-page/page-words";
 import type { EVENT_FRESH } from "../refs/reference-target";
 import { NOT_OWNER_NAME } from "../settings/classes";
 import { focusOnDocument } from "../shell/roving";
@@ -38,7 +40,7 @@ import {
   badgeSelectPageWrapper,
   badgeSelectTruncatedBadge,
 } from "./badge-select";
-import { useDetailsRefusal } from "./HeaderDetails";
+import { useSidebarRefusal } from "./IssueSidebar";
 import { pickLook } from "./issue-field-looks";
 import { useIssueRepo } from "./useIssueRepo";
 
@@ -83,9 +85,9 @@ interface RepoLayout {
  *   value has room for. The box draws no datalist arrow (Chromium's
  *   `::-webkit-calendar-picker-indicator`, some 22 px of a narrow row's box), so a name that fits
  *   the row's value shows whole; the list stays bound, and Chromium still opens its suggestions
- *   on a click in the box, on ArrowDown and as the reader types. Its padding is `pl-1.5 pr-1.5`
- *   whether or not the issue has a repository of its own, since the clear control is on the
- *   line under it.
+ *   on a click in the box, on ArrowDown and as the reader types. Its padding is `px-2` whether
+ *   or not the issue has a repository of its own, since the clear control is on the line under
+ *   it: 8 px, on the design language's spacing scale (Part 3, 15.1).
  * - `page-inline`: elsewhere on the new issue page. The line narrows to its row and wraps; the
  *   box takes its place's width.
  */
@@ -99,10 +101,10 @@ const REPO_LAYOUTS: Readonly<Record<RepoLayoutMode, RepoLayout>> = {
   },
   "page-details": {
     box: "w-full min-w-0 [&::-webkit-calendar-picker-indicator]:hidden",
-    clear: "inline-flex min-h-11 min-w-11 md:min-h-7 md:min-w-8",
+    clear: "ds-control inline-flex h-7 w-7 max-md:h-9 max-md:w-9",
     line: "w-full min-w-0 max-w-full flex-wrap",
     place: "flex w-full min-w-0 max-w-full flex-wrap gap-y-1",
-    placeText: "inline-flex min-w-0 max-w-full",
+    placeText: "flex min-w-0 max-w-full flex-col items-start gap-1",
   },
   "page-inline": {
     box: "w-full min-w-0",
@@ -142,13 +144,8 @@ export function repoControlName(issueKey: string): string {
   return `Repository of ${issueKey}`;
 }
 
-/** The name of the button a row of Details draws in the box's place: the text it shows, then the
- *  box's name - `None, Repository of <KEY>` while the issue resolves to no repository, else
- *  `<owner/name>, Repository of <KEY>`. It takes the issue's state rather than the text, so the
- *  rule for which text the button shows is written here once, and the new issue page's add menu,
- *  which finds the button by this name, names the text the button draws. The words are the
- *  page's list's, passed in, since this file imports nothing of that list
- *  (`components/tooltips.tsx`). */
+/** The control that opens the repository's box in a sidebar row: "None" while no repository
+ *  resolves, otherwise "Edit", after the full wrapping repository value. */
 export function repoTextControlName(
   issueKey: string,
   state: {
@@ -156,7 +153,7 @@ export function repoTextControlName(
     readonly words: Pick<PageWords, "CONTROL_LABELS">;
   }
 ): string {
-  return `${state.resolvedRepo ?? state.words.CONTROL_LABELS.none}, ${repoControlName(issueKey)}`;
+  return `${state.resolvedRepo === null ? state.words.CONTROL_LABELS.none : CONTROL_LABELS.edit}, ${repoControlName(issueKey)}`;
 }
 
 /** What the repository control hands a host that says its failures in a line of its own
@@ -171,6 +168,50 @@ export type RepoControlFailure = {
   readonly stopped: boolean;
 };
 
+/** Where an issue's inherited repository comes from, in the words the design gives: the
+ *  project's default, or the issue above it by its key (11.2, Code; step 9's review, fix 29).
+ *  The line said "inherited or the project's default", which names neither. */
+function repositoryOrigin(
+  defaultRepo: string | undefined,
+  resolvedRepo: string | null,
+  parentKey: string | undefined
+): string {
+  return (defaultRepo !== undefined && resolvedRepo === defaultRepo) || parentKey === undefined
+    ? CONTROL_LABELS.repository_inherited
+    : `${CONTROL_LABELS.repository_from} ${parentKey}`;
+}
+
+/** What a host hands the repository control (`RepoControl`), which hands all of it to `main`'s
+ *  box (`RepositoryBox`) and all but `inRow`, `projectsFreshness` and `sayFailure` to the shared
+ *  list (`RepositoryList`): those three act inside `NoTooltips` alone. */
+interface RepoControlProps {
+  disabled?: boolean;
+  /** Whether the control is the value of a row of the new issue page's Details. */
+  inRow?: boolean;
+  issueKey: string;
+  /** The key of the issue above it, where it has one: the issue the repository comes from when
+   *  the project's default does not give it (the design's 11.2, Code; step 9's review,
+   *  fix 29). Without it the line says the project gives it. */
+  parentKey?: string;
+  project: string;
+  /** The options of the read of the project list the suggestion comes from (`projectsQuery`), in
+   *  place of the app's defaults. A host whose reads events keep fresh passes their options,
+   *  since a project's event reads the list again (`api/event-refresh.ts`), and a window focus
+   *  30 s after the read, the app's staleness, would read it again for nothing. Without it the
+   *  read keeps the app's defaults. The host passes the options rather than this file importing
+   *  them because the new page's browser tests load this file in Node
+   *  (`e2e/issue-page-h.e2e.ts`), and `EVENT_FRESH`'s module reaches the document schema's JSON
+   *  (`refs/markdown-engine.ts`, `doc/schema.ts`), which stops that test file from loading. Only
+   *  its type is imported, which the build removes. */
+  projectsFreshness?: typeof EVENT_FRESH;
+  repo: string | null;
+  resolvedRepo: string | null;
+  /** Says a failed write in the host's own line, in place of `QueryError`, while it stands
+   *  refused. The host draws the line, so the control imports nothing of the new issue page that
+   *  passes it, and the page's word list loads with that page alone (`components/tooltips.tsx`). */
+  sayFailure?: (failure: RepoControlFailure) => ReactNode;
+}
+
 /**
  * The issue's repository. It has two shapes, one per surface: the shared list
  * (`RepositoryList`) on every page today, and `main`'s box (`RepositoryBox`) inside `NoTooltips`,
@@ -179,63 +220,41 @@ export type RepoControlFailure = {
  * `RepositoryBox` is `main`'s text: its arms for outside `NoTooltips` cannot run here, and it
  * stays apart from `RepositoryList` until the new page's repository is decided there.
  */
-export function RepoControl({
-  disabled = false,
-  inRow = false,
-  issueKey,
-  project,
-  projectsFreshness,
-  repo,
-  resolvedRepo,
-  sayFailure,
-}: {
-  disabled?: boolean;
-  /** Whether the control is the value of a row of the new issue page's Details. It acts inside
-   *  `NoTooltips` alone. */
-  inRow?: boolean;
-  issueKey: string;
-  project: string;
-  /** The options of the read of the project list, in place of the app's defaults
-   *  (`RepositoryBox`). It acts inside `NoTooltips` alone. */
-  projectsFreshness?: typeof EVENT_FRESH;
-  repo: string | null;
-  resolvedRepo: string | null;
-  /** Says a failed write in the host's own line, in place of `QueryError` (`RepositoryBox`). It
-   *  acts inside `NoTooltips` alone. */
-  sayFailure?: (failure: RepoControlFailure) => ReactNode;
-}): ReactNode {
-  const shared = { disabled, issueKey, project, repo, resolvedRepo };
+export function RepoControl(props: RepoControlProps): ReactNode {
+  const { disabled = false, issueKey, parentKey, project, repo, resolvedRepo } = props;
   return useTooltips() ? (
-    <RepositoryList {...shared} />
-  ) : (
-    <RepositoryBox
-      {...shared}
-      inRow={inRow}
-      projectsFreshness={projectsFreshness}
-      sayFailure={sayFailure}
+    <RepositoryList
+      disabled={disabled}
+      issueKey={issueKey}
+      parentKey={parentKey}
+      project={project}
+      repo={repo}
+      resolvedRepo={resolvedRepo}
     />
+  ) : (
+    <RepositoryBox {...props} />
   );
 }
 
 /**
- * The issue's repository as the value of the Repository row of today's issue header's Details
- * (`HeaderDetails`), which names it, so it draws no `Repository:` of its own: a badge naming the
+ * The issue's repository as the value of the Repository row of the sidebar both issue pages draw
+ * (`IssueSidebarGroups`), which names it, so it draws no `Repository:` of its own: a badge naming
  * repository the issue resolves to (its own, else its nearest ancestor's in its own project, else
  * the project's default, muted when not its own; "No repository" when none resolves), which is the
  * trigger of the shared list's single pick (`MultiSelect`), laid over the badge as
  * `AssigneeControl`'s is, and ends in the shared chevron, since the control it replaced was a
  * visible text box. Its name is `Repository of <KEY>` followed by the badge's text. The
  * accessible description says what the box used to describe: the resolved repository (with
- * `, inherited or the project's default` when it is not the issue's own), or `No repository`.
+ * `, from the project` or `, from KEY` when it is not the issue's own), or `No repository`.
  *
  * The line is the box's in that row (`REPO_LAYOUTS.today`): as wide as the row, and it wraps, so
  * a refusal moves whole onto the next line under the badge rather than squeezing it. The badge
  * narrows to the row and ends a name longer than the row in an ellipsis; its title gives back
- * the whole name with what it means (`, inherited or the project's default` where it is not the
+ * the whole name with what it means (`, from the project` or `, from KEY` where it is not the
  * issue's own). For an inherited name the trigger's own title says only what it means, so the
  * badge's title is the one place a cut name can be read back; for the issue's own repository the
- * trigger's title is the whole name too. A write Dispatch refused is said to Details as well
- * (`useDetailsRefusal`), which says it under the header while it is closed.
+ * trigger's title is the whole name too. A write Dispatch refused is said to the sidebar's row
+ * (`useSidebarRefusal`), which the header says under its state line while the sidebar is folded.
  *
  * The list holds Inherit first, which clears the issue's own repository, then the project's
  * default repository (Settings → Projects), then the issue's own repository where it is another;
@@ -264,12 +283,14 @@ export function RepoControl({
 function RepositoryList({
   disabled,
   issueKey,
+  parentKey,
   project,
   repo: hostRepo,
   resolvedRepo: hostResolvedRepo,
 }: {
   disabled: boolean;
   issueKey: string;
+  parentKey: string | undefined;
   project: string;
   repo: string | null;
   resolvedRepo: string | null;
@@ -277,9 +298,9 @@ function RepositoryList({
   const descriptionId = useId();
   const [wanted, setWanted] = useState(false);
   const write = useIssueRepo(issueKey, hostRepo);
-  // A name that is no `owner/name` is refused in the open list alone, which Details cannot be
-  // closed over, so the write Dispatch refused is the one refusal Details is told.
-  useDetailsRefusal(
+  // A name that is no `owner/name` is refused in the open list alone, which folding the sidebar
+  // away closes, so the write Dispatch refused is the one refusal the sidebar is told.
+  useSidebarRefusal(
     write.failed && write.stopped === undefined
       ? (write.error ?? `Could not update the repository of ${issueKey}.`)
       : null
@@ -313,13 +334,12 @@ function RepositoryList({
   const value = repo ?? INHERIT;
   const tone = repo === null ? badgeLow : badgePrimary;
   const shown = resolvedRepo ?? "No repository";
-  const description =
-    resolvedRepo !== null && repo === null ? `${shown}, inherited or the project's default` : shown;
+  const inheritedFrom = repositoryOrigin(defaultRepo, resolvedRepo, parentKey);
+  const description = resolvedRepo !== null && repo === null ? `${shown}, ${inheritedFrom}` : shown;
   // The badge's tooltip says what the badge means, which the picked row's text does not: an
   // issue with no repository of its own has Inherit picked. "No repository" says all there is,
   // so it shows none.
-  const title =
-    repo !== null ? repo : resolvedRepo !== null ? "Inherited or the project's default" : "";
+  const title = repo !== null ? repo : resolvedRepo !== null ? inheritedFrom : "";
   // A typed value the server would refuse is refused here, by the server's own rule
   // (`parseGitHubRepository`), which reads the name as the server stores it, with one `.git`
   // trimmed, so a clone URL's name is not longer to the list than to the server. The list offers
@@ -381,6 +401,21 @@ function RepositoryList({
           {description}
         </span>
       </span>
+      {/* Why the repository shown may not be the issue's own, in words beside the badge, as
+          the new page's box draws them (`RepositoryBox`): today's sidebar kept them in a
+          screen-reader span alone, so a reader saw the inherited value as a badge and was
+          never told where it came from (the design's 11.2, Code; row 60). Hidden from
+          assistive technology because the trigger's description says the same thing, and
+          nothing is said twice. */}
+      {resolvedRepo === null || repo !== null ? null : (
+        <span
+          aria-hidden="true"
+          className={`text-xs ${textSecondaryOnSurface}`}
+          data-repo-inherited=""
+        >
+          {inheritedFrom}
+        </span>
+      )}
       {failure === null ? null : (
         <QueryError
           message={failure}
@@ -409,7 +444,7 @@ function RepositoryList({
  * The box shows the issue's own repository and nothing else, so the repository it resolves to -
  * its nearest ancestor's in its own project, else the project's default - is its placeholder,
  * which is what an empty box stands for; the description (`aria-describedby`, an `sr-only` span)
- * says the same in words, with `, inherited or the project's default` after it when it is not the
+ * says the same in words, with `, from the project` or `, from KEY` after it when it is not the
  * issue's own, and `No repository` when none resolves. A clear control inside the box, shown only
  * while the issue has a repository of its own, puts it back to inheriting; emptying the box does
  * the same.
@@ -431,7 +466,7 @@ function RepositoryList({
  * page's words with their marks and carries no `title`. `Repository:` is the page's label, and
  * `inRow` draws the control as the value of a row of Details, which draws the label, so the
  * control draws none of its own. The description says the page's words around the repository,
- * which is the issue's value, and the page's "inherited or the project's default" is drawn beside
+ * which is the issue's value, and the page's "from the project" or "from KEY" is drawn beside
  * the box, or beside the text that takes its place in a row of Details, too, hidden from
  * assistive technology because the description already says it. The clear control's `title` is
  * its description there (`aria-describedby`), so its name stays `Clear the repository of <KEY>`
@@ -455,16 +490,13 @@ function RepositoryList({
  *
  * There a row of Details draws its value as text rather than in the box, as the other rows of
  * Details do: a text box holds its value on one line and cuts a long one at its width, while the
- * text wraps, so the repository is whole at every width. While the issue resolves to no
- * repository the text is "None", as every empty row of Details reads, in the page's quiet words
- * with their mark; else it is the repository, the issue's value with the author's mark, in the
- * box's font, in the ink, or where it is inherited in the quiet grey the box's placeholder draws
- * it in, and described by the box's description. Each is a button whose name begins with the
- * words it draws (WCAG 2.5.3) and says what it sets - `None, Repository of <KEY>`,
- * `<owner/name>, Repository of <KEY>` - and whose press draws the box above in its place, at the
- * row's full width, with the focus in it. The box gives the row back to the text when it is left,
- * on Escape in the box or on its clear control, and once a write made from it is no longer out,
- * the text then saying what the issue resolves to after the write; while it holds a draft,
+ * text wraps, so the repository is whole at every width. With a repository, its full name stands
+ * above an Edit control, as the Parent row draws its issue above Edit. The control keeps the
+ * design's 28 px height (36 px on a phone), however many lines the repository needs.
+ * With no repository the control reads "None", as every empty row of Details does.
+ * Its press draws the box above in its place, at the row's full width, with the focus in it.
+ * The box gives the row back to the text when it is left, on Escape in the box or on its clear
+ * control, and once a write made from it is no longer out; while it holds a draft,
  * refused or not, or a write that is out, it stays. Its clear control is part of the box there: a
  * focus moved between the two, by Tab or by Shift+Tab, leaves neither, so a keyboard reaches the
  * control, and the row is given back to the text once the focus leaves both. A press of the
@@ -483,35 +515,13 @@ function RepositoryBox({
   disabled = false,
   inRow = false,
   issueKey,
+  parentKey,
   project,
   projectsFreshness,
   repo: hostRepo,
   resolvedRepo: hostResolvedRepo,
   sayFailure,
-}: {
-  disabled?: boolean;
-  /** Whether the control is the value of a row of the new issue page's Details. It acts inside
-   *  `NoTooltips` alone. */
-  inRow?: boolean;
-  issueKey: string;
-  project: string;
-  /** The options of the read of the project list the suggestion comes from (`projectsQuery`), in
-   *  place of the app's defaults. A host whose reads events keep fresh passes their options,
-   *  since a project's event reads the list again (`api/event-refresh.ts`), and a window focus
-   *  30 s after the read, the app's staleness, would read it again for nothing. Without it the
-   *  read keeps the app's defaults. The host passes the options rather than this file importing
-   *  them because the new page's browser tests load this file in Node
-   *  (`e2e/issue-page-h.e2e.ts`), and `EVENT_FRESH`'s module reaches the document schema's JSON
-   *  (`refs/markdown-engine.ts`, `doc/schema.ts`), which stops that test file from loading. Only
-   *  its type is imported, which the build removes. */
-  projectsFreshness?: typeof EVENT_FRESH;
-  repo: string | null;
-  resolvedRepo: string | null;
-  /** Says a failed write in the host's own line, in place of `QueryError`, while it stands
-   *  refused. The host draws the line, so the control imports nothing of the new issue page that
-   *  passes it, and the page's word list loads with that page alone (`components/tooltips.tsx`). */
-  sayFailure?: (failure: RepoControlFailure) => ReactNode;
-}): ReactNode {
+}: RepoControlProps): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
   const inDetails = page !== null && inRow;
@@ -530,7 +540,7 @@ function RepositoryBox({
     : write.failed && write.stopped === undefined
       ? (write.error ?? `Could not update the repository of ${issueKey}.`)
       : null;
-  useDetailsRefusal(refusal);
+  useSidebarRefusal(refusal);
   // The issue's own repository and the one it resolves to, as every part of the control draws
   // them: the write's `shown` (`IssueFieldWrite.shown`), and while that is a pick the host does
   // not pass, the repository the pick resolves to as the caches draw it (`pickLook`), which for
@@ -551,11 +561,12 @@ function RepositoryBox({
   // Inside `NoTooltips` the clear control's description, named after the box's own so that the
   // control asks React for no id `main` does not.
   const clearDescriptionId = `${descriptionId}clear`;
+  const inheritedFrom = repositoryOrigin(defaultRepo, resolvedRepo, parentKey);
   const description =
     resolvedRepo === null
       ? "No repository"
       : repo === null
-        ? `${resolvedRepo}, inherited or the project's default`
+        ? `${resolvedRepo}, ${inheritedFrom}`
         : resolvedRepo;
   // Inside `NoTooltips` the repository is the issue's value, and the words around it are the
   // page's own.
@@ -567,7 +578,7 @@ function RepositoryBox({
     ) : (
       <>
         <span {...page.authorText}>{resolvedRepo}</span>
-        {repo === null ? `, ${page.CONTROL_LABELS.repository_inherited}` : null}
+        {repo === null ? `, ${inheritedFrom}` : null}
       </>
     );
   // Inside `NoTooltips` the line is the ink in a row of Details (the prototype's `.frow .fv`) and
@@ -657,7 +668,7 @@ function RepositoryBox({
       {showsNone ? (
         <button
           aria-label={repoTextControlName(issueKey, { resolvedRepo, words: page })}
-          className={`min-h-11 rounded-sm outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${ON_PAGE.none} ${focusVisibleRing}`}
+          className={`ds-control h-7 rounded-sm outline-none focus-visible:ring-2 disabled:opacity-50 max-md:h-9 ${ON_PAGE.none} ${focusVisibleRing}`}
           disabled={disabled}
           ref={noneControl}
           type="button"
@@ -670,9 +681,15 @@ function RepositoryBox({
         // `relative` is load-bearing: the description is `sr-only`, which is absolutely
         // positioned, and with no positioned ancestor it is laid out against the page and makes
         // it as wide as its own text at a phone width.
+        //
+        // The place carries the press square for the box inside it (`ds-press`): a field draws
+        // no `::after` of its own, so the 44 px square a finger is owed stands on the box
+        // around it (`styles.css`; the design's Part 5, 22.3, read by the hit-target audit of
+        // `e2e/header-ask-card.e2e.ts`). The box and the clear control over it keep their own
+        // presses above that square.
         // biome-ignore lint/a11y/noStaticElementInteractions: the place takes no key of its own; it only hears an Escape the box or its clear control inside it sends up, so it needs no role.
         <span
-          className={`relative ${placeLayout} items-center`}
+          className={`relative ${placeLayout} ${showsText ? "" : "ds-press items-center"}`}
           onKeyDown={
             page === null || showsText
               ? undefined
@@ -700,20 +717,29 @@ function RepositoryBox({
           ref={place}
         >
           {showsText && resolvedRepo !== null ? (
-            // The repository in the box's font, so that the box opened in its place shows it as
-            // the text did, breaking anywhere so that a name with no space in it wraps too.
-            <button
-              aria-describedby={descriptionId}
-              aria-label={repoTextControlName(issueKey, { resolvedRepo, words: page })}
-              className={`min-h-11 min-w-0 max-w-full rounded-sm text-left font-mono text-xs [overflow-wrap:anywhere] outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${repo === null ? ON_PAGE.inherited : ON_PAGE.own} ${focusVisibleRing}`}
-              disabled={disabled}
-              ref={textControl}
-              type="button"
-              {...opensBox}
-              {...page.authorText}
-            >
-              {resolvedRepo}
-            </button>
+            <>
+              <span
+                className={`min-w-0 max-w-full font-mono text-xs [overflow-wrap:anywhere] ${repo === null ? ON_PAGE.inherited : ON_PAGE.own}`}
+                {...page.authorText}
+              >
+                {resolvedRepo}
+              </span>
+              {/* Keyed, so React never reuses Edit's node as the box's clear control: the focus
+                  Edit held must fall to the document for the box to take it (`focusHeld`). */}
+              <button
+                key="edit"
+                aria-describedby={descriptionId}
+                aria-label={repoTextControlName(issueKey, { resolvedRepo, words: page })}
+                className={dsGhostControlStart}
+                disabled={disabled}
+                ref={textControl}
+                type="button"
+                {...opensBox}
+                {...page.pageChrome}
+              >
+                {CONTROL_LABELS.edit}
+              </button>
+            </>
           ) : (
             <>
               <input
@@ -721,7 +747,7 @@ function RepositoryBox({
                 aria-invalid={refused || undefined}
                 aria-label={repoControlName(issueKey)}
                 autoComplete="off"
-                className={`min-h-11 ${layout.box} rounded-sm border py-0.5 pl-1.5 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${repo === null || inDetails ? "pr-1.5" : "pr-8"} ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
+                className={`ds-control h-7 ${layout.box} rounded-sm border px-2 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 max-md:h-9 ${repo === null || inDetails ? "" : "pr-8"} ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
                 disabled={disabled}
                 list={suggestionsId}
                 onBlur={(event) => {
@@ -838,12 +864,20 @@ function RepositoryBox({
           )}
         </span>
       )}
-      {/* Inside `NoTooltips`, why the repository shown may not be the issue's own, in words beside
-          the box or the text in its place. Hidden from assistive technology because their
-          description says the same thing, and nothing is said twice. */}
-      {page === null || resolvedRepo === null || repo !== null ? null : (
-        <span aria-hidden="true" className="text-xs" {...page.pageChrome}>
-          {page.CONTROL_LABELS.repository_inherited}
+      {/* Why the repository shown may not be the issue's own, in words beside the box or the
+          text in its place, on both pages: today's sidebar kept them in a screen-reader span
+          alone, so a reader at 390 px saw the inherited value as a grey placeholder inside the
+          box and was never told where it came from (the design's 11.2, Code;
+          `doc-boot-test-envs-390x844-whole-41.png`). Hidden from assistive technology because
+          the box's description says the same thing, and nothing is said twice. */}
+      {resolvedRepo === null || repo !== null ? null : (
+        <span
+          aria-hidden="true"
+          className={`text-xs ${page === null ? textSecondaryOnSurface : ""}`}
+          data-repo-inherited=""
+          {...page?.pageChrome}
+        >
+          {inheritedFrom}
         </span>
       )}
       {refused ? (

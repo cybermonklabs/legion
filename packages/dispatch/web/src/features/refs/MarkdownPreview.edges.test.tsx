@@ -321,6 +321,32 @@ test("a headline of a body holding the Legion footer reads its words with no com
   }
 });
 
+// A title cut inside a word reads as another word: a block's title inside a sentence read
+// "…the honest work it holds, and eac…." on Threads (`threads-linux1622-1440x900-whole-2.png`;
+// the triage's item 26). The design's Part 5, 21.2 rule 4: a cut "ends in '…' after whole
+// words where it can".
+test("a headline cut ends after a whole word, never inside one", async () => {
+  const view = render(
+    <Headline
+      markdown="No attack scores more than the honest work it holds, and each refused answer is reported."
+      max={60}
+    />
+  );
+  try {
+    const headline = await waitFor(() => {
+      const output = view.container.querySelector("output");
+      expect(output).not.toBeNull();
+      return output as HTMLElement;
+    });
+    // The room of 60 characters ends inside "each", so the line gives that word up whole and
+    // ends on the word before it.
+    expect(headline.textContent).toBe("No attack scores more than the honest work it holds, and…");
+    expect(headline.getAttribute("data-cut")).toBe("true");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an ask's unfurl card shows its question once, even when the question ends in an ellipsis", async () => {
   await warmMarkdownRenderer();
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead("Should we wait for **CORE-2**…"));

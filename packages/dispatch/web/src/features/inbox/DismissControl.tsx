@@ -2,7 +2,7 @@ import { createContext, type ReactNode, useContext } from "react";
 
 import type { MyReplyRow } from "../../api/types";
 import { heldPress } from "../../components/held-press";
-import { linkHoverText, linkText } from "../../theme/shell-classes";
+import { textMutedHoverToSecondary } from "../../theme/shell-classes";
 import type { InboxShow } from "../refs/routes";
 import { ThreadLine } from "./ThreadTitle";
 import { dismissThreadRow, type InboxDismissRow } from "./useInboxDismiss";
@@ -29,6 +29,13 @@ export interface RowDismiss {
  */
 export const RowDismissContext = createContext<RowDismiss | undefined>(undefined);
 
+/** How a row's own control stands on a row that is not the selected one: unseen until the
+ *  reader's hand is on the row - the pointer over it, or the focus in it - and always where the
+ *  device has no hover or a coarse pointer, so a touch reaches it with one press and the
+ *  keyboard with one Tab. Dismiss and Copy reference both stand so. */
+export const ROW_HAND_REVEAL =
+  "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(any-pointer:coarse)]:opacity-100";
+
 /**
  * A thread row's **Dismiss**, which takes it out of the Inbox - or, in the Dismissed view, the
  * **Move to Inbox** that puts it back. An Ask or an Approval row draws none: a question leaves the
@@ -41,10 +48,10 @@ export const RowDismissContext = createContext<RowDismiss | undefined>(undefined
  * On the short row it shows while the pointer is on the row or something in it holds the focus,
  * always on the row the reading column is showing (`shown`), and always on a device a reader
  * taps - one with no hover, or with any coarse pointer - at every width: there no hover reveals
- * it, so a hidden Dismiss would be a control a reader taps without seeing it - below 1280 px in a
- * row they meant to open, and beside the column, on a tablet held wide, in a row they meant to
- * select. The column's own head and the card draw it beside their other controls, where there is
- * room for it. It is held while its write is out (`heldPress`).
+ * it, so a hidden Dismiss would be a control a reader taps without seeing it - in a row they
+ * meant to open, below the split width, and beside the column, on a tablet held wide, in a row
+ * they meant to select. The column's own head and the card draw it beside their other controls,
+ * where there is room for it. It is held while its write is out (`heldPress`).
  *
  * It acts on the first click of a pointer's run of clicks alone (`detail` 1), and on Enter and
  * Space as ever (`detail` 0). Its press takes the row out of the list at once
@@ -57,9 +64,15 @@ export const RowDismissContext = createContext<RowDismiss | undefined>(undefined
  * has moved starts a run of its own and acts.
  */
 export function DismissControl({
+  look,
   shown = false,
   thread,
 }: {
+  /** `design` draws the control at the design language's control height, 28 px and 36 px below
+   *  768 px, its 44 px press square under a finger taking no room (`ds-control`): an Inbox
+   *  row's, among that language's controls (the design's Part 3, 15.1). Without it the box is
+   *  `main`'s, 44 px and 32 px from `md`. */
+  look?: "design";
   /** Whether the control is drawn whatever the reader's hand is doing: the head's and the card's
    *  always are, and so is the selected row's. */
   shown?: boolean;
@@ -68,7 +81,7 @@ export function DismissControl({
   const dismiss = useContext(RowDismissContext);
   if (dismiss === undefined) return null;
   const named = dismissThreadRow(thread);
-  const restoring = dismiss.show === "dismissed";
+  const restoring = dismiss.show !== "inbox";
   const label = restoring ? "Move to Inbox" : "Dismiss";
   const live = dismiss.pending.has(named.id);
   const press = heldPress(live, () => dismiss.dismiss(named));
@@ -83,10 +96,11 @@ export function DismissControl({
         <button
           aria-disabled={press["aria-disabled"]}
           aria-label={`${label}: ${line ?? ""}`}
-          className={`min-h-11 shrink-0 text-sm font-medium md:min-h-8 ${linkText} ${linkHoverText} ${
-            shown
-              ? ""
-              : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(any-pointer:coarse)]:opacity-100"
+          // A control, not a link: its words are the muted grey and darken under the pointer.
+          // Blue is for links, focus, the selected item and the unread dot alone (the design's
+          // Part 5, 21.2 rule 7; the triage's item 35).
+          className={`${look === "design" ? "ds-control inline-flex h-7 items-center max-md:h-9" : "min-h-11 md:min-h-8"} shrink-0 text-sm font-medium ${textMutedHoverToSecondary} ${
+            shown ? "" : ROW_HAND_REVEAL
           }`}
           data-inbox-dismiss={named.id}
           onClick={(event) => {

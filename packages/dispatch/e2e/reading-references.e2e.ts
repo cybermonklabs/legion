@@ -23,7 +23,7 @@
  * server's ranking and its ts_headline snippet
  */
 import { answerAsk, createAsk, createComment, createMessage } from "./api";
-import { openIssueDetails } from "./issue-details";
+import { issueReferencedBy } from "./issue-details";
 import { modKey } from "./keyboard-palette";
 import {
   expectReadsForms,
@@ -245,11 +245,11 @@ test("referenced-by-excerpt: a backlink's excerpt draws every form of a stored r
   await createComment(world.host.key, { body: readingText(world) }, referenceAgent);
 
   await page.goto(`/issues/${world.addressed.key}`);
-  // What references the issue is a row of the header's Details (dispatch://INFRA-5200).
-  await openIssueDetails(page);
-  const header = page.getByTestId("issue-header");
-  await header.getByRole("button", { name: /^Referenced by/ }).click();
-  const panel = header.getByRole("region", { name: "Referenced by" });
+  // What references the issue stands at the foot of the page, under the body (the design's
+  // 11.3; 11.4 takes it out of the header and of Details).
+  const foot = issueReferencedBy(page);
+  await foot.getByRole("button", { name: /^Referenced by/ }).click();
+  const panel = foot.getByRole("region", { name: "Referenced by" });
   await expect(panel).toContainText(`Comment · ${world.host.key}`);
   // The one excerpt the renderer draws here: the issue's other backlink is its own spec
   // document, which is listed by its name, a line of text. A head short enough to show whole is

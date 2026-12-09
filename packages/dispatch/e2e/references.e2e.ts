@@ -15,7 +15,7 @@ import {
 } from "./api";
 import { documentEditor } from "./editor";
 import { askCard, inboxList } from "./inbox-pane";
-import { openIssueDetails } from "./issue-details";
+import { issueReferencedBy } from "./issue-details";
 import { sql } from "./psql";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
@@ -36,16 +36,14 @@ test("an issue and its ask show a cross-project message and structural backlinks
 
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(`/issues/${target.key}`);
-  // What references the issue is a row of Details; its control draws the count.
-  await openIssueDetails(page);
-  await page
-    .getByTestId("issue-header")
-    .getByRole("button", { name: /^Referenced by/ })
-    .click();
+  // What references the issue stands at the foot of the page, under the body: the design's
+  // 11.3 puts "'Referenced by (N)' at the foot of the page", and 11.4 takes it out of the
+  // header and of Details (`issue/IssueReferencedBy.tsx`). Its control carries its count once
+  // the list it opens has been read.
+  const foot = issueReferencedBy(page);
+  await foot.getByRole("button", { name: /^Referenced by/ }).click();
 
-  const issueReferences = page.getByTestId("issue-header").getByRole("region", {
-    name: "Referenced by",
-  });
+  const issueReferences = foot.getByRole("region", { name: "Referenced by" });
   await expect(issueReferences).toContainText(`Message · ${source.key}`);
   // The excerpt is the head of the message's own body, drawn by the renderer: each address in
   // it reads as its target, an issue as its status mark and its key with its title in its
@@ -61,19 +59,19 @@ test("an issue and its ask show a cross-project message and structural backlinks
   await expect(issueReferences).toContainText(`Attached document · ${target.key}`);
   await expect(issueReferences).toContainText("spec.md");
 
-  const desktopHeader = testInfo.outputPath("referenced-by-issue-header-1440.png");
-  await page.getByTestId("issue-header").screenshot({ path: desktopHeader });
-  await testInfo.attach("Referenced by issue header (1440px)", {
+  const desktopFoot = testInfo.outputPath("referenced-by-issue-foot-1440.png");
+  await foot.screenshot({ path: desktopFoot });
+  await testInfo.attach("Referenced by at the foot of the page (1440px)", {
     contentType: "image/png",
-    path: desktopHeader,
+    path: desktopFoot,
   });
 
   await page.setViewportSize({ height: 844, width: 390 });
-  const phoneHeader = testInfo.outputPath("referenced-by-issue-header-390.png");
-  await page.getByTestId("issue-header").screenshot({ path: phoneHeader });
-  await testInfo.attach("Referenced by issue header (390px)", {
+  const phoneFoot = testInfo.outputPath("referenced-by-issue-foot-390.png");
+  await foot.screenshot({ path: phoneFoot });
+  await testInfo.attach("Referenced by at the foot of the page (390px)", {
     contentType: "image/png",
-    path: phoneHeader,
+    path: phoneFoot,
   });
   await expect(
     page.evaluate(
@@ -83,6 +81,9 @@ test("an issue and its ask show a cross-project message and structural backlinks
 
   await page.goto("/");
   // At 390 px the Inbox lists short rows; the question's card is read in the view its row opens.
+  // A card's control reads "Referenced by (N)", the count in brackets as the design writes it
+  // (9.2 row 11; step 9's review, fix 29): a quiet control of the design language, not a link
+  // (CR-6; `refs/ReferencedBy.tsx`'s `ReferencedByToggle`).
   const phoneCard = await askCard(page, decision.id);
   await phoneCard.getByRole("button", { name: /^Referenced by \(1\)$/ }).click();
   await expect(phoneCard.getByRole("region", { name: "Referenced by" })).toContainText(
@@ -128,11 +129,9 @@ test("an open backlink panel follows a mention added, replied to, and removed", 
   // one per second (`MIN_REFETCH_INTERVAL_MS`): a page timer the page's own clock fires.
   await page.clock.install();
   await page.goto(`/issues/${target.key}`);
-  await openIssueDetails(page);
-  await page.getByRole("button", { name: /^Referenced by/ }).click();
-  const references = page.getByTestId("issue-header").getByRole("region", {
-    name: "Referenced by",
-  });
+  const foot = issueReferencedBy(page);
+  await foot.getByRole("button", { name: /^Referenced by/ }).click();
+  const references = foot.getByRole("region", { name: "Referenced by" });
   // Each step waits on a server write, the live event feed, and the panel's refetch, so these are
   // deliberately generous on a loaded box.
   const live = { timeout: 30_000 };
@@ -375,22 +374,26 @@ test("an issue header's count follows an ask whose question cites it @phone", as
   // (`MIN_REFETCH_INTERVAL_MS`): a page timer the page's own clock fires.
   await page.clock.install();
   await page.goto(`/issues/${target.key}`);
-  const header = page.getByTestId("issue-header");
-  await openIssueDetails(page);
+  // What references the issue stands at the foot of the page (the design's 11.3), and its
+  // control reads a count once the list it opens has been read, since the issue's own count
+  // holds asks, comments and messages the list leaves out (`issue/IssueReferencedBy.tsx`).
+  // The row opens the list first, and the count follows the citations from there.
+  const foot = issueReferencedBy(page);
+  await foot.getByRole("button", { name: /^Referenced by$/ }).click();
   // The issue's own spec document is attached to it, so it starts at one.
-  await expect(header.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible();
+  await expect(foot.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible();
 
   const decision = await createAsk(source.key, {
     question: `Does dispatch://${target.key} ship first?`,
   });
   await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
-  await expect(header.getByRole("button", { name: /^Referenced by \(2\)$/ })).toBeVisible({
+  await expect(foot.getByRole("button", { name: /^Referenced by \(2\)$/ })).toBeVisible({
     timeout: 30_000,
   });
 
   await editAsk(decision.id, { question: "Does anything ship first?" });
   await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
-  await expect(header.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible({
+  await expect(foot.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible({
     timeout: 30_000,
   });
 });
@@ -411,12 +414,14 @@ test("an issue's backlinks skip an edge of a node kind this build does not know"
   );
 
   await page.goto(`/issues/${target.key}`);
-  // What references the issue is a row of the header's Details (dispatch://INFRA-5200).
-  await openIssueDetails(page);
-  const header = page.getByTestId("issue-header");
+  // What references the issue stands at the foot of the page (the design's 11.3; 11.4 takes it
+  // out of the header and of Details), and its control counts once its list has been read, so
+  // the list is opened first.
+  const foot = issueReferencedBy(page);
+  await foot.getByRole("button", { name: /^Referenced by$/ }).click();
   // The issue's own spec document and the message: the unknown edge would make it three.
-  await header.getByRole("button", { name: /^Referenced by \(2\)$/ }).click();
-  const references = header.getByRole("region", { name: "Referenced by" });
+  await expect(foot.getByRole("button", { name: /^Referenced by \(2\)$/ })).toBeVisible();
+  const references = foot.getByRole("region", { name: "Referenced by" });
   await expect(references).toContainText(`Message · ${source.key}`);
   await expect(references).toContainText(`Waiting on ${target.key} to land.`);
   await expectIssueReference(

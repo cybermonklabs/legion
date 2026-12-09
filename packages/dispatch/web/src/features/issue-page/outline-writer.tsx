@@ -40,25 +40,29 @@ import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
  * Where the reader writes on the issue page (R16): the one line at the foot
  * of the outline, and what it is written to. With nothing set it writes a new comment on the
  * issue, or a question with the Question chip pressed. A row's Reply - its control, or `r` - sets
- * it to reply to that row, and an open question's Answer - its control, one of its options, or
- * `a` - sets the writer's answer to that question (`answer`), which the line does not send.
- * Escape and the line's own control end a reply, not an answer, which another aim or a send clears.
+ * it to reply to that row, and an open question's Answer - its control, or `a` - opens that
+ * question's own card on its row to answer it (`answer`, `AskRowCard.tsx`). The line at the
+ * foot sends no answer: the card does. Escape and the line's own control end a reply, not an
+ * answer, which another aim or a send clears.
  *
  * The state lives above the outline and the line both, because each sets it and both draw it:
  * a row draws the options the reader picked as picked, and the line names what it replies to.
  */
 export interface OutlineWriter {
   /** The open question an Answer, an option or a change of answer set, or undefined for none.
-   *  No control of the page sends it: the line at the foot answers no ask and draws nothing of
-   *  it, and the page draws no ask's own body yet. Its one reader draws the options picked on
-   *  the question's row (`NodeRow.tsx`'s `NodeOptions`), until the outline's ask rows move onto
-   *  the ask's body. */
+   *  The line at the foot answers no ask and draws nothing of it. Its readers are the question's
+   *  own row: the options picked are drawn on it (`NodeRow.tsx`'s `NodeOptions`), and where
+   *  Answer or Change answer opened it (`AnswerTarget.opened`) the row draws the ask's card over
+   *  them, whose own controls send the answer (`AskRowCard.tsx`). */
   readonly answer: AnswerTarget | undefined;
-  /** Sets the answer the writer holds to `node`, an open question (`answer`), and puts no caret
-   *  in the box. */
+  /** Opens `node`, an open question, for its answer: the writer's answer is set to it with the
+   *  card opened (`AnswerTarget.opened`), keeping whatever options the row has picked, and no
+   *  caret is put in the box at the foot. */
   readonly answerNode: (node: TreeNode) => void;
-  /** Sets the answer the writer holds to a change of the reader's own answer to `node`, an
-   *  answered question, over the answer it records (`AnswerTarget.replacing`, and `answer`). */
+  /** Opens the reader's own answer to `node`, an answered question, for change: the writer's
+   *  answer is set to it over the answer it records, with that answer's moment and words
+   *  (`AnswerTarget.replacing`, `opened`, and `answer`), which the card saves the change
+   *  against. */
   readonly changeAnswer: (node: TreeNode) => void;
   /** Sets the line back to a new comment on the issue. */
   readonly clear: () => void;
@@ -75,6 +79,9 @@ export interface OutlineWriter {
   readonly landing: HeldLanding | undefined;
   /** Puts the caret in the line, once it is drawn. */
   readonly focus: () => void;
+  /** The issue the writer writes on, which is the page's: a row reads the issue's asks by it
+   *  to draw a question's card (`AskRowCard.tsx`). */
+  readonly issueKey: string;
   /** What the line writes with no reply set: a comment, or a question. */
   readonly kind: WriterKind;
   /** Picks `label` of `node`'s options, or lets it go, in the writer's answer to `node`. */
@@ -238,11 +245,25 @@ export interface AnswerTarget {
   readonly multiple: boolean;
   /** The question's row in the outline. */
   readonly nodeId: string;
+  /** Whether the row draws the ask's card opened on this answer, which is what sends it
+   *  (`AskRowCard.tsx`): Answer and Change answer open it, and a press on one of the row's own
+   *  options marks the pick and opens none. */
+  readonly opened: boolean;
   /** The reader's own answer this one replaces, where it changes an answer rather than giving
    *  the first: its moment (`expected_answer_at`) and its words. */
   readonly replacing?: { readonly at: string; readonly text: string };
   /** The options picked, by their labels, in the order they were picked. */
   readonly selected: readonly string[];
+}
+
+/** The answer the writer holds for the row `nodeId`, which that row draws, or undefined where
+ *  it holds none or holds one for another row. */
+export function answerOf(
+  writer: OutlineWriter | undefined,
+  nodeId: string
+): AnswerTarget | undefined {
+  const held = writer?.answer;
+  return held !== undefined && held.nodeId === nodeId ? held : undefined;
 }
 
 /** One item of the conversation a row of the outline is, by its own id: an ask, a comment or a
@@ -426,24 +447,44 @@ export function OutlineWriterProvider({
   const answering = useCallback((node: TreeNode): AnswerTarget | undefined => {
     const item = conversationItem(node);
     if (item?.kind !== "ask") return undefined;
-    return { askId: item.id, multiple: node.multiple === true, nodeId: node.id, selected: [] };
+    return {
+      askId: item.id,
+      multiple: node.multiple === true,
+      nodeId: node.id,
+      opened: false,
+      selected: [],
+    };
   }, []);
-  const answerNode = useCallback(
-    (node: TreeNode) => {
-      // As a Reply is, every press that sets the line to something else is refused while a send
-      // of the line's own is out: the reply it was sent with stays the one the line shows.
-      if (store.sendingNow(sendKey)) return;
+  // Aims the line at `node`'s answer, an open question's, and gives the question's own target, or
+  // undefined where the aim is refused. As a Reply is, every press that sets the line to
+  // something else is refused while a send of the line's own is out: the reply it was sent with
+  // stays the one the line shows. A send Dispatch refused keeps the line on its target, and the
+  // caret stays where it is. Every other target of the line ends; the caller sets the answer.
+  const aimAnswer = useCallback(
+    (node: TreeNode): AnswerTarget | undefined => {
+      if (store.sendingNow(sendKey)) return undefined;
       const target = takesAnswer(node) ? answering(node) : undefined;
-      if (target === undefined) return;
-      // A send Dispatch refused keeps the line on its target, and the caret stays where it is.
+      if (target === undefined) return undefined;
       const line = { setAnswer, setEditing, setReply, setStatement };
-      if (keptOnTarget(store.get(sendKey)?.request, line)) return;
+      if (keptOnTarget(store.get(sendKey)?.request, line)) return undefined;
       setReply(null);
       setEditing(undefined);
       setStatement(undefined);
-      setAnswer((held) => (held?.askId === target.askId ? held : target));
+      return target;
     },
     [answering, sendKey, setReply, store]
+  );
+  const answerNode = useCallback(
+    (node: TreeNode) => {
+      const target = aimAnswer(node);
+      if (target === undefined) return;
+      // The row opens its card over its options, keeping the picks made on them, so that a
+      // press on an option and then Answer answers with that option.
+      setAnswer((held) =>
+        held?.askId === target.askId ? { ...held, opened: true } : { ...target, opened: true }
+      );
+    },
+    [aimAnswer]
   );
   const changeAnswer = useCallback(
     (node: TreeNode) => {
@@ -459,6 +500,7 @@ export function OutlineWriterProvider({
       setStatement(undefined);
       setAnswer({
         ...target,
+        opened: true,
         replacing: { at: recorded.at, text: recorded.text ?? "" },
         selected: (recorded.selected ?? []).filter((label) => offered.has(label)),
       });
@@ -467,17 +509,11 @@ export function OutlineWriterProvider({
   );
   const pick = useCallback(
     (node: TreeNode, label: string) => {
-      if (store.sendingNow(sendKey)) return;
-      const target = takesAnswer(node) ? answering(node) : undefined;
+      const target = aimAnswer(node);
       if (target === undefined) return;
-      const line = { setAnswer, setEditing, setReply, setStatement };
-      if (keptOnTarget(store.get(sendKey)?.request, line)) return;
-      setReply(null);
-      setEditing(undefined);
-      setStatement(undefined);
       setAnswer((held) => picked(held?.askId === target.askId ? held : target, label));
     },
-    [answering, sendKey, setReply, store]
+    [aimAnswer]
   );
   const clear = useCallback(() => {
     if (store.sendingNow(sendKey)) return;
@@ -529,6 +565,7 @@ export function OutlineWriterProvider({
       edit,
       editing,
       focus,
+      issueKey,
       kind,
       land,
       landed,
@@ -550,6 +587,7 @@ export function OutlineWriterProvider({
       edit,
       editing,
       focus,
+      issueKey,
       kind,
       land,
       landed,

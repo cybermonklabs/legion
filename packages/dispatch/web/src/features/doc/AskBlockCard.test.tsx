@@ -273,7 +273,18 @@ test.each([
 ] as const)(
   "an open %s decision names its urgency in the block header and hosts the shared ask card, which names who asked",
   async (urgency, label) => {
-    const card = renderCard({ ask: askedThreeMinutesAgo({ urgency }), node: askNode({ urgency }) });
+    const card = renderCard({
+      // The asking session carries every handle the menu offers: its id, the title it gave
+      // itself and its tmux target.
+      ask: askedThreeMinutesAgo({
+        author: {
+          ...ask.author,
+          origin: { session_title: "Architect for CORE-1", tmux: "dev:4.7" },
+        },
+        urgency,
+      }),
+      node: askNode({ urgency }),
+    });
     try {
       const pill = card.section.querySelector("[data-dispatch-ask-pill]");
       expect(pill?.textContent).toBe(label);
@@ -283,23 +294,33 @@ test.each([
       expect(card.section.querySelector("[data-dispatch-ask-asked]")).toBeNull();
       const hosted = card.footer.getByRole("article", { name: `Urgency: ${label}` });
       expect(hosted.dataset.testid).toBe("ask-ask-1");
-      // The asker's button holds its name, its attribution follows, and its live link sits beside
-      // the button rather than inside it (`AskHeader` in the hosted card).
-      const asker = await within(hosted).findByRole("button", { name: "Architect for CORE-1" });
+      // The asker's name is itself the link to its live view, with its attribution after it
+      // inside the one element that names the agent (the design's Part 5, 22.2 fault 2).
+      const asker = within(hosted).getByRole("link", { name: "Architect for CORE-1" });
       const agent = asker.closest<HTMLElement>("[data-agent-name]");
       expect(agent?.textContent).toContain("Architect for CORE-1 (for sjawhar)");
-      const live = within(agent as HTMLElement).getByRole("link", {
-        name: "Open live conversation with Architect for CORE-1 (for sjawhar)",
-      });
-      expect(asker.contains(live)).toBe(false);
+      expect(asker.getAttribute("href")).toBe("/agents/01a086ad/live");
       await waitFor(() =>
         expect(within(hosted).getByText("3 minutes ago", { exact: false })).toBeDefined()
       );
       // The editor's content is the question; the card does not repeat it.
       expect(within(hosted).queryByText("Should we ship?")).not.toBeInTheDocument();
-      // The reference copy control lives in the hosted card's header, once.
+      // The reference copy control and every copy handle of the asking session are one press
+      // away, in the "⋯" menu the block's own header draws, and each stands once: a card inside
+      // a block draws no frame head to keep them in, and 9.4 gives the menu the copy icon's own
+      // place (the design's Part 2, 9.3 row 12 and 9.4; step 9's review, fix 26). The menu is
+      // named after the question, since a document can hold several decision blocks.
+      const user = userEvent.setup();
+      await user.click(card.header.getByRole("button", { name: /^More for / }));
       expect(card.section.querySelectorAll('[aria-label^="Copy reference"]')).toHaveLength(1);
-      expect(within(hosted).getByRole("button", { name: /^Copy reference/ })).toBeDefined();
+      expect(card.header.getByRole("button", { name: /^Copy reference/ })).toBeDefined();
+      for (const handle of [
+        "Copy session ID 01a086ad",
+        "Copy session title Architect for CORE-1",
+        "Copy tmux target dev:4.7",
+      ]) {
+        expect(card.header.getByRole("button", { name: handle })).toBeDefined();
+      }
     } finally {
       card.unmount();
     }
@@ -924,10 +945,13 @@ test("an answered decision hosts the shared record: who answered and when, the c
       expect(within(record).getByText("Ship it after the fix lands.")).toBeDefined()
     );
     expect(await card.footer.findByText("Ship where?")).toBeDefined();
-    // The record draws the ask's own header, reference copy control and all, so the block's
-    // header leaves it there rather than offering a second one.
-    expect(within(record).getByRole("button", { name: /^Copy reference/ })).toBeDefined();
-    expect(card.header.queryByRole("button", { name: /^Copy reference/ })).toBeNull();
+    // The card inside a block draws no frame head of its own (the design's Part 2, 9.6: the
+    // block's frame draws the kind and the question), so the block's header keeps the
+    // reference, in its "⋯" menu and once (9.4: the menu holds the copy handles, in the copy
+    // icon's place).
+    expect(within(record).queryByRole("button", { name: /^Copy reference/ })).toBeNull();
+    await userEvent.setup().click(card.header.getByRole("button", { name: /^More for / }));
+    expect(card.header.getByRole("button", { name: /^Copy reference/ })).toBeDefined();
   } finally {
     card.unmount();
   }
@@ -986,7 +1010,10 @@ test("a resolved decision hosts the shared resolution record, with Write a reply
   const card = renderCard({ ask: resolved, node: askNode({ state: "resolved" }) });
   try {
     expect(card.section.querySelector("form")).toBeNull();
-    expect(card.footer.getByTestId("ask-resolution-badge").textContent).toBe("Resolved");
+    // The record draws no badge: how the question closed is the sentence it says in words
+    // (CR-3 of dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+    expect(card.footer.queryByTestId("ask-resolution-badge")).not.toBeInTheDocument();
+    expect(card.section).toHaveTextContent(/Resolved by /);
     expect(card.footer.getByRole("button", { name: "Write a reply" })).toBeInTheDocument();
   } finally {
     card.unmount();
@@ -1109,12 +1136,14 @@ test("a closed issue's resolved block shows its withdrawn row's record and no co
   try {
     expect(card.section.querySelector("form")).toBeNull();
     expect(card.footer.queryByRole("radio")).not.toBeInTheDocument();
-    expect(card.footer.getByTestId("ask-resolution-badge").textContent).toBe("Withdrawn");
+    expect(card.footer.queryByTestId("ask-resolution-badge")).not.toBeInTheDocument();
     // The daemon is an `AgentName`, its whole id in a link inside the sentence.
     expect(card.section).toHaveTextContent("Withdrawn when legion-daemon:CORE closed the issue");
     expect(card.section.textContent).not.toContain("Withdrawn by the close");
-    // The record names who asked and how it ended, so the header does not repeat either.
-    expect(card.header.queryByText("Resolved")).not.toBeInTheDocument();
+    // The block's header names the state once, and the record says in words how the question
+    // ended: the card a block hosts draws no head of its own, so the block's frame is the one
+    // place that can name it (`ask-body/AskHeader.tsx`; the design's Part 2, 9.6).
+    expect(card.header.getAllByText("Resolved")).toHaveLength(1);
     expect(card.section.querySelector("[data-dispatch-ask-asked]")).toBeNull();
     expect(getAsk).not.toHaveBeenCalled();
   } finally {

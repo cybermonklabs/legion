@@ -1,16 +1,19 @@
 import type { ReactNode } from "react";
+import { useLocation } from "react-router-dom";
 
+import { DONE_WORDS } from "./features/inbox/done-words";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { Inbox } from "./features/inbox/Inbox";
+import { parseInboxSearch } from "./features/inbox/inbox-route";
 import { useDocumentTitle } from "./features/shell/useDocumentTitle";
 
 /**
- * The Inbox page: the header line, control bar, list and the row the reader is reading (`Inbox`).
- * From the reading column's width, and below it while the reader has a row open, it fills the
- * viewport (`useInboxFillsViewport`); otherwise the page scrolls as one document.
+ * The Inbox's own head, list and opened row. From the split width, and below it while a row is
+ * open, the page fills the height left under that head; otherwise it scrolls as one document.
  */
 export function InboxPage(): ReactNode {
-  useDocumentTitle("Inbox · Dispatch");
+  const done = parseInboxSearch(useLocation().search).show === "done";
+  useDocumentTitle(done ? `${DONE_WORDS.name} · Dispatch` : "Inbox · Dispatch");
   const fillsViewport = useInboxFillsViewport();
   return (
     <section className={fillsViewport ? "flex min-h-0 flex-1 flex-col" : undefined}>

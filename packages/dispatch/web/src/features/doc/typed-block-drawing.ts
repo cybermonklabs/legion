@@ -7,7 +7,7 @@ import {
 import type { DOMOutputSpec, ProseMirrorNode } from "@legion/proof-editor/display";
 
 import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "../../api/types";
-import { askBlockTint, askUrgencyAccent, textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { URGENCY_LABELS } from "../inbox/ask-urgency";
 import { parseNodeReference, referenceHref, shortForm } from "../refs/routes";
@@ -492,7 +492,11 @@ function askBlockShell(facts: AskBlockFacts): AskBlockShell {
   return {
     contentClass: malformed ? textMutedOnSurfaceMuted : textPrimaryOnSurface,
     foldsOptions: !malformed,
-    frameClass: `proof-typed-block proof-typed-block-ask my-5 rounded-xl border border-l-4 px-4 pt-3 pb-4 shadow-sm ${borderDefault} ${askUrgencyAccent[facts.urgency]} ${askBlockTint[facts.urgency]}`,
+    // The card's own neutral frame: one rule all the way round, no 4 px coloured left edge and
+    // no tint of the urgency behind the words. The urgency is said by its word in the block's
+    // header (`ask-body/AskHeader.tsx`), which is what says it (the design's Part 2, 9.4;
+    // Part 5, 21.2 rules 7 and 8; step 9's review, fix 26).
+    frameClass: `proof-typed-block proof-typed-block-ask my-5 rounded-xl border px-4 pt-3 pb-4 shadow-sm ${borderDefault}`,
     stamps: {
       "data-dispatch-ask-urgency": facts.urgency,
       "data-dispatch-ask-state": facts.state,

@@ -124,11 +124,13 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   return (
     <NoTooltips>
       {given === undefined && <ReaderActsWatch into={own} key={following} />}
-      {/* On a narrow frame the outline extends into the column's padding to give the bullets
-          room. `data-issue-body` distinguishes it from a view drawn in its place (`StageSlot`):
-          a view can draw a tree with the same name. */}
+      {/* On a narrow frame the outline stands 4 px into the column's padding at each side, so
+          the bullets have room and a selected row's frame keeps clear of the window's edge (the
+          design's Part 5, 21.2 rules 1 and 9; the triage's item 54). `data-issue-body`
+          distinguishes it from a view drawn in its place (`StageSlot`): a view can draw a tree
+          with the same name. */}
       <div
-        className="flex w-full min-w-0 flex-col @max-[761px]/frame:-mr-1 @max-[761px]/frame:-ml-2.5 @max-[761px]/frame:w-auto"
+        className="flex w-full min-w-0 flex-col @max-[761px]/frame:-mx-1 @max-[761px]/frame:w-auto"
         data-issue-body=""
         ref={box}
       >

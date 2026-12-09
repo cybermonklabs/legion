@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import type { MyReplyRow } from "../../api/types";
 import { textMutedOnCanvas, unreadDotBg } from "../../theme/classes";
@@ -6,11 +6,17 @@ import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { EditedMark } from "../refs/PostMarks";
-import { isPlainClick } from "../refs/picture-lightbox";
 import { PlainText } from "../refs/plain-text";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
+
+/** What an unread thread's words look like, and a read thread's, wherever a row draws them:
+ *  the one place unread looks like anything, for the title beside the column and the phone
+ *  row's text alike. */
+export function threadWordsTone(unread: boolean): string {
+  return unread ? `font-semibold ${textPrimaryOnCanvas}` : textMutedOnCanvas;
+}
 
 /**
  * What a thread row is about as plain text, for every name a row's controls carry - its
@@ -70,14 +76,13 @@ export function ThreadLine({
  * they read in the thread itself. `fullTitle` gives a pointer reader the same line as plain
  * text, from the same reader; a deleted root's hover text is the deleted line's words.
  *
- * Below 1280 px a plain click on the short row's link opens the row in place instead of following
- * it (`onOpen`). What unread looks like is this one place.
+ * What unread looks like is `threadWordsTone`'s.
  */
 export function ThreadTitle({
   className,
   href,
-  onOpen,
   thread,
+  unreadMark = true,
 }: {
   /** The classes the host's line gives the title; the unread weight is added to them. The host
    *  cuts the line (`truncate`), as it did when it drew the subject as words, so the preview is
@@ -85,25 +90,15 @@ export function ThreadTitle({
   className: string;
   /** Where the title links, for the host that draws it as a link; plain text without one. */
   href?: string;
-  /** What a plain click on the link does instead of following it: below 1280 px the Inbox opens
-   *  the row in place. A click with a modifier or another button still follows the link. */
-  onOpen?: (event: MouseEvent<HTMLAnchorElement>["nativeEvent"]) => void;
   thread: MyReplyRow;
+  /** Whether the dot of an unread thread follows the title: false for the compact row, which
+   *  draws it at its line's start (the panels design, 18.2). */
+  unreadMark?: boolean;
 }): ReactNode {
   const agentText = useAgentText();
-  const openInPlace =
-    onOpen === undefined
-      ? undefined
-      : (event: MouseEvent<HTMLAnchorElement>) => {
-          if (!isPlainClick(event.nativeEvent)) return;
-          event.preventDefault();
-          onOpen(event.nativeEvent);
-        };
   const deleted = postDeletion(thread);
   const deletedWords = deleted === null ? undefined : deletedLineText(deleted, agentText);
-  const text = `${className} ${
-    thread.unread ? `font-semibold ${textPrimaryOnCanvas}` : textMutedOnCanvas
-  }`;
+  const text = `${className} ${threadWordsTone(thread.unread)}`;
   // Below 1280 px, where a pointer of the device is coarse, every link is an `inline-flex` touch
   // target (styles.css's 44 px floor), which makes the Subject inside the title's link a flex
   // item that draws in lines of its own: there it cuts its own line, with its own ellipsis
@@ -137,13 +132,7 @@ export function ThreadTitle({
         // link inside it and is none. The link keeps the row's own classes, the weight that
         // says the thread is unread among them, as it did when it drew the words itself.
         <ReferenceHostIs host="control">
-          <a
-            className={text}
-            data-inbox-owner=""
-            href={href}
-            onClick={openInPlace}
-            title={deletedWords}
-          >
+          <a className={text} data-inbox-owner="" href={href} title={deletedWords}>
             {line}
           </a>
         </ReferenceHostIs>
@@ -153,13 +142,20 @@ export function ThreadTitle({
         className={`shrink-0 text-xs ${textMutedOnCanvas}`}
         deleted={deleted}
       />
-      {thread.unread ? (
-        <span
-          aria-label="Unread"
-          className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
-          role="img"
-        />
-      ) : null}
+      {unreadMark && thread.unread ? <UnreadMark /> : null}
     </>
+  );
+}
+
+/** The blue dot that says a thread, or a reply in it, holds what the reader has not read: the
+ *  design's one unread mark. It is an image with its own name, so a reader who cannot see it is
+ *  told just the same. */
+export function UnreadMark(): ReactNode {
+  return (
+    <span
+      aria-label="Unread"
+      className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
+      role="img"
+    />
   );
 }

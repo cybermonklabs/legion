@@ -113,8 +113,12 @@ export function CappedGroup({
         onClick={() => setOpen(!open)}
         type="button"
       >
+        {/* The pill is the design language's one control height at each width - 28 px from
+            768 px up, 36 px below it - inside the 44 px press square around it: it was drawn
+            about 20 px tall, under every control beside it (the design's Part 3, 15.1; Part 5,
+            21.2 rule 3; step 9's review, fix 17). */}
         <span
-          className={`rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap ${surfaceMutedStrongBg}`}
+          className={`inline-flex h-7 items-center rounded-full px-2 text-xs font-medium whitespace-nowrap max-md:h-9 ${surfaceMutedStrongBg}`}
         >
           {open ? "Show fewer" : `+${hidden}`}
         </span>

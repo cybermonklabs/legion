@@ -5,7 +5,11 @@ import { focusOnDocument } from "../features/shell/roving";
 import { useCopyFeedback } from "../hooks/useCopyFeedback";
 import { pageFailedText, pageRowAct, pageStatusDoneText, successText } from "../theme/classes";
 import { dangerText, linkHoverText, linkText, pageMutedText } from "../theme/shell-classes";
-import { copyBoxClassName, copyIconBoxClassName } from "./copy-button-classes";
+import {
+  copyBoxClassName,
+  copyDesignIconBoxClassName,
+  copyIconBoxClassName,
+} from "./copy-button-classes";
 import { useTooltips } from "./tooltips";
 
 /** Copies `value` to the clipboard and confirms inline for 1.5 s ("Copied") or reports the
@@ -28,13 +32,21 @@ import { useTooltips } from "./tooltips";
  *  `copiedMark` has the button confirm a copy in its own box, for a host whose line has no room
  *  for the word beside it (an ask header): for the 1.5 s its icon is a check mark, and "Copied"
  *  is the live region's words for a screen reader alone, so the press moves nothing beside the
- *  button. Without it the word stands beside the button. */
+ *  button. Without it the word stands beside the button.
+ *
+ *  `statusIn` is where a host draws the copy's status, copied or failed, while the button
+ *  itself is out of the reader's sight: an ask card's "⋯" menu is drawn closed as hidden, and
+ *  `y` copies through its Copy reference, so the card draws the status beside the menu's
+ *  control instead (`AskFrameHead`'s `AskMoreMenu`). It is drawn there through a portal, so it
+ *  stays this button's own status. */
 export function CopyButton({
   children,
   className,
   copiedMark = false,
   failureIn,
   label,
+  look = "value",
+  statusIn,
   value,
   what,
 }: {
@@ -43,14 +55,32 @@ export function CopyButton({
   copiedMark?: boolean;
   failureIn?: Element | null;
   label?: string;
+  statusIn?: Element | null;
+  /** What the button's own words are. `value` (the default, `main`'s) draws them as the value
+   *  they are: a monospace 12 px run in the link's colour, for a button that shows the text it
+   *  copies - a session's tmux target. `row` draws them as a row of the menu they stand in:
+   *  14 px in that menu's own ink on its own edge, underlined under the pointer, for a button
+   *  whose words name the act and not the value ("Copy ID", "Copy title"), which read as 12 px
+   *  blue monospace links in the card's menu (the design's Part 5, 21.2 rules 4, 7 and 9; the
+   *  triage's item 48). `design` is `value`'s, with an icon-only button drawn in the design
+   *  language's control box (`copyDesignIconBoxClassName`), for a host whose other controls
+   *  are that language's: `main`'s 44 px and 32 px box stood beside them at neither of its two
+   *  heights (an Inbox row's Copy reference; the design's Part 3, 15.1). */
+  look?: "design" | "row" | "value";
   value: string | ((event: MouseEvent<HTMLButtonElement>) => string);
   what: string;
 }): ReactNode {
   const tooltips = useTooltips();
   // Inside `NoTooltips` each colour is one of the new issue page's: the control is that page's
   // quiet act, muted words that turn ink and underline under the pointer, and its confirmation
-  // is the page's passed green or failed red.
-  const look = tooltips ? `${linkText} ${linkHoverText}` : `${pageMutedText} ${pageRowAct}`;
+  // is the page's passed green or failed red. A row of a menu takes the menu's own ink, as
+  // every other row of it does.
+  const words =
+    look === "row"
+      ? "hover:underline"
+      : tooltips
+        ? `${linkText} ${linkHoverText}`
+        : `${pageMutedText} ${pageRowAct}`;
   const { copy, reset, status } = useCopyFeedback();
   // Inside `NoTooltips` the clipboard write is the button's own write. From a press until `status`
   // leaves `idle` the copy is out: the button carries `aria-disabled` (never `disabled`, which
@@ -82,14 +112,17 @@ export function CopyButton({
   // keeps its size (`copyIconBoxClassName`).
   const box =
     children === undefined
-      ? copyIconBoxClassName
-      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 px-1 font-mono text-xs font-medium select-text`;
+      ? look === "design"
+        ? copyDesignIconBoxClassName
+        : copyIconBoxClassName
+      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 ${look === "row" ? "text-sm" : "px-1 font-mono text-xs"} font-medium select-text`;
   // `data-copy-status` names the state for the rows that read it (`e2e/ask-header-sweep.e2e.ts`).
   // A failure goes to the host's element where it gives one, on a line of its own, so it keeps no
   // margin from the button. A copy confirmed in the button's own box (`copiedMark`) keeps its word
   // for a screen reader alone (`sr-only`), and the check mark the box draws in place of its icon
   // says it on the screen.
   const failureHost = typeof status === "object" && failureIn ? failureIn : null;
+  const statusHost = status !== "idle" && statusIn ? statusIn : failureHost;
   const marked = copiedMark && status === "copied";
   const tone =
     status === "copied"
@@ -104,7 +137,7 @@ export function CopyButton({
       <span
         aria-live="polite"
         className={
-          marked ? "sr-only" : `${failureHost === null ? "ml-1 " : ""}text-xs font-medium ${tone}`
+          marked ? "sr-only" : `${statusHost === null ? "ml-1 " : ""}text-xs font-medium ${tone}`
         }
         data-copy-status={status === "copied" ? "copied" : "failed"}
       >
@@ -130,7 +163,7 @@ export function CopyButton({
       <button
         aria-disabled={copyOut || undefined}
         aria-label={name}
-        className={`${box} ${look} ${className ?? ""}`}
+        className={`${box} ${words} ${className ?? ""}`}
         onClick={(event) => {
           if (!tooltips && trail.current !== null) return;
           const text = typeof value === "string" ? value : value(event);
@@ -187,7 +220,7 @@ export function CopyButton({
           )}
         </svg>
       </button>
-      {failureHost === null ? statusNote : createPortal(statusNote, failureHost)}
+      {statusHost === null ? statusNote : createPortal(statusNote, statusHost)}
     </>
   );
 }

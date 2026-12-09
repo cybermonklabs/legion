@@ -11,7 +11,7 @@
  */
 import { expect, type Page } from "@playwright/test";
 
-import { peekTrigger } from "./inbox-drawer";
+import { openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxList, inboxPane, selectedRow } from "./inbox-pane";
 import {
   ADDED_WORD,
@@ -28,6 +28,7 @@ import {
   seedInbox,
   WINDOW_ANCHOR,
 } from "./inbox-reading-pane";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { stubbed } from "./stub/stub-test";
 
@@ -95,21 +96,21 @@ test("the arrow keys, j, k, Enter and ?item= drive the reading pane @pr", async 
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.decisionAskId);
 });
 
-test("below 1280 px the Inbox reads the row it opens in place of the list, and the drawer keeps the card @phone @pr", async ({
+test("below the split width the Inbox reads the row it opens in place of the list, and the drawer keeps the card @phone @pr", async ({
   page,
   scene,
 }) => {
-  // One pixel below the column's width the Inbox lists the short rows it lists beside the
-  // column, with no card in them and no pane beside them.
-  await page.setViewportSize({ height: 900, width: 1279 });
+  // Two pixels below the split width the Inbox draws its phone layout: the list, with no card in
+  // its rows and no pane beside them.
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
   await page.goto(INBOX);
   await expect(inboxList(page)).toBeVisible();
   await expect(inboxPane(page)).toHaveCount(0);
   await expect(page.getByTestId(`ask-${scene.plainAskId}`)).toHaveCount(0);
   await expect(page).toHaveURL(INBOX);
 
-  // The row the reader opens is read in place of the list, its card under the view's own Inbox
-  // control, which takes the reader back to the list at that row.
+  // The row the reader opens is read in place of the list, its card under the view's own strip,
+  // whose Back takes the reader back to the list at that row.
   const row = page.locator(`[data-inbox-row="${scene.plainAskId}"]`);
   await row.locator("time").first().click();
   const view = page.getByTestId("inbox-reading-view");
@@ -148,10 +149,15 @@ test("below 1280 px the Inbox reads the row it opens in place of the list, and t
   const drawer = page.getByRole("dialog", { name: "Inbox" });
   await expect(drawer).toBeVisible();
   await expect(drawer.getByTestId("inbox-pane")).toHaveCount(0);
+  // The drawer's rows are closed short rows, and the one row a press opens is its card (the
+  // design's Part 2, 9.1; `header-ask-card.e2e.ts` row 58), so each card is read once its row
+  // is opened, one at a time, as `inbox-drawer.e2e.ts` opens it.
+  await openDrawerRow(page, scene.decisionAskId);
   const drawerCard = drawer.getByTestId(`ask-${scene.decisionAskId}`);
   await expect(drawerCard.locator("[data-ask-answer]")).toBeVisible();
   await expect(drawerCard.getByRole("link", { name: "Open in document" })).toBeVisible();
 
+  await openDrawerRow(page, scene.approvalAskId);
   const approvalCard = drawer.getByTestId(`ask-${scene.approvalAskId}`);
   await approvalCard.getByRole("button", { name: "Show diff" }).click();
   const diff = approvalCard.getByTestId("change-view");

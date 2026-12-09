@@ -1,23 +1,22 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { hasReadingPane, isPhone } from "./reading-pane";
+import { hasReadingPane } from "./reading-pane";
 import { expandedState, settledState } from "./settled";
 
 /**
- * The Inbox's reading column (INFRA-575) and, below its width, its reading view (INFRA-5200),
- * for the specs that drive the Inbox at whatever width their project gives them.
+ * The Inbox's reading column and, below the split width, its phone layout's reading view, for
+ * the specs that drive the Inbox at whatever width their project gives them.
  *
- * The Inbox page draws short rows in `inbox-list` at every width. A short row keeps every
- * `data-inbox-*` attribute it had, its checkbox, its owner link, a kind badge, the question's
- * first line and its age. The row the reader picks shows its own surface - its document, or its
- * card - in `inbox-pane`, whose head carries that question's Snooze, its priority and its
- * "Assign to me". From `READING_PANE_WIDTH` (`e2e/reading-pane.ts`) that pane is a column beside
- * the list, a row is always selected, and the selected row carries `data-inbox-selected="true"`.
+ * The Inbox page draws compact rows of two lines in `inbox-list` at every width (spec R9 below
+ * the split width, R15 from it). The row the reader picks shows its own surface in `inbox-pane`:
+ * the item in a card's frame, whose head carries every control of the item (`headControls`),
+ * with the document an approval or a decision block is about inside the card (the design's
+ * Part 2, 9.1). From `SPLIT_WIDTH` (`e2e/reading-pane.ts`) that pane is a column beside the
+ * list, a row is always selected, and the selected row carries `data-inbox-selected="true"`.
  * Below it a row the reader opens is read in `inbox-reading-view` in place of the list and its
- * header, which stay hidden until the view's own Inbox control (or the browser's Back) brings them
- * back at that
- * row. The drawer, at any width, is the list of cards it has always been: each row holds its own
- * card and its own controls.
+ * header, which stay hidden until the view's own Back (or the browser's Back) brings them back
+ * at that row. The drawer, at any width, opens one of its rows at a time as its card, every
+ * other row a short row (`openDrawerRow` in `e2e/inbox-drawer.ts`).
  *
  * Each helper reads which of the two this page is drawing off the viewport, so one spec row runs
  * under `chromium` (1280 px, the column on) and `iphone` (390 px, the reading view).
@@ -35,7 +34,7 @@ export function inboxPane(page: Page): Locator {
   return page.getByTestId("inbox-pane");
 }
 
-/** Below the column's width, the open row's reading view: its Inbox control over `inboxPane`. */
+/** On the phone layout, the open row's reading view: its strip, with Back, over `inboxPane`. */
 export function readingView(page: Page): Locator {
   return page.getByTestId("inbox-reading-view");
 }
@@ -83,6 +82,22 @@ export async function selectRow(page: Page, askId: string): Promise<void> {
     await expect(row).toHaveAttribute("data-inbox-selected", "true");
     return;
   }
+  // Below the split width the page draws its phone layout, and React switches to it a frame or
+  // two after the window shrinks: until it has, the list still stands beside the reading column
+  // and the row is still visible in it, so the state read here would be the old layout's. A
+  // click aimed at the row then landed on a row the switch hid a millisecond later, and waited
+  // out its whole timeout (`inbox-approval-message.e2e.ts`'s draft row, which narrows the window
+  // and opens the row at once). The page is in its phone layout once a reading view stands over
+  // the list, or once the column has gone from beside it.
+  await expect
+    .poll(
+      async () => (await readingView(page).isVisible()) || !(await inboxPane(page).isVisible()),
+      {
+        intervals: [20, 50, 100, 100, 500],
+        message: `the Inbox still draws its reading column beside the list below the split width, before ${askId} is opened`,
+      }
+    )
+    .toBe(true);
   const open = readingViewOf(page, askId);
   const state = await settledState(`the Inbox before ${askId} is opened`, [
     ["open", open],
@@ -95,7 +110,7 @@ export async function selectRow(page: Page, askId: string): Promise<void> {
   await expect(open).toBeVisible();
 }
 
-/** Below the column's width, presses the open reading view's own Inbox control, which brings the
+/** Below the split width, presses the Back of the open reading view's strip, which brings the
  *  list back at the row it showed; nothing to do where the column stands beside the list. The
  *  view must be open: a row that finds the list instead has not reached the state it claims. */
 export async function backToList(page: Page): Promise<void> {
@@ -114,37 +129,72 @@ export async function askCard(page: Page, askId: string): Promise<Locator> {
   return inboxPane(page).getByTestId(`ask-${askId}`);
 }
 
-/** The open row's head: the box holding its controls - a question's priority, "Assign to me",
- *  its Snooze and the owner link beside them, a thread's Open page, copy button and Dismiss. In
- *  the pane at either width; on a phone under the reading view's More, which this presses open
- *  when it is closed. The strip that holds More slides away while the item is scrolled down, so
- *  this scrolls the item up a little first, as a reader does to bring it back. */
+/** The card the open row's surface (`inboxPane`) draws the question `askId` in, for a row the
+ *  page has already opened: an approval request's card holds Approve, the request for changes
+ *  and its reason (the design's Part 2, 9.4 and 9.6 row 4). */
+export function paneCardOf(page: Page, askId: string): Locator {
+  return inboxPane(page).locator(`[data-ask-card="${askId}"]`).first();
+}
+
+/** The approval request `askId`'s card (`paneCardOf`), once its row is picked (`selectRow`). */
+export async function paneApprovalCard(page: Page, askId: string): Promise<Locator> {
+  await selectRow(page, askId);
+  return paneCardOf(page, askId);
+}
+
+/** The open row's head: the card's frame head, which holds every control of the item - a
+ *  question's kind, its urgency, its priority, "Assign to me", its Snooze and the issue beside
+ *  them, a thread's kind, its issue line, Dismiss - and the "⋯" menu with Open page and the copy
+ *  control (`AskFrameHead`, `ReadingPaneHead`'s `ThreadFrameHead`). The column draws no head
+ *  line of its own over the card at any width, and the phone's reading view draws no More, since
+ *  its panel would hold nothing (the design's Part 2, 9.4). */
 export async function headControls(page: Page): Promise<Locator> {
-  if (!isPhone(page)) return inboxPane(page).locator("header").first();
-  const more = readingView(page).getByRole("button", { exact: true, name: "More" });
-  if ((await expandedState("the reading view's More", more)) === "shut") {
-    const strip = readingView(page).locator("[data-inbox-reading-bar]");
-    const place = await settledState("the reading view's strip", [
-      ["away", readingView(page).locator("[data-inbox-reading-bar][data-inbox-strip-hidden]")],
-      [
-        "shown",
-        readingView(page).locator("[data-inbox-reading-bar]:not([data-inbox-strip-hidden])"),
-      ],
-    ]);
-    if (place === "away") {
-      await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, -8));
-      await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
-    }
+  const surface = hasReadingPane(page) ? inboxPane(page) : readingView(page);
+  const head = surface.locator("[data-ask-card-head]").first();
+  await expect(head, "the open row's frame head").toBeVisible();
+  return head;
+}
+
+/** The open row's **Open page**, in the "⋯" menu of its frame head. The menu is drawn closed as
+ *  `hidden` rather than unmounted, so the Inbox's `o` still finds the link and a row reads its
+ *  address without pressing anything: a press would scroll the head into view and move the
+ *  column the row is reading (`AskFrameHead`'s `AskMoreMenu`). `openPageControl` is for a row
+ *  that follows the link. */
+export async function openPageLink(page: Page): Promise<Locator> {
+  const head = await headControls(page);
+  return head.locator("a[data-inbox-owner]").first();
+}
+
+/** The same **Open page**, with its menu pressed open, for a row that follows it. */
+export async function openPageControl(page: Page): Promise<Locator> {
+  const head = await headControls(page);
+  const more = head.locator("[data-ask-more]").first();
+  if ((await expandedState("the frame head's menu", more)) === "shut") {
     await more.click();
   }
   await expect(more).toHaveAttribute("aria-expanded", "true");
-  return readingView(page).locator("[data-inbox-more-menu] header");
+  return head.getByRole("link", { exact: true, name: "Open page" });
 }
 
 /** A question's own head (`headControls`), once its row is picked. */
 export async function askControls(page: Page, askId: string): Promise<Locator> {
   await selectRow(page, askId);
   return headControls(page);
+}
+
+/** Drags the divider between the list and the pane to `x`, the way a pointer does. Only the
+ *  side-by-side layout draws one. */
+export async function dragDividerTo(page: Page, x: number): Promise<void> {
+  const divider = page.getByTestId("inbox-pane-divider");
+  await expect(divider, "the divider between the list and the pane").toBeVisible();
+  // The divider is visible, as the line above waited for, so its box is drawn by now.
+  const box = await divider.boundingBox();
+  if (box === null) throw new Error("the divider between the list and the pane is not drawn");
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y, { steps: 8 });
+  await page.mouse.up();
 }
 
 /** The box the Inbox's rows scroll in: the list column, which scrolls in itself beside the

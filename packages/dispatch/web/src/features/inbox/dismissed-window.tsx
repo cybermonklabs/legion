@@ -1,4 +1,9 @@
-import { useVirtualizer, useWindowVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
+import {
+  measureElement,
+  useVirtualizer,
+  useWindowVirtualizer,
+  type Virtualizer,
+} from "@tanstack/react-virtual";
 import {
   createContext,
   type ReactNode,
@@ -26,12 +31,8 @@ interface WindowSlot {
 
 export const WindowSlotContext = createContext<WindowSlot | undefined>(undefined);
 
-/** The list's `gap-3`. */
-const DISMISSED_ROW_GAP = 12;
-
-/** Estimates before the virtualizer has measured the short row or card. */
-export const DISMISSED_SHORT_ROW_PX = 58;
-export const DISMISSED_CARD_ROW_PX = 120;
+/** Estimate before the virtualizer measures a compact row. */
+export const DISMISSED_SHORT_ROW_PX = 56;
 
 export interface DismissedWindowHandle {
   /** Draws a loaded row, scrolling to it first if it is not drawn yet, and hands the drawn row to
@@ -73,6 +74,24 @@ export function DismissedWindow(props: DismissedWindowProps): ReactNode {
   );
 }
 
+/** TanStack's own measure of a row that has a box. The Inbox keeps its list mounted under a
+ *  hidden ancestor while a reading view is open in its place, and a row there has no box (no
+ *  client rect): the zero size the browser reports for it is no measurement, so the row keeps its
+ *  last measured size, else its estimate, until the browser lays it out again. A drawn row of
+ *  zero height still has a box, and is measured as usual. */
+function measureRow(
+  element: Element,
+  entry: ResizeObserverEntry | undefined,
+  instance: Virtualizer<HTMLElement, Element> | Virtualizer<Window, Element>
+): number {
+  if (element.getClientRects().length > 0) return measureElement(element, entry, instance);
+  const index = instance.indexFromElement(element);
+  return (
+    instance.itemSizeCache.get(instance.options.getItemKey(index)) ??
+    instance.options.estimateSize(index)
+  );
+}
+
 function useDismissedWindowOptions({ rowHeight, rows }: DismissedWindowProps, margin: number) {
   // TanStack remeasures the loaded list when the callback changes. Keep immutable key snapshots
   // while the ordered IDs match, so old callbacks keep the sequence they captured.
@@ -86,9 +105,10 @@ function useDismissedWindowOptions({ rowHeight, rows }: DismissedWindowProps, ma
   return {
     count: rows.length,
     estimateSize: () => rowHeight,
-    gap: DISMISSED_ROW_GAP,
+    gap: 0,
     getItemKey,
-    // TanStack's visible range already includes one offscreen row at an edge in a row gap.
+    measureElement: measureRow,
+    // Keep the established edge-row allowance within WINDOW_OVERSCAN.
     overscan: WINDOW_OVERSCAN - 1,
     scrollMargin: margin,
   };
@@ -188,9 +208,11 @@ function DismissedRows({
   }));
 
   // The header above the list can change height between commits. Measure from the scroll origin.
+  // A list under a hidden ancestor has no box, and its zero rect is no new margin: the last one
+  // measured stands until the list is laid out again.
   useLayoutEffect(() => {
     const element = list.current;
-    if (element === null) return;
+    if (element === null || element.getClientRects().length === 0) return;
     const top = element.getBoundingClientRect().top;
     const scroller = box?.current ?? null;
     // Measure from the box's border edge, not its inner scrollport.
@@ -298,7 +320,7 @@ function DismissedRows({
   const { scrollMargin } = virtualizer.options;
   return (
     <ul
-      className="flex flex-col gap-3"
+      className="flex flex-col"
       onBlur={(event) => {
         const noted = focusedIn.current;
         if (noted === null || !("element" in noted) || noted.element !== event.target) return;

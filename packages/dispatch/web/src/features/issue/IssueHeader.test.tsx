@@ -14,9 +14,10 @@ import {
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
-import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
+import { openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
+import { answerWaitingReads } from "../../__tests__/waiting-reads";
 import { api, type WriteBounds } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -28,12 +29,13 @@ import type {
   UserState,
 } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
 import { patchAnswer } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { dueDateControlName } from "./DueDateControl";
-import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
-import { IssueHeader } from "./IssueHeader";
+import { mockHeaderReads } from "./header-fixture";
+import { HeaderWithSidebar } from "./header-host-fixture";
 import { stateForIssue } from "./pins";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -112,16 +114,7 @@ type Patches = Mock<(key: string, input: UpdateIssueInput, bounds: WriteBounds) 
  *  there, as `IssuePage` draws it. */
 function CachedHeader({ isClosed }: { isClosed: boolean }): ReactNode {
   const issue = useQuery({ ...issueQuery(base.key), staleTime: Infinity }).data;
-  if (issue === undefined) return null;
-  return (
-    <IssueHeader
-      documentArtifact={undefined}
-      isClosed={isClosed}
-      issue={issue}
-      priorityWrite={idlePriorityWrite}
-      state={stateForIssue(undefined, issue.key)}
-    />
-  );
+  return issue === undefined ? null : <HeaderWithSidebar isClosed={isClosed} issue={issue} />;
 }
 
 /** The header of `drawn`, `details` unless a row about another state of the issue hands it, in
@@ -138,8 +131,11 @@ function header(drawn: IssueDetails = details): {
   });
   client.setQueryData(issueQuery(base.key).queryKey, drawn);
   // The header reads the project list, the project's architecture sources and the issue's
-  // subscribers at once; none of them is what these rows are about.
+  // subscribers at once; none of them is what these rows are about. The sidebar it draws into
+  // the page's slot counts what waits on the reader from its own reads (`answerWaitingReads`),
+  // and nothing waits in these rows.
   const restoreReads = mockHeaderReads();
+  const waitingReads = answerWaitingReads(drawn);
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const patches = answerIssuePatches().mockImplementation(async (_key, input) => ({
     ...base,
@@ -164,6 +160,7 @@ function header(drawn: IssueDetails = details): {
     unmount: () => {
       view.unmount();
       restoreReads();
+      waitingReads();
       subscribers.mockRestore();
     },
     user,
@@ -366,7 +363,7 @@ test.each([
     const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) =>
       patchAnswer(issue, input)
     );
-    const view = renderHeader(client, <Header state={unpinnedState} />);
+    const view = renderHeader(client, <HeaderWithSidebar issue={issue} state={unpinnedState} />);
     try {
       // The title's editor opens from its Edit title button (`IssueHeader`'s title control).
       await view.user.click(view.q.getByRole("button", { name: "Edit title" }));
@@ -415,16 +412,20 @@ test("Edit title is a button named Edit title and described by the title", async
   }
 });
 
-// The heading is the title and no control: it takes no Tab stop, and it holds no handler of its
-// own, so a press made on it, and not on the button laid over it, opens nothing.
-test("the title's heading takes no Tab stop and opens no editor when pressed", async () => {
+// The heading is the title and no control: it takes no Tab stop, and the keys and a voice
+// reader reach the editor through Edit title alone. A press on the heading opens the editor,
+// which is what a reader gets in a browser: on `main` the press landed on the button laid over
+// the heading, and here on the heading's own handler, which the new page's title row draws the
+// same way (`IssueTitleRow`). A click made on the heading in jsdom reaches no overlay, so the
+// press is read here, where the heading answers it.
+test("the title's heading takes no Tab stop, and a press on it opens the editor", async () => {
   const { unmount, user } = header();
   try {
     const heading = await screen.findByRole("heading", { level: 1, name: base.title });
     expect(heading).not.toHaveAttribute("tabindex");
     await user.click(heading);
     await afterFrameAndTasks();
-    expect(screen.queryByRole("textbox", { name: "Issue title" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("textbox", { name: "Issue title" })).toHaveFocus();
   } finally {
     unmount();
   }
@@ -509,24 +510,11 @@ const unpinned: UserState = { [issue.key]: unpinnedState };
 /** The pin's PUT's answer: Dispatch's state of the issue once it took the pin. */
 const pinnedState: UserIssueState = { ...unpinnedState, pinned: true, seq: 1 };
 
-/** The header given the viewer's state of `issue`. */
-function Header({ state }: { state: UserIssueState }): ReactNode {
-  return (
-    <IssueHeader
-      documentArtifact={undefined}
-      isClosed={false}
-      issue={issue}
-      priorityWrite={idlePriorityWrite}
-      state={state}
-    />
-  );
-}
-
 /** The header as the issue page draws it: given the viewer's state of the issue from the page's
  *  one read of that state (`useIssueDetail`). */
 function PageHeader(): ReactNode {
   const userState = useQuery(userStateQuery());
-  return <Header state={stateForIssue(userState.data, issue.key)} />;
+  return <HeaderWithSidebar issue={issue} state={stateForIssue(userState.data, issue.key)} />;
 }
 
 /** `ui` on `client`, signed in as alice, with every read of the viewer's state (`getMyState`) and
@@ -537,6 +525,9 @@ function renderHeader(client: QueryClient, ui: ReactNode) {
   const restoreReads = mockHeaderReads();
   const projects = spyOn(api, "listProjects").mockResolvedValue([]);
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  // The header counts what waits on the reader from its own reads (`answerWaitingReads`); these
+  // rows are about the pin and the state, so nothing waits.
+  const waitingReads = answerWaitingReads(issue);
   const reads: ReturnType<typeof Promise.withResolvers<UserState>>[] = [];
   const getMyState = spyOn(api, "getMyState").mockImplementation(() => {
     const read = Promise.withResolvers<UserState>();
@@ -567,6 +558,7 @@ function renderHeader(client: QueryClient, ui: ReactNode) {
       putIssueState.mockRestore();
       restoreReads();
       subscribers.mockRestore();
+      waitingReads();
     },
     user: userEvent.setup(),
   };
@@ -580,7 +572,7 @@ test("a read of the state asked while the header's pin is out does not put back 
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const view = renderHeader(client, <Header state={unpinnedState} />);
+  const view = renderHeader(client, <HeaderWithSidebar issue={issue} state={unpinnedState} />);
   try {
     const first = client.fetchQuery(userStateQuery());
     await act(async () => {
@@ -690,22 +682,34 @@ const claimedDetails: IssueDetails = {
   claim: { actor: { id: "alice", kind: "user" }, at: "2026-09-24T06:00:00Z" },
 };
 
+/** Every control of the sidebar a reader can reach, in the order the sidebar draws them. */
+function sidebarControls(): HTMLElement[] {
+  const sidebar = document.querySelector("[data-issue-sidebar]");
+  if (sidebar === null) throw new Error("the page drew no sidebar");
+  return [...sidebar.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea")];
+}
+
 // Release is held, not disabled, while its release is out: the pressed Release keeps the focus,
 // where a disabled one dropped it onto the page's body (Chromium's, which the row emulates).
-// Once the release lands the claim goes, and Release with it, and the header draws no Claim
-// control in their place, so the Attention group's hand-off sends the focus on: the group then
-// holds no control, and the walk over the main content lands on the control now at Release's
-// place there, the labels' control, "Edit labels".
+// Once the release lands the claim goes, and Release with it, and nothing is drawn in their
+// place, so the hand-off sends the focus on to the control now at Release's place. The claim
+// stands in the sidebar's People group now (the design's Part 2, 11.2), where `main` read it in
+// the header's Attention group, so the hand-off is the sidebar's (`IssueSidebarGroups`).
 test.each(["click", "Enter"] as const)(
-  "Release pressed by %s keeps the focus while its release is out, and hands it to Edit labels once the claim has gone",
+  "Release pressed by %s keeps the focus while its release is out, and hands it to the control at its place once the claim has gone",
   async (press) => {
     const released = Promise.withResolvers<Issue>();
     const release = spyOn(api, "releaseIssueClaim").mockReturnValue(released.promise);
     const { unmount, user } = header(claimedDetails);
     const stopFocusFixup = emulateChromiumFocusFixup();
-    const name = "Release the claim on CORE-1";
+    const name = "Release the claim on CORE-1 so another agent can take the issue";
     try {
       const button = await screen.findByRole<HTMLButtonElement>("button", { name });
+      // The control the hand-off is to land on: the one that takes Release's place once Release
+      // and the claim beside it have gone.
+      const controls = sidebarControls();
+      const next = controls[controls.indexOf(button) + 1];
+      if (next === undefined) throw new Error("the sidebar draws no control after Release");
       if (press === "click") await user.click(button);
       else {
         act(() => button.focus());
@@ -722,7 +726,7 @@ test.each(["click", "Enter"] as const)(
       await act(async () => released.resolve({ ...base, claim: null }));
       await waitFor(() => expect(screen.queryByRole("button", { name })).toBeNull());
       await afterFrameAndTasks();
-      expect(focusedControl()).toBe("button Edit labels");
+      expect(document.activeElement, `the focus is on ${focusedControl()}`).toBe(next);
     } finally {
       stopFocusFixup();
       unmount();
@@ -733,14 +737,15 @@ test.each(["click", "Enter"] as const)(
 
 // A reader typing Chinese, Japanese or Korean drops a candidate with Escape: that Escape is the
 // input method's, marked `isComposing`, or sent unmarked with keyCode 229 after the composition's
-// end, as Safari sends it (WebKit bug 165004). In the route's and the parent's boxes, which
-// Details holds (`HeaderDetails`), it drops nothing and closes nothing; a plain Escape after it
-// drops the draft and closes the box. The title's box takes the same keys in the rows above.
+// end, as Safari sends it (WebKit bug 165004). In the route's and the parent's boxes, which the
+// page's sidebar holds (`openIssueDetails`), it drops nothing and closes nothing; a plain Escape
+// after it drops the draft and closes the box. The title's box takes the same keys in the rows
+// above.
 test("an input method's Escape in the route's or the parent's box keeps the edit, and a plain Escape ends it", async () => {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const view = renderHeader(client, <Header state={unpinnedState} />);
+  const view = renderHeader(client, <HeaderWithSidebar issue={issue} state={unpinnedState} />);
   try {
     await openIssueDetails(view.user);
     for (const [opener, name] of [
@@ -766,7 +771,6 @@ test("an input method's Escape in the route's or the parent's box keeps the edit
     }
   } finally {
     view.unmount();
-    window.localStorage.removeItem(ALICE_DETAILS_KEY);
   }
 });
 
@@ -827,10 +831,11 @@ test.each([
   }
 );
 
-// Details holds the issue's due date beside its repository, its box holding the day the issue is
-// due. Dispatch refuses the due date of a closed issue as it refuses its repository
-// (`ISSUE_CLOSED`), so a closed issue's box and clear control are disabled.
-test("Details holds Due date directly after Repository, and a closed issue's is disabled", async () => {
+// The sidebar holds the issue's due date in Where it sits, beside the children's progress, its
+// box holding the day the issue is due. Dispatch refuses the due date of a closed issue as it
+// refuses its repository (`ISSUE_CLOSED`), so a closed issue's box and clear control are
+// disabled.
+test("the sidebar draws Due date after All under it, and a closed issue's is disabled", async () => {
   for (const isClosed of [false, true]) {
     const client = new QueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -842,24 +847,18 @@ test("Details holds Due date directly after Repository, and a closed issue's is 
     };
     const view = renderHeader(
       client,
-      <IssueHeader
-        documentArtifact={undefined}
-        isClosed={isClosed}
-        issue={dated}
-        priorityWrite={idlePriorityWrite}
-        state={unpinnedState}
-      />
+      <HeaderWithSidebar isClosed={isClosed} issue={dated} state={unpinnedState} />
     );
     try {
-      const rows = [
-        ...view.q.getByTestId("issue-details").querySelectorAll("dl > [data-testid]"),
-      ].map((row) => row.getAttribute("data-testid"));
-      expect(rows).toContain("issue-details-repository");
-      expect(rows.indexOf("issue-details-due-date")).toBe(
-        rows.indexOf("issue-details-repository") + 1
-      );
-      const row = view.q.getByTestId("issue-details-due-date");
-      expect(row.querySelector("dt")?.textContent).toBe("Due date");
+      const row = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[data-sidebar-row="Due date"]');
+        if (found === null) throw new Error("the sidebar drew no Due date row");
+        return found;
+      });
+      expect(
+        row.previousElementSibling?.getAttribute("data-sidebar-row"),
+        "Due date is not drawn directly after All under it"
+      ).toBe("All under it");
       const box = within(row).getByLabelText(dueDateControlName(issue.key));
       expect(box).toHaveValue("2026-12-03");
       const clear = within(row).getByRole("button", {
@@ -876,5 +875,85 @@ test("Details holds Due date directly after Repository, and a closed issue's is 
     } finally {
       view.unmount();
     }
+  }
+});
+
+// A status Dispatch does not know - one a newer server sends, or a free-text status an older one
+// kept - reads as its own word, as `main`'s header read it (`statusText`): the status's tooltip
+// read nothing for it.
+test("a status Dispatch does not know reads as its own word on the header's status", async () => {
+  const { unmount } = header({ ...details, status: "archived" });
+  try {
+    await screen.findByRole("heading", { level: 1, name: base.title });
+    expect(document.querySelector("[data-header-status]")).toHaveAttribute("title", "archived");
+  } finally {
+    unmount();
+  }
+});
+
+/** `HEADER_SCROLLS_QUERY` answered as a window of 760 px or less answers it, and every other
+ *  query as happy-dom's own 1024 px window answers it. Answers what puts the window back. */
+function narrowWindow(): () => void {
+  const original = window.matchMedia;
+  const narrow = {
+    addEventListener: () => {},
+    addListener: () => {},
+    dispatchEvent: () => true,
+    matches: true,
+    media: HEADER_SCROLLS_QUERY,
+    onchange: null,
+    removeEventListener: () => {},
+    removeListener: () => {},
+  } as MediaQueryList;
+  window.matchMedia = (query: string) =>
+    query === HEADER_SCROLLS_QUERY ? narrow : original.call(window, query);
+  return () => {
+    window.matchMedia = original;
+  };
+}
+
+// At 760 px and below the pull request stands under the title and nowhere else (the design's
+// 11.1, "Order"). The header mounted a second copy in the state line, hidden by its class, which
+// read the pull request's state and checks a second time; and on an issue with no pull request
+// it drew an empty item under the title, which the column's 12 px gap stood beside.
+test("at 760 px and below the header draws its pull request once, under the title, and no empty item without one", async () => {
+  const widen = narrowWindow();
+  const githubRest = spyOn(api, "githubRest").mockImplementation(
+    async () =>
+      new Response(JSON.stringify({ state: "open", title: "Ship the widgets" }), {
+        headers: { "Content-Type": "application/json" },
+      })
+  );
+  try {
+    const bare = header(details);
+    try {
+      const state = await screen.findByTestId("issue-state");
+      const column = state.parentElement;
+      if (column === null) throw new Error("the header's state line stands in no column");
+      expect(
+        [...column.children].filter((item) => item.childNodes.length === 0).length,
+        "the column under the title holds an empty item"
+      ).toBe(0);
+      expect(document.querySelector("[data-header-pull-request]")).toBeNull();
+    } finally {
+      bare.unmount();
+    }
+    const linked = header({
+      ...details,
+      external_links: [{ kind: "url", url: "https://github.com/acme/widgets/pull/7" }],
+    });
+    try {
+      const state = await screen.findByTestId("issue-state");
+      await waitFor(() =>
+        expect(document.querySelectorAll("[data-header-pull-request]")).toHaveLength(1)
+      );
+      const pull = document.querySelector("[data-header-pull-request]");
+      expect(state.contains(pull), "the pull request stands in the state line").toBe(false);
+    } finally {
+      linked.unmount();
+    }
+  } finally {
+    githubRest.mockRestore();
+    widen();
   }
 });

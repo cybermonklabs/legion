@@ -294,6 +294,8 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
     "one handoff's body, kept for the page's life: a handoff is no comment or message",
   handoffs: "an issue's phase handoffs, without their bodies",
   "issue-ancestors": "the parents of the issues a listing holds: keys and titles",
+  "issue-tree-chain":
+    "the keys and titles of an issue's ancestors, which the header's tree draws (`features/issue/header-ancestors.ts`): no comment and no message",
   "issue-summary": "an issue's title and status for a link's card (census C.15)",
   issues: "issue lists: keys, titles, statuses and labels",
   "issues advances": "the issues advancing a priority",
@@ -1214,7 +1216,7 @@ function markedThreadRow(row: MyReplyRow, post: CorrectedPost): MyReplyRow | und
   const marks = deletionMarks(deletion);
   let marked = row;
   if (root) {
-    const { anchor, deleted_by: _by, ...rootKept } = row;
+    const { anchor, deleted_by: _by, subject_tree: _tree, ...rootKept } = row;
     marked = {
       ...rootKept,
       ...(anchor === undefined ? {} : { anchor: deletedAnchor(anchor, quoteCleared) }),
@@ -1223,7 +1225,7 @@ function markedThreadRow(row: MyReplyRow, post: CorrectedPost): MyReplyRow | und
     };
   }
   if (reply) {
-    const { deleted_by: _by, ...replyKept } = row.reply;
+    const { deleted_by: _by, first_line_tree: _tree, ...replyKept } = row.reply;
     marked = { ...marked, reply: { ...replyKept, ...marks, first_line: "" } };
   }
   return marked;

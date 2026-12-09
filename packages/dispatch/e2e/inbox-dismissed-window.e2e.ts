@@ -226,12 +226,13 @@ async function scrollListBy(
 // Select all goes once every row is marked, so the bar's hand-off lands on the row marked last.
 // The window draws that row again, and its mark's own box must not intersect the bar's box, as a
 // drawn mark's landing requires: a bar beside the checkbox covers nothing, even over its row.
-// Under 768 px the bar is at the top, and Select all is in More selection actions.
+// Below the Inbox's split width (1024 px, `INBOX_PHONE_VIEWPORT_QUERY`) the bar is at the top, and
+// Select all is in More selection actions.
 // The Dismissed-window unit cases force the bar over the checkbox to guard bar-aware landing;
 // these browser layouts keep the real bar beside the checkbox or above it.
 for (const [width, scroller, phone] of [
   [WIDE.width, "box", false],
-  [1000, "page", false],
+  [1000, "page", true],
   [700, "auto", true],
 ] as const) {
   // SLOW(>=2s): 400 threads seeded and dismissed, and the window scrolled down and back.

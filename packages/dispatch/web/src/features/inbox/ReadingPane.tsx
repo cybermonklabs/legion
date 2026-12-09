@@ -1,24 +1,31 @@
-import { type MutationKey, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
   useCallback,
   useContext,
   useEffect,
-  useId,
-  useMemo,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
-import type { AskApproval, InboxRow } from "../../api/types";
+import { artifactQueryOptions, whoAmIQuery } from "../../api/queries";
+import type {
+  Artifact,
+  AskApproval,
+  AskApprovalDocument,
+  InboxRow,
+  Version,
+} from "../../api/types";
+import { dsGhostControl } from "../../components/design-controls";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { useSending } from "../../hooks/useSending";
-import { borderDefault } from "../../theme/shell-classes";
+import { QueryError } from "../../components/QueryError";
+import { activeTabIndicatorBorder, activeTabIndicatorText } from "../../theme/classes";
+import { borderDefault, borderTransparent, textMutedOnSurface } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
-import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
+import type { AskAnswered } from "../ask-body/ask-writes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
@@ -27,31 +34,24 @@ import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { VersionView } from "../doc/VersionView";
-import { MarkdownBody } from "../refs/MarkdownBody";
-import { textSourceOf } from "../refs/text-references";
-import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
-import { useThreadOrder } from "../threads/thread-order";
+import { useAgentText } from "../refs/AgentName";
 import {
-  RequestAwaits,
-  requestDocumentsApproved,
+  APPROVAL_REQUEST_WORDS,
+  ApprovalState,
+  awaitsReview,
   useRequestDocuments,
 } from "./ApprovalRequestReview";
-import { AskCard } from "./AskCard";
-import { AskThread, askUploadOwner } from "./AskThread";
+import { AskCard, type AskCardHead } from "./AskCard";
 import { isDecisionAsk } from "./ask-decision";
+import { COLUMN_LIMIT_MS, COLUMN_QUIET_MS } from "./column-limit";
+import { DoneAskPane, DoneContext } from "./DonePane";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
-import { type InboxListRow, rowId } from "./list-row";
-import {
-  artifactQueryOptions,
-  DocumentPane,
-  PaneFrame,
-  useSettledOnDocument,
-} from "./PaneDocument";
+import { type InboxListRow, rowApprovalGate, rowId } from "./list-row";
+import { DocumentPane, PaneFrame, useSettledOnDocument } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
-import { ReadingPaneHead } from "./ReadingPaneHead";
-import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { ApprovalLines, HeadReviewsContext, openPagePath } from "./ReadingPaneHead";
+import { isUnassigned } from "./sections";
 import { ThreadPane } from "./ThreadPane";
-import { useAskThreadRead } from "./useAskThreadRead";
 
 /** What the selected question is, which is what the column shows. */
 type PaneSubject =
@@ -88,15 +88,42 @@ interface PaneFlowProps {
   viewer: string | undefined;
 }
 
+/** The head a question's card carries in this column: the issue's line, the Inbox's own
+ *  controls, and Open page in the "⋯" (the design's Part 2, 9.2 and 9.4). `sectionBlockId`
+ *  opens the page at the section the column is scrolled to, where the column shows a document.
+ *
+ *  The card drawn in a document's place carries the same head: a question whose document could
+ *  not be opened falls back to its own card, and the reader loses no control by it (step 9's
+ *  review, fix 5). */
+function columnHead({ ask, viewer }: PaneFlowProps, sectionBlockId?: string): AskCardHead {
+  return {
+    assigns: true,
+    issueLine: true,
+    openPage: openPagePath(ask, sectionBlockId),
+    snoozes: true,
+    // Assign to me is offered on an issue nobody holds (the design's Part 2, 9.2 row 1). The
+    // card the column draws reads its question from the ask's own read, which carries no
+    // assignee, so the row the list holds says whether anybody holds the issue.
+    unassigned: isUnassigned({ ask, kind: "ask" }),
+    viewer,
+  };
+}
+
 /** The question's own card, which the column draws for a question in no document and for one
  *  whose document it could not open. One card per question: the card holds the answer the
  *  reader gave in it, so the next question selected is a card of its own rather than this one
  *  showing that answer. Its hand-on, and the answer or decline it sent, are the Inbox's writes,
  *  by ask, so the card drawn for the question again shows any of them still out or refused. */
-function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswered">): ReactNode {
+function QuestionCard({
+  ask,
+  head,
+  onAnswered,
+}: Pick<PaneFlowProps, "ask" | "onAnswered"> & { head?: AskCardHead }): ReactNode {
   return (
     <AskCard
       ask={ask}
+      approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
+      head={head ?? { issueLine: true }}
       initialThread={{ ask, ...ask.thread }}
       key={ask.id}
       onAnswered={onAnswered}
@@ -105,43 +132,33 @@ function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswer
   );
 }
 
-/** An anchored question, and a question in no document: the card the Inbox has always drawn,
- *  under the head's own controls. */
-function CardBody({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
+/** An anchored question, and a question in no document: the card, whose frame's head carries
+ *  the issue and the Inbox's controls (dispatch://INFRA-6758), so the column draws no head line
+ *  of its own above it. In a phone's reading view the strip carries the kind, the urgency and
+ *  the title, and the card its own actions under its question; the view draws no More, since
+ *  the head's panel holds nothing (step 9's review, fix 5). */
+function CardBody(flow: PaneFlowProps): ReactNode {
   return (
-    <PaneFrame
-      head={
-        <ReadingPaneHead
-          artifact={undefined}
-          ask={ask}
-          key={ask.id}
-          onAnswered={onAnswered}
-          onNextChange={undefined}
-          onSkipToAnswer={undefined}
-          sectionBlockId={undefined}
-          viewer={viewer}
-        />
-      }
-    >
-      <QuestionCard ask={ask} onAnswered={onAnswered} />
+    <PaneFrame head={null}>
+      <QuestionCard ask={flow.ask} head={columnHead(flow)} onAnswered={flow.onAnswered} />
     </PaneFrame>
   );
 }
 
-/** Whether the version drawn in `content` carries blocks marked as changed. The marks are drawn
+/** How many blocks of the version drawn in `content` are marked as changed. The marks are drawn
  *  into the editor after the headless engine warms, and `changeMarksAgainst` marks nothing for
- *  an engine that never warmed or refused the baseline, so "Next change" is offered for what is
- *  drawn rather than for a baseline that merely loaded. The column keeps one watch on the frame
- *  it draws into: another question replaces the blocks under it, which is a change like any
- *  other and is read the same way. */
-function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): boolean {
-  const [marked, setMarked] = useState(false);
+ *  an engine that never warmed or refused the baseline, so "Next change" is offered, and the
+ *  marking line counts, what is drawn rather than a baseline that merely loaded. The column keeps
+ *  one watch on the frame it draws into: another question replaces the blocks under it, which is
+ *  a change like any other and is read the same way. */
+function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): number {
+  const [marked, setMarked] = useState(0);
   useEffect(() => {
     const drawn = content.current;
     if (drawn === null) {
       return;
     }
-    const read = () => setMarked(drawn.querySelector(`.${CHANGED_BLOCK_CLASS}`) !== null);
+    const read = () => setMarked(drawn.querySelectorAll(`.${CHANGED_BLOCK_CLASS}`).length);
     read();
     // A decoration lands either as a class on a block already drawn or with the blocks the
     // editor draws when it mounts, so both are watched.
@@ -157,61 +174,15 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): boolean {
   return marked;
 }
 
-/** The replies on an approval request's own ask and the box a reply is written in, which the
- *  column draws under the request's question through the inline thread every ask card draws
- *  (`AskThread`), from the same read of the ask's thread (`useAskThreadRead`), in the reader's
- *  own order. The read is the row's own, seeded as the card the column falls back to seeds it
- *  (`QuestionCard`), so drawing it asks the server for nothing; once it reads the ask settled, it
- *  is the ask the thread stands under, as a card's is. The reply box stands while the ask is
- *  open too, since nothing else the column draws posts to the thread (`repliesWhileOpen`). No
- *  reply is marked read here, as none is by the Inbox's other cards.
- *
- *  It stands above the version the reader reads. One box for each request, so the next
- *  request's replies are a box of their own, and where the column stands is the placement's to
- *  say. */
-export function ApprovalExchange({ ask }: { ask: InboxRow }): ReactNode {
-  const thread = useAskThreadRead({
-    ask,
-    getAskThread,
-    initialThread: { ask, ...ask.thread },
-  });
-  const [order] = useThreadOrder();
-  const threadAsk = thread.data?.ask;
-  const current = threadAsk !== undefined && threadAsk.state !== "open" ? threadAsk : ask;
-  const exchangeId = useId();
-  const quoteKey = useMemo<MutationKey>(
-    () => ["ask-reply-quote", current.id, exchangeId],
-    [current.id, exchangeId]
-  );
-  const { sending } = useSending(["ask-reply", current.id]);
-  const quoteRef = useQuoteTargetRef(
-    sending ? null : { quote: (blocks) => quoteInto(quoteKey, blocks) }
-  );
-  return (
-    // `flow-root`, so a margin inside the box stays inside it rather than collapsing out through
-    // its top.
-    <div className={`mb-3 flow-root border-b pb-3 ${borderDefault}`}>
-      <AskThread
-        ask={current}
-        embedded
-        order={order}
-        owner={ask.document}
-        quote={{ key: quoteKey, ref: quoteRef }}
-        repliesWhileOpen
-        thread={thread}
-        uploadOwner={askUploadOwner(current, ask.document)}
-      />
-    </div>
-  );
-}
-
 /**
- * The box under an approval's question and the replies on its ask, held to the tallest it has
- * drawn, so nothing above a reader's place in the column moves while a read of what it draws is
- * out (point 6 of "Layout", `web/src/AGENTS.md`). The box draws its loading skeleton, then the
- * document's own loading line, then the document, and each is shorter than another on some
- * document: a reader at the foot of a long question was pulled up at every step. Its
- * `data-approval-held` attribute names it: the unit and browser rows find it by that.
+ * The box under an approval's question, held to the tallest it has drawn, so nothing above a
+ * reader's place in the column moves while a read of what it draws is out (point 6 of "Layout",
+ * `web/src/AGENTS.md`). The box draws its loading skeleton, then the document's own loading line,
+ * then the document, and each is shorter than another on some document: a reader at the foot of
+ * a long question was pulled up at every step. The card holds the box between the question and
+ * the thread (`AskCard`'s `documentPanel`), which is where this part's design draws the request's
+ * document (the design's Part 2, 9.6 row 3). Its `data-approval-held` attribute names it: the
+ * unit and browser rows find it by that.
  *
  * The box holds one block, what it draws. The observer watches that block, whose height is what
  * the box draws without its floor, so no floor is cleared to be measured. A floor raised to what
@@ -275,23 +246,429 @@ function FloorHeld({ children, per }: { children: ReactNode; per: string }): Rea
     [per]
   );
   return (
+    // The box carries its own name: this part's card draws it inside the frame, under the
+    // question, the request's state and its replies, so the rows that hold its floor find it by
+    // this mark rather than as the question's next element (INFRA-5200's own rows).
     <div className="min-w-0" data-approval-held="" ref={hold}>
       <div>{children}</div>
     </div>
   );
 }
 
-/** An approval request: the document's latest version - the version Approve approves - with
- *  every word changed since the last approval marked, and "Next change" stepping the marks;
- *  above it the request's own question, and under the question the replies on its ask with the
- *  box a reply is written in (`ApprovalExchange`). */
+/** The approval a shown document is marked against: its version, and who approved it where the
+ *  request names them. */
+type MarkedAgainst = { by?: NonNullable<AskApproval["approved"]>["by"]; version: number };
+
+/** The line over an approval's document that says what is marked in it (dispatch://INFRA-6758;
+ *  the design's Part 2, 9.6 row 3): the document and the version the panel draws, how many
+ *  blocks changed since the version a person last approved, and who approved it where the
+ *  request names them, or that nothing is marked because no earlier version was approved.
+ *
+ *  "Next change", which steps those marked blocks, stands here, in the document's own head,
+ *  beside the count it steps - not on a loose line over the card, where it drew a second head
+ *  above the frame's own (the design's Part 2, 9.6 row 3 and 9.4; step 9's review, fix 5).
+ *  None where the version marks nothing: there is no change to step to. */
+function MarkingLine({
+  approved,
+  marked,
+  name,
+  onNextChange,
+  version,
+}: {
+  approved: MarkedAgainst | undefined;
+  marked: number;
+  name: string;
+  /** Moves the column to the next block marked as changed; undefined when nothing is marked. */
+  onNextChange: (() => void) | undefined;
+  version: number;
+}): ReactNode {
+  const agentText = useAgentText();
+  const changes = `${marked} ${marked === 1 ? "change" : "changes"} since v${approved?.version}`;
+  return (
+    <p
+      className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurface}`}
+      data-approval-marking=""
+    >
+      {approved === undefined
+        ? `No change is marked: no earlier version of ${name} was approved`
+        : `${name} v${version}: ${
+            approved.by === undefined
+              ? changes
+              : `${changes}, which ${agentText.label(approved.by)} approved`
+          }`}
+      {onNextChange === undefined ? null : (
+        <button className={dsGhostControl} onClick={onNextChange} type="button">
+          Next change
+        </button>
+      )}
+    </p>
+  );
+}
+
+/** One tab for each document and version an approval request covers ("spec.md v53",
+ *  "verification.md v17"), which picks the document the column draws (dispatch://INFRA-6758;
+ *  the design's Part 2, 9.6 row 3). Nothing for a request on one document. */
+function DocumentTabs({
+  documents,
+  onPick,
+  shown,
+}: {
+  documents: readonly AskApprovalDocument[];
+  onPick: (artifactId: string) => void;
+  shown: string;
+}): ReactNode {
+  if (documents.length < 2) return null;
+  return (
+    <div aria-label="Documents of the request" className="mb-2 flex flex-wrap gap-2" role="tablist">
+      {documents.map((document) => {
+        const selected = document.artifact_id === shown;
+        return (
+          <button
+            aria-selected={selected}
+            className={`ds-control inline-flex h-7 items-center rounded-md border-b-2 px-2 text-sm max-md:h-9 ${
+              selected
+                ? `font-semibold ${activeTabIndicatorBorder} ${activeTabIndicatorText}`
+                : `${borderTransparent} ${textMutedOnSurface}`
+            }`}
+            data-approval-document-tab={document.artifact_id}
+            key={document.artifact_id}
+            onClick={() => onPick(document.artifact_id)}
+            role="tab"
+            type="button"
+          >
+            {`${document.name} v${document.version}`}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The version of the shown document the panel draws, which reaches every version the document
+ *  has (dispatch://INFRA-6758; the design's Part 2, 9.6 row 3): picking one marks it against the
+ *  earlier approval, and the marking line names it. The control names itself, as the document
+ *  page's own picker does (`issue/SpecToolbar.tsx`), so the panel takes no label row above it. */
+function VersionControl({
+  onPick,
+  shown,
+  versions,
+}: {
+  onPick: (version: number) => void;
+  shown: number;
+  versions: readonly Version[];
+}): ReactNode {
+  if (versions.length === 0) return null;
+  return (
+    // The select is a replaced element and draws no `::after`, so the press square a finger is
+    // owed stands on the box around it (`ds-press`, `styles.css`; the design's Part 5, 22.3,
+    // read by the hit-target audit of `e2e/header-ask-card.e2e.ts`).
+    <span className="ds-press mb-2 inline-flex max-w-56 min-w-0">
+      <select
+        aria-label={`Version ${shown}`}
+        className={`ds-control h-7 w-full min-w-0 truncate rounded-md border px-2 text-sm max-md:h-9 ${borderDefault}`}
+        data-approval-version=""
+        onChange={(event) => onPick(Number(event.target.value))}
+        value={shown}
+      >
+        {versions.map((version) => (
+          <option key={version.number} value={version.number}>
+            {`Version ${version.number}`}
+          </option>
+        ))}
+      </select>
+    </span>
+  );
+}
+
+/** The document and version an approval's panel draws: the artifact as it was read, so a pick
+ *  whose read fails leaves what the reader was reading on the screen. */
+interface DrawnVersion {
+  readonly artifact: Artifact;
+  readonly version: number;
+}
+
+/** An approval request's document, inside the card and after the question (the design's Part 2,
+ *  9.6 row 3): one tab for each document and version the request covers, the version control,
+ *  the line that says what is marked, and the version itself with every change since the last
+ *  approval marked. A read that fails keeps what the panel showed and says so, with Retry. */
+function ApprovalDocument({
+  approval,
+  ask,
+  firstArtifactId,
+  marked,
+  onDrawn,
+  onNextChange,
+  onOpened,
+}: {
+  approval: AskApproval;
+  ask: InboxRow;
+  firstArtifactId: string;
+  marked: number;
+  /** Moves the column to the next block marked as changed, which the marking line offers
+   *  (`MarkingLine`). */
+  onNextChange: () => void;
+  /** The request whose document the panel has read whole or failed to read, which is when the
+   *  card draws what answers it (`ApprovalBody`). */
+  onDrawn: (askId: string) => void;
+  /** The request whose version the panel has drawn, which the column's own start is written
+   *  for (`ApprovalBody`). */
+  onOpened: (askId: string) => void;
+}): ReactNode {
+  // The document and version the reader asked for, for this request alone: another request
+  // opens at its own first document and latest version.
+  const [asked, setAsked] = useState<
+    { artifactId: string; askId: string; version?: number } | undefined
+  >(undefined);
+  const askedHere = asked?.askId === ask.id ? asked : undefined;
+  const documents = approval.documents ?? [];
+  const artifactId = askedHere?.artifactId ?? firstArtifactId;
+  const settled = useSettledOnDocument(artifactId);
+  const user = useQuery(whoAmIQuery()).data;
+  const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
+  const artifact = artifactQuery.data;
+  const versions = artifact === undefined ? [] : versionsNewestFirst(artifact.versions);
+  const latestVersion = versions[0]?.number;
+  const version = askedHere?.version ?? latestVersion;
+  // The version the column draws, read under the key `VersionView` reads it by: both readers
+  // share the one cache entry, so naming it here costs the page no second request, and the
+  // answer tells the column when the text it shows has landed.
+  const versionQuery = useQuery({
+    enabled: settled && version !== undefined,
+    queryFn: () => {
+      if (version === undefined) {
+        throw new Error("A version read needs the version to read.");
+      }
+      return api.getArtifactVersion(artifactId, version);
+    },
+    queryKey: ["artifact", artifactId, "version", version],
+  });
+  // What the panel draws: the last document and version it read whole. A pick whose read fails
+  // leaves this one on the screen, under the failure and its Retry (the plan's states with
+  // timing: the panel keeps what it showed). A version is drawn once the baseline it is marked
+  // against has landed with it: the view takes the baseline as it mounts, so a version drawn
+  // before it stands unmarked under a marking line that counts nothing.
+  const [drawn, setDrawn] = useState<DrawnVersion | undefined>(undefined);
+  const read = isText(versionQuery.data) ? versionQuery.data : undefined;
+  const drawnId = drawn?.artifact.id;
+  const drawnVersion = drawn?.version;
+  // Told in the layout pass that draws the version, not after it: the column's own start is
+  // written for the request this report opens (`ApprovalBody`), and a report that waits for
+  // the pass after the drawing lets a reader move the drawn document first and be pulled back
+  // up by the write that follows them.
+  useLayoutEffect(() => {
+    if (drawnId !== undefined && drawnVersion !== undefined) onOpened(ask.id);
+  }, [ask.id, drawnId, drawnVersion, onOpened]);
+  // The approval the version is marked against: for the request's first document, the approval
+  // the request follows; for another, that document's own approval where a person approved it.
+  // It is read of the document the reader asked for, beside its version and not after it: the
+  // marks are drawn from the baseline the version view holds as it mounts, so a baseline read
+  // that starts only once the version is drawn leaves the document unmarked.
+  const shownApproval = artifact?.approval;
+  const approvedMark: MarkedAgainst | undefined =
+    artifactId === firstArtifactId
+      ? approval.approved
+      : shownApproval?.state === "approved" && typeof shownApproval.version === "number"
+        ? { version: shownApproval.version }
+        : undefined;
+  const approvedVersion = approvedMark?.version;
+  // The version the marks are read against: the document's last approval by any person, read
+  // under the document page's own version key, as today's card reads it (`EarlierApproval`).
+  const baselineQuery = useQuery({
+    enabled: settled && approvedVersion !== undefined,
+    queryFn: () => {
+      if (approvedVersion === undefined) {
+        throw new Error("A baseline read needs the approved version.");
+      }
+      return api.getArtifactVersion(artifactId, approvedVersion);
+    },
+    queryKey: ["artifact", artifactId, "version", approvedVersion],
+  });
+  // The baseline the version is marked against, as the answer carried it: Go's reading where it
+  // sent one, and the stored text itself where it did not - a pod of the build before this one,
+  // or a version whose text is empty, for which the server builds no tree. The marks are drawn
+  // from whichever of the two arrived (`changeMarksAgainst`), so a rolling deploy leaves the
+  // approver reading an unmarked document for no longer than it takes to answer. A baseline of
+  // another document than the drawn one marks nothing: the panel keeps the last document it
+  // read whole while a pick of another is still being read.
+  const baselineText =
+    drawn !== undefined && drawn.artifact.id === artifactId && isText(baselineQuery.data)
+      ? baselineQuery.data
+      : undefined;
+  const changeBaseline =
+    baselineText === undefined
+      ? undefined
+      : { markdown: baselineText.markdown, tree: baselineText.markdown_tree };
+  // The server's read of the ask each block of the version shows, read as the document page reads
+  // it (`ProofDocument`'s `servedAsk`), under its keys: the asks of the document's owner, and then
+  // what the live text answers for the block in its asks. A version this build writes keeps an
+  // answered block's state, and who answered it and when, but not the words or the options
+  // chosen: the server holds those on the ask alone, so the block's card reads them from here.
+  // Both reads wait for the version and start only where it holds an ask block, by the test the
+  // server makes of a text before it reads its asks (docs.holdsAskOpener): whether it holds
+  // `:ask{`, which every ask block's opener holds from its fence's last colon on and the opener
+  // of a plan task, `:::plan_task{`, does not. `VersionView` reads the server's read only for an
+  // ask block of that version.
+  const issueKey = artifact?.issue_key ?? null;
+  const readsAsks = settled && artifact !== undefined && read?.markdown.includes(":ask{") === true;
+  const asksQuery = useQuery({
+    ...ownerAsksQueryOptions(artifactId, issueKey),
+    enabled: readsAsks,
+  });
+  const liveTextQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: readsAsks });
+  const servedAsk = (blockId: string): ServedAsk | undefined =>
+    servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, artifactId, blockId);
+  /** Whether what the marks are read against has landed: the baseline, where the request names
+   *  an approval to mark against, and nothing to wait for where it names none. */
+  const baselineSettled = approvedVersion === undefined || !baselineQuery.isPending;
+  // The version the panel draws next, which it takes once its text and that baseline are both
+  // in: `VersionView` reads the baseline as it mounts (c-fixes: the marking line counted 0 and
+  // no block was marked, because the version was drawn before the baseline landed).
+  useEffect(() => {
+    if (artifact === undefined || version === undefined || read === undefined || !baselineSettled) {
+      return;
+    }
+    setDrawn((was) =>
+      was?.artifact.id === artifact.id && was.version === version ? was : { artifact, version }
+    );
+  }, [artifact, baselineSettled, read, version]);
+  const shownDocument = documents.find(
+    (document) => document.artifact_id === (drawnId ?? artifactId)
+  );
+  const name = shownDocument?.name ?? approval.name;
+  /** The document the reader asked for, which names what the panel says it is opening while its
+   *  read is out: a pick of another tab keeps the document on the screen until its own lands. */
+  const askedName =
+    documents.find((document) => document.artifact_id === artifactId)?.name ?? approval.name;
+  // A read the panel could not make: the document, or the version asked for. The panel keeps
+  // what it drew and says so, with Retry; with nothing drawn yet, the failure stands alone.
+  const failed =
+    artifactQuery.isError ||
+    versionQuery.isError ||
+    (artifact !== undefined && latestVersion === undefined);
+  /** Whether the panel is still reading what it was asked for: with nothing drawn yet, and with
+   *  a pick of another document or version whose read is still out, which it says while the
+   *  document it drew stands (the plan's states with timing). */
+  const opening =
+    !failed &&
+    (drawn === undefined
+      ? !settled || user === undefined || version === undefined || !baselineSettled
+      : drawn.artifact.id !== artifactId || drawn.version !== version);
+  // Told once the panel holds what it was asked for - or has failed to read it - and the box
+  // it draws has held its height for `COLUMN_QUIET_MS`: what answers the request is drawn only
+  // then, so Approve and Request changes take the place they will keep at the first frame that
+  // draws them, rather than standing in a column the document has yet to fill and flowing down
+  // it as it does (row 26; the owner, 2026-12-02 04:44Z). The version's text landing is not
+  // enough: the editor paints the version's blocks over the passes after it, and each one that
+  // lands moves everything under the document. The clocks are the column's own
+  // (`inbox/column-limit.ts`), the ones its placement keeps, so no drawing that never settles
+  // holds the answer back past `COLUMN_LIMIT_MS`, and a read that failed draws it at once: the
+  // request is answerable with the document unread.
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = panel.current;
+    if (box === null || opening) return;
+    let quiet: number | undefined;
+    // The observer reports the box as it starts watching, so a panel that is already still
+    // starts the quiet clock at once.
+    const watching = new ResizeObserver(() => {
+      window.clearTimeout(quiet);
+      quiet = window.setTimeout(() => onDrawn(ask.id), COLUMN_QUIET_MS);
+    });
+    watching.observe(box);
+    const limit = window.setTimeout(() => onDrawn(ask.id), COLUMN_LIMIT_MS);
+    return () => {
+      window.clearTimeout(quiet);
+      window.clearTimeout(limit);
+      watching.disconnect();
+    };
+  }, [ask.id, onDrawn, opening]);
+  return (
+    <div data-approval-panel="" ref={panel}>
+      <DocumentTabs
+        documents={documents}
+        onPick={(picking) => setAsked({ artifactId: picking, askId: ask.id })}
+        shown={drawnId ?? artifactId}
+      />
+      {drawn === undefined ? null : (
+        <VersionControl
+          onPick={(picked) =>
+            setAsked({ artifactId: drawn.artifact.id, askId: ask.id, version: picked })
+          }
+          shown={drawn.version}
+          versions={
+            drawn.artifact === artifact ? versions : versionsNewestFirst(drawn.artifact.versions)
+          }
+        />
+      )}
+      {drawn === undefined ? null : (
+        <MarkingLine
+          approved={approvedMark}
+          marked={marked}
+          name={name}
+          onNextChange={marked > 0 ? onNextChange : undefined}
+          version={drawn.version}
+        />
+      )}
+      {failed ? (
+        <QueryError
+          message={APPROVAL_REQUEST_WORDS.read_failed}
+          onRetry={() => {
+            void artifactQuery.refetch();
+            void versionQuery.refetch();
+          }}
+          retrying={artifactQuery.isFetching || versionQuery.isFetching}
+        />
+      ) : null}
+      {opening ? <LoadingSkeleton label={`Opening ${askedName}`} /> : null}
+      {drawn === undefined || user === undefined ? null : (
+        <VersionView
+          artifactId={drawn.artifact.id}
+          // The pane names no asker over a stored version, so it passes no ask rows. Each
+          // block's answer is the server's read of its ask (`servedAsk`).
+          asks={[]}
+          changeBaseline={changeBaseline}
+          createdAt={
+            (drawn.artifact.versions ?? []).find((each) => each.number === drawn.version)
+              ?.created_at
+          }
+          highlight={undefined}
+          definePlace={documentPlace(drawn.artifact)}
+          issueKey={drawn.artifact.issue_key}
+          keyScope="inbox"
+          owner={
+            drawn.artifact.issue_key === null
+              ? { project: drawn.artifact.project, slug: drawn.artifact.slug }
+              : undefined
+          }
+          servedAsk={servedAsk}
+          version={drawn.version}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * An approval request in the card's frame (dispatch://INFRA-6758; the design's Part 2, 9.6): the
+ * card's head, its source line and the request's question, then the approval's state and the
+ * approval it follows with Show diff, then the document inside the card - the tabs, the version
+ * control, the marking line and the version with every change since the last approval marked -
+ * and under it the thread, with Approve, the request for changes and the note box standing next
+ * to the newest reply, as every card's answer stands (c-fixes row 12; INFRA-6758's architect,
+ * dispatch://INFRA-6758/comment/788d895d-8660-4435-8d28-570471f8f84e). "Next change" stands in
+ * the document's own head, beside the marking line that counts what it steps, never on a loose
+ * line over the card (the design's Part 2, 9.6 row 3; step 9's review, fix 5).
+ */
 function ApprovalBody({
   approval,
-  artifactId,
+  artifactId: firstArtifactId,
   ask,
   onAnswered,
   viewer,
 }: PaneFlowProps & { approval: AskApproval; artifactId: string }): ReactNode {
+  // The Inbox hears the card's chip review from its press, since its row is named leaving from
+  // there (`HeadReviewsContext`); outside an Inbox no list hears it.
+  const reviews = useContext(HeadReviewsContext);
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   /** Where "Next change" stands in the marked blocks, and the question it stands in: another
@@ -305,93 +682,35 @@ function ApprovalBody({
    *  starts: it holds until the reader presses, scrolls, touches or types in the column, or
    *  until the write below lets it go. */
   const hold = useRef<SectionHold | undefined>(undefined);
-  const settled = useSettledOnDocument(artifactId);
-  const approvedVersion = approval.approved?.version;
-
-  const user = useQuery(whoAmIQuery()).data;
-  // A phone's reading view has a strip of one line and puts the head's controls under More, so
-  // the item draws the request's state itself, where it wraps.
-  const onPhone = useContext(ReadingViewSlotsContext) !== null;
-  const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
-  // The version the request is marked against: the document's last approval by any person, read
-  // under the document page's own version key, as today's card reads it (`EarlierApproval`).
-  const baselineQuery = useQuery({
-    enabled: settled && approvedVersion !== undefined,
-    queryFn: () => {
-      if (approvedVersion === undefined) {
-        throw new Error("A baseline read needs the approved version.");
-      }
-      return api.getArtifactVersion(artifactId, approvedVersion);
-    },
-    queryKey: ["artifact", artifactId, "version", approvedVersion],
-  });
-
-  const artifact = artifactQuery.data;
-  const documents = useRequestDocuments(approval, artifact !== undefined);
-  // The baseline the version is marked against, as the answer carried it: Go's reading where it
-  // sent one, and the stored text itself where it did not - a pod of the build before this one,
-  // or a version whose text is empty, for which the server builds no tree. The marks are drawn
-  // from whichever of the two arrived (`changeMarksAgainst`), so a rolling deploy leaves the
-  // approver reading an unmarked document for no longer than it takes to answer.
-  const baselineText = isText(baselineQuery.data) ? baselineQuery.data : undefined;
-  const changeBaseline =
-    baselineText === undefined
-      ? undefined
-      : { markdown: baselineText.markdown, tree: baselineText.markdown_tree };
-  const latestVersion =
-    artifact === undefined ? undefined : versionsNewestFirst(artifact.versions)[0]?.number;
-  // A document the column cannot read, and a request on a document that holds no version to
-  // show, both fall back to the card.
-  const failed = artifactQuery.isError || (artifact !== undefined && latestVersion === undefined);
-  // The version the column draws, read under the key `VersionView` reads it by: both readers
-  // share the one cache entry, so naming it here costs the page no second request, and the
-  // answer tells the column when the text it shows has landed.
-  const versionQuery = useQuery({
-    enabled: settled && latestVersion !== undefined,
-    queryFn: () => {
-      if (latestVersion === undefined) {
-        throw new Error("A version read needs the latest version.");
-      }
-      return api.getArtifactVersion(artifactId, latestVersion);
-    },
-    queryKey: ["artifact", artifactId, "version", latestVersion],
-  });
-  // The server's read of the ask each block of the version shows, read as the document page reads
-  // it (`ProofDocument`'s `servedAsk`), under its keys: the asks of the document's owner, and then
-  // what the live text answers for the block in its asks. A version this build writes keeps an
-  // answered block's state, and who answered it and when, but not the words or the options
-  // chosen: the server holds those on the ask alone, so the block's card reads them from here.
-  // Both reads wait for the version and start only where it holds an ask block, by the test the
-  // server makes of a text before it reads its asks (docs.holdsAskOpener): whether it holds
-  // `:ask{`, which every ask block's opener holds from its fence's last colon on and the opener
-  // of a plan task, `:::plan_task{`, does not. `VersionView` reads the server's read only for an
-  // ask block of that version.
-  const issueKey = artifact?.issue_key ?? null;
-  const readsAsks =
-    settled &&
-    artifact !== undefined &&
-    isText(versionQuery.data) &&
-    versionQuery.data.markdown.includes(":ask{");
-  const asksQuery = useQuery({
-    ...ownerAsksQueryOptions(artifactId, issueKey),
-    enabled: readsAsks,
-  });
-  const liveTextQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: readsAsks });
-  const servedAsk = (blockId: string): ServedAsk | undefined =>
-    servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, artifactId, blockId);
-  /** The request the column has read a version for, which is what the start of the column is
+  /** The request whose document the panel has drawn, which is what the start of the column is
    *  written for: the one scroller outlives the row, so a second request on a document opens
-   *  where the first one was left unless the column is sent back. The write waits for the
-   *  version's text, so a request whose version has not been read yet writes nothing at all;
-   *  where the body under the question is still a skeleton because another of its reads - the
-   *  signed-in person, or the approval's own baseline - has not landed, the write lands under
-   *  the question all the same. A version the column could not read, and a document it could
-   *  not read, each hold no text and write nothing, which leaves the reader where they were. */
-  const opened = isText(versionQuery.data) ? ask.id : undefined;
+   *  where the first one was left unless the column is sent back. */
+  const [opened, setOpened] = useState<string | undefined>(undefined);
+  const onOpened = useCallback((askId: string) => setOpened(askId), []);
+  /** The request whose document the panel has read whole or failed to read: what answers the
+   *  request is drawn once it has, so Approve and Request changes stand in the place they will
+   *  keep from the first frame that draws them, rather than in a column the document has yet
+   *  to fill (row 26). */
+  const [drawnFor, setDrawnFor] = useState<string | undefined>(undefined);
+  const onDrawn = useCallback((askId: string) => setDrawnFor(askId), []);
+  // The request's first document, which the head's strip mark and the approval's state are
+  // drawn from (`ApprovalState`, `RequestAwaits`); the panel under the question reads whichever
+  // document the reader is on.
+  const settled = useSettledOnDocument(approval.artifact_id);
+  const artifact = useQuery({
+    ...artifactQueryOptions(approval.artifact_id),
+    enabled: settled,
+  }).data;
+  // Whether a document of the request still waits on this reader: while one does the card
+  // answers the request under its thread, and once none does the chip beside the question
+  // carries Approve and Request changes instead (`ApprovalRequestReview.tsx`), so the two
+  // never stand on the one card.
+  const requestDocuments = useRequestDocuments(approval, artifact !== undefined);
   // One hold for each request, which is what `[ask.id]` is here for: the reader who moved this
-  // column has moved it for the request they moved it in, and the next request is placed.
+  // column has moved it for the request they moved it in, and the next request is placed. It
+  // is armed in the layout pass, before the write below, which reads it in the same pass.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the request is what this effect is of; the hold it arms reads only the scroller's ref.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const column = scroller.current;
     if (column === null) {
       return;
@@ -403,10 +722,13 @@ function ApprovalBody({
       hold.current = undefined;
     };
   }, [ask.id]);
-  useEffect(() => {
+  // Written in the layout pass the panel reports its drawing in, so the whole write lands in
+  // the one pass: the reader never sees the opened document at the offset the request before
+  // it left, and nothing they do to the drawn column afterwards is undone by a later write.
+  useLayoutEffect(() => {
     const column = scroller.current;
     const held = hold.current;
-    if (opened === undefined || column === null || held?.writes() !== true) {
+    if (opened !== ask.id || column === null || held?.writes() !== true) {
       return;
     }
     // Keyed on the request and not on the version number: a later version of the same request
@@ -423,7 +745,7 @@ function ApprovalBody({
     // later pass of this request - a new version of the document, or a read that failed and
     // recovered - and the next request the reader opens arms a hold of its own.
     held.release();
-  }, [opened]);
+  }, [ask.id, opened]);
 
   const marked = useMarkedBlocks(content);
 
@@ -447,141 +769,120 @@ function ApprovalBody({
     scrollElementToTop(block, column);
   }, [askId]);
 
-  const body = (): ReactNode => {
-    // The card the column falls back to draws the whole question itself, and the question
-    // belongs on screen once: a block above that card would say it twice.
-    if (failed) {
-      return <QuestionCard ask={ask} onAnswered={onAnswered} />;
-    }
-    /** The question the request itself asks, which is the requester's own words about the
-     *  document below it. `AskCard`'s renderer draws it, so a message with a list or a link
-     *  reads as it was written, and a rule tells it from the document's first paragraph. */
-    const question = (
-      <div
-        className={`mb-3 border-b pb-3 ${borderDefault}`}
-        data-inbox-approval-question={ask.id}
-        data-testid="pane-approval-question"
-      >
-        <MarkdownBody
-          markdown={ask.question}
-          source={textSourceOf("ask", ask.id, ask.issue_key)}
-          surface="approval-ask-question"
-          tree={ask.question_tree}
-        />
-      </div>
+  const gate = rowApprovalGate({ ask, kind: "ask" });
+  const reviewDocument =
+    artifact?.approval !== undefined &&
+    artifact.approval.state !== "draft" &&
+    gate?.some((line) => line.artifact_id === artifact.id)
+      ? artifact.id
+      : undefined;
+  const review = (
+    <ApprovalState
+      artifact={artifact}
+      ask={ask}
+      onReviewFailed={() => reviews?.failed(ask.id)}
+      onReviewed={() => onAnswered(ask.id)}
+      onReviewSent={() => reviews?.sent(ask.id)}
+    />
+  );
+  // A gate line is one document's fact, not a multi-document request's overall state.
+  // Keep that document's Reviews chip while the single overall state names another document.
+  const separateGateReview =
+    reviewDocument !== undefined &&
+    requestDocuments.length > 1 &&
+    requestDocuments.some(({ approved }) => approved !== true);
+  const gateReview =
+    separateGateReview && artifact !== undefined ? (
+      <ApprovalChip artifact={artifact} scope={false} showActions={false} variant="header" />
+    ) : (
+      review
     );
-    /** Whether the document below the question is still opening: every read `VersionView` needs
-     *  has to have landed before the column can draw it. The version's own text is not among
-     *  them: the view draws its own line while that read is out, and holding the skeleton for it
-     *  instead would tie the pane to the read's retries, which hung this pane's own unit rows. */
-    const opening =
-      !settled ||
-      artifact === undefined ||
-      user === undefined ||
-      latestVersion === undefined ||
-      (approvedVersion !== undefined && baselineQuery.isPending);
-    // The question stands while the skeleton does: it is the pane's alone to draw, and waits
-    // on none of the document's reads. So do the replies under it, which the row carries. On a
-    // phone the request's state comes with the document, under the replies. Below them stands
-    // one box, `FloorHeld`: what it draws changes as the reads land, and it never grows shorter
-    // for that while the reader is on the request.
-    return (
-      <>
-        {question}
-        <ApprovalExchange ask={ask} key={ask.id} />
-        <FloorHeld per={ask.id}>
-          {opening ? (
-            <LoadingSkeleton label={`Opening ${approval.name}`} />
-          ) : (
-            <>
-              {onPhone ? (
-                <div className="mb-3 flex flex-wrap empty:hidden">
-                  {documents.length === 1 || requestDocumentsApproved(documents) ? (
-                    <ApprovalChip artifact={artifact} size="compact" />
-                  ) : (
-                    <RequestAwaits documents={documents} />
-                  )}
-                </div>
-              ) : null}
-              <VersionView
-                artifactId={artifact.id}
-                // The pane names no asker over a stored version, so it passes no ask rows. Each
-                // block's answer is the server's read of its ask (`servedAsk`).
-                asks={[]}
-                changeBaseline={changeBaseline}
-                createdAt={
-                  (artifact.versions ?? []).find((version) => version.number === latestVersion)
-                    ?.created_at
-                }
-                definePlace={documentPlace(artifact)}
-                highlight={undefined}
-                issueKey={artifact.issue_key}
-                keyScope="inbox"
-                owner={
-                  artifact.issue_key === null
-                    ? { project: artifact.project, slug: artifact.slug }
-                    : undefined
-                }
-                servedAsk={servedAsk}
-                version={latestVersion}
-              />
-            </>
-          )}
-        </FloorHeld>
-      </>
-    );
-  };
-
   return (
-    <PaneFrame
-      content={content}
-      head={
-        <ReadingPaneHead
-          artifact={artifact}
-          ask={ask}
-          key={ask.id}
-          onAnswered={onAnswered}
-          onNextChange={marked ? nextChange : undefined}
-          onSkipToAnswer={undefined}
-          sectionBlockId={undefined}
-          viewer={viewer}
-        />
-      }
-      scroller={scroller}
-    >
-      {body()}
+    <PaneFrame content={content} head={null} scroller={scroller}>
+      <AskCard
+        approvalAwaits={
+          drawnFor === ask.id &&
+          (awaitsReview(requestDocuments) ||
+            requestDocuments.some(({ approved, failed }) => approved === undefined && failed))
+        }
+        approvalState={
+          <>
+            <ApprovalLines gate={gate} review={gateReview} reviewDocument={reviewDocument} />
+            {reviewDocument === undefined || separateGateReview ? review : null}
+          </>
+        }
+        ask={ask}
+        documentPanel={
+          // The document's box never grows shorter while its reads land (`FloorHeld`,
+          // INFRA-5200): the card holds it under the question, so a reader who has scrolled
+          // into the request is not pulled up as the skeleton gives way to the document.
+          <FloorHeld per={ask.id}>
+            <ApprovalDocument
+              approval={approval}
+              ask={ask}
+              firstArtifactId={firstArtifactId}
+              marked={marked}
+              onDrawn={onDrawn}
+              onNextChange={nextChange}
+              onOpened={onOpened}
+            />
+          </FloorHeld>
+        }
+        head={columnHead({ ask, onAnswered, viewer })}
+        initialThread={{ ask, ...ask.thread }}
+        key={ask.id}
+        onAnswered={onAnswered}
+        questionTestId="pane-approval-question"
+        variant="full"
+      />
     </PaneFrame>
   );
 }
 
-/** A question written as a decision block: the live document, drawn by the document page's own
- *  component in its pane surface, scrolled so that the heading of the question's section sits
- *  at the top of the column, with a bar marking the section down to the block. */
-function DecisionBody({
-  artifactId,
-  ask,
-  blockId,
-  onAnswered,
-  viewer,
-}: PaneFlowProps & { artifactId: string; blockId: string }): ReactNode {
+/** A question written as a decision block, in the card's frame (dispatch://INFRA-6758; the
+ *  design's Part 2, 9.6 row 3): the card's head, source line, question and options, then the
+ *  live document inside the card, drawn by the document page's own component in its pane
+ *  surface, scrolled so that the heading of the question's section sits at the top of the
+ *  column, with a bar marking the section down to the block and "Open in document" in the body;
+ *  then the thread with the box the reader answers in beside its newest reply. The block's own
+ *  card is left undrawn in that document (`hostedBlockId`): the card around it draws the
+ *  question and answers it, so the block would draw both a second time. */
+function DecisionBody(flow: PaneFlowProps & { artifactId: string; blockId: string }): ReactNode {
+  const { artifactId, ask, blockId, onAnswered } = flow;
   return (
     <DocumentPane
       anchoredThread={undefined}
-      artifactId={artifactId}
-      blockId={blockId}
-      fallback={<QuestionCard ask={ask} onAnswered={onAnswered} />}
-      head={(document) => (
-        <ReadingPaneHead
-          artifact={document.artifact}
+      around={(document, at) => (
+        <AskCard
           ask={ask}
+          approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
+          documentPanel={
+            <>
+              {/* The way back to the block the question was written as, in the document's own
+                  head inside the card, beside the document it steps - never on a loose line
+                  over the card, where it drew a second head above the frame's own (the
+                  design's Part 2, 9.4 and 9.6 row 3; step 9's review, fix 5). */}
+              {at.showsDocument ? (
+                <p className="mb-2">
+                  <button className={dsGhostControl} onClick={at.skipToBlock} type="button">
+                    Skip to the answer
+                  </button>
+                </p>
+              ) : null}
+              {document}
+            </>
+          }
+          head={columnHead(flow, at.sectionBlockId)}
+          initialThread={{ ask, ...ask.thread }}
           key={ask.id}
           onAnswered={onAnswered}
-          onNextChange={undefined}
-          onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
-          sectionBlockId={document.sectionBlockId}
-          viewer={viewer}
+          variant="full"
         />
       )}
+      artifactId={artifactId}
+      blockId={blockId}
+      fallback={<QuestionCard ask={ask} head={columnHead(flow)} onAnswered={onAnswered} />}
+      hostedBlockId={blockId}
       issueKey={ask.issue_key}
       item={ask.id}
       loadingName={ask.approval?.name ?? ask.document?.name ?? "the document"}
@@ -606,7 +907,28 @@ function DecisionBody({
  */
 export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPaneProps): ReactNode {
   useInboxOpenResult(openTiming, row.kind === "ask" ? row.ask : undefined, rowId(row), "ask");
+  // In Done an ask the reader answered or replied to opens as its card with their record of it
+  // (the panels design, 6.5): an ask whose thread is not dismissed, and a dismissed ask's thread
+  // that carries a record.
+  const done = useContext(DoneContext);
+  if (row.kind === "answered") {
+    const { entries, id, listed } = row.answered;
+    return (
+      <DoneAskPane askId={id} inInbox={listed !== undefined} record={entries} thread={undefined} />
+    );
+  }
   if (row.kind === "thread") {
+    const record = row.thread.kind === "ask" ? done?.records.get(row.thread.thread_id) : undefined;
+    if (record !== undefined) {
+      return (
+        <DoneAskPane
+          askId={row.thread.thread_id}
+          inInbox={done?.handled.get(rowId(row))?.inInbox === true}
+          record={record}
+          thread={row.thread}
+        />
+      );
+    }
     return (
       <InboxOpenContext value={openTiming}>
         <ThreadPane thread={row.thread} />

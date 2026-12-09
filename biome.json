@@ -418,6 +418,10 @@
       }
     },
     {
+      "includes": ["packages/dispatch/e2e/__tests__/fixtures/zero-wait-calls.fixture.ts"],
+      "linter": { "rules": { "complexity": { "noExtraBooleanCast": "off" } } }
+    },
+    {
       "includes": ["packages/dispatch/web/src/features/doc/editor.ts"],
       "linter": {
         "rules": {

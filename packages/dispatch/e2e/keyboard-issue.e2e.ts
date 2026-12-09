@@ -214,7 +214,9 @@ test("a priority the server refuses shows the header's own failure, whether the 
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
     const priority = listTrigger(header, `Priority of ${issue.key}`);
-    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} Priority`);
+    // The header's own variant says "No priority" where the issue holds none
+    // (`PriorityControl`'s `variant="design"`; the design's Part 2, 11.1).
+    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} No priority`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
 
     // The picker goes through that same write, so its refusal lands in the one failure the
@@ -222,7 +224,7 @@ test("a priority the server refuses shows the header's own failure, whether the 
     await pickFromList(priority, "P3");
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
-    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} Priority`);
+    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} No priority`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
   } finally {
     await context.close();

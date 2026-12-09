@@ -106,19 +106,25 @@ const CHANGE: CardChangeAct = {
   quote: "A table keeps them queryable.",
 };
 
-test("the first line is the bullet, the heading, and the kind and the time at its right end", () => {
+test("the frame's head is the kind, and the first line under it the bullet, the heading and the time", () => {
   const { card, view } = drawCard(WHOLE);
   try {
     const bullet = card.querySelector("[data-decision-bullet]");
     const heading = within(card).getByRole("heading", { name: WHOLE.heading });
+    // The kind stands in the frame's head, over the heading, with its outlined mark and no
+    // colour of its own (the design's Part 2, 9.7 row 1; Part 5, 21.2 rule 7; step 9's review,
+    // fix 27).
+    const head = card.querySelector("[data-decision-card-head]");
     const kind = within(card).getByText(DECISION_KIND_WORDS.agent);
     const time = card.querySelector("time");
     expect(bullet).not.toBeNull();
+    expect(head?.contains(kind)).toBe(true);
+    expect(head?.querySelector("[data-decision-glyph]")?.textContent).toBe("◇");
     expect(time?.getAttribute("datetime")).toBe("2026-11-01T00:00:00Z");
     for (const [first, second] of [
-      [bullet, heading],
-      [heading, kind],
-      [kind, time],
+      [bullet, kind],
+      [kind, heading],
+      [heading, time],
     ] as const) {
       expect(first !== null && second !== null && precedes(first, second)).toBe(true);
     }
@@ -127,22 +133,16 @@ test("the first line is the bullet, the heading, and the kind and the time at it
   }
 });
 
-test("the text is drawn whole by the caller's renderer", () => {
-  const { card, view } = drawCard(WHOLE);
-  try {
-    expect(within(card).getByTestId("decision-words").textContent).toBe(WHOLE.text);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("the level of uncertainty and its reason stand under the text", () => {
+// The uncertainty goes with who decided and when, above the text: the design's Part 2, 9.7 row
+// 2 comes before row 3 (the triage's item 18, "A decision record draws its uncertainty after
+// its text").
+test("the level of uncertainty and its reason stand above the text", () => {
   const { card, view } = drawCard(WHOLE);
   try {
     const level = within(card).getByText(DECISION_LINE_WORDS.unsure);
     const reason = within(card).getByText("The index may be slow.");
-    expect(precedes(within(card).getByTestId("decision-words"), level)).toBe(true);
     expect(precedes(level, reason)).toBe(true);
+    expect(precedes(reason, within(card).getByTestId("decision-words"))).toBe(true);
   } finally {
     view.unmount();
   }
@@ -286,10 +286,12 @@ test("Keep and Change stand on a waiting decision alone, after every other part"
   try {
     const keep = within(waiting.card).getByRole("button", { name: DECISION_ACT_WORDS.keep });
     within(waiting.card).getByRole("button", { name: DECISION_ACT_WORDS.change });
+    // The design's Part 2, 9.7: the uncertainty goes with who decided and when (row 2), above
+    // the text (row 3), then the statements it shaped (row 4) and its state (row 5).
     const parts = [
       waiting.card.querySelector("h3"),
-      waiting.card.querySelector("[data-decision-text]"),
       waiting.card.querySelector("[data-decision-level]"),
+      waiting.card.querySelector("[data-decision-text]"),
       waiting.card.querySelector("[data-decision-statements]"),
       waiting.card.querySelector("[data-decision-state]"),
       keep,
@@ -365,9 +367,8 @@ test("a write the reader stopped draws the words the tab drew on main", async ()
   }
 });
 
-/** A decision shaped as INFRA-1150's `entries` would hand it: its author, its level and its
- *  reason apart from its text, the person who kept it, and a change a person asked of it. Built
- *  directly: no adapter for that read exists on `main`. */
+/** A decision's card model: its author, uncertainty, reason, keeper and a requested change.
+ *  Built directly to exercise the card independently of `fromEntry`. */
 const ENTRY: CardDecision = {
   asks: [],
   change: { author: { id: "carol", kind: "user" } },

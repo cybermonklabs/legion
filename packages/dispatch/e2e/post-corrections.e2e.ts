@@ -284,13 +284,13 @@ test("an open Inbox marks a thread's root edited and then deleted without a relo
   }
 });
 
-// The answers page left open while its reader edits and then deletes a reply they wrote on an ask
-// reads its rows again on each correction's event: the row marks the reply edited, then says it
-// is deleted and prints none of it, with no reload.
+// Done left open while its reader edits and then deletes a reply they wrote on an ask reads the
+// answers again on each correction's event: the reply's entry in the ask's record marks it
+// edited, then says it is deleted and prints none of it, with no reload.
 // SLOW(>=2s): an ask and a reply written, then edited and deleted through the API on top of the
 // sign-in, and each correction waited for on the open page through the live feed, which starts a
 // read's refetches at least a second apart (`MIN_REFETCH_INTERVAL_MS`).
-test("an open answers page marks a reply edited and then deleted without a reload", async ({
+test("an open Done marks a reply in its record edited and then deleted without a reload", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -305,12 +305,19 @@ test("an open answers page marks a reply edited and then deleted without a reloa
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.goto("/answers");
-    const row = page.locator(`[data-answer-row="${ask.id}"]`);
-    await expect(row).toContainText("Replied: Does nightly count?");
+    // The ask's card in Done holds the reader's record of it (the panels design, 6.5): its reply
+    // entry carries the reply's first line and its mark.
+    await page.goto("/?show=done");
+    await selectRow(page, ask.id);
+    const row = page.locator(
+      `[data-answer-card="${ask.id}"] [data-answer-row="${ask.id}"][data-done-entry="reply"]`
+    );
+    await expect(row).toContainText("Does nightly count?");
+    await expect(row).toContainText("You replied");
 
     await editComment(reply.id, { body: "Does the nightly build count?" });
-    await expect(row).toContainText("Replied · edited: Does the nightly build count?");
+    await expect(row).toContainText("Does the nightly build count?");
+    await expect(row).toContainText("· edited");
 
     await deleteComment(reply.id);
     await expect(deletedLine(row)).toHaveText(/^Deleted by alice · /);

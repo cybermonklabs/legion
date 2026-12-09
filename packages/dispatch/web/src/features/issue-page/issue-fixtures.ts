@@ -38,18 +38,11 @@ export function patchAnswer(issue: IssueDetails, input: UpdateIssueInput): Issue
   });
 }
 
-/** The claim the tests of the claim's chip and of its row of Details (`ClaimChip.test.tsx`,
- *  `IssueClaimControl.test.tsx`) put on `claimIssue`: a session's, which the agent list names. */
+/** The claim the tests of the claim's chip and of its row of the sidebar (`ClaimChip.test.tsx`,
+ *  `IssueMargin.test.tsx`) put on `claimIssue`: a session's, which the agent list names. */
 export const sessionClaim: IssueClaim = {
   actor: { kind: "session", id: "session-one", origin: { session_title: "Implementer" } },
   at: "2026-09-24T06:00:00Z",
-};
-
-/** A claim of `claimIssue` by another session than `sessionClaim`'s, made after it: the issue
- *  claimed again elsewhere. */
-export const reviewerClaim: IssueClaim = {
-  actor: { id: "session-two", kind: "session", origin: { session_title: "Reviewer" } },
-  at: "2026-09-24T07:00:00Z",
 };
 
 /** The issue those tests claim and release: open, in progress and claimed by no one, with no

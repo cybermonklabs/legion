@@ -545,9 +545,11 @@ test("the one-line preview shows each reference the shared table links as its ta
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.goto("/answers");
-    const rows = page.locator("[data-answer-row]");
-    const more = page.getByRole("button", { name: "Show more" });
+    // Done lists each answered ask as a row whose subject is the question's preview (the panels
+    // design, 6.4), and its Show more reads the answers read's next page.
+    await page.goto("/?show=done");
+    const rows = page.locator("[data-inbox-row]");
+    const more = page.locator('[data-inbox-show-more="answers"]');
     await expect(async () => {
       if (await more.isVisible()) {
         await more.click();
@@ -560,7 +562,7 @@ test("the one-line preview shows each reference the shared table links as its ta
         .poll(() => referenceTargetsIn(preview, FOUND_REFERENCE), { message: rowName(item) })
         .toEqual([...item.links]);
       await expectMadeTitles(preview, (link) => `[data-dispatch-ref="${link}"]`, titles, item);
-      // The Answers row is a record a reader reads (`DISPATCH_READING_SURFACES`'s
+      // Done's row is a record a reader reads (`DISPATCH_READING_SURFACES`'s
       // `answers-subject`), so each reference it draws is a link into its target; a preview
       // inside a control draws the same text with no link in it.
       await expect(preview.locator("[data-dispatch-ref]:not(a[href])"), rowName(item)).toHaveCount(

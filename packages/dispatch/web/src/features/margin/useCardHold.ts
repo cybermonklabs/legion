@@ -170,11 +170,33 @@ function keepCardInView(
       readerTookOver();
     }
   };
+  /** How far down the margin's own scroll the cards' column starts: what stands over it -
+   *  today's sidebar groups, drawn above Comments and Pinned (the design's 11.2) - and the
+   *  tabs. A card is placed against its mark from the top of this scrollport
+   *  (`card-stack.ts`'s `marginScrollport`), so the column stands at its marks once the margin is
+   *  scrolled by that much, and not before. */
+  const roomOverTheCards = (card: HTMLElement, containerBounds: DOMRect): number => {
+    const column = card.closest<HTMLElement>("[data-margin-cards]");
+    if (column === null) return 0;
+    return Math.max(
+      0,
+      Math.round(column.getBoundingClientRect().top - containerBounds.top + container.scrollTop)
+    );
+  };
   const attempt = () => {
     frame = undefined;
     const card = cardInMargin(container, id);
     if (card === null) {
       return;
+    }
+    // The landing scrolls that room out of the way first, so the linked card stands at its
+    // mark rather than that far below it. The room is read from the column's place with the
+    // margin's own scroll taken back out, so the answer is the same at every scroll and a
+    // second pass asks for the same place.
+    const room = roomOverTheCards(card, container.getBoundingClientRect());
+    if (room > 1 && Math.abs(container.scrollTop - room) > 1) {
+      putTheBoxAt(container, room);
+      appliedTop = container.scrollTop;
     }
     const cardBounds = card.getBoundingClientRect();
     const containerBounds = container.getBoundingClientRect();

@@ -293,14 +293,6 @@ const HAND_NAMED_TEXTS: readonly HandNamedText[] = [
     },
   },
   {
-    field: "first_line",
-    what: "A candidate's first line, on the page that tells two items with one short id apart: the head of the stored text the candidate is, cut by the server, whose tree is `first_line_tree` in the refusal's hand-written shape (`IDCandidate`), for every candidate but a document's, whose first line is its file's name. The my-replies read sends a reply's `first_line` with no tree, and no page of the dashboard draws it.",
-    tree: {
-      file: "packages/dispatch/web/src/features/issue/ItemMatchList.tsx",
-      written: "first_line_tree",
-    },
-  },
-  {
     field: "heading",
     what: "A decision's heading: an ask's question, else the words of the first block of the decision's own content that holds any. The server sends no tree beside it; its tree is that block of the decision's `text_tree`, or the `text_tree` of an ask's entry, which holds the question (`decisionHeadingTree`).",
     tree: {
@@ -2180,6 +2172,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "option.label",
   },
   {
+    file: "packages/dispatch/web/src/components/DisplayMenu.tsx",
+    holds:
+      "the host's own words for why a held section takes no press (`DisplayMenuSection`'s `held.reason`), as the Inbox's Done says why its Sort and Group are held",
+    written: "reason",
+  },
+  {
     file: `${FEATURES}/agents/AgentsPage.tsx`,
     holds: "a count of the sessions the reader selected",
     written: "selectionSummary(selection)",
@@ -2237,6 +2235,11 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "live.text",
   },
   {
+    file: `${FEATURES}/ask-body/AskBody.tsx`,
+    holds: "the page's own word for an answer or saving a changed answer",
+    written: "answerLabel",
+  },
+  {
     file: `${FEATURES}/ask-body/AskHandOn.tsx`,
     holds: "the waiting-on badge's text colour, a class of the theme's badge tone",
     written: "tone.text",
@@ -2250,6 +2253,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     file: `${FEATURES}/inbox/ComposeDialog.tsx`,
     holds: "the unsent draft joined to its recipients for the comment request, drawn nowhere",
     written: "prose",
+  },
+  {
+    file: `${FEATURES}/inbox/DoneRecord.tsx`,
+    holds:
+      "the page's own heading of Done's record of the reader's answers and replies (`DONE_WORDS.record.heading`), as its region's name and its heading",
+    written: "WORDS.heading",
   },
   {
     file: `${FEATURES}/inbox/useInboxSelection.ts`,

@@ -6,6 +6,7 @@ import {
   type SetStateAction,
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -22,6 +23,7 @@ import { replaceQueryData } from "../../api/query-client";
 import { holdReadThrough } from "../../api/read-bound";
 import type {
   AnswerAskInput,
+  Artifact,
   Ask,
   AskAnswer,
   AskAnswerWithTrees,
@@ -37,9 +39,10 @@ import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { appendToDraft, type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
-import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import {
+  approvalDocuments,
   type FormRefusalPress,
   pressOn,
   requestRefusalKey,
@@ -50,11 +53,14 @@ import {
   useFormRefusal,
   useRefusalSurface,
 } from "../doc/form-refusals";
+import { reviewReadKeys } from "../doc/review-reads";
 import { isViewer } from "../refs/actor";
 import { ownWords } from "../threads/quote-reply";
-import { stoppedNote } from "../writes/useKeyedWrite";
+import { stoppedWriteNote } from "../writes/keyed-write";
+import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
 import { answerAskInput } from "./answer-ask";
 import { setAnswerDraft, useAnswerDraft } from "./answer-drafts";
+import { REQUEST_CHANGES } from "./ask-approval-answer";
 import { postAskComment } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
@@ -66,7 +72,7 @@ import {
   useOutstandingAnswerWrite,
 } from "./outstanding-answers";
 import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-landing";
-import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
+import { invalidateAnsweredAskReads, invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { useAskThreadRead } from "./useAskThreadRead";
@@ -84,8 +90,14 @@ interface UseAskAnswerFormOptions {
   initialThread?: AskRead;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */
   initialThreadUpdatedAt?: number;
+  /** The options the form opens with picked, by their labels: a host that let the reader pick
+   *  one before it drew the form hands them on, so the pick is not lost when the form opens
+   *  (the new issue page's row, `issue-page/AskRowCard.tsx`). None by default. */
+  initiallySelected?: readonly string[];
   /** Called once the server has recorded the reader's answer from this card. */
   onAnswered?: AskAnswered;
+  /** Called each time a change form the card opened closes, saved, cancelled or refused. */
+  onChangeClosed?: () => void;
   /** Opens the form for an answer the viewer may change, instead of its completion record. */
   initiallyChanging?: boolean;
   /** Whether the press that opened this card still gives its focus to the initial change. */
@@ -106,8 +118,11 @@ interface AskAnswerFailure {
 }
 
 /** The next step of a form refusal on the card, once it has picked Request changes and filled the
- *  reason with what Dispatch wrote for the author. */
-const CARD_FORM_NEXT_STEP = "To send these findings to the author, choose Answer.";
+ *  reason with what Dispatch wrote for the author: the card answers an approval with Approve and
+ *  Send request for changes, so its next step names the press that is left
+ *  (`ask-body/AskBody.tsx`; the design's Part 2, 9.2 row 10d). */
+const CARD_FORM_NEXT_STEP =
+  "To send these findings to the author, choose Send request for changes.";
 
 /**
  * The answer field after a refusal of the form (plan decision 14): Dispatch's reason for the
@@ -161,10 +176,18 @@ interface ClarificationPress extends AskPress {
  *  form after its record, or its record after its form - draws what the one before it drew. */
 export interface AskAnswerForm {
   readonly answerFailure: AskAnswerFailure | null;
+  /** The id this form's box and the form itself are named by, one per card: two cards of the
+   *  same ask, drawn at once by a responsive change, never collide (`ask-body/AskBody.tsx`). */
+  readonly answerFieldId: string;
   readonly answerPlaceholder: string;
   /** Every real answer, oldest first, from the thread read. */
   readonly answers: AskAnswerWithTrees[];
   readonly answerText: string;
+  /** Sends the answer as the labels named, whatever is selected: the card's approval answers
+   *  with the press itself (`ask-body/AskBody.tsx`). */
+  readonly answerWith: (labels: readonly string[], text: string) => void;
+  /** Puts every choice away, so the box is a note again: the approval's Cancel. */
+  readonly clearSelection: () => void;
   readonly askChanged: boolean;
   /** Why Answer (Save answer) refuses the draft as it stands, or null while it would take it:
    *  an approval whose choice demands a reason says so, and the rest is a draft nothing can send.
@@ -246,13 +269,26 @@ export interface AskAnswerForm {
  * text (`ApiError.refusal`), with its own next step: Dispatch's names Request changes, which the
  * card has already picked, so the card's names the press that is left (`CARD_FORM_NEXT_STEP`).
  * An answer the reader stopped may have been saved, and the card's Retry makes that very press
- * again (`retryLast`). Any other failure may pass on a retry. The Inbox's short row says the same
- * words of a refused answer (`AskShortRow`).
+ * again (`retryLast`). An approval the reader stopped is said in the request's words instead, as
+ * the request's own Approve said it before the card answered approvals: it may have been
+ * recorded, and another press of Approve sends a new approval, so the card offers no Retry of it
+ * (`stoppedWriteNote`'s `anew`). Any other failure may pass on a retry. The Inbox's short row says
+ * the same words of a refused answer (`AskShortRow`).
  */
 export function answerFailure(answer: {
+  /** Whether the ask is an approval request, whose refusals name its documents. */
+  readonly approval: boolean;
   readonly error: Error;
   readonly method: WriteMethod | undefined;
 }): AskAnswerFailure {
+  if (answer.approval && endedStopped(answer)) {
+    return {
+      message: stoppedWriteNote("your approval", "recorded", {
+        anew: "Pressing Approve again sends a new approval.",
+      }),
+      retryable: false,
+    };
+  }
   const stopped = stoppedNote(answer, "your answer", "saved");
   if (stopped !== undefined) {
     return { message: stopped, retryable: true };
@@ -284,7 +320,12 @@ export function answerFailure(answer: {
         return { message: "This ask was closed, so your answer was not saved.", retryable: false };
       case "ASK_EDITED":
         return {
-          message: "Your answer was not saved, because the question changed.",
+          // An approval says which versions the reader must read now; every other ask says the
+          // question changed (`ASK_APPROVAL_WORDS.edited`, the words the request's own state
+          // said before the card answered approvals).
+          message: answer.approval
+            ? ASK_APPROVAL_WORDS.edited
+            : "Your answer was not saved, because the question changed.",
           retryable: false,
         };
       case "CAP_EXCEEDED":
@@ -298,6 +339,11 @@ export function answerFailure(answer: {
       case "SPEC_FORM":
         // Dispatch sends `refusal` in every SPEC_FORM body (the OpenAPI document requires it).
         return { message: `${error.refusal}\n${CARD_FORM_NEXT_STEP}`, retryable: false };
+      case "FORBIDDEN":
+        // A refusal of permission names who may answer - "Only the issue's assignee may approve
+        // this request." - so the card says Dispatch's own words, where the column's head said
+        // them before the card answered approvals (c-fixes row 12).
+        return { message: apiErrorMessage(error, "Could not save your answer."), retryable: false };
     }
   }
   return { message: "Could not save your answer.", retryable: true };
@@ -327,23 +373,34 @@ export function useAskAnswerForm({
   initialThread,
   initialThreadUpdatedAt,
   initiallyChanging = false,
+  initiallySelected,
   onAnswered,
+  onChangeClosed,
   readThread = true,
   takeInitialChangeFocus,
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
+  // Each card owns its answer field label, including briefly overlapping responsive cards.
+  const answerFieldId = `${useId()}-answer`;
   const { host: inboxHost, inInbox, onAttach: onFormAttached } = useInboxAskForm();
-  // Inside an Inbox the Inbox holds the answer by ask (`AskAnswerWritesContext`): every card of
-  // the ask reads that one write, through the read of the Inbox after an Inbox Send too
-  // (`useInboxSendHold`).
+  // The Inbox holds the answer by ask through the read after its Send.
   const inboxHold = useInboxSendHold(AskAnswerWritesContext, "answer", ask.id);
   const viewer = useQuery(whoAmIQuery()).data?.login;
-  const [selected, setSelected] = useState<string[]>([]);
+  // The picks the host opened the form with, taken once: later renders leave the reader's own
+  // picks alone.
+  const [selected, setSelected] = useState<string[]>(() => [...(initiallySelected ?? [])]);
   const [otherSelected, setOtherSelected] = useState(false);
   const [questionChoice, setQuestionChoice] = useState(false);
   const [justAnswered, setJustAnswered] = useState<Ask | null>(null);
   const [askChanged, setAskChanged] = useState(false);
   const [changing, setChanging] = useState(false);
+  // The host hears each close of a change form (`onChangeClosed`): every way it closes sets
+  // `changing` back, so the close is heard here, once, rather than at each of them.
+  const wasChanging = useRef(false);
+  useEffect(() => {
+    if (wasChanging.current && !changing) onChangeClosed?.();
+    wasChanging.current = changing;
+  }, [changing, onChangeClosed]);
   // The form lives across the record being replaced by a new body, so it keeps the press's
   // focus until the new body has its controls.
   const changeFocus = useRef<(() => boolean) | undefined>(undefined);
@@ -422,6 +479,7 @@ export function useAskAnswerForm({
     // plain-text projection: the reading list's `write-label` (`DISPATCH_READING_SURFACES`).
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
     method: "POST",
+    scope: ask.kind === "approval" ? "request-approval" : undefined,
     write: (press: AnswerPress, bounds) => {
       if (press.timing !== undefined) {
         registerNamedWrite(bounds.key, press.timing);
@@ -447,6 +505,11 @@ export function useAskAnswerForm({
           setOtherSelected(false);
         }
         void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+        // A document of an approval request has a version the reader was not shown: read each
+        // one again, so the card offers the request at the versions it names now.
+        for (const { artifact_id: id } of approvalDocuments(press.ask.approval)) {
+          void queryClient.invalidateQueries({ queryKey: ["artifact", id] });
+        }
       }
       if (
         error instanceof ApiError &&
@@ -512,10 +575,21 @@ export function useAskAnswerForm({
           void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
         }
         if (!changed) onAnswered?.(press.ask.id);
-        invalidateOwnerReads(queryClient, press.ask);
+        invalidateAnsweredAskReads(queryClient, press.ask);
         return;
       }
       const keys = ownerListKeys(press.ask);
+      for (const { artifact_id: id } of approvalDocuments(press.ask.approval)) {
+        const document = queryClient.getQueryData<Artifact>(["artifact", id]);
+        keys.push(
+          ...(document === undefined
+            ? [
+                ["artifact", id],
+                ["artifact-reviews", id],
+              ]
+            : reviewReadKeys(document))
+        );
+      }
       // An answer on an issue document can also change the decision block's stored content.
       const blockDocument = press.ask.block_artifact?.id;
       if (press.ask.issue_key !== null && blockDocument !== undefined) {
@@ -542,8 +616,10 @@ export function useAskAnswerForm({
   // the Inbox holds it by ask as it holds the answer, so its refusal outlives this card. It
   // leaves the ask's row in the Inbox's read: the turn it hands the asker is read afresh.
   const clarification = useOutstandingAnswerWrite(AskClarificationWritesContext, ask.id, {
-    // The same line of the Writes indicator: `write-label` again (see above).
-    label: (press: ClarificationPress) => `Question back on “${press.questionWords}”`,
+    // The same line of the Writes indicator: `write-label` again (see above). An approval's
+    // note box sends this write as its quiet "Reply", so the line says what the reader pressed.
+    label: (press: ClarificationPress) =>
+      `${press.ask.kind === "approval" ? "Reply" : "Question back"} on “${press.questionWords}”`,
     method: "POST",
     // The clarification is a comment, so a session the reader mentioned in its words is
     // delivered it; the words are frozen with the attempt.
@@ -576,7 +652,7 @@ export function useAskAnswerForm({
   const [pickedFor, setPickedFor] = useState<ApiError | undefined>(undefined);
   if (formRefusal !== pickedFor) {
     setPickedFor(formRefusal);
-    if (formRefusal !== undefined) setSelected(["Request changes"]);
+    if (formRefusal !== undefined) setSelected([REQUEST_CHANGES]);
   }
   // The kept refusal puts its reason before the note in the request's draft, once for each
   // refusal, also when the press was in the document's header or in another card.
@@ -641,9 +717,8 @@ export function useAskAnswerForm({
   const trimmedAnswer = ownWords(answerText).trim();
   // The server rejects Request changes without text; the form says so instead of leaving the
   // submit button silently dead.
-  const requiresReason = (label: string): boolean => isApproval && label === "Request changes";
-  const reasonRequiredFor = selected.find(requiresReason);
-  const reasonRequired = reasonRequiredFor !== undefined;
+  const requiresReason = (label: string): boolean => isApproval && label === REQUEST_CHANGES;
+  const reasonRequired = selected.some(requiresReason);
   // The four submit rules: an approval needs a choice (and a reason when the choice demands
   // one); free text needs text; "Other" needs text; options need a choice or a question typed.
   function canSubmitAnswer(): boolean {
@@ -660,9 +735,7 @@ export function useAskAnswerForm({
   }
   const canAnswer = canSubmitAnswer();
   const submitHint =
-    reasonRequired && trimmedAnswer === ""
-      ? `${ASK_FORM_WORDS.reason_hint} ${reasonRequiredFor}`
-      : undefined;
+    reasonRequired && trimmedAnswer === "" ? ASK_FORM_WORDS.reason_hint : undefined;
   /** Why Answer refuses the draft as it stands, or null while it would take it. An approval
    *  whose choice demands a reason keeps its own words; the rest is a draft nothing can send. */
   const answerRefusal = submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer);
@@ -670,26 +743,32 @@ export function useAskAnswerForm({
   const clarificationRefusal = emptyDraftRefusal(answerText);
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
-    : isApproval && selected.includes("Approve")
+    : // An approval is answered by Approve or by a request for changes, never in words alone, so
+      // its box takes a note before a choice is made as well as after Approve is picked.
+      isApproval
       ? ASK_FORM_WORDS.placeholder.note
       : selected.length > 0
         ? ASK_FORM_WORDS.placeholder.add_note
         : ASK_FORM_WORDS.placeholder.own_words;
-  const sendAnswer = (text: string, event?: Event) => {
-    if (answerRefusal !== null) return;
+  /** Sends the labels named by the press, independently of the form's current selection. */
+  const answerWith = (labels: readonly string[], text: string, event?: Event) => {
+    if (isSubmitting) return;
     submitGuard.guard(() => {
       // Each press is answered on its own: the refusal of the last one goes with it.
       setFormRefusal(formRefusalKey, undefined);
-      const answerSelection = isApproval || hasOptions ? selected : [];
       mutation.mutate({
         ask,
         at: pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk)),
         inboxSend: inInbox,
-        input: answerAskInput(displayedAsk, answerSelection, text, replacing.current),
+        input: answerAskInput(displayedAsk, [...labels], text, replacing.current),
         questionWords: question.line(),
         timing: beginNamedPress(TIMING_MARK.askAnswer, event, displayedAsk.issue_key),
       });
     });
+  };
+  const sendAnswer = (text: string, event?: Event) => {
+    if (answerRefusal !== null) return;
+    answerWith(isApproval || hasOptions ? selected : [], text, event);
   };
 
   const selectRealOption = (label: string) => {
@@ -703,6 +782,14 @@ export function useAskAnswerForm({
       return;
     }
     setSelected([label]);
+    setOtherSelected(false);
+  };
+
+  /** Puts every choice away: the card's approval takes back a Request changes it picked
+   *  (Cancel), so the box is a note again. */
+  const clearSelection = () => {
+    setQuestionChoice(false);
+    setSelected([]);
     setOtherSelected(false);
   };
 
@@ -821,20 +908,27 @@ export function useAskAnswerForm({
   // A refusal for the form is the request's that the press was of (`onError` keeps it there), so
   // the card shows it from what is kept for the request it shows, never from the write's last
   // error: a host may draw the card for another request while the answer is out, and that
-  // request was not refused. Every other failure is the press's, with its Retry.
+  // request was not refused. Every other failure is the press's, with its Retry - and only
+  // where the press is this surface's own kind, which is what its variables say: a press of
+  // another scope in the same store is another surface's to report (#6908's narrowing,
+  // `outstanding-answers.ts`).
   const pressFailure =
-    mutation.error === null || isSpecFormRefusal(mutation.error)
+    mutation.error === null || mutation.variables === undefined || isSpecFormRefusal(mutation.error)
       ? null
-      : answerFailure({ error: mutation.error, method: mutation.method });
+      : answerFailure({ approval: isApproval, error: mutation.error, method: mutation.method });
 
   return {
     answerFailure:
       pressFailure ??
-      (formRefusal === undefined ? null : answerFailure({ error: formRefusal, method: undefined })),
+      (formRefusal === undefined
+        ? null
+        : answerFailure({ approval: isApproval, error: formRefusal, method: undefined })),
+    answerFieldId,
     answerPlaceholder,
     answerRefusal: shown.answerRefusal,
     answers,
     answerText,
+    answerWith,
     answerWriting,
     askChanged,
     canChangeAnswer,
@@ -843,6 +937,7 @@ export function useAskAnswerForm({
     choiceShown: shown.choice,
     clarification,
     clarificationRefusal: shown.clarificationRefusal,
+    clearSelection,
     completed,
     displayedAsk,
     edits,

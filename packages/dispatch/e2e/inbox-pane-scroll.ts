@@ -191,9 +191,14 @@ const ANCHOR_QUOTE = "replays the ledger";
 const THREAD_ROOT = "How far back does a cold start replay?";
 export const THREAD_REPLY = "One hour, then it gives up.";
 /** The reply another session writes while the reader is far below the thread, which leaves the
- *  thread unread. It is long enough to stand at the top of the column on its own. */
+ *  thread unread. Its own body is taller than the column, 767 px at 1440 by 900, so the thread's
+ *  first unread message above it has room to stand at the top of the column whichever fall-back
+ *  draws the thread: the document body's, or the thread's own card once the row says its anchor
+ *  is orphaned. At 14 lines the card held 733 px under that message, and the opening scroll
+ *  stopped at the column's end with the message 34 px down. It stays under the parse worker's
+ *  2,000 characters (`markdownWorkerThreshold`), so the page parses it itself. */
 export const LATE_REPLY = Array.from(
-  { length: 14 },
+  { length: 24 },
   (_, index) => `Cold start line ${index + 1}: the replay reads one window and then the next.`
 ).join("\n\n");
 /** The first line of that reply, which a row reads it by. */

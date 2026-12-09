@@ -535,14 +535,54 @@ test("an edit re-reads the text it touched and nothing else", async () => {
   });
 });
 
-test("the editor's stylesheet draws a title on one line, cut with an ellipsis", async () => {
+test("the mark and the key a title begins with stand in one span the line never breaks inside", async () => {
+  const host = hostReferences();
+  await withMarksEditor("Decided in CORE-1 last night.", async ({ handle, view }) => {
+    handle.setReferences(host.references);
+    resolve(handle, host, { "CORE-1": { ...CORE_1, title: "CORE-1 Fix the thing, read again" } });
+    const title = view.dom.querySelector<HTMLElement>("a.dispatch-reference");
+    if (title === null) throw new Error("the reference was drawn with no title");
+    const key = title.querySelector(".dispatch-reference-key");
+    expect(key?.textContent).toBe(" CORE-1");
+    // The whole title is still the element's own text, which a screen reader reads.
+    expect(title.textContent).toBe(" CORE-1 Fix the thing, read again");
+  });
+});
+
+test("a title whose first word is no key keeps its mark with the word after it", async () => {
+  const host = hostReferences();
+  await withMarksEditor("Decided in CORE-1 last night.", async ({ handle, view }) => {
+    handle.setReferences(host.references);
+    resolve(handle, host, { "CORE-1": { ...CORE_1, title: "mirror-design.md of the drain" } });
+    const title = view.dom.querySelector<HTMLElement>("a.dispatch-reference");
+    if (title === null) throw new Error("the reference was drawn with no title");
+    expect(title.querySelector(".dispatch-reference-key")?.textContent).toBe(" mirror-design.md ");
+    expect(title.textContent).toBe(" mirror-design.md of the drain");
+  });
+});
+
+test("the editor's stylesheet draws a title in the flow, where the stored text is taken out of it", async () => {
   const stylesheet = await Bun.file(new URL("../src/lib.css", import.meta.url)).text();
   const rule = /\.dispatch-reference \{([^}]*)\}/.exec(stylesheet)?.[1];
   const hiddenRule = /\.dispatch-reference-text \{([^}]*)\}/.exec(stylesheet)?.[1];
+  const keyRule = /\.dispatch-reference-key \{([^}]*)\}/.exec(stylesheet)?.[1];
 
   expect(rule).toBeDefined();
-  for (const declaration of ["white-space: nowrap", "overflow: hidden", "text-overflow: ellipsis"])
-    expect(rule).toContain(declaration);
-  // The stored text is hidden rather than removed: it stays in the document under its title.
+  // The title stands where the stored address stood and wraps between its words: it is cut by
+  // nothing, laid over nothing, and never taken out of the flow (INFRA-6758's triage, item 1).
+  for (const declaration of [
+    "white-space: nowrap",
+    "overflow: hidden",
+    "text-overflow: ellipsis",
+    "position: absolute",
+    "max-width",
+  ]) {
+    expect(rule).not.toContain(declaration);
+  }
+  // The stored text is taken out of the flow rather than hidden in it, so the title leaves no
+  // blank where it is shorter than the address it stands for.
   expect(hiddenRule).toContain("display: none");
+  expect(hiddenRule).not.toContain("visibility: hidden");
+  // The mark and the key keep one line of their own.
+  expect(keyRule).toContain("white-space: nowrap");
 });

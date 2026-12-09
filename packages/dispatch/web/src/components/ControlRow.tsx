@@ -24,11 +24,12 @@ import {
   controlSidePadding,
   NARROW_BELOW,
 } from "./control-names";
-import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
+import { DisplayFields, DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
+import { FieldGroup, walkFieldList } from "./field-list";
 import { type FilterChip, filterChips } from "./filter-chips";
 import { ARM_ON_PRESS, landWhole, useFocusPlace } from "./focus-place";
 import { MoreMenu } from "./MoreMenu";
-import { PANEL_FRAME, PanelTrigger } from "./PanelTrigger";
+import { FIELDS_FRAME, PANEL_FRAME, PanelTrigger } from "./PanelTrigger";
 import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "./SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "./SegmentedControl";
 import { ViewPanel, type ViewPanelProps } from "./ViewPanel";
@@ -40,6 +41,10 @@ const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${card}`;
 /** The panel a phone's bar opens (`ControlRowPhone`): a card over the page, as a filter panel is
  *  (`PANEL_FRAME`), that holds what the page puts first and the row's first line under it. */
 const OPTIONS_PANEL_CLASS = `${PANEL_FRAME} items-start gap-3 p-3 text-sm ${card}`;
+
+/** The phone's panel where the page draws its fields there (`ControlRowPhone`'s `fields`): the
+ *  field list's own frame, as wide as its rows (`FIELDS_FRAME`; the panels design, 9). */
+const OPTIONS_SHEET_CLASS = `${FIELDS_FRAME} text-sm ${card}`;
 
 /** How far past its room a line of chips may reach and still fit. The widths read are rounded to
  *  the layout's own units, so their sum can miss the laid-out line by a fraction of a pixel. */
@@ -306,10 +311,20 @@ export interface PhoneRowParts {
 export interface ControlRowPhone {
   /** The phone bar uses the row's panel trigger props to open the panel that holds its controls. */
   readonly bar: (parts: PhoneRowParts) => ReactNode;
+  /** Whether the panel draws the trigger's fields and the display menu's sections themselves, as
+   *  a field list (`field-list.tsx`; the panels design, 9), in place of the **Filter** and
+   *  display triggers that would open them: the trigger's fields under a heading of its label,
+   *  then the display menu's groups (`DisplayFields`), then the actions. The panel stands for
+   *  both of their panels, so its opening and closing open and close them (each one's
+   *  `onOpenChange`), and the page's state of either holds while the reader is in it. Off, the
+   *  panel draws the triggers. */
+  readonly fields?: boolean;
   /** The panel's accessible name, which is the name of the bar's control that opens it. */
   readonly label: string;
-  /** What the panel draws above the row's first line: the Inbox's Answered by you. */
-  readonly lead?: ReactNode;
+  /** What the panel draws above the row's first line, handed the panel's close, which puts the
+   *  focus back on the bar's control: the Inbox's **Done**, whose press closes the panel onto
+   *  the list it chose. */
+  readonly lead?: (close: () => void) => ReactNode;
 }
 
 export interface ControlRowProps<TData = unknown> {
@@ -320,6 +335,11 @@ export interface ControlRowProps<TData = unknown> {
   /** The chips of the narrowings that are on, in the bar's line after the trigger, behind one
    *  **+N more** where they do not fit, and at the top of the trigger's panel at every width. */
   readonly chips?: readonly FilterChip[];
+  /** Whether the trigger's panel draws the chips at its top, as it does by default. A page whose
+   *  panel shows each narrowing in its fields' own values - the Inbox's field list, where a value
+   *  is ticked in its field and unticked there (the panels design, F14) - passes `false`, and the
+   *  chips stand in the bar's line alone. */
+  readonly chipsInPanel?: boolean;
   /** The caller's outer layout alone - where the bar sits on the page, and what space it keeps
    *  from what is above and below it. The order inside it is the bar's. */
   readonly className?: string;
@@ -496,6 +516,7 @@ export interface ControlRowProps<TData = unknown> {
 export function ControlRow<TData = unknown>({
   actions = NO_ACTIONS,
   chips,
+  chipsInPanel = true,
   className,
   clear,
   columns,
@@ -548,7 +569,17 @@ export function ControlRow<TData = unknown>({
   const optionsId = useId();
   const optionsRef = useRef<HTMLButtonElement>(null);
   const lineRef = useRef<HTMLDivElement>(null);
-  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [optionsOpen, setOptionsShown] = useState(false);
+  // Where the panel draws the page's fields itself (`phone.fields`), it stands for the trigger's
+  // panel and the display menu's: their hosts are told it opened or shut, so the state each
+  // keeps of its open fields holds while the reader is in it and goes with it.
+  const phoneFields = phone?.fields === true;
+  const setOptionsOpen = (next: boolean) => {
+    setOptionsShown(next);
+    if (!phoneFields) return;
+    trigger?.onOpenChange(next);
+    display?.onOpenChange(next);
+  };
   // Where a hand-off that names the trigger lands: the row's (`triggerOf`), or on a phone the
   // trigger in the open panel, else the bar's control that opens it - never the search box the
   // bar holds, whose focus would raise a phone's keyboard the reader never asked for.
@@ -653,6 +684,9 @@ export function ControlRow<TData = unknown>({
   // the chips' hand-off above, so that one's rule for Clear filters wins. On a
   // phone the first line's slots stand in the panel, which is the row's own line.
   const noteFocus = useFocusPlace((element) => {
+    // The phone's field list is one focus group, including the actions after View. An action
+    // that goes hands focus to the preceding field, not out of the still-open sheet.
+    if (phoneFields && lineRef.current?.contains(element)) return lineRef.current;
     const slot = element.closest("[data-row-slot]");
     if (slot === null) return null;
     return rowRef.current?.contains(slot) === true || lineRef.current?.contains(slot) === true
@@ -778,7 +812,7 @@ export function ControlRow<TData = unknown>({
         >
           {(close) => (
             <>
-              {chips === undefined || chips.length === 0 ? null : (
+              {!chipsInPanel || chips === undefined || chips.length === 0 ? null : (
                 <PanelChips chips={chips} size={size} />
               )}
               {fields(close)}
@@ -832,8 +866,9 @@ export function ControlRow<TData = unknown>({
       <ColumnsMenu {...columns} appearance={{ kind: "bar", look: {} }} key="columns" size={size} />
     );
   }
-  // The display menu, in its own place, or below 640 px as **More**'s first item.
-  if (display !== undefined && !displayInMore) {
+  // The display menu, in its own place, or below 640 px as **More**'s first item. A phone panel
+  // that draws the page's fields draws its sections itself (`phone.fields`), and no trigger.
+  if (display !== undefined && !displayInMore && !phoneFields) {
     end.push(
       <DisplayMenu
         {...display}
@@ -872,7 +907,7 @@ export function ControlRow<TData = unknown>({
       "aria-controls": optionsOpen ? optionsId : undefined,
       "aria-expanded": optionsOpen,
       "aria-haspopup": "dialog",
-      onClick: () => setOptionsOpen((was) => !was),
+      onClick: () => setOptionsOpen(!optionsOpen),
       ref: optionsRef,
     },
     search: searchBox,
@@ -885,6 +920,12 @@ export function ControlRow<TData = unknown>({
   const own = inPhone
     ? "flex min-w-0 flex-col -mx-2.5 px-2.5"
     : "flex min-w-0 flex-nowrap items-center gap-2";
+  // A choice in the phone's options panel that closes a panel closes this one, with the focus
+  // back on the bar's control that opened it.
+  const closeOptions = () => {
+    setOptionsOpen(false);
+    optionsRef.current?.focus();
+  };
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of a slot took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the bar (`armOnPress`), so the bar needs no role of its own.
@@ -917,21 +958,56 @@ export function ControlRow<TData = unknown>({
         <AnchoredPanel
           align="right"
           anchorRef={optionsRef}
-          className={OPTIONS_PANEL_CLASS}
+          className={phoneFields ? OPTIONS_SHEET_CLASS : OPTIONS_PANEL_CLASS}
           id={optionsId}
           label={phone.label}
           onDismiss={() => setOptionsOpen(false)}
           role="dialog"
         >
-          {phone.lead}
-          {/* The row's first line, one control under another: the row's own line, which stands
-              here while the panel is open, and no second control row, so it carries no row's
-              mark; the row counts a focus in it as one in its slots (`lineRef`). */}
-          <div className="flex flex-col items-start gap-2" ref={lineRef}>
-            {switchSlot}
-            {triggerSlot}
-            <Slot stacked>{endControls}</Slot>
-          </div>
+          {phone.lead?.(closeOptions)}
+          {phoneFields ? (
+            // The page's fields as one field list (the panels design, 9): the switch, then the
+            // trigger's fields under its label's heading, then the display menu's groups, then
+            // the actions. A choice that closes a panel closes this one, with the focus back on
+            // the bar's control that opened it. The row counts a focus in it as one in its slots
+            // (`lineRef`), and the list's Up and Down walk its rows (`walkFieldList`).
+            // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only moves the focus between the rows the list already holds (`walkFieldList`), so the list needs no role of its own.
+            <div
+              className="flex flex-col"
+              onKeyDown={(event) => walkFieldList(event, lineRef.current)}
+              ref={lineRef}
+            >
+              {switchSlot === null ? null : <div className="px-3 py-1">{switchSlot}</div>}
+              {trigger === undefined ? null : (
+                <FieldGroup
+                  heading={typeof trigger.label === "string" ? trigger.label : undefined}
+                  id={`${optionsId}-fields`}
+                  rule={phone.lead !== undefined || switchSlot !== null}
+                >
+                  {trigger.children(closeOptions)}
+                </FieldGroup>
+              )}
+              {display === undefined ? null : (
+                <div className="flex flex-col" data-view-fields="">
+                  <DisplayFields rule={trigger !== undefined} sections={display.sections} />
+                </div>
+              )}
+              {endControls === null ? null : (
+                <div className="mt-1 px-3 py-1">
+                  <Slot stacked>{endControls}</Slot>
+                </div>
+              )}
+            </div>
+          ) : (
+            // The row's first line, one control under another: the row's own line, which stands
+            // here while the panel is open, and no second control row, so it carries no row's
+            // mark; the row counts a focus in it as one in its slots (`lineRef`).
+            <div className="flex flex-col items-start gap-2" ref={lineRef}>
+              {switchSlot}
+              {triggerSlot}
+              <Slot stacked>{endControls}</Slot>
+            </div>
+          )}
         </AnchoredPanel>
       ) : null}
     </div>

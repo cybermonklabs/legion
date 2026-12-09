@@ -62,6 +62,7 @@ import { relativeTimeLabel } from "../refs/relative-time";
 import { Timestamp } from "../refs/Timestamp";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE, PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS, STATE_LINES } from "./page-words";
+import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
 import {
   architecture,
   CLAIMED_AT,
@@ -456,18 +457,6 @@ function pressing(name: string | RegExp) {
 // Every shared control's code file, and `MultiSelect`, in the states that draw its colours
 // ---------------------------------------------------------------------------------------------
 
-/** The roots of what `AskCard`'s children of other files draw (the rule that no shared control
- *  sets a `title` leaves them out, since the new page draws no `AskCard`): each option row
- *  (`AskChoiceRow`, the label inside the options' fieldset), the recipients (`AskRecipients`), the
- *  replies (`AskThread`) and the question's Markdown body. */
-function askCardChildren(root: HTMLElement): Element[] {
-  return [
-    ...root.querySelectorAll(
-      "form fieldset > label, section[aria-label='Recipients'], section[aria-label='Replies'], .dispatch-markdown"
-    ),
-  ];
-}
-
 /** The editor `ProofDocument` hosts, which the editor fills and the decision blocks portal into:
  *  the element its `root` ref holds, the first under the document's article. */
 function documentEditor(root: HTMLElement): Element[] {
@@ -676,11 +665,12 @@ const MOUNTS: readonly Mount[] = [
         <AskCard ask={ask} getAskThread={async () => threadOf(ask)} initialThread={threadOf(ask)} />
       );
     },
-    outside: askCardChildren,
     settle: async (view, user) => {
       await settleReads();
+      // The session's handles stand in the head's "⋯" menu now, not behind a disclosure on the
+      // asker's name (`AskFrameHead`'s `MoreMenu`).
       await user.click(
-        within(view.container).getByRole("button", { expanded: false, name: /Implementer/ })
+        within(view.container).getByRole("button", { expanded: false, name: /^More for/ })
       );
       // The session's handles are in the asker's popover, which is drawn in the page's body.
       await within(view.baseElement).findByRole("button", { name: /Copy session ID/ });
@@ -699,7 +689,6 @@ const MOUNTS: readonly Mount[] = [
         />
       );
     },
-    outside: askCardChildren,
   },
   // The ask card's children that a press of the card draws: its rewrite's badge, its hand-on
   // picker, and Define.
@@ -1169,10 +1158,11 @@ const personAsksForApproval: Mount = {
       <AskCard ask={ask} getAskThread={async () => threadOf(ask)} initialThread={threadOf(ask)} />
     );
   },
-  outside: askCardChildren,
   settle: async (view, user) => {
     await settleReads();
-    await user.click(within(view.container).getByRole("radio", { name: "Request changes" }));
+    // In a card an approval request is answered by its own two controls, not by option rows
+    // (`AskBody`'s `approvalActions`; the design's Part 2, 9.2 row 10d).
+    await user.click(within(view.container).getByRole("button", { name: "Request changes" }));
     await settleReads();
   },
 };
@@ -1583,47 +1573,56 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [
     mountNamed("AskCard, an open blocking question with its session's handles open"),
     [
-      RUNNING_READING,
-      "Implementer · session-live-0001",
-      "Open live conversation with Implementer",
-      localTime("2026-10-08T00:00:00Z"),
-      // The ask's reference is the header's, at the end of the first line (`AskHeader`), and the
-      // session's handles open onto their own line under the ask body.
+      // The head's "⋯" carries its own title and opens the menu holding the session's handles;
+      // the asker's name is the link to its live conversation, named by its words, so neither
+      // the name nor a disclosure over it sets a title (`AskFrameHead`'s `MoreMenu`).
+      "More for CORE-1: Which release path?",
       "Copy reference dispatch://CORE-1/ask/ask-1",
-      // Answer is the split button's action, carrying its refusal as its `title` outside
-      // `NoTooltips`, followed by its chevron. The session's handles follow it, in the asker's
-      // popover, which is drawn at the end of the page's body.
-      "Pick an option or write an answer.",
-      "More actions",
       "Copy session ID session-live-0001",
       "Copy session title Implementer",
       "Copy tmux target legion:3",
+      RUNNING_READING,
+      localTime("2026-10-08T00:00:00Z"),
+      // The way out of an open question, which the card draws under the thread
+      // (`ask-body/DeclineControl.tsx`): below 768 px it is its mark alone, so its words are
+      // its tooltip here.
+      "Decline to answer",
+      // Ask back and Answer are `RefusableButton`s, which carry a refusal as their `title`
+      // outside `NoTooltips`. They stand at the right end of the box's one line of controls,
+      // which the card draws under the whole thread, after Decline to answer (CR-8).
+      "Write something first.",
+      "Pick an option or write an answer.",
+      "More actions",
     ],
   ],
   [
     mountNamed("AskCard, an open approval request, compact"),
     [
-      RUNNING_READING,
-      "Implementer · session-live-0001",
-      "Open live conversation with Implementer",
-      localTime("2026-10-08T00:00:00Z"),
+      "More for CORE-1: Approve spec.md (version 12)?",
       "Copy reference dispatch://CORE-1/ask/ask-2",
-      // The compact card's box and its split button stand in place: Answer refuses an empty
-      // draft with its reason, followed by the chevron.
-      "Pick an option or write an answer.",
+      "Copy session ID session-live-0001",
+      "Copy session title Implementer",
+      "Copy tmux target legion:3",
+      RUNNING_READING,
+      localTime("2026-10-08T00:00:00Z"),
+      // The card's box and its sends stand in place: Approve and Request changes answer the
+      // request, and the note they carry is the card's one box, with no reply box beside it
+      // (step 9's review, fix 6). The quiet "Reply" beside them sends that note as a plain
+      // reply, and refuses an empty box as every other send does, which is its
+      // `RefusableButton`'s title outside `NoTooltips` (INFRA-6758's architect, 2026-12-03).
+      "Write something first.",
       "More actions",
     ],
   ],
   [
     personAsksForApproval,
     [
-      "alice",
-      localTime("2026-10-08T00:00:00Z"),
-      // The card's reference stands at the end of the ask body's first line, in its one header
-      // (`ask-body/AskHeader.tsx`), and the hint names the split button's action before its
-      // chevron.
+      // The card's reference stands in the head's "⋯" menu now, over the whole body; a person
+      // author is named by their login alone, with no title over it.
+      "More for CORE-1: Approve spec.md (version 12)?",
       "Copy reference dispatch://CORE-1/ask/ask-2",
-      "Add a reason to send Request changes",
+      localTime("2026-10-08T00:00:00Z"),
+      "Add a reason to send the request for changes",
       "More actions",
     ],
   ],
@@ -1742,20 +1741,22 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     ),
     // The default is now the shared list's, from #3729: outside `NoTooltips` each repository,
     // in a row of Details or not, is the list's badge, whose `title` says what it shows - the
-    // issue's own repository, that an inherited one is inherited or the project's default, and
-    // an empty one where no repository resolves - and no clear control is drawn. The badge's
-    // name ends in an ellipsis where its row is too narrow for it, so the badge's own `title`
-    // gives back the whole name with what it means; "No repository" draws none.
+    // issue's own repository, where an inherited one comes from, and an empty one where no
+    // repository resolves - and no clear control is drawn. The badge's name ends in an ellipsis
+    // where its row is too narrow for it, so the badge's own `title` gives back the whole name
+    // with what it means; "No repository" draws none. Where it comes from reads in the design's
+    // words (11.2, Code; step 9's review, fix 29), in place of "inherited or the project's
+    // default", which named neither.
     [
       "acme/api",
       "acme/api",
-      "Inherited or the project's default",
-      "acme/web, inherited or the project's default",
+      "from the project",
+      "acme/web, from the project",
       "",
       "acme/app",
       "acme/app",
-      "Inherited or the project's default",
-      "acme/site, inherited or the project's default",
+      "from the project",
+      "acme/site, from the project",
     ],
   ],
   // The default is now the shared list's, from #3729: the badge of an issue with no repository
@@ -1846,14 +1847,21 @@ function markOf(element: Element): Mark {
 
 /** For each word, the marks over every element whose own text it is, each once, beside the one
  *  mark it must carry: an empty list says no element of `root` draws the word. A `<select>`'s
- *  option is skipped, since it can hold no mark; a case reads an option by its role. */
+ *  option is skipped, since it can hold no mark; a case reads an option by its role. A failure
+ *  names each word and what it drew, so a reader of a run that prints the failing line alone
+ *  (the builds Job's log) reads which word is wrong. */
 function expectMarks(root: HTMLElement, words: readonly (readonly [string, Mark])[]): void {
   const marksOf = (text: string) => [
     ...new Set(within(root).queryAllByText(text, { ignore: "script, style, option" }).map(markOf)),
   ];
-  expect(words.map(([text]) => [text, marksOf(text)])).toEqual(
-    words.map(([text, mark]) => [text, [mark]])
-  );
+  const off = words
+    .map(([text, mark]) => ({ drawn: marksOf(text), mark, text }))
+    .filter(({ drawn, mark }) => drawn.length !== 1 || drawn[0] !== mark)
+    .map(
+      ({ drawn, mark, text }) =>
+        `"${text}": ${drawn.length === 0 ? "drawn by nothing" : drawn.join(" and ")}, against ${mark}`
+    );
+  expect(off.length, `the mark each word of the page carries: ${off.join("; ")}`).toBe(0);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2233,6 +2241,48 @@ const NOT_VALUES: readonly (readonly [what: string, selector: string])[] = [
   ["AssigneeControl's initial", "[data-initial]"],
 ];
 
+/**
+ * The one chip a value is held to one line in on purpose, and the only place the rule below
+ * passes over: an agent's name (`data-one-line-name`, `ask-body/AskBody.tsx`). Verification's
+ * row 25 holds it to one line, cut with an ellipsis, with the whole name in the chip's own text,
+ * which is what a screen reader reads out and what the chip's accessible name carries: an
+ * agent's name is a session title of about sixty characters holding an issue key, and wrapped at
+ * its spaces it read as two names on a phone and broke inside the key (c-fixes row 25,
+ * INFRA-6757's acceptance). Every other value wraps inside its row. The chip cuts the name inside
+ * the name's own run (`data-name-cut`, `refs/SessionName.tsx`), so the state mark after the name
+ * stays whole beside the cut; that run is passed over inside the chip alone.
+ */
+const ONE_LINE_BY_ROW_25 = "[data-one-line-name], [data-one-line-name] [data-name-cut]";
+
+/**
+ * The one value that breaks at its spaces and nowhere else, on purpose: a document's
+ * open-decision link (`data-open-decision-link`, `features/doc/ProofDocument.tsx`). Breaking
+ * anywhere put "INFRA-" over "481" and cut a question mid-word, which the design's rules 4 and
+ * 10 refuse, so the link wraps on its word bounds (`break-words`; step 9's review, fix 28). It
+ * still wraps inside its row, which is what R21 asks of a value, so only the first of the
+ * readings below passes over it.
+ */
+const WORD_BOUNDS_BY_FIX_28 = "[data-open-decision-link]";
+
+/**
+ * The runs that hold their line inside a value on purpose, because a key cut in two reads as
+ * another issue (the design's Part 5, 22.4 fault 3, "A key, a date, a version and a short code
+ * chip never break"; the triage's item 25): an issue's key in a sidebar list and in Parent
+ * (`data-issue-key`), a pull request's number (`data-pr-number`) and the issue key a session's
+ * title ends in (`data-name-key`). Each stands inside a value that wraps around it, so the
+ * value still gives way in its row; only the run itself does not.
+ */
+const KEY_RUNS = "[data-issue-key], [data-pr-number], [data-name-key]";
+
+/**
+ * The one element that carries the mark of a value and is no value: the card's avatar tile
+ * (`data-ask-avatar`, `ask-body/ask-agent.tsx`). It is a mark of the author, a 20 px square of
+ * the one or two first letters of their name, drawn beside the name itself and hidden from a
+ * screen reader, so it carries the mark for the page's reader of marked text and wraps in no
+ * row (the design's Part 2, 9.2 rows 4 and 8).
+ */
+const NOT_A_VALUE = "[data-ask-avatar]";
+
 /** The text an element holds itself, not inside a child element. */
 function ownText(element: Element): string {
   return [...element.childNodes]
@@ -2264,12 +2314,15 @@ function valueDrawnBy(holder: Element): Element {
 /**
  * Each value `mount` draws among `drawn`: every element with the author-text mark, and each
  * element holding one of `mount.values` in its own text (`valueDrawnBy`), or a text box holding
- * it as its value or its placeholder. A value inside `sr-only` is read aloud and drawn in no row,
- * and a native `<option>` is drawn by the browser's own list, which no class wraps, so neither is
- * read. `missing` takes each value of `mount.values` that nothing draws.
+ * it as its value or its placeholder. A value inside `sr-only` is read aloud and drawn in no
+ * row, and a native `<option>` is drawn by the browser's own list, which no class wraps, so
+ * neither is read, and neither is the one marked element that is no value (`NOT_A_VALUE`).
+ * `missing` takes each value of `mount.values` that nothing draws.
  */
 function drawnValues(mount: Mount, drawn: readonly Element[], missing: string[]): Element[] {
-  const shown = drawn.filter((element) => element.closest(".sr-only, select") === null);
+  const shown = drawn.filter(
+    (element) => element.closest(`.sr-only, select, ${NOT_A_VALUE}`) === null
+  );
   const values = new Set(shown.filter((element) => element.hasAttribute(AUTHOR_TEXT_ATTRIBUTE)));
   for (const value of mount.values ?? []) {
     const holders = shown.filter(
@@ -2290,12 +2343,17 @@ function described(element: Element): string {
  *  has no bound on its width (`STAYS_IN_ITS_LINE`), or it, an element of its text inside it, or
  *  an element around it up to `root` holds its line or its width (`HOLDS_ITS_LINE`). A text box
  *  is exempt from the first alone: it draws its value on one line, which it scrolls inside its
- *  own width and no class breaks, so it narrows to its line instead, which the rest is read for. */
+ *  own width and no class breaks, so it narrows to its line instead, which the rest is read for.
+ *  The one chip held to one line by a rule of its own is passed over (`ONE_LINE_BY_ROW_25`). */
 function wrapOffences(mountName: string, value: Element, root: Element): string[] {
   const named = `${mountName}: ${described(value)}`;
   const offences: string[] = [];
   const own = classOf(value);
-  if (!(value instanceof HTMLInputElement) && !own.includes(BREAKS_ANYWHERE)) {
+  if (
+    !(value instanceof HTMLInputElement) &&
+    !value.matches(WORD_BOUNDS_BY_FIX_28) &&
+    !own.includes(BREAKS_ANYWHERE)
+  ) {
     offences.push(`${named} does not break anywhere (${BREAKS_ANYWHERE})`);
   }
   if (!own.some((token) => STAYS_IN_ITS_LINE.includes(token))) {
@@ -2317,6 +2375,7 @@ function wrapOffences(mountName: string, value: Element, root: Element): string[
   ];
   for (const [where, elements] of read) {
     for (const element of elements) {
+      if (element.matches(ONE_LINE_BY_ROW_25) || element.matches(KEY_RUNS)) continue;
       const held = holdsItsLine(element);
       if (held.length === 0) continue;
       offences.push(
@@ -2353,7 +2412,7 @@ const ON_PAGE_FILES = [
   "features/inbox/AskThread.tsx",
   "features/inbox/DefinePopover.tsx",
   "features/inbox/RewriteBadge.tsx",
-  "features/issue-page/IssueFieldForms.tsx",
+  "features/issue/IssueHeaderForms.tsx",
   "features/issue/RepoControl.tsx",
 ] as const;
 
@@ -2721,9 +2780,10 @@ test("outside NoTooltips each shared control sets the title that main sets", asy
 
 // Inside `NoTooltips` no shared control sets a `title` it sets on `main`,
 // the two the source kept (the stale chip and `AgentUnresponsiveNote`), an open
-// `MultiSelect`'s options, a repository row's "None" and its repository's text in Details among
-// them. This case also reads both search boxes and chips. It reads `AskCard`'s own elements
-// but not its children from other files (`askCardChildren`).
+// `MultiSelect`'s options and a repository row's "None" and Edit controls among
+// them. This case also reads both search boxes and chips. `AskCard` is read whole, its children
+// of other files included - its option rows, its recipients, its replies and Decline to answer -
+// since the new issue page draws the card on its rows (`issue-page/AskRowCard.tsx`).
 test("inside NoTooltips no shared control sets a title", async () => {
   const scope = (view: RenderResult) => within(view.baseElement);
   const named = new Map<Mount, (view: RenderResult) => readonly Element[]>([
@@ -2741,7 +2801,7 @@ test("inside NoTooltips no shared control sets a title", async () => {
     [
       mountNamed("AskCard, an open blocking question with its session's handles open"),
       (view) => [
-        scope(view).getByRole("button", { expanded: true, name: /Implementer/ }),
+        scope(view).getByRole("button", { expanded: true, name: /^More for/ }),
         scope(view).getByRole("button", { name: "Answer" }),
       ],
     ],
@@ -2749,7 +2809,8 @@ test("inside NoTooltips no shared control sets a title", async () => {
       personAsksForApproval,
       (view) => [
         scope(view).getByText("alice"),
-        scope(view).getByRole("button", { name: "Answer" }),
+        // An approval request is sent by its own submit, not by Answer (`approvalActions`).
+        scope(view).getByRole("button", { name: "Send request for changes" }),
       ],
     ],
     [
@@ -2758,8 +2819,14 @@ test("inside NoTooltips no shared control sets a title", async () => {
       ),
       (view) => [
         scope(view).getByRole("button", { name: `${CONTROL_LABELS.none}, Repository of CORE-3` }),
-        scope(view).getByRole("button", { name: "acme/app, Repository of CORE-4" }),
-        scope(view).getByRole("button", { name: "acme/site, Repository of CORE-5" }),
+        scope(view).getByRole("button", {
+          description: "acme/app",
+          name: `${CONTROL_LABELS.edit}, Repository of CORE-4`,
+        }),
+        scope(view).getByRole("button", {
+          description: new RegExp(`^acme/site\\s*, ${CONTROL_LABELS.repository_inherited}$`),
+          name: `${CONTROL_LABELS.edit}, Repository of CORE-5`,
+        }),
       ],
     ],
     [
@@ -2926,7 +2993,9 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
       expect(childTexts(pullRequest)).toEqual([
         "owner/repository#7",
         "Ship it",
-        "open",
+        // Inside `NoTooltips` the state is the page's own word, "Open", "Merged" or "Closed"
+        // (the design's 11.1 row 5), where `main` reads it as GitHub gives it.
+        PULL_REQUEST_STATE_WORDS.open,
         `${CONTROL_LABELS.github_checks}: success`,
       ]);
       const title = classOf(within(pullRequest).getByText("Ship it"));
@@ -2957,8 +3026,11 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
   );
   await readDrawn(githubUnread, "inside", (view) => {
     const root = view.container;
+    // The repository and the number come from the address, so the link names `owner/repo#n`
+    // from the first frame; only the title, the state and the checks are the live read's (the
+    // design's 11.1 row 5). `main` drew the raw address until the read answered.
     expect(linkTo(root, "https://github.com/owner/repository/issues/8").textContent).toBe(
-      "https://github.com/owner/repository/issues/8"
+      "owner/repository#8"
     );
     expect(childTexts(linkTo(root, "https://github.com/acme/private/pull/9"))).toEqual([
       "acme/private#9",
@@ -2966,8 +3038,8 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
     ]);
   });
 
-  // `RepoControl` says beside an inherited repository that it is inherited or the default: beside
-  // the box, and in a row of Details beside the repository's text.
+  // `RepoControl` keeps the words for an inherited or default repository beside the box. In
+  // Details, the repository text precedes Edit, whose description also says it is inherited.
   await readDrawn(
     mountNamed(
       "RepoControl, its own repository and an inherited one, out of a row of Details and in one, and none in one"
@@ -2982,11 +3054,12 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
           scope.getByRole("combobox", { name: "Repository of CORE-2" })
         )
       ).toBe(true);
-      expect(
-        drawn[1]?.parentElement?.contains(
-          scope.getByRole("button", { name: "acme/site, Repository of CORE-5" })
-        )
-      ).toBe(true);
+      const edit = scope.getByRole("button", {
+        description: new RegExp(`^acme/site\\s*, ${CONTROL_LABELS.repository_inherited}$`),
+        name: `${CONTROL_LABELS.edit}, Repository of CORE-5`,
+      });
+      expect(drawn[1]?.parentElement?.contains(edit)).toBe(true);
+      expect(edit.previousElementSibling?.textContent).toBe("acme/site");
     }
   );
 
@@ -3095,7 +3168,7 @@ test("inside NoTooltips the words come from the page's word list and carry their
         notes.id,
         notes.id,
       ]);
-      expect(chips[1]?.textContent).toBe(`Approved v3 · ${CONTROL_LABELS.approval_latest} v5`);
+      expect(chips[1]?.textContent).toBe("Approved v3 · changed since");
     }
   );
 
@@ -3188,9 +3261,13 @@ test("inside NoTooltips the words come from the page's word list and carry their
     "inside",
     (view) => {
       expectMarks(view.container, [
-        ["owner/repository#7", "author-text"],
+        // The repository and the number are two runs of the one value, since the number never
+        // breaks after its "#" (`GitHubLink.tsx`'s `data-pr-number`; the triage's item 25).
+        // Each takes the value's mark from the box the two stand in.
+        ["owner/repository", "author-text"],
+        ["#7", "author-text"],
         ["Ship it", "author-text"],
-        ["open", "author-text"],
+        [PULL_REQUEST_STATE_WORDS.open, "page-chrome"],
         [`${CONTROL_LABELS.github_checks}:`, "page-chrome"],
         ["success", "author-text"],
         ["https://example.com/notes", "author-text"],
@@ -3201,8 +3278,13 @@ test("inside NoTooltips the words come from the page's word list and carry their
   );
   await readDrawn(githubUnread, "inside", (view) => {
     expectMarks(view.container, [
-      ["https://github.com/owner/repository/issues/8", "author-text"],
-      ["acme/private#9", "author-text"],
+      // Named from its address while its read is out (the design's 11.1 row 5), in two runs:
+      // the repository, which breaks anywhere, and the number, which never breaks after its
+      // "#" (`GitHubLink.tsx`'s `data-pr-number`; the triage's item 25).
+      ["owner/repository", "author-text"],
+      ["#8", "author-text"],
+      ["acme/private", "author-text"],
+      ["#9", "author-text"],
       [STATE_LINES.github_unreadable, "page-chrome"],
     ]);
   });
@@ -3440,10 +3522,11 @@ test("outside NoTooltips no shared control carries a mark", async () => {
   expect(marked).toEqual([]);
 });
 
-// Inside `NoTooltips` a stale chip draws as text the latest version its
-// `title` held, in a list and at the header's size alike; outside, it keeps `main`'s words and
-// `title`.
-test("inside NoTooltips a stale chip draws its latest version", async () => {
+// A stale chip says the same words wherever it stands: the design's 11.2 gives the Review group
+// "Approved vN · changed since", and 21.2's table of the chip's states gives the same words for
+// `stale`, so the page's own wording for the latest version ("Approved v3 · latest v5") is gone.
+// Inside `NoTooltips` the chip carries no `title`; outside, it keeps `main`'s.
+test("a stale chip says changed since inside NoTooltips as it does outside, with no title inside", async () => {
   const stale: Mount = {
     name: "ApprovalChip, stale, in a list and in the header",
     node: () => (
@@ -3463,8 +3546,8 @@ test("inside NoTooltips a stale chip draws its latest version", async () => {
 
   await readDrawn(stale, "inside", (view, elements) => {
     expect(chips(view).map((chip) => chip.textContent)).toEqual([
-      "Approved v3 · latest v5",
-      "Approved v3 · latest v5",
+      "Approved v3 · changed since",
+      "Approved v3 · changed since",
     ]);
     expect(titlesOf(elements)).toEqual([]);
   });
@@ -3759,18 +3842,17 @@ test("inside NoTooltips a session nothing names reads as An agent, never by its 
     },
     settle: async (view, user) => {
       await settleReads();
+      // The asker's handles stand in the head's "⋯" menu now, not behind a disclosure on its
+      // name, which is the link to its live conversation (`AskFrameHead`'s `MoreMenu`).
       await user.click(
-        within(view.container).getByRole("button", {
-          expanded: false,
-          name: CONTROL_LABELS.unnamed_author,
-        })
+        within(view.container).getByRole("button", { expanded: false, name: /^More for/ })
       );
       await within(view.baseElement).findByRole("button", { name: /Copy session ID/ });
     },
   };
   await readDrawn(askedByNameless, "inside", (view) => {
     const asker = view.container.querySelector(`[data-agent-name="${nameless}"]`);
-    expect(asker?.querySelector("button")?.textContent).toBe(CONTROL_LABELS.unnamed_author);
+    expect(asker?.querySelector("a")?.textContent).toBe(CONTROL_LABELS.unnamed_author);
     expect(
       within(view.baseElement).getByRole("button", { name: `Copy session ID ${nameless}` })
     ).toBeTruthy();

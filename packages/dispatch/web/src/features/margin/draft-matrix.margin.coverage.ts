@@ -26,8 +26,10 @@ const REASONS = {
   14: "14. A render inside the margin that throws draws the shell's error section in its place (`ErrorBoundary`, \"the margin\", in `app.tsx`), which unmounts the compose and every card as leaving the document does. Each composer keeps what it holds as it goes (`useKeptDrafts`): the compose and an editor by their address (`keepAway`), a thread's reply under its thread's name, written at each keystroke (`unsent.write`), and what was typed over a refusal in its held send (`keepDraft`). Those stores live with the query client, above the boundary (`unsentDraftsOf`, `heldSends`), and so does the compose (`MarginProvider`). The boundary draws the margin again when the page's path changes (`resetKey`, `componentDidUpdate`), with no thread open and no editor (`useMarginSheet` starts again), and its Reload Dispatch reloads the page as the reload rows do. A composer drawn again at its address opens on its draft (`mountDraft`): the compose on its document, a thread's reply when its thread is opened, an editor when its comment's Edit is pressed (beside a newer body where the comment changed, `changedUnder`), as the document-left rows, the another-thread row and the edit file's margin card show.",
   15: "15. On the new issue page, the same `MarginSheet` and model stay under the same `MarginProvider` whether Details is a drawer beside the page or a full-screen sheet. The drawer's width, resize handle, class, dialog role and shade move no composer, as (11) says of the column and panel. Closed, Details hides itself (`hidden={!open}`) and keeps the compose and every card, reply and editor mounted under it, as (9) says of the phone panel. Its being open is the reader's own (its Close, its shade, `Shift+M`, and Escape), or the margin's when a card the reader picked or a link names lands, and on a phone a link followed inside it closes it; none moves an address. Its focus, and its dialog on a phone, are (12)'s.",
   16: "16. `DetailsDrawer` always passes `drawer` to its `MarginSheet`, even while closed or resized. In this form `SheetBody` draws only the page's margin slot fill (`useMarginSlotFill`), or nothing when the slot is empty. Switching between the new and old issue pages replaces the sheet instead of changing that prop on a mounted sheet. These removals unmount the compose and cards as leaving the document does. The draft stores and compose live above the margin, as (5) and (14) describe, so a composer drawn again at the same address can restore its draft.",
-  17: "17. In Details the page's fill draws the margin's own content - its tabs, the compose and every card - only while the editor of a document the page shows is bound (`DetailsFill`'s `documentUp`: the margin's `documentBridge`, which `ProofDocument`'s page editor registers as it binds and takes back as it unbinds), and hands `IssueMarginCards` no `conversation` otherwise: before that editor binds, once the reader leaves the document, and after the server refuses an editor's connection (`onOutsideSchema`), while it waits to be admitted again or, once it stops trying, until the page is loaded again. Each unmounts the compose and every card, reply and editor as leaving the document does, and each keeps what it holds and comes back on it when an editor binds again, as (16) says.",
+  17: "17. On the new issue page the page's fill draws the margin's own content - its tabs, the compose and every card - only while the editor of a document the page shows is bound (`MarginFill`'s `documentUp`: the margin's `documentBridge`, which `ProofDocument`'s page editor registers as it binds and takes back as it unbinds), and hands `IssueMarginCards` no `conversation` otherwise: before that editor binds, once the reader leaves the document, and after the server refuses an editor's connection (`onOutsideSchema`), while it waits to be admitted again or, once it stops trying, until the page is loaded again. Each unmounts the compose and every card, reply and editor as leaving the document does, and each keeps what it holds and comes back on it when an editor binds again, as (16) says.",
   18: "18. A thread whose root its author deleted takes no reply: Dispatch refuses one (409 POST_DELETED), so the card draws its reply only while the root stands (`ThreadCard`'s `rootDeleted`). A delete that lands while the reply is open unmounts it as opening another thread does, and what it held stays under the thread's reply send name, as the closed card says (`keptReply`). The delete is its author's, not a move of the margin's or the reader's, and Dispatch takes no reply to a deleted root, so no row makes it.",
+  19: "19. The sheet draws the box today's issue page fills with its sidebar's groups (`data-margin-sidebar`, `useMarginSidebarBox`) only while the margin is that page's own column: a compact sheet and Details draw none, since the page draws its sidebar itself there (`IssuePage`). The box holds the issue's properties and no composer, and it stands above the tabs, so drawing it or not draws, ends, moves and keys neither the compose nor a card.",
+  20: "20. While today's issue page keeps a column of its own for the margin, the provider tells the page that the sidebar's code is still loading and no box has been registered for it yet (`MarginSidebarComingContext`, `keepsSidebar && codeComing && sidebarBox === null`), so the page keeps the column's room instead of drawing its body at a width it will give back. The value is read by the page's own layout alone; it draws, ends, moves and keys neither the compose nor a card.",
 } as const;
 
 /** The rows that end a newer compose offering the earlier compose's draft beside its field. */
@@ -37,6 +39,10 @@ const OFFER_ISSUE_CLOSED = `${HOST} · a suggestion compose offering an earlier 
 const OFFER_LAPSED = `${HOST} · a compose offering an earlier draft, then signed in again after a lapse (the margin's compose)`;
 
 export const coverage: readonly CoverageEntry[] = [
+  ...answers("MarginSheet | - | form | (compactSheet || drawer) ? …", { reason: REASONS[19] }),
+  ...answers("MarginSlotProvider | - | form | keepsSidebar && codeComing && …", {
+    reason: REASONS[20],
+  }),
   ...answers(
     "MarginComposerSlot | MarginComposerSlot <MentionComposer mutationKey={sendKey}> | address prop | anchor={composer.anchor}",
     cells(`${HOST} · Close, then Discard draft? (the margin's compose)`),
@@ -410,12 +416,12 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[15] }
   ),
   ...answers("DetailsDrawer | - | form | (isPhoneViewport) ? …", { reason: REASONS[15] }),
-  // The page's fill of the margin's slot (`DetailsFill`), which draws the margin's content inside
+  // The page's fill of the margin's slot (`MarginFill`), which draws the margin's content inside
   // Details.
-  ...answers("DetailsFill | MarginComposerSlot | conditional | (documentUp) ? …", {
+  ...answers("MarginFill | MarginComposerSlot | conditional | (documentUp) ? …", {
     reason: REASONS[17],
   }),
-  ...answers("DetailsFill | CommentsTab | conditional | (documentUp) ? …", {
+  ...answers("MarginFill | CommentsTab | conditional | (documentUp) ? …", {
     reason: REASONS[17],
   }),
 ];

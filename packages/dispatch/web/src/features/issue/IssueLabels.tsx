@@ -5,11 +5,16 @@ import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { projectIssuesQuery } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
+import { dsGhostControl, dsGhostControlStart } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
-import { PAGE_LOOKS } from "../../components/RefusableButton";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
 import { pageLabelChip, surfaceMutedStrongBg } from "../../theme/classes";
-import { secondaryButtonCompact, textSecondaryOnSurface } from "../../theme/shell-classes";
+import {
+  pageMutedText,
+  secondaryButtonDisabledText,
+  secondaryButtonText,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 
 const maxLabelLength = 40;
 const maxLabels = 20;
@@ -87,8 +92,9 @@ function saveLabels(draft: readonly string[], labels: readonly string[]): string
 
 /** `main`'s name for the labels control: the name it answers to in every state outside
  *  `NoTooltips`, and inside while the control draws a label (`displayLabels`: the open popover's
- *  draft, else the issue's labels) and no save is in flight. */
-const editLabelsName = "Edit labels";
+ *  draft, else the issue's labels) and no save is in flight. The new page's `l` is listed under
+ *  it (`slots/sidebar.tsx`). */
+export const EDIT_LABELS_NAME = "Edit labels";
 
 /** The name the labels control answers to, which the new issue page's add menu, its `l` key and
  *  its rows find it by inside `NoTooltips` rather than drawing a second one. `inside` is
@@ -112,7 +118,7 @@ export function labelsControlName(
     readonly words: Pick<PageWords, "ANSWER_LINES" | "CONTROL_LABELS">;
   } | null
 ): string {
-  if (inside === null) return editLabelsName;
+  if (inside === null) return EDIT_LABELS_NAME;
   const { words } = inside;
   if (inside.saving) {
     const said = withoutEllipsis(words.ANSWER_LINES.saving_labels);
@@ -120,7 +126,7 @@ export function labelsControlName(
       ? said
       : `${said} ${words.CONTROL_LABELS.control_name_of} ${issueKey}`;
   }
-  if (inside.labels.length > 0) return editLabelsName;
+  if (inside.labels.length > 0) return EDIT_LABELS_NAME;
   return issueKey === undefined
     ? words.CONTROL_LABELS.add_label
     : `${words.CONTROL_LABELS.add_label} ${words.CONTROL_LABELS.control_name_to} ${issueKey}`;
@@ -138,6 +144,9 @@ export interface IssueLabelsProps {
    *  else `labels`) or a save is in flight. Outside `NoTooltips` it changes nothing. */
   readonly issueKey?: string;
   readonly labels: readonly string[];
+  /** How many chips show before "+N": the layout rule's 10, and 3 where the sidebar's host
+   *  reads a phone's width (the design's 11.2). */
+  readonly max?: number;
   readonly onSave: (labels: string[]) => Promise<unknown>;
   readonly project: string;
   readonly saving: boolean;
@@ -146,15 +155,16 @@ export interface IssueLabelsProps {
 
 /** The issue header's labels: the current chips and the shared `MultiSelect`, which stages a
  *  draft while open and saves the final draft once, when it closes. Its groups, in this order:
- *  the chips with their "+N" (outside `NoTooltips`, at most 10 before it), then the control that
- *  edits them. Inside `NoTooltips` (`components/tooltips.tsx`) it says the new issue page's words
- *  with their marks. */
+ *  the chips with their "+N" (at most `max` before it), then the control that edits them.
+ *  Inside `NoTooltips` (`components/tooltips.tsx`) it says the new issue page's words with
+ *  their marks. */
 export function IssueLabels({
   chipClassName,
   disabled,
   externalLinks,
   issueKey,
   labels,
+  max,
   onSave,
   project,
   saving,
@@ -263,13 +273,11 @@ export function IssueLabels({
         }
         data-testid="issue-labels"
       >
-        {page === null ? (
-          <CappedGroup className="contents" label="labels" name="labels">
-            {chips}
-          </CappedGroup>
-        ) : (
-          chips
-        )}
+        {/* The chips are capped on every surface: the sidebar holds them on both issue pages
+            now, and the design caps each of its lists (11.2). */}
+        <CappedGroup className="contents" label="labels" max={max} name="labels">
+          {chips}
+        </CappedGroup>
         <MultiSelect
           // Not disabled while it saves what the close committed: a disabled button cannot hold
           // focus, so Escape's return to the trigger would be undone by the save's own render.
@@ -289,9 +297,17 @@ export function IssueLabels({
           searchLabel="Search or create label"
           selected={draft}
           triggerAriaLabel={triggerName}
-          triggerClassName={
-            page === null ? secondaryButtonCompact : PAGE_LOOKS["secondary-compact"]
-          }
+          // Inside `NoTooltips` each colour is one of the new issue page's: a label above is
+          // its label chip (the prototype's `.lchip`), and this trigger its secondary control,
+          // the page's muted words with no fill until the pointer is on it. A ghost control,
+          // never an outlined button standing alone among the group's ghosts, and where it
+          // starts the line - with no label before it - it hangs its own padding outside it
+          // (the design's Part 5, 21.2 rules 1 and 3; the triage's items 28 and 30).
+          triggerClassName={`${displayLabels.length === 0 ? dsGhostControlStart : dsGhostControl} text-xs whitespace-nowrap ${
+            page === null
+              ? `${secondaryButtonText} ${secondaryButtonDisabledText}`
+              : `${pageMutedText} refused:text-page-quiet`
+          }`}
         >
           {page === null ? (
             saving ? (

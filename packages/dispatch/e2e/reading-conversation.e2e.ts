@@ -344,8 +344,9 @@ test("issue-page-history-turn: an agents' thread turn in the new page's history 
   await expectReadsReferences(historyItem(page, turn.id).locator(RENDERED_BODY), world, "link");
 });
 
-// SLOW(>=2s): seeds the reading world and a handoff, then loads the new issue page at `/activity`,
-// which opens Details' History and reads the handoff's fields and each reference in them.
+// SLOW(>=2s): seeds the reading world and a handoff, then loads the new issue page at
+// `/activity`, which opens the sidebar's History and reads the handoff's fields and each
+// reference in them.
 test("issue-page-history-handoff-body: a handoff's field of words in the new page's history draws every form but a question id through the renderer", async ({
   page,
 }) => {
@@ -359,6 +360,13 @@ test("issue-page-history-handoff-body: a handoff's field of words in the new pag
 
   await withIssuePage(page.context(), READER);
   await page.goto(`/issues/${world.host.key}/activity`);
+
+  // The history reads a handoff's body once its entry is within one screen of the view (R6),
+  // and draws its fields open: the row scrolls to the one entry the issue holds, as a reader
+  // does, and reads the words that entry then draws (`e2e/issue-page-m.ts`'s handoff helpers).
+  const handoff = historyPanel(page).locator("[data-handoff-line]");
+  await expect(handoff).toHaveCount(1);
+  await handoff.scrollIntoViewIfNeeded();
 
   await expectReadsReferences(
     historyPanel(page).locator('[data-handoff-field="summary"] .dispatch-markdown'),

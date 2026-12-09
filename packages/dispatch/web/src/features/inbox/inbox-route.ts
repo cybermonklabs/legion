@@ -50,10 +50,9 @@ export interface InboxRoute {
    *  array is the cleared filter, every question; a value is a person's lowercase email or the
    *  literal `unassigned`. */
   assignees?: readonly string[];
-  /** `?show=dismissed`, the View menu's **Show** switch on **Dismissed**: what the reader has
-   *  dismissed out of their Inbox, newest dismissal first. Absent is the Inbox itself, every
-   *  undismissed row, read or not. */
-  show?: "dismissed";
+  /** Dismissed is the windowed thread list; Done is the existing local handled-items view.
+   *  Neither address redirects to the other. Absent is the Inbox itself. */
+  show?: "dismissed" | "done";
   sort?: InboxSort;
   group?: InboxGroupBy;
   /** The chosen values of each filter field, one comma list per field in the address. A field
@@ -61,9 +60,9 @@ export interface InboxRoute {
   filters?: Partial<Record<InboxFilterField, readonly string[]>>;
 }
 
-/** An agent narrowing or the Dismissed view leaves no section switch. */
+/** An agent narrowing or a handled view leaves no section switch. */
 function allowsSection(route: InboxRoute): boolean {
-  return route.agent === undefined && route.show !== "dismissed";
+  return route.agent === undefined && route.show === undefined;
 }
 
 /** `?agent=`, `?item=`, `?q=`, and each filter field's comma list as written. */
@@ -230,6 +229,8 @@ export function useInboxRoute(): readonly [
     (next: InboxRoute, state?: unknown) => go(buildInboxPath(next), { state }),
     [go]
   );
+  // An address `useInboxRoute` writes otherwise than it reads: a section beside an agent
+  // narrowing or a handled-items view.
   const stale = pathname === "/" && !allowsSection(route) && params.has("section");
   useEffect(() => {
     if (stale) go(buildInboxPath(route), { state });

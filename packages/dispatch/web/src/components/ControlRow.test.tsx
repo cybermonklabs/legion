@@ -1898,10 +1898,12 @@ test("the bar sizes every slot, leaving the page's size to choose side padding",
  *  the row hands it and spreads the row's props on its Options control, chips that each take
  *  themselves away, and page controls that do too, as the Inbox's Mark all read does. */
 function PhoneRow({
+  fields = false,
   label = "Options",
   main,
   names,
 }: {
+  fields?: boolean;
   label?: string;
   main?: BarActionProps;
   names: readonly string[];
@@ -1935,8 +1937,9 @@ function PhoneRow({
             {main}
           </header>
         ),
+        fields,
         label,
-        lead: <a href="/answers">Answered by you</a>,
+        lead: () => <a href="/?show=done">Done</a>,
       }}
       search={{ label: "Search", onChange: () => undefined, value: "" }}
       switch={{
@@ -2019,7 +2022,7 @@ test("on a phone the row draws the page's bar in its first line's place, and its
       within(panel)
         .getAllByRole("link")
         .map((link) => link.textContent)
-    ).toEqual(["Answered by you"]);
+    ).toEqual(["Done"]);
     expect(
       within(line as HTMLElement)
         .getAllByRole("button")
@@ -2086,6 +2089,24 @@ test("on a phone a page's own control in the panel that takes itself away hands 
     expect(screen.queryByRole("button", { name: "Mark all read" })).toBeNull();
     expect(screen.getByRole("dialog", { name: "Options" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "View" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    restoreLayout();
+  }
+});
+
+test("a phone field list keeps focus on its preceding field when its last action is removed", async () => {
+  const user = userEvent.setup();
+  const restoreLayout = layOutBar({ width: 390 });
+  const view = render(<PhoneRow fields names={[]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Options" }));
+    const panel = screen.getByRole("dialog", { name: "Options" });
+    act(() => within(panel).getByRole("button", { name: "Mark all read" }).focus());
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("button", { name: "Mark all read" })).toBeNull();
+    expect(panel).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: /^Sort by/ })).toHaveFocus();
   } finally {
     view.unmount();
     restoreLayout();

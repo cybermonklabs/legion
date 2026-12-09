@@ -9,6 +9,7 @@ import {
   isSpecFormRefusal,
 } from "../../api/client";
 import type { Artifact, ArtifactApproval } from "../../api/types";
+import { dsGhostControl } from "../../components/design-controls";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -25,7 +26,6 @@ import {
   pageHeaderControl,
   pageInkBorder,
   pagePaperBg,
-  primaryButtonDisabled,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
@@ -37,9 +37,6 @@ import {
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  secondaryButton,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
@@ -90,7 +87,6 @@ const ON_PAGE = {
   dialog: `${pageHairBorder} ${pagePaperBg}`,
   dismiss: pageQuietText,
   failure: pageFailedText,
-  filled: `${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
   heading: pageInkText,
   pending: pageQuietText,
   reason: pageMutedText,
@@ -107,13 +103,9 @@ export function approvalVersion(approval: ArtifactApproval): number {
 
 export const APPROVAL_NOT_REQUESTED_LABEL = "Not requested";
 
-/** The chip's words, also used by the Inbox. `latest` is the issue page's word for the latest
- *  version, given inside `NoTooltips` alone. A compact Inbox row leaves out the request's scope. */
-export function approvalLabel(
-  approval: ArtifactApproval,
-  latest?: string,
-  showScope = true
-): string {
+/** The chip's words, also used by the Inbox. A host that names the request's documents
+ *  itself leaves out their scope so the chip keeps one control line. */
+export function approvalLabel(approval: ArtifactApproval, showScope = true): string {
   // A plan is approved by its plan review, never by a person, and its chip says so.
   const approved = approval.kind === "plan_review" ? "Approved by plan review" : "Approved";
   const version = approvalVersion(approval);
@@ -125,9 +117,7 @@ export function approvalLabel(
     case "approved":
       return `${approved} v${version}`;
     case "stale":
-      return latest === undefined
-        ? `${approved} v${version} · changed since`
-        : `${approved} v${version} · ${latest} v${approval.latest_version}`;
+      return `${approved} v${version} · changed since`;
     case "changes_requested":
       return "Changes requested";
     default:
@@ -400,10 +390,11 @@ export interface ApprovalChipProps {
    *  everywhere outside `NoTooltips`, where no caller passes it today and the words to join them
    *  are not loaded, each action is named by its words alone, as on `main`. */
   actionsDocument?: string;
-  /** Whether the actions hold Approve. The Inbox's reading column draws its approval request's
-   *  own Approve beside the chip, which answers the request for every document it covers
-   *  (`inbox/ApprovalRequestReview.tsx`), so its chip passes false and keeps Request changes
-   *  alone. Every other host draws both, the default. */
+  /** Whether the actions hold Approve. A host that draws the request's own Approve beside the
+   *  chip passes false and keeps Request changes alone; in the Inbox that Approve is the card's,
+   *  under the thread (`ask-body/AskBody.tsx`), and the chip there draws its actions only once
+   *  no document of the request waits (`inbox/ApprovalRequestReview.tsx`'s `ApprovalState`).
+   *  Every other host draws both, the default. */
   approve?: boolean;
   artifact: Artifact;
   /** `header`: shown on the document header, with an approval-state chip.
@@ -418,11 +409,16 @@ export interface ApprovalChipProps {
    *  `layout="contents"`, which the new issue page's header uses. Off, the default, each action is
    *  its own item, as on `main`. */
   keepActionsTogether?: boolean;
-  /** `compact` draws the chip and its two actions at the size of the new issue page header's
-   *  other pills and controls (the prototype's `.pill` and `.hbtn`): 12 px type, and 24 px tall at
-   *  every width for the chip and for each action, since each is a target and a 24 px target
-   *  holds at every width. `default` is every other host's. */
+  /** `compact` draws the two actions at the size of the new issue page header's other controls
+   *  (the prototype's `.hbtn`): 12 px type, and 24 px tall at every width, since each is a target
+   *  and a 24 px target holds at every width. `default` is every other host's. The chip is a
+   *  control at every size (`approvalPillClassName`'s `control`), so `size` sizes the actions
+   *  alone. */
   size?: "compact" | "default";
+  /** Whether the pill names the documents an open request covers beside "Awaiting approval"
+   *  (`approvalLabel`). On by default; a host that names them itself under the pill turns it
+   *  off, so the pill's words keep one line of its one control height. */
+  scope?: boolean;
   /** Called beside the chip's own refreshes once the server has recorded the reader's review, so
    *  a host that selected the approval request learns it was reviewed here. */
   onReviewed?(): void;
@@ -464,6 +460,7 @@ export function ApprovalChip({
   onReviewFailed,
   onReviewSent,
   onReviewed,
+  scope = true,
   size = "default",
   variant = "list",
   showActions = variant === "header",
@@ -587,6 +584,8 @@ export function ApprovalChip({
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
   const requestChangesPress = heldPress(review.isPending, () => setRequestChangesOpen(true));
+  // Approve and Request changes in the sidebar, where neither is the issue header's own.
+  const sidebarAction = `${dsGhostControl} ${page === null ? textSecondaryOnSurface : pageMutedText}`;
 
   return (
     <div
@@ -595,10 +594,10 @@ export function ApprovalChip({
     >
       <button
         aria-haspopup="dialog"
-        className={approvalPillClassName(approval.state, size, page !== null)}
         // Inside `NoTooltips`, the document whose approval this is, which an approval request's
         // own address puts the focus on.
         data-approval-artifact={page === null ? undefined : artifact.id}
+        className={approvalPillClassName(approval.state, "control", page !== null)}
         onClick={(event) => {
           // The dialog gives the focus back to what held it as it opened, and Safari focuses no
           // button a pointer presses: so the chip takes the focus first, as `contents-frame.tsx`'s
@@ -614,7 +613,7 @@ export function ApprovalChip({
         }
         type="button"
       >
-        {approvalLabel(approval, page?.CONTROL_LABELS.approval_latest)}
+        {approvalLabel(approval, scope)}
       </button>
       {variant === "header" && showActions ? (
         <ActionsGroup together={keepActionsTogether}>
@@ -632,7 +631,11 @@ export function ApprovalChip({
               className={
                 size === "compact"
                   ? `inline-flex min-h-6 shrink-0 items-center rounded-[7px] border px-2.5 text-xs leading-5 font-medium refused:cursor-not-allowed refused:opacity-50 ${pageCompactControlSize} ${pageInkBorder} ${pageInkFill} ${focusVisibleRing}`
-                  : `min-h-11 rounded-lg px-3 py-2 text-sm font-medium layout-md:min-h-8 layout-md:py-1 ${page === null ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}` : ON_PAGE.filled}`
+                  : // In the sidebar Approve is a ghost control, not a second primary standing
+                    // in one window with the card's own (the design's Part 5, 22.5 fault 5 and
+                    // 21.2 rule 3; the triage's item 31, which read it filled blue there), at
+                    // the design language's one control height.
+                    sidebarAction
               }
               {...heldPress(review.isPending, () =>
                 submitGuard.guard(() => {
@@ -658,13 +661,20 @@ export function ApprovalChip({
             // Held while the write is out (`heldPress`), a press of it doing nothing: the dialog
             // it opens gives the focus back to it once a change request lands and its new
             // approval is read, and a `disabled` button takes no focus, which then falls to the
-            // body. Outside `NoTooltips` it draws in the header's second action's look
-            // (`secondaryButton`).
+            // body. Outside `NoTooltips` it draws in the sidebar's ghost look.
             aria-label={actionNames?.requestChanges}
             className={
               size === "compact"
-                ? pageHeaderControl
-                : `${page === null ? secondaryButton : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${ON_PAGE.action}`} layout-md:min-h-8 layout-md:py-1`
+                ? // Outlined while Approve stands beside it - the design's one secondary beside
+                  // the one primary - and ghost where it stands alone, on a document already
+                  // approved (the design's Part 5, 21.2 rule 3; step 9's review, fix 17).
+                  approve && approval.state !== "approved"
+                  ? `${pageHeaderControl} border ${pageLineBorder}`
+                  : pageHeaderControl
+                : // In the sidebar it is a ghost control beside a ghost Approve, so neither
+                  // stands outlined alone among the group's other controls (the design's
+                  // Part 5, 22.5 fault 5; the triage's items 28 and 31).
+                  sidebarAction
             }
             aria-disabled={requestChangesPress["aria-disabled"]}
             onClick={(event) => {

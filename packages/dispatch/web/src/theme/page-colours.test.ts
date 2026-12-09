@@ -44,7 +44,7 @@ const DESIGN: readonly DesignRow[] = [
   ["--color-page-statement-tint", "#f0fdfa", "#022f2e"],
   ["--color-page-check", "#4338ca", "#7c86ff"],
   ["--color-page-check-tint", "#eef2ff", "#1e1a4d"],
-  ["--color-page-step", "#b45309", "#ffb900"],
+  ["--color-page-step", "#a16207", "#ffb900"],
   ["--color-page-step-tint", "#fffbeb", "#461901"],
   ["--color-page-child", "#db2777", "#fb64b6"],
   ["--color-page-child-text", "#c6005c", "#fb64b6"],
@@ -59,7 +59,18 @@ const DESIGN: readonly DesignRow[] = [
   ["--color-page-passed", "#15803d", "#05df72"],
   ["--color-page-failed", "#b91c1c", "#ff6467"],
   ["--color-page-not-run", "#6b7280", "#99a1af"],
-  ["--color-page-in-progress", "#1d4ed8", "#51a2ff"],
+  // Rule 7 gives yellow to "an issue in progress or in review", and keeps blue for links,
+  // focus, the selected item and the unread dot; the table's first value was that blue (the
+  // design's Part 5, 21.2 rule 7, and 22.1 row 3; the triage's item 35; INFRA-6758's
+  // architect, 2026-12-04).
+  ["--color-page-in-progress", "#a16207", "#ffb900"],
+  // A held send's ground and words, and an author's tile and its letters: the light scheme's
+  // hairline grey and muted words, and its ink and paper, unchanged; the dark scheme's own, a
+  // ground one step off the card with quiet words and a slate tile with light letters.
+  ["--color-page-held", "#ddd8cf", "#1d293d"],
+  ["--color-page-held-text", "#57534e", "#90a1b9"],
+  ["--color-page-avatar", "#1c1917", "#314158"],
+  ["--color-page-avatar-text", "#ffffff", "#e2e8f0"],
   ["--color-icon-rail", "#0b1324"],
   ["--color-icon-rail-text", "#cbd5e1"],
   ["--color-icon-rail-accent", "#38bdf8"],

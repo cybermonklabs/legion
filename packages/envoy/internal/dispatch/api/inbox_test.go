@@ -186,6 +186,86 @@ func TestInboxCarriesAnchorDocumentForIssueAsk(t *testing.T) {
 	}
 }
 
+// At merge base 3602398c the nonempty Inbox costs six round trips: one list query, one batch
+// of three ask-detail statements, and four thread queries. tracedIssueReadOptions leaves the
+// identity lookup uncounted. Status adds a column to the existing list query only.
+const inboxReadRoundTripsAtMergeBase = 6
+
+// Issue rows carry their current status, document-only rows carry no issue, and the list read
+// costs no more round trips than the merge-base read.
+func TestInboxCarriesTheIssueStatus(t *testing.T) {
+	t.Parallel()
+	counter := &roundTrips{}
+	options, _ := tracedIssueReadOptions(t, counter)
+	handler, _, _ := newTestServer(t, options)
+	issue := createInteractionIssue(t, handler, "TEST", "A status on its Inbox row", "A spec.")
+	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		"question": "Which approach?", "actor": sessionActor(),
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create issue ask: status=%d body=%s", created.Code, created.Body.String())
+	}
+	ask := decodeBody[model.Ask](t, created)
+	document := createProjectDocument(t, handler, "TEST", "Design notes", "# Design notes\n")
+	onDocument := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+		"question": "Which notes stay?", "actor": sessionActor(),
+	})
+	if onDocument.Code != http.StatusCreated {
+		t.Fatalf("create document ask: status=%d body=%s", onDocument.Code, onDocument.Body.String())
+	}
+	documentAsk := decodeBody[model.Ask](t, onDocument)
+
+	counter.take()
+	inbox := countedGet(t, handler, "/api/v1/inbox")
+	counted := counter.take()
+	if inbox.Code != http.StatusOK {
+		t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
+	}
+	if len(counted) != inboxReadRoundTripsAtMergeBase {
+		t.Fatalf("the Inbox read made %d round trips, want the %d it made at the merge base:\n%s",
+			len(counted), inboxReadRoundTripsAtMergeBase, strings.Join(roundTripLines(counted), "\n"))
+	}
+	rows := decodeBody[[]inboxStatusAsk](t, inbox)
+	if row := inboxStatusRow(t, rows, ask.ID); row.Issue == nil || row.Issue.Status != model.IssueStatusTriage {
+		t.Fatalf("issue on the row = %#v, want status %q", row.Issue, model.IssueStatusTriage)
+	}
+	if row := inboxStatusRow(t, rows, documentAsk.ID); row.Issue != nil {
+		t.Fatalf("the document ask's row carries an issue: %#v", row.Issue)
+	}
+
+	if moved := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{
+		"status": "in_progress",
+	}, "alice"); moved.Code != http.StatusOK {
+		t.Fatalf("move the issue to in_progress: status=%d body=%s", moved.Code, moved.Body.String())
+	}
+	inbox = dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
+	if inbox.Code != http.StatusOK {
+		t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
+	}
+	if row := inboxStatusRow(t, decodeBody[[]inboxStatusAsk](t, inbox), ask.ID); row.Issue == nil || row.Issue.Status != "in_progress" {
+		t.Fatalf("issue after the move = %#v, want status in_progress", row.Issue)
+	}
+}
+
+type inboxStatusAsk struct {
+	ID    string `json:"id"`
+	Issue *struct {
+		Key    string `json:"key"`
+		Status string `json:"status,omitempty"`
+	} `json:"issue,omitempty"`
+}
+
+func inboxStatusRow(t *testing.T, rows []inboxStatusAsk, askID string) inboxStatusAsk {
+	t.Helper()
+	for _, row := range rows {
+		if row.ID == askID {
+			return row
+		}
+	}
+	t.Fatalf("no inbox row for ask %s: %#v", askID, rows)
+	return inboxStatusAsk{}
+}
+
 // The inbox partitions by the person each question reaches, three steps resolved as the
 // question is read (askedOfPersonExpression): the person it was handed to, its issue's
 // assignee, then its project's default assignee. ?assignee=me is every question that reaches

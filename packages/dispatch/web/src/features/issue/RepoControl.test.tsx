@@ -258,9 +258,7 @@ test("RepoControl lists the project's default repository, shows the resolved one
     // The badge names the repository the issue resolves to; the project list is not read until
     // the reader reaches for the control.
     expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy();
-    expect(trigger()).toHaveAccessibleDescription(
-      "acme/widgets, inherited or the project's default"
-    );
+    expect(trigger()).toHaveAccessibleDescription("acme/widgets, from the project");
     expect(listProjects).not.toHaveBeenCalled();
     // A focus with no press before it: user-event has no form for a bare focus.
     fireEvent.focus(trigger());
@@ -345,9 +343,7 @@ test("RepoControl sends null for Inherit", async () => {
     );
     await waitFor(() => expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy());
     expect(trigger()).toHaveAccessibleName(`${REPOSITORY} acme/widgets`);
-    expect(trigger()).toHaveAccessibleDescription(
-      "acme/widgets, inherited or the project's default"
-    );
+    expect(trigger()).toHaveAccessibleDescription("acme/widgets, from the project");
   } finally {
     unmount();
     patchIssue.mockRestore();
@@ -376,9 +372,7 @@ test("RepoControl sends the clear alone when a repository was typed first", asyn
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: null }, keyedAttempt)
     );
     await waitFor(() => expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy());
-    expect(trigger()).toHaveAccessibleDescription(
-      "acme/widgets, inherited or the project's default"
-    );
+    expect(trigger()).toHaveAccessibleDescription("acme/widgets, from the project");
     expect(patchIssue.mock.calls.map(([, patch]) => patch)).toEqual([{ repo: null }]);
   } finally {
     unmount();
@@ -689,6 +683,49 @@ test("inside NoTooltips an input method's Escape leaves the repository box open,
   }
 });
 
+test("a sidebar repository stays whole above Edit, which opens its box and takes focus back on Escape", async () => {
+  const repository = "acme/a-repository-name-of-exactly-forty-chars";
+  const user = userEvent.setup();
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+  const view = draw(
+    <RepoControl
+      inRow
+      issueKey="CORE-1"
+      project="CORE"
+      repo={repository}
+      resolvedRepo={repository}
+    />,
+    "inside"
+  );
+  const scope = within(view.container);
+  try {
+    // The box's description names the repository too, so the value is read beside Edit.
+    const edit = scope.getByRole("button", { name: "Edit, Repository of CORE-1" });
+    const value = edit.previousElementSibling;
+    expect(value?.textContent, "the whole repository stands above Edit").toBe(repository);
+    expect(
+      value?.closest("button"),
+      "the value still makes its control grow when it wraps"
+    ).toBeNull();
+    expect(edit).toHaveTextContent(CONTROL_LABELS.edit);
+    await user.click(edit);
+    const box = await scope.findByRole("combobox", { name: "Repository of CORE-1" });
+    expect(box).toHaveValue(repository);
+    await waitFor(() => expect(box).toHaveFocus());
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(scope.getByRole("button", { name: "Edit, Repository of CORE-1" })).toHaveFocus()
+    );
+    expect(
+      scope.getByRole("button", { name: "Edit, Repository of CORE-1" }).previousElementSibling
+        ?.textContent
+    ).toBe(repository);
+  } finally {
+    undraw(view);
+    listProjects.mockRestore();
+  }
+});
+
 // A typed text the issue already holds names an option, so the list offers no row to use it,
 // and Enter takes that option, which writes nothing.
 test("RepoControl writes nothing for a typed repository the issue already holds", async () => {
@@ -713,7 +750,9 @@ test.each([
   [
     "inherited",
     { repo: null, resolvedRepo: "acme/widgets" },
-    "acme/widgets, inherited or the project's default",
+    // Where it comes from, in the design's words: the project's default, or an issue above it
+    // by its key (11.2, Code; step 9's review, fix 29).
+    "acme/widgets, from the project",
   ],
   ["own", { repo: "acme/gadgets", resolvedRepo: "acme/gadgets" }, "acme/gadgets"],
   ["unresolved", { repo: null, resolvedRepo: null }, "No repository"],
@@ -835,9 +874,7 @@ test("RepoControl rolls back and shows the server's refusal", async () => {
     expect(
       await screen.findByText('repo must be "owner/name" (got "zed/gadgets.git/extra")')
     ).toBeTruthy();
-    expect(trigger()).toHaveAccessibleDescription(
-      "acme/widgets, inherited or the project's default"
-    );
+    expect(trigger()).toHaveAccessibleDescription("acme/widgets, from the project");
     expect(trigger()).toHaveAccessibleName(`${REPOSITORY} acme/widgets`);
     expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy();
   } finally {
@@ -997,8 +1034,8 @@ test("the issue header's Repository badge's tooltip says what the badge means, n
   for (const [own, want, name] of [
     [
       { repo: null, resolvedRepo: "acme/widgets" },
-      "Inherited or the project's default",
-      "acme/widgets, inherited or the project's default",
+      "from the project",
+      "acme/widgets, from the project",
     ],
     [{ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" }, "acme/gadgets", "acme/gadgets"],
     [{ repo: null, resolvedRepo: null }, "", null],

@@ -62,7 +62,7 @@ export function AskTurnLine({
     ) : turnHolder !== "you" ? (
       <>
         {`${ASK_LINE_WORDS.waiting_on} `}
-        <AskAgent actor={turnHolder} agentNames={agentNames} inline marks={marks} />
+        <AskAgent actor={turnHolder} agentNames={agentNames} inline marks={marks} oneLine />
       </>
     ) : waitingOnPerson === "" || waitingOnPerson === viewer ? null : (
       <>
@@ -80,12 +80,13 @@ export function AskTurnLine({
           whole, and read as one phrase: "Waiting on bruno, handed on by dana 20 minutes ago". */}
       {turnLabel === null && !handedOn ? null : (
         <p
-          className={`mt-1.5 flex min-w-0 items-center gap-x-1.5 text-xs ${tooltips ? `whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
+          className={`mt-3 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
         >
           {turnLabel === null ? null : (
             <span
-              className={`${tooltips ? (turnHolder === "you" ? "shrink-0" : "min-w-0 truncate") : "min-w-0 [overflow-wrap:anywhere]"} font-semibold ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
+              className={`min-w-0 ${turnHolder === "you" ? "max-w-full [overflow-wrap:anywhere]" : "truncate"} font-semibold ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
               data-testid={`turn-${ask.id}`}
+              data-one-line-name={turnHolder === "you" ? undefined : ""}
               {...marks?.pageChrome}
             >
               {turnLabel}
@@ -105,7 +106,7 @@ export function AskTurnLine({
         </p>
       )}
       {handOn.failed ? (
-        <div className="mt-1.5" {...marks?.authorText}>
+        <div className="mt-3" {...marks?.authorText}>
           <QueryError
             message={handOn.error ?? ASK_HAND_ON_WORDS.failed}
             onRetry={handOn.retry}

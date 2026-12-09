@@ -175,6 +175,7 @@
   --color-checkbox: var(--color-sky-600);
   --color-quote-accent: var(--color-sky-400);
   --color-quote-accent-success: var(--color-emerald-400);
+  --color-quote-line: var(--color-slate-300);
   --color-reference-line: var(--color-sky-300);
   --color-backdrop: var(--color-slate-950);
   --color-rail: var(--color-slate-950);
@@ -399,6 +400,18 @@
   color-scheme: light dark;
 }
 
+/* No sideways overscroll leaves the page, at any width: where a window has touch but the
+   browser does not read it as a phone's - a tri-fold phone's 1022 px browser, a desktop
+   Chromium with touch on - Chromium read a swipe across the Inbox's open item as its own back
+   gesture, so a swipe to the right left the Inbox for the list and the next left Dispatch
+   (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 2). The rule
+   stands on the root as well as on the scroller the finger lands in
+   (`inbox/PhoneReadingView.tsx`), since a scroller passes up its chain what it does not take. */
+html,
+body {
+  overscroll-behavior-x: none;
+}
+
 body {
   margin: 0;
 }
@@ -572,7 +585,7 @@ a {
   --color-page-statement-tint: #f0fdfa; /* page-statement-tint */
   --color-page-check: #4338ca; /* page-check */
   --color-page-check-tint: #eef2ff; /* page-check-tint */
-  --color-page-step: #b45309; /* page-step */
+  --color-page-step: #a16207; /* page-step */
   --color-page-step-tint: #fffbeb; /* page-step-tint */
   --color-page-child: #db2777; /* page-child */
   --color-page-child-text: #c6005c; /* pink-700 */
@@ -587,7 +600,15 @@ a {
   --color-page-passed: #15803d; /* page-passed */
   --color-page-failed: #b91c1c; /* page-failed */
   --color-page-not-run: #6b7280; /* page-not-run */
-  --color-page-in-progress: #1d4ed8; /* page-in-progress */
+  --color-page-in-progress: #a16207; /* page-in-progress */
+  /* A held send's ground and words (`RefusableButton`'s refused filled send), and an author's
+     tile and its letters (`pageAvatar`): the hairline grey and the muted words, and the ink
+     and the paper, as the page draws them in the light scheme. Each is a role of its own so
+     the dark scheme can give it a value of its own below. */
+  --color-page-held: #ddd8cf; /* page-hair */
+  --color-page-held-text: #57534e; /* page-muted */
+  --color-page-avatar: #1c1917; /* page-ink */
+  --color-page-avatar-text: #ffffff; /* page-paper */
 
   /* The icon rail the issue page draws in place of the navigation column, dark in both
      schemes as the shell's own rail is. */
@@ -639,7 +660,15 @@ a {
     --color-page-passed: #05df72; /* green-400 */
     --color-page-failed: #ff6467; /* red-400 */
     --color-page-not-run: #99a1af; /* gray-400 */
-    --color-page-in-progress: #51a2ff; /* blue-400 */
+    --color-page-in-progress: #ffb900; /* amber-400 */
+    /* A held send reads as held, as the light one does: a ground one step off the card and
+       quiet words, at about the light pair's contrast, where the hairline grey and the muted
+       words drew a lit slate block. An author's tile is a slate tile with light letters, where
+       the ink and the paper drew a white one. */
+    --color-page-held: #1d293d; /* slate-800 */
+    --color-page-held-text: #90a1b9; /* slate-400 */
+    --color-page-avatar: #314158; /* slate-700 */
+    --color-page-avatar-text: #e2e8f0; /* slate-200 */
   }
 }
 
@@ -722,8 +751,13 @@ html:has([data-issue-page]) {
 
 /* Compact layouts reserve vertical space for the fixed review sheet. Keep controls touch-sized
    through tablet widths so the sheet remains directly operable. Below `xl`, as
-   `COMPACT_VIEWPORT_QUERY` (`features/shell/useDialog.ts`) is, and in its unit. */
-@media (width < 80rem) {
+   `COMPACT_VIEWPORT_QUERY` (`features/shell/useDialog.ts`) is, and in its unit, and only under a
+   finger: a field under 16 px is one a phone's browser zooms into as it takes the focus, and the
+   floor is that guard. Under a mouse the field keeps its own classes' size, the design's 14 px
+   for everything a reader types into (the design's Part 5, 21.2 rule 4; the triage's item 62:
+   the answer box and the version select read 16 px at 390 px), as this file's other touch rules
+   hold to `any-pointer: coarse`. */
+@media (width < 80rem) and (any-pointer: coarse) {
   input,
   select,
   textarea {
@@ -760,14 +794,15 @@ html:has([data-issue-page]) {
 }
 
 /* The 44 px floor holds below `xl` (1280 px at a 16 px default font) only where a pointer of
-   the device is coarse: a phone,
-   a tablet, or a laptop with a touch screen beside its mouse. `any-pointer` reads every
-   pointer of the device, while `pointer` reads the primary one alone
+   the device is coarse: a phone, a tablet, or a laptop with a touch screen beside its mouse.
+   `any-pointer` reads every pointer of the device, while `pointer` reads the primary one alone
    (https://drafts.csswg.org/mediaqueries-4/#any-input). With a mouse alone each control below
-   1280 px takes the size and the display its own classes give it, as at 1280 px. The exceptions
-   to the floor below - the new page's view row and header, a link inside a sentence, a row of
-   the new page, the Inbox's thread title, the new page's box - are keyed to the same condition,
-   since each only gives back what the floor took. */
+   1280 px takes the size and the display its own classes give it, as at 1280 px: the floor gave
+   every button and link of every page 44 px there, which made a 24 px toggle 44 px and a menu
+   of seven 34 px items 324 px tall at 1024 px. The exceptions to the floor below - the new
+   page's view row and header, a link inside a sentence, a row of the new page, the Inbox's
+   thread title, the new page's box - are keyed to the same condition, since each only gives
+   back what the floor took. */
 @media (width < 80rem) and (any-pointer: coarse) {
   button,
   a:not(.prose a):not(.dispatch-inline-link),
@@ -787,21 +822,6 @@ html:has([data-issue-page]) {
   [data-filter-row] :is(button, a, input, select):not([role="menu"] *):not([role="dialog"] *) {
     min-width: 24px;
     min-height: 24px;
-  }
-
-  /* The new issue page's header, `[data-issue-header]`, draws its controls at the prototype's
-     size: each at least 24 by 24 px, or spaced so that a 24 px circle on it meets no other
-     target (WCAG 2.2's 2.5.8), because the header at 390 px is held to eight lines and 250 px,
-     nine lines and 280 px while an approval request waits. `revert-layer` takes the floor above
-     off and gives back the size the control's own classes set. A menu or a dialog a header
-     control opens keeps the 44 px floor. The rule takes no `html:has()` scope, because under one
-     each change of the page recalculated the style of every control of the page (decision 176);
-     its `[data-issue-page]` ancestor keeps it to the new page. */
-  [data-issue-page]
-    [data-issue-header]
-    :is(button, a, select, textarea):not([role="menu"] *):not([role="dialog"] *) {
-    min-width: revert-layer;
-    min-height: revert-layer;
   }
 
   button,
@@ -850,8 +870,26 @@ html:has([data-issue-page]) {
     padding-block: calc((1lh - 1.2em) / 2);
   }
 
+  /* A step of the design language's spacing scale (Part 5, 21.2 rule 2), which still reaches
+     WCAG 2.5.8's 24 px target at the 12 px and 14 px sizes a link stands in. */
   .dispatch-inline-link {
-    padding-block: 6px;
+    padding-block: 8px;
+  }
+
+  /* Inside the ask card a name in a line of 12 px words - who asked, who replied, whose turn it
+     is - takes 8 px above and below, a step of the design language's spacing scale (its Part 5,
+     21.2 rule 2), which still reaches WCAG 2.5.8's 24 px at that size. */
+  [data-ask-card] .dispatch-inline-link {
+    padding-block: 8px;
+  }
+
+  /* A name its chip cuts to one line stands in that chip's own line box: the padding above
+     would reach past a box that clips, where it reads as a part of the card cut off, and the
+     line box the chip draws is the target the reader presses. A link inside a sentence is
+     exempt from 2.5.5 and 2.5.8 in any case, as above (c-fixes rows 21 and 25:
+     dispatch://INFRA-6758). */
+  [data-one-line-name] .dispatch-inline-link {
+    padding-block: 0;
   }
 
   label:has(input[type="checkbox"]),
@@ -860,40 +898,212 @@ html:has([data-issue-page]) {
   }
 }
 
-/* The height of the copy control's box (`components/copy-button-classes.ts`'s `copyBoxClassName`,
-   `min-h-11` and `layout-md:min-h-8`), as the page draws it: 2.75rem, 2rem from `layout-md` (the
-   frame's width inside `[data-page-frame]`, and the window's elsewhere), and below `xl` (1280 px
-   at a 16 px default font), where a pointer of the device is coarse, the 44 px floor above, in the
-   floor's own query. The floor is in no cascade layer and so replaces the box's own layered rem
-   height at every default font size, rather than adding a minimum beside it. An ask header's
-   first line (`features/ask-body/AskHeader.tsx`) stands each of its parts on a line of this
-   height and centres its words on it, so the kind, who asked, the time and the label share one
-   baseline beside the box whatever its height. A change to the box's classes or to the floor
-   changes this with them. */
-:root {
-  --copy-box: 2.75rem;
-}
+/* The asker's name in the ask card's byline (`ask-body/AskBody.tsx`'s `data-byline-name`) is the
+   link to its live view: a link a reader presses on its own, not one inside running prose, as
+   `main`'s live link beside the name was (INFRA-6758's implementer, 2026-12-05). So under a
+   finger it takes the 44 px press square a design control draws (below), a box that takes no
+   room in the layout, and the name keeps its place and its line. The byline cuts the name across
+   its line and no longer down it, so the square reaches past the line's 24 px, where a press on
+   it lands on the name. */
+@media (any-pointer: coarse) {
+  [data-byline-name] {
+    overflow: clip visible;
+  }
 
-@media (width >= 48rem) {
-  :root {
-    --copy-box: 2rem;
+  [data-byline-name] a.dispatch-inline-link {
+    position: relative;
+  }
+
+  [data-byline-name] a.dispatch-inline-link::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
   }
 }
 
-[data-page-frame] > * {
-  --copy-box: 2.75rem;
-}
-
-@container frame (width >= 48rem) {
-  [data-page-frame] > * {
-    --copy-box: 2rem;
-  }
-}
-
+/* The design language's controls (dispatch://INFRA-6758 R2): the issue header's and the ask
+   card's, each marked `ds-control`. Each draws at its own classes' height at every width -
+   28 px on a desktop, 36 px on a phone - so the 44 px floor above gives way to it, and a text
+   box keeps its 14 px words under a mouse. With a finger the press lands on a box of at least
+   44 by 44 px centred on the control, which its `::after` draws and which takes no room in the
+   layout (WCAG 2.2's 2.5.5); a text box takes it from the `label` around it, which carries the
+   class. Each selector below names the element's kind beside the class and repeats the `:not()`s
+   the floor names for that kind, so that it outranks the floor's own selector: the floor reads a
+   link as `a:not(.prose a):not(.dispatch-inline-link)`, (0,2,2), and a text box as
+   `input:not([type="checkbox"]):not([type="radio"])`, (0,2,1), each of which outranks a bare
+   `.ds-control:is(...)`, (0,2,0). */
 @media (width < 80rem) and (any-pointer: coarse) {
-  :root,
-  [data-page-frame] > * {
-    --copy-box: 44px;
+  .ds-control:is(button, select, textarea, label, [role]),
+  a.ds-control:not(.prose a):not(.dispatch-inline-link),
+  input.ds-control:not([type="checkbox"]):not([type="radio"]) {
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+}
+
+/* A reference's hover card (`refs/RefPreview.tsx`, `role="tooltip"`, `#ref-preview`) is one link
+   wrapping the whole card, so the floor's `display: inline-flex` above laid the card's parts -
+   its heading, its line of pills and its body - side by side as columns, and the issue's title
+   was squeezed into a column of its own. The owner read it at the middle widths: "the hover card
+   seems to be broken up into three columns for some reason ... the title is compressed into this
+   one tiny little column", with "It doesn't do that on the large view" - at 1280 px and above the
+   floor does not hold (dispatch://INFRA-1196/ask/b3a37684-e6e4-46e1-8ee3-0a052995442c, c-fixes
+   row 30). The card is no press target: it draws on hover alone, any press dismisses it, and the
+   reference under it is the target the press lands on. So nothing in it takes the floor, and each
+   part of it keeps the display and the size its own classes give it. The selectors carry the
+   card's id, (1,0,1), which outranks the floor's `a:not(.prose a):not(.dispatch-inline-link)`,
+   (0,2,1). */
+@media (width < 80rem) and (any-pointer: coarse) {
+  #ref-preview a,
+  #ref-preview button {
+    display: revert-layer;
+    align-items: revert-layer;
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+}
+
+@media (width < 80rem) and (any-pointer: fine) {
+  input.ds-control {
+    font-size: revert-layer;
+  }
+}
+
+@media (any-pointer: coarse) {
+  /* A design control's square, and the box a field or a native select stands in, marked
+     `ds-press` where no label carries it: a replaced element draws no `::after`, so it took no
+     square of its own and answered a press in its 36 px line alone (the audit of
+     `e2e/header-ask-card.e2e.ts` at 390 px: the Due date and Repository boxes, and the reading
+     column's version select). The square stands on that box, as a design control's label
+     carries it for the field inside it. */
+  .ds-control:is(a, button, label, [role]),
+  .ds-press {
+    position: relative;
+  }
+
+  .ds-control:is(a, button, label, [role])::after,
+  .ds-press::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+
+  /* A field inside the box that carries its square - its design control's label, or a box
+     marked `ds-press` - stands above that square, so a press on the field lands on the field
+     itself and one beside it on the box, which hands it on to the field
+     (dispatch://INFRA-6758). A native select takes the lift in a `ds-press` box, where it
+     stands in the line; inside a label it is left alone, since the select a label holds is the
+     invisible one laid over a design control's box (`ds-overlay`), and a position of its own
+     would put it back in the line and move everything beside it. */
+  label.ds-control > :is(input, textarea),
+  .ds-press > :is(input, textarea, select) {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* A control the same box draws over the field - the clear control at a box's right end
+     (`issue/RepoControl.tsx`, `issue/DueDateControl.tsx`) - is positioned already, so it takes
+     the lift alone: a position of its own would put it back in the line and move the box. */
+  :is(label.ds-control, .ds-press) > :is(button, a, [role]) {
+    z-index: 1;
+  }
+}
+
+/* The card's head line in the phone's reading view stands directly under the view's 44 px strip.
+   A square centred on a 36 px control there would reach into the strip's own, which is what held
+   the card's head 47 px down and its words 58 px from the window's top. So the head's controls
+   take a square that is not centred on them: it starts one pixel above the strip's foot and runs
+   44 px down, and the head's line stands 2 px higher, with its words within the 56 px
+   Verification v65 holds them to (row 15 of `e2e/header-ask-card.e2e.ts`;
+   `inbox/PhoneReadingView.tsx` says the arithmetic).
+
+   The square starts at 43 and the head's line at 46, so a press 21 px above a control's centre
+   - a press the control owes an answer (WCAG 2.5.5, read by the audit of
+   `e2e/header-ask-card.e2e.ts`) - lands inside it. 44 px and not 45: the head wraps to a second
+   line on a narrow screen, and a square that ran 45 px down shared its last pixel with the
+   square of the control under it, where a press at that pixel landed on the control below
+   (the audit's reading at 390 px, 2026-12-03). The strip over the head draws no More where its
+   panel holds nothing (`PhoneReadingView`), so the pixel the head's square shares with the
+   strip's carries no control of the strip's at the x of the head's own. */
+@media (any-pointer: coarse) {
+  [data-testid="inbox-reading-view"]
+    [data-ask-card-head]
+    .ds-control:is(a, button, label, [role])::after,
+  [data-testid="inbox-reading-view"] [data-ask-card-head] select.ds-control.ds-overlay {
+    top: -3px;
+    height: 44px;
+    transform: translateX(-50%);
+  }
+}
+
+/* The new issue page's title row holds one control of its own, the box that opens the title's
+   editor, at the row's start corner (`issue-page/IssueTitleRow.tsx`). It stands directly under
+   the header's state line, and its 44 px square reached one pixel into the square of the status
+   above it, where a press would go to whichever of the two the page draws over the other (the
+   pairwise check of `e2e/header-ask-card.e2e.ts`'s audit; step 9's review). The square keeps its
+   44 px and starts one pixel lower, which moves no line: the square hangs off a box that takes
+   no room in the row. */
+@media (any-pointer: coarse) {
+  button.ds-control[data-edit-title]::after {
+    top: calc(50% + 1px);
+  }
+}
+
+/* A design control that holds a checkbox or a radio, the Inbox row's mark (`MarkCheckbox`), is the
+   16 px mark's own box, and the press square around it is its `::after` at every pointer: the
+   short row it stands in opens on a press anywhere else, so a pointer that misses the box by a
+   little takes the mark rather than the row. The square is the design language's own 44 px touch
+   target (Part 3, 15.1), and it starts at the row's own top edge: a mark's press square never
+   reaches above its row, where a press belongs to whatever the shell draws there. A square
+   centred on the mark reached 8 px above the row, into the square the shell's Open navigation
+   keeps over the phone list's first row, and a press in the band they shared opened the
+   navigation (the 390 px press-square audit; the list's own words must stay within 56 px of the
+   window's top, `table-controls.ts`'s `PHONE_WORDS_TOP`, so the list cannot start lower
+   instead). The label is as tall as the row's line one (`self-stretch`), so the square lifts by
+   the row's own lead above that line alone - the 4 px of the column every row layout draws its
+   lines in (`py-1`, `InboxRowShell`'s children) - whatever height the line takes. */
+label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) {
+  position: relative;
+}
+
+label.ds-control:has(> input:is([type="checkbox"], [type="radio"]))::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -4px;
+  width: 44px;
+  height: 44px;
+  transform: translateX(-50%);
+}
+
+/* The mark itself stands above that square, as a design control's field does above its label's:
+   a press on the mark lands on the mark, and one beside it on the label, which hands it on. The
+   square is the label's own `::after`, so without this it takes every press on the mark's own
+   box - the box a pointer, and a row that presses it, aims at. */
+label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
+  position: relative;
+  z-index: 1;
+}
+
+/* A native select laid invisibly over the design language's control box (`dsOverlaySelect`) is
+   the box's size under a mouse, and under a finger 44 by 44 px or more, centred on the box: the
+   select is the target, and a replaced element draws no `::after`. */
+@media (any-pointer: coarse) {
+  select.ds-control.ds-overlay {
+    inset: auto;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
   }
 }
 
@@ -962,14 +1172,15 @@ html:has([data-issue-page]) {
   }
 }
 
-/* Below `xl` (1280 px at a 16 px default font) with a coarse pointer, the new issue page's fold
-   and inline controls in each row are exempt from the floor. A node's bullet is its fold
+/* Below `xl` (1280 px at a 16 px default font), where the floor above holds, a row of the new
+   issue page takes none of it on its fold control and its inline controls (part G, R1; the
+   floor itself stays as it is on every other page and control). A node's bullet is its fold
    control, the prototype's 18 by 24 px `.bul`, and 24 by 24 px at 760 px and below
    (`NODE_ROW_LAYOUT.foldControl`): nothing else in its row is a target beside it, so a 24 px
    circle on it meets no other target
    (WCAG 2.2's 2.5.8), and a 44 px box would push every row's words off their one left edge. A
    row's `dispatch-inline-link` controls ("more", Reply, Copy reference, Keep open) and the
-   links in its words stand in a line of text, keep its line box and take the 6 px of padding
+   links in its words stand in a line of text, keep its line box and take the 8 px of padding
    above, which reaches 24 px at 12 px. An open question's option is such a control too and
    takes none of the floor, but it is no part of a line of text: it lays out its dot and its
    words side by side on their first baseline (`pageRowOption`'s `flex items-baseline`), which
@@ -1000,18 +1211,70 @@ html:has([data-issue-page]) {
   }
 }
 
-/* On a phone the Inbox page's short row opens on a press anywhere in it (`InboxRowShell`), and a
-   thread row's title link on its line one, `[data-inbox-row-head]`, opens the same row in place
-   (`ThreadTitle`'s `onOpen`). The row, its whole width and height, is then that link's target
-   (WCAG 2.2's 2.5.8, an equivalent target), so the link takes none of the 44 px floor above and
-   line one keeps its words' 20 px: the first row's words start right under the page's one bar,
-   whichever kind of row it is. The link keeps the floor's `inline-flex`, inside which
-   `ThreadTitle` cuts its line. Its `[href]` keeps it above the floor's
+/* On the Inbox page's phone layout, below its split width (`INBOX_PHONE_VIEWPORT_QUERY`), a
+   row opens on a press anywhere in it (`InboxRowShell`), and its key on its line one,
+   `[data-inbox-row-head]`, opens the same row in place on a plain click (`PhoneRowKey`). The row,
+   its whole width and height, is then that link's target (WCAG 2.2's 2.5.8, an equivalent
+   target), so where the 44 px floor above holds the link takes none of it and line one keeps its
+   words' 20 px: the first row's words start right under the page's one bar, whichever kind of row
+   it is. Its width is its own classes' (`revert-layer`): a project document's name keeps the
+   64 px it shortens to (`RowParts.tsx`'s `placeWords`). Its `[href]` keeps it above the floor's
    `a:not(.prose a):not(.dispatch-inline-link)`. */
-@media (max-width: 767px) and (any-pointer: coarse) {
+@media (max-width: 1023px) and (any-pointer: coarse) {
   [data-inbox-row-head] a[data-inbox-owner][href] {
-    min-width: 0;
+    min-width: revert-layer;
     min-height: 0;
+  }
+}
+
+/* The Inbox's compact row beside the reading pane (spec R15; the panels design, 18.2) is 56 px
+   whichever pointer it is under, its line one 20 px. Its key and its title are links (the ask's
+   key and the thread's subject, the links `o` follows), which the 44 px floor above would make
+   44 px boxes in that 20 px line: under a finger the row itself is their target, as the phone
+   row's key's is (a press anywhere in the row opens it in the column), so they keep their words'
+   height and the width their own classes give them (`revert-layer`), a project document's name
+   its 64 px. Three attributes outrank the floor's `a:not(.prose a):not(.dispatch-inline-link)`,
+   (0,2,2). */
+@media (width < 80rem) and (any-pointer: coarse) {
+  [data-inbox-compact-row] [data-inbox-row-line] a[href] {
+    min-width: revert-layer;
+    min-height: 0;
+  }
+}
+
+/* The compact row's mark checkbox (spec R15; the panels design, 18.2): under a fine pointer it
+   takes the avatar's place, over it, while the pointer is on the row, while the focus is in it
+   and while any row of the list is marked (`data-inbox-marking` on the list), and the avatar
+   gives way under it then; the rest of the time the avatar shows. It stays in the page and keeps
+   its Tab stop while unseen, as a row's own controls did (`ROW_HAND_REVEAL`). Under a coarse
+   pointer there is no hover, so it stands before the avatar on every row, and it stacks over
+   the avatar beside it: its 44 px press square (`MarkCheckbox`) reaches over the avatar's left
+   part, and a press there is the checkbox's, not the avatar's (the audit of press squares,
+   `e2e/header-ask-card.e2e.ts`). The fine rules hold only where no pointer of the device is
+   coarse, as this file's touch rules read it. */
+@media (any-pointer: coarse) {
+  [data-inbox-row-check] {
+    position: relative;
+    z-index: 1;
+  }
+}
+
+@media not all and (any-pointer: coarse) {
+  [data-inbox-row-check] {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    opacity: 0;
+  }
+
+  :is([data-inbox-row]:hover, [data-inbox-row]:focus-within, [data-inbox-marking])
+    [data-inbox-row-check] {
+    opacity: 1;
+  }
+
+  :is([data-inbox-row]:hover, [data-inbox-row]:focus-within, [data-inbox-marking])
+    [data-inbox-row-face] {
+    opacity: 0;
   }
 }
 
@@ -1025,22 +1288,26 @@ html:has([data-issue-page]) {
    each button also takes back the display its own classes give it, which the floor's
    `inline-flex`, in no layer, would outrank: a kind's chip is hidden at 760 px and below until
    the box holds the caret (`pageComposer.chip`). A menu or a dialog the box opens, and the
-   reference picker's list, keep the floor, as every box's do. */
-html:has([data-issue-page])
-  [data-issue-composer]
-  button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
+   reference picker's list, keep the floor, as every box's do.
+
+   `[data-issue-composer]` is the box the new issue page's composer draws and no other
+   (`features/issue-page/IssueComposer.tsx`, the one caller that gives `MentionComposer` an
+   `outline`), so the rules take no `html:has()` scope: under one, adding a single row to the
+   page recalculated the style of 84 elements of it at 390 px and 101 at 1440 px, against the
+   100 the row of `e2e/issue-page-d.e2e.ts` holds one added row to, because every element added
+   under `[data-issue-page]` asks the engine to judge `html`'s `:has()` again and it then walks
+   the page for what these rules name (decision 176). */
+[data-issue-composer] button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
   min-width: 24px;
   min-height: 24px;
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
-  html:has([data-issue-page])
-    [data-issue-composer]
-    button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
+  [data-issue-composer] button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
     display: revert-layer;
   }
 
-  html:has([data-issue-page]) [data-issue-composer] textarea:not([role="dialog"] *) {
+  [data-issue-composer] textarea:not([role="dialog"] *) {
     min-width: revert-layer;
     min-height: revert-layer;
   }
@@ -1057,27 +1324,70 @@ html:has([data-issue-page])
   --blockquote-color: var(--color-editor-quote-ink);
 }
 
-/* A wide code block scrolls inside a node's words instead of widening its row. */
-[data-node-words] .dispatch-markdown pre {
+/* A wide code block in a Markdown body scrolls sideways inside itself, as a table does
+   (`:is(.dispatch-doc .milkdown, .dispatch-markdown) table` below), so neither its row nor the
+   page is ever wider than the screen. The rule covers every Markdown body - a comment, an ask,
+   a message, a node's words: a code block in a card was clipped at the card's edge, with no
+   way to read what it cut and nothing saying it had cut anything (step 9's review, fix 28; the
+   design's Part 5, 21.2 rule 10). A picture is never wider than the words: Tailwind's
+   preflight, and for a Dispatch picture the rules on a node's words further down, hold it to
+   their width.
+
+   A block that scrolls says so: its bar is drawn thin rather than hidden, and its gutter is
+   held, so a reader sees that the block carries more than its width shows. */
+.dispatch-markdown pre {
   display: block;
   max-width: 100%;
   overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
 }
 
-/* Draw the table as its own scroll box, sized to its columns unless the host is narrower. */
+/* A table's heads and its cells start and end on one column. `prose` zeroes the start padding
+   of one of the two and keeps the other's, which drew a Dashboard table's headers about 12 px
+   left of the cells under them (the triage's item 22; the design's Part 5, 21.2 rule 6). The
+   column between two cells is the cell padding the rule above the row keeps. */
+.dispatch-markdown :is(th, td):first-child {
+  padding-inline-start: 0;
+}
+
+.dispatch-markdown :is(th, td):last-child {
+  padding-inline-end: 0;
+}
+
+/* Tailwind preflight collapses table borders and zeroes cell padding, and the editor library
+   ships no table rules of its own, so a Markdown table renders as run-together text without
+   these. The table is its own scroll box, sized to its columns unless its host is narrower
+   (#7039).
+
+   A table wider than the document scrolls inside itself and says so, as every other wide block
+   does (`.dispatch-markdown pre` above): its bar is drawn thin, not hidden (the triage's item 22;
+   the design's Part 5, 21.2 rule 10). Unlike a code block, a table keeps no stable vertical
+   scrollbar gutter: Chromium leaves the last column past the end of its horizontal scroll
+   range by that gutter's width. The rule covers every Markdown body - a comment, an ask, a
+   message, a node's words - as well as a document's reading: a table in a card was clipped at
+   the card's edge with nothing saying it had cut anything (step 9's review, fix 28). */
 :is(.dispatch-doc .milkdown, .dispatch-markdown) table {
   display: block;
   width: max-content;
   max-width: 100%;
   overflow-x: auto;
   border-collapse: collapse;
+  scrollbar-width: thin;
 }
 
+/* A cell breaks between its words, and inside a word only where one word is wider than the
+   column: `anywhere` broke every cell at the column's edge, which drew "Fi/nd/in/gs" and
+   "Comman/d-line" in a document's table (the triage's item 22; the design's Part 5, 21.2
+   rule 4). `break-word` leaves the cell's own smallest width at its longest word, so a table
+   whose columns do not fit scrolls in its own box rather than squeezing them (#7039), and a
+   word wider than that box breaks rather than running past it. */
 :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) {
   border: 1px solid var(--color-editor-quote-line);
   padding: 0.375rem 0.75rem;
   text-align: left;
   vertical-align: top;
+  overflow-wrap: break-word;
 }
 
 :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td)[data-proof-text-align="center"] {
@@ -1897,18 +2207,6 @@ html:has([data-issue-page])
   .proof-typed-block-ask
   [data-dispatch-ask-footer]
   .dispatch-markdown
-  pre
-  code {
-  background: none;
-  color: inherit;
-  font-weight: inherit;
-  padding: 0;
-}
-
-:is(.dispatch-doc, .dispatch-markdown)
-  .proof-typed-block-ask
-  [data-dispatch-ask-footer]
-  .dispatch-markdown
   blockquote {
   border-inline-start: 0.25rem solid var(--tw-prose-quote-borders);
   font-style: italic;
@@ -1949,4 +2247,65 @@ html:has([data-issue-page])
 .dispatch-doc code::before,
 .dispatch-doc code::after {
   content: none;
+}
+
+/* Count an inline code chip's side padding on every wrapped fragment, so a long chip stays
+   inside the card's content edge (12 px on a phone), rather than painting its last padding
+   into that inset. Code blocks keep their own scrolling box. */
+[data-ask-card] .dispatch-markdown :not(pre) > code {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/* A compact Inbox row's preview is 12 px on both layouts. Keep inline code on that type step
+   rather than shrinking it again by prose's relative code size, including in an ask footer. */
+[data-inbox-row] [data-inbox-row-line="two"] [data-inbox-row-text] .dispatch-markdown code {
+  font-size: var(--text-xs);
+}
+
+:is(.dispatch-doc, .dispatch-markdown)
+  .proof-typed-block-ask
+  [data-dispatch-ask-footer]
+  .dispatch-markdown
+  pre
+  code {
+  background: none;
+  color: inherit;
+  font-weight: inherit;
+  padding: 0;
+}
+
+/* A document drawn inside an ask card is read beside the question it is about, not as a page of
+   its own: inside the card it takes the design language's type and spacing (the design's Part 3,
+   15.1, and Part 5, 21.2 rules 1 and 2), where the document page's prose draws 16 px text and
+   10 px/20 px block margins, neither of which is on the design's scale. Every block the editor
+   draws carries `data-block-id`, and a typed block `data-proof-block-type`, so the rules name
+   those rather than the library's element selectors; each outranks `.milkdown <element>` (0,1,1),
+   which is unlayered, so the declarations below are the cascaded ones. Headings keep the sizes
+   `.dispatch-doc .milkdown h1-h3` gives them, which are the design's own.
+
+   The step between blocks is 24 px, the step of the scale nearest the prose's own 20 px, so a
+   document keeps the rhythm and the height it reads at: 12 px took a sixth off a long one, and
+   row 18 of the rows file reads a seeded document drawn over 100,000 px tall. */
+[data-ask-body] .dispatch-doc :is([data-block-id], [data-proof-block-type]) {
+  margin-top: 24px;
+  margin-bottom: 8px;
+}
+
+[data-ask-body] .dispatch-doc :is([data-block-id], [data-proof-block-type]):first-child {
+  margin-top: 0;
+}
+
+[data-ask-body]
+  .dispatch-doc
+  :is([data-block-id], [data-proof-block-type]):not(h1, h2, h3, h4, h5, h6) {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+
+/* The version's own heading over that document ("Version 2 · just now", `doc/VersionView.tsx`),
+   which the card draws at the design's 14 px with the time inside it. */
+[data-ask-body] section[aria-label^="Document version"] > h2 {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
 }

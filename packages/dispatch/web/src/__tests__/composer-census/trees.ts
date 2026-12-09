@@ -58,15 +58,13 @@ import { type Item, type TreeKind, type Walked, walkUp } from "./walk";
  *
  * A composer's mounts are followed up to the routes. The two ask fields' are followed up to the
  * component that holds each and not past it: the answer field's to the ask body (`ASK_BODY`),
- * the reply composer's to the ask card (`ASK_CARD`), whose thread holds it, and to the Inbox
- * reading pane's approval request too (`APPROVAL_EXCHANGE`), which draws the ask's inline thread
- * alone (`AskThread`), with no card around it. Every host draws an ask in one card, which draws
- * one body, or its thread in that one box, and their drafts are the ask's, by its id, in stores
- * that outlive every body, card and box (`answer-drafts.ts`, `reply-drafts.ts`). So a place
- * above the body, the card or the box that hides, ends or keys it, or draws it for another ask,
- * does to its field what its own conditionals do to it, and the body, the card or the box drawn
- * for that ask again holds the ask's drafts. A field drawn outside them is followed up to the
- * routes.
+ * and the reply composer's to the ask card (`ASK_CARD`), whose thread holds it. Every host draws
+ * an ask in one card, which draws one body, or its thread in that one box, and their drafts are
+ * the ask's, by its id, in stores that outlive every body, card and box (`answer-drafts.ts`,
+ * `reply-drafts.ts`). So a place above the body, the card or the box that hides, ends or keys
+ * it, or draws it for another ask, does to its field what its own conditionals do to it, and
+ * the body, the card or the box drawn for that ask again holds the ask's drafts. A field drawn
+ * outside them is followed up to the routes.
  */
 interface FieldBase {
   readonly homes: ReadonlySet<string>;
@@ -94,10 +92,6 @@ const ASK_BODY = "features/ask-body/AskBody.tsx#AskBody";
 /** The ask card, whose thread holds an ask's reply composer. */
 const ASK_CARD = "features/inbox/AskCard.tsx#AskCard";
 
-/** The Inbox reading pane's approval request, which holds an ask's reply composer, in the
- *  inline thread it draws with no card (`AskThread`). */
-const APPROVAL_EXCHANGE = "features/inbox/ReadingPane.tsx#ApprovalExchange";
-
 const DRAFT_FIELDS: readonly DraftField[] = [
   {
     component: "features/conversation/MentionComposer.tsx#MentionComposer",
@@ -107,7 +101,7 @@ const DRAFT_FIELDS: readonly DraftField[] = [
   {
     component: "features/inbox/AskThread.tsx#AskReplyComposer",
     homes: new Set(["useReplyDraft"]),
-    upTo: new Set([ASK_CARD, APPROVAL_EXCHANGE]),
+    upTo: new Set([ASK_CARD]),
   },
   {
     formProp: "form",

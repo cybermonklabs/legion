@@ -241,8 +241,9 @@ function paintAcrossTasks(
  *  A detached builder opts into preserving nodes. Without either callback, painting takes one task. */
 export type RenderedMarkdownOptions = {
   /** The shape each Dispatch picture's `DispatchPicture` takes: `block` (the default) at the
-   *  column's width, `inline` as a thumbnail beside its caption. */
-  pictures?: "block" | "inline";
+   *  column's width, `inline` as a thumbnail beside its caption, `line` as a thumbnail the
+   *  height of the line it stands in. */
+  pictures?: "block" | "inline" | "line";
   /** The surface's last pass over its rendered element (`DecorateMarkdown`); none by default. */
   decorate?: DecorateMarkdown;
   /** Called after each render lands; none by default. */

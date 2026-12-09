@@ -682,16 +682,3 @@ export async function seedScaleCopy(census: ScaleCensusKey): Promise<{
   if (copy === undefined) throw new Error(`the scale seed wrote no copy of ${census}`);
   return { copy, reader };
 }
-
-/**
- * Writes the copy of INFRA-3149 alone, the largest of the three, for a row that reads one copy:
- * the header's reading of its labels (the plan's g24, check `c-header-labels`), of which the
- * other two copies, minutes more of writing and of the block index's drain, change nothing. The
- * reader has read none of it.
- */
-export function seedLargestScaleCopy(): Promise<{
-  readonly copy: ScaleCopy;
-  readonly reader: string;
-}> {
-  return seedScaleCopy("INFRA-3149");
-}

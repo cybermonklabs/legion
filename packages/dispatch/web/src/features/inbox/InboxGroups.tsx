@@ -1,8 +1,7 @@
 import type { ReactNode } from "react";
-
 import { DisclosureToggle } from "../../components/DisclosureToggle";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { borderDefault, linkHoverText, linkText } from "../../theme/shell-classes";
 import type { InboxGroup } from "./grouping";
 import type { InboxListRow } from "./list-row";
 
@@ -47,13 +46,17 @@ export function groupItems({
       // leaving it a child of the `<ul>`, which is a list element with a child that is no list
       // item (axe's `list`, serious). The band divider is an item of the list it divides.
       <li className="pt-2" key={`heading-${group.key}`}>
-        {/* A band divider, not a heading that competes with the rows under it. */}
-        <h2 className={`text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}>
+        {/* A band divider, not a heading that competes with the rows under it: 12 px weight
+            600 in the quiet colour, the design's size for a group's heading, and no capitals,
+            which the design language has none of (Part 3, 15.1 and 15.2; the Inbox list's
+            item 7, which read the bands at 14 px regular). The toggle sets its own words at
+            14 px, so the band's size is laid over it. */}
+        <h2>
           <DisclosureToggle
             expanded={!folded}
             label={`${group.label} (${group.rows.length})`}
             onToggle={() => onToggleFold(group.key)}
-            textClassName={textMutedOnCanvas}
+            textClassName={`${textMutedOnCanvas} text-xs! font-semibold!`}
           />
         </h2>
       </li>
@@ -63,8 +66,12 @@ export function groupItems({
     ...rows.map((row) => renderRow(row)),
     held > 0 && !folded ? (
       <li key={`more-${group.key}`}>
+        {/* A ghost control of the one control height, starting on the list's edge, as every
+            control that starts a line of the design language does: an outlined button about
+            44 px tall stood alone among the rows (the design's Part 5, 21.2 rule 3; the Inbox
+            list's item 3). `ds-control` keeps a finger's 44 px press square around it. */}
         <button
-          className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
+          className={dsGhostControlStart}
           data-inbox-show-more={group.key}
           onClick={() => onShowMore(group.key)}
           type="button"

@@ -313,7 +313,9 @@ test("a comment thread, a message conversation and an Agent thread are drawn ali
       ).toBeVisible();
       await expect(body.locator("[data-inbox-thread-turn]"), kind).toHaveCount(3);
       await expect(body.locator("[data-inbox-thread-unread]"), kind).toHaveCount(2);
-      await expect(body.getByText("New", { exact: true }), kind).toHaveCount(2);
+      // Each unread message carries the one unread mark, the blue dot, where a filled "NEW" chip
+      // stood (the design's Part 2, 9.2 row 8; step 9's review, fix 5).
+      await expect(body.getByRole("img", { exact: true, name: "Unread" }), kind).toHaveCount(2);
     }
   } finally {
     await alice.close();

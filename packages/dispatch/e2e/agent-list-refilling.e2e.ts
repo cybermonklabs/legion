@@ -157,7 +157,11 @@ async function expectNoAbsenceClaim(page: Page): Promise<void> {
   await expect(page.getByText("No reference matches.")).toHaveCount(0);
   await expect(page.getByText(/may have ended/)).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Subscribers: \d/ })).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: /^Reaches \d/ })).toHaveCount(0);
+  await expect(
+    page
+      .getByRole("heading", { name: /^Reaches \d/ })
+      .or(page.getByRole("button", { name: /^Reaches \d/ }))
+  ).toHaveCount(0);
   await expect(page.getByRole("img", { exact: true, name: "Not running" })).toHaveCount(0);
   await expect(page.getByTestId("issue-route-unreachable")).toHaveCount(0);
 }
@@ -192,8 +196,7 @@ async function openReferencePicker(page: Page): Promise<Locator> {
   return openRefPicker(field, "@");
 }
 
-/** The ask's Reaches list, which the chevron beside its asker's name opens in a popover on its
- *  card: opened, and answered. */
+/** Opens the actual Reaches disclosure or the supported direct-body recipient popover. */
 async function askRecipients(page: Page, askId: string): Promise<Locator> {
   return openAskRecipients(page.getByTestId(`ask-${askId}`));
 }

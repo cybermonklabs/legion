@@ -409,6 +409,22 @@ export function putProjectDefaultRepository(
   );
 }
 
+/** `PUT /api/v1/issues/{key}/design-gates`: the steps the Legion daemon's design gate holds this
+ *  issue's tree on, each naming the document it reviews and whether the gate holds on it, as the
+ *  daemon records them. The issue read answers them (`design_gates`), and the header and the
+ *  sidebar's Review group draw a step for each (`features/issue/gated-steps.ts`). */
+export function putIssueDesignGates(
+  issue: string,
+  gates: Body<"/api/v1/issues/{key}/design-gates", "put">["gates"],
+  options: ApiOptions = {}
+) {
+  return put(
+    "/api/v1/issues/{key}/design-gates",
+    { body: { gates }, params: { key: issue } },
+    options
+  );
+}
+
 /** Mints a personal agent token for `login`; the returned bearer acts for that human. */
 export async function mintAgentToken(name: string, login: string): Promise<string> {
   const minted = await post("/api/v1/me/agent-tokens", { body: { name } }, { login });

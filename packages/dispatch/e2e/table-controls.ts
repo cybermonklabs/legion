@@ -25,11 +25,18 @@ import {
 } from "./filters";
 import { nextFrames } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
+import {
+  hidePhoneOptions,
+  onPhonePage,
+  openFilterFields,
+  openViewFields,
+  phoneOptions,
+  showPhoneOptions,
+} from "./inbox-filter";
 import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
-import { isPhone } from "./reading-pane";
-import { expandedState, settledState } from "./settled";
+import { hasReadingPane } from "./reading-pane";
+import { expandedState, settledState, settledValue } from "./settled";
 import { assertPageFits } from "./unclipped";
 
 /** The ten pages R8 names, spelled as a failure spells them. */
@@ -338,7 +345,12 @@ export async function heightOf(locator: Locator): Promise<number> {
 
 const PHONE_BAR_HEIGHT = 44;
 const PHONE_WORDS_TOP = 56;
-const PHONE_ASK_BODY_TOP = 56;
+/** How far down the screen an opened card's own words may start at 390 px: the reading view's
+ *  44 px strip, the card's one 36 px head line and the design's 12 px step under it (Part 5,
+ *  21.2 rule 2). The 56 px above was measured for a reading view that drew no head over the
+ *  card; the owner's finding of 2026-11-30 16:03Z puts the priority and Snooze there
+ *  (difference 18; dispatch://INFRA-6758 c-fixes row 15, Verification v25). */
+export const PHONE_ASK_BODY_TOP = 92;
 
 interface PhoneBarScene {
   readonly count: number;
@@ -442,14 +454,22 @@ async function expectPhoneHeight(locator: Locator, where: string): Promise<void>
   expect(Math.abs(height - PHONE_BAR_HEIGHT), `${where}: ${height}px high`).toBeLessThanOrEqual(1);
 }
 
+// The bar's own line, in reading order: the item's controls in its leading slot (Back and the
+// two steps, portalled there by the open item's head), then the selection's own Clear and its
+// overflow. The item's More is not among them: it stands only where its panel holds something,
+// and the card carries every control of the item in its own frame head (`PhoneReadingView`'s
+// `menuHolds`).
 const PHONE_SELECTION_BUTTONS = [
   "Back to the Inbox list",
   "Previous item",
   "Next item",
-  "More",
   "Clear selection",
   "More selection actions",
 ];
+
+/** How many of the bar's buttons are the open item's, in its leading slot: Back and the two
+ *  steps (`Inbox.tsx`'s `phone.leading` and the head's portal). */
+const ITEM_CONTROLS_IN_BAR = 3;
 
 async function expectPhoneSelectionLine(
   selection: Locator,
@@ -473,7 +493,11 @@ async function expectPhoneSelectionLine(
     const { left, right, width } = node.getBoundingClientRect();
     return { left, right, width };
   });
-  const line = [...controls.slice(0, 4), words, ...controls.slice(4)];
+  const line = [
+    ...controls.slice(0, ITEM_CONTROLS_IN_BAR),
+    words,
+    ...controls.slice(ITEM_CONTROLS_IN_BAR),
+  ];
   const boxes = line.map(({ name, left, width }) => ({ left, name, width }));
   await test.info().attach(`${where}: ${count}`, {
     body: JSON.stringify({ bar, boxes, count: words }),
@@ -492,17 +516,19 @@ async function expectPhoneSelectionLine(
   ).toEqual([]);
   // These buttons touch. Chromium can round a fractional probe onto the next button, so
   // probe the first and last integer CSS pixels inside each box, and its center.
-  const itemTargets = await selection.getByRole("button").evaluateAll((buttons) =>
-    buttons.slice(0, 4).map((button) => {
-      const { bottom, height, left, right, top, width } = button.getBoundingClientRect();
-      const misses: string[] = [];
-      for (const x of [Math.ceil(left), Math.floor((left + right) / 2), Math.ceil(right) - 1]) {
-        for (const y of [Math.ceil(top), Math.floor((top + bottom) / 2), Math.ceil(bottom) - 1]) {
-          if (!button.contains(document.elementFromPoint(x, y))) misses.push(`${x},${y}`);
+  const itemTargets = await selection.getByRole("button").evaluateAll(
+    (buttons, count) =>
+      buttons.slice(0, count).map((button) => {
+        const { bottom, height, left, right, top, width } = button.getBoundingClientRect();
+        const misses: string[] = [];
+        for (const x of [Math.ceil(left), Math.floor((left + right) / 2), Math.ceil(right) - 1]) {
+          for (const y of [Math.ceil(top), Math.floor((top + bottom) / 2), Math.ceil(bottom) - 1]) {
+            if (!button.contains(document.elementFromPoint(x, y))) misses.push(`${x},${y}`);
+          }
         }
-      }
-      return { height, misses, name: button.getAttribute("aria-label"), width };
-    })
+        return { height, misses, name: button.getAttribute("aria-label"), width };
+      }),
+    ITEM_CONTROLS_IN_BAR
   );
   expect(
     itemTargets.filter(({ height, misses, width }) => height < 44 || width < 44 || misses.length),
@@ -557,14 +583,28 @@ export async function expectPhoneInboxOneRow(
   await expect(bar).toBeHidden();
   await expectPhoneHeight(strip, `${where}: the reading strip`);
   await expect(strip.getByRole("link", { name: new RegExp(scene.issue) })).toBeVisible();
-  // The ask card shows no urgency label on any surface but a decision block, the strip included;
-  // its edge and its name keep the urgency.
+  // The urgency stands in the card's own frame head over the question, in the one place the card
+  // names it (`UrgencyWord`'s `card` place; `AskCard`'s doc: the head replaces the urgency tab
+  // the card hung over its edge, which the strip carried). The strip carries Back and the issue.
+  await expect(card.locator("[data-ask-urgency]")).toHaveText("High");
+  // The strip's own controls. More stands only where its panel holds something: the card
+  // carries every control of the item in its own frame head, so the panel is empty over an open
+  // question and a control that opens nothing is not drawn (`PhoneReadingView`'s `menuHolds`).
+  // The bar that replaces the strip below does draw it, since the selection's Snooze and Dismiss
+  // go in its panel.
   await expect(strip).not.toContainText("HIGH");
   await expect(card).toHaveAccessibleName("Urgency: High");
-  const readingButtons = ["Next item", "Previous item", "Back to the Inbox list", "More"];
-  for (const name of readingButtons) {
+  for (const name of ["Next item", "Previous item", "Back to the Inbox list"]) {
     await expect(strip.getByRole("button", { exact: true, name })).toBeVisible();
   }
+  await expect(
+    strip.getByRole("button", { exact: true, name: "More" }),
+    `${where}: the strip draws More over a card whose head holds the item's controls`
+  ).toHaveCount(0);
+  await expect(
+    card.locator("[data-ask-card-head]"),
+    `${where}: the card's own frame head, which holds the controls the strip's More would`
+  ).toBeVisible();
   await expectPhoneAskBody(card, scene.question, `${where}: opened question`);
   await expectPhoneFixedPart(page, `${where}: opened question`);
   await expect(view.getByRole("checkbox")).toHaveCount(0);
@@ -577,16 +617,26 @@ export async function expectPhoneInboxOneRow(
   await expectPhoneAskBody(card, scene.question, `${where}: opened question, one row marked`);
   await expectPhoneFixedPart(page, `${where}: opened question, one row marked`);
   const selectionButton = (name: string) => selection.getByRole("button", { exact: true, name });
-  // Next item comes first so the control without the portal fails on its locator.
-  for (const name of readingButtons) {
+  // Next item comes first so the control without the portal fails on its locator. The bar's
+  // own overflow is named "More selection actions" (`SelectionBar`), where the strip's
+  // is "More": the bar holds the selection's Snooze and Dismiss behind it, and the item's
+  // controls stand in its leading slot beside Back.
+  for (const name of ["Next item", "Previous item", "Back to the Inbox list"]) {
     await expect(selectionButton(name)).toBeVisible();
   }
   await expectPhoneSelectionLine(selection, "1 selected", where);
-  const more = selectionButton("More");
-  const itemMenu = view.locator("[data-inbox-more-menu]");
-  await more.click();
+  const more = selectionButton("More selection actions");
+  await expect(more, `${where}: the selection bar's own overflow`).toBeVisible();
+  // The item's own controls stand in the card head's "⋯" menu (`AskFrameHead`'s `AskMoreMenu`,
+  // `[data-ask-more]` over `[data-ask-more-menu]`), so the strip and the bar draw none of their
+  // own for the item. A press opens that menu and a press closes it again. The bar's own
+  // overflow holds the selection's actions, read below with the rows marked.
+  const itemMore = card.locator("[data-ask-more]").first();
+  const itemMenu = card.locator("[data-ask-more-menu]").first();
+  await expect(itemMore, `${where}: the card head's "⋯"`).toBeVisible();
+  await itemMore.click();
   await expect(itemMenu).toBeVisible();
-  await more.click();
+  await itemMore.click();
   await expect(itemMenu).toBeHidden();
 
   const answer = view.getByRole("textbox", { name: "Your answer" });
@@ -728,7 +778,8 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
   const options = bar.getByRole("button", { name: "Inbox options" });
   const panel = page.getByRole("dialog", { name: "Inbox options" });
   await options.click();
-  await expect(panel.getByRole("link", { name: "Answered by you" })).toBeVisible();
+  // The sheet is one field list (the panels design, 9): Done first, where Answered by you stood.
+  await expect(panel.locator("[data-done-control]")).toBeVisible();
   await expect(panel.getByRole("button", { exact: true, name: "All" })).toHaveAttribute(
     "aria-pressed",
     "true"
@@ -736,8 +787,11 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
   const blocked = panel.getByRole("button", { name: `Blocked on you: ${scene.count} items` });
   await expect(blocked).toHaveText(`Blocked on you ${scene.count}`);
   await expect(blocked.getByText(String(scene.count), { exact: true })).toBeVisible();
-  for (const name of ["Filter", "Mark all read", "View"]) {
-    await expect(panel.getByRole("button", { exact: true, name })).toBeVisible();
+  // Mark all read stays a control of the sheet; the Filter fields and View's groups stand in it
+  // themselves, under their headings, with no Filter or View trigger.
+  await expect(panel.getByRole("button", { exact: true, name: "Mark all read" })).toBeVisible();
+  for (const name of ["Filter", "List", "Threads"]) {
+    await expect(panel.getByRole("group", { exact: true, name })).toBeVisible();
   }
   await expect(panel.getByRole("button", { exact: true, name: "New message" })).toHaveCount(0);
 
@@ -747,12 +801,19 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
   await expect(options.locator("span[aria-hidden=true]")).toHaveText("3");
   await expect(bar.getByRole("button", { name: "Clear filters" })).toHaveCount(0);
   await options.click();
-  const filter = await openFilterPanel(page);
-  const removes = filter.getByRole("button", { name: REMOVE_CHIP });
-  await expect(removes).toHaveCount(3);
-  for (const name of [/Priority.*P0/i, /Urgency.*High/i, /Type.*Question/i]) {
-    await expect(removes.filter({ hasText: name })).toBeVisible();
+  // Each narrowing is the value of its own field in the sheet, with no chip (the panels design,
+  // F14), and Clear filters stands at the fields' foot (F12).
+  await expect(panel.getByRole("button", { name: REMOVE_CHIP })).toHaveCount(0);
+  for (const [field, word] of [
+    ["priority", "P0"],
+    ["urgency", "High"],
+    ["type", "Question"],
+  ] as const) {
+    await expect(
+      panel.getByRole("button", { exact: true, name: `Filter by ${field}` })
+    ).toContainText(word);
   }
+  await expect(panel.getByRole("button", { exact: true, name: "Clear filters" })).toHaveCount(1);
 }
 
 /** The `data-control` values `root` draws, each once and sorted: what a row compares against
@@ -833,23 +894,48 @@ export async function closeControlPanel(within: Locator | Page): Promise<void> {
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
 }
 
-/** Ticks one value of one of the Inbox's four fields, from the panel its one trigger opens, and
- *  leaves neither the popover nor the panel open. `within` is the surface whose row holds the
- *  trigger: the page, or the drawer. */
+/** Ticks one value of one of the Inbox's fields, from where the surface draws them
+ *  (`openFilterFields`): the panel its one trigger opens, or on the page's phone layout the Inbox
+ *  options sheet, which draws the fields itself and has no Filter trigger (the panels design, 9).
+ *  Leaves neither the popover nor that panel or sheet open. `within` is the surface whose row
+ *  holds the trigger: the page, or the drawer. */
 export async function pickInboxField(
   page: Page,
   field: string,
   option: RegExp,
   within: Locator | Page = page
 ): Promise<void> {
-  await openFilterPanel(page, within);
+  await openFilterFields(page, within);
   const trigger = page.getByRole("button", { name: `Filter by ${field}` });
   if ((await expandedState(`the ${field} filter`, trigger)) === "shut") await trigger.click();
   await page.getByRole("option", { name: option }).first().click();
   // The popover stays open on a pick, as a multi-select does; its own trigger shuts it.
   await trigger.click();
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
-  await closeControlPanel(within);
+  if (onPhonePage(page, within)) await hidePhoneOptions(page);
+  else await closeControlPanel(within);
+}
+
+/** Shuts the filter panel `surface.panel` opened, as a reader shuts it: the panel holds the focus
+ *  once it opens, and Escape from inside it closes it. On the Inbox page's phone layout the fields
+ *  stand in the Inbox options sheet itself, which draws no Filter trigger (the panels design, 9;
+ *  `openFilterFields`), so Escape shuts the sheet there, where it shut the panel the sheet's
+ *  Filter trigger opened before. `where` names the page and its width. */
+export async function escapeFilterPanel(
+  page: Page,
+  surface: Surface,
+  where: string
+): Promise<void> {
+  await page.keyboard.press("Escape");
+  if (surface.openOptions === undefined) {
+    await expect(
+      control(rowControls(surface.root), CONTROL.panelTrigger),
+      `${where}: Escape left the filter panel open`
+    ).toHaveAttribute("aria-expanded", "false");
+  } else {
+    await expect(phoneOptions(page), `${where}: Escape left the Inbox options open`).toHaveCount(0);
+  }
+  await surface.shutOptions?.();
 }
 
 /** Presses one of the chips the project List's and the Board's shared filter panel holds -
@@ -872,16 +958,16 @@ export async function resetScroll(page: Page, firstRow: Locator): Promise<void> 
   });
 }
 
-/** The Inbox, at `/`, with its first row drawn. On a phone (`isPhone`) its row's first line - the
- *  Filter trigger, Mark all read, Blocked on you and View - stands in the panel Inbox options
- *  opens over the page (`ControlRow`'s `phone`), which is no second control row: the surface is
- *  read through the body, which holds the page and that panel, its row is every element there
- *  that carries the row's mark, and each act that reaches the first line opens that panel first
- *  (`showPhoneOptions`), which does nothing on a wider page, and finds its controls there
- *  (`rowControls`). */
+/** The Inbox, at `/`, with its first row drawn. On the phone layout its row's first line - Done,
+ *  the switch, the filter fields and View's sections - stands in the sheet Inbox options opens
+ *  over the page (`ControlRow`'s `phone`), which is no second control row and has no Filter or
+ *  View trigger (the panels design, 9): the surface is read through the body, which holds the
+ *  page and that sheet, its row is every element there that carries the row's mark, and each act
+ *  that reaches the first line opens that sheet (`openFilterFields`, `openViewFields`), which
+ *  opens the Filter panel or the View menu on a wider page instead. */
 async function openInbox(page: Page): Promise<Surface> {
   const main = page.getByTestId("main-content");
-  const phone = isPhone(page);
+  const phone = !hasReadingPane(page);
   const root = phone ? page.locator("body") : main;
   await page.goto("/");
   const firstRow = page.locator("[data-inbox-row]").first();
@@ -894,20 +980,14 @@ async function openInbox(page: Page): Promise<Surface> {
     head: main.getByRole("heading", { level: 1, name: "Inbox" }),
     // A narrowing every seeded row passes, the unread thread too, so Mark all read stays offered
     // in More under it.
-    narrow: async () => {
-      await showPhoneOptions(page);
-      await pickInboxField(page, "project", /^CORE,/);
-      await hidePhoneOptions(page);
-    },
+    narrow: () => pickInboxField(page, "project", /^CORE,/),
     openOptions: phone ? () => showPhoneOptions(page) : undefined,
     shutOptions: phone ? () => hidePhoneOptions(page) : undefined,
     panel: async () => {
-      await showPhoneOptions(page);
-      await openFilterPanel(page, root);
+      await (phone ? openFilterFields(page) : openFilterPanel(page, root));
     },
     display: async () => {
-      await showPhoneOptions(page);
-      await openDisplayMenu(page, "View", root);
+      await (phone ? openViewFields(page) : openDisplayMenu(page, "View", root));
     },
     select: async () => {
       await firstRow.getByRole("checkbox").first().click();
@@ -2113,9 +2193,16 @@ async function expectInboxBar(
   await page.goto(`/?agent=${encodeURIComponent(SURFACE_SESSION.actor.id)}`);
   await settledBar(page, name, bar, 1, `${where}, an agent narrowing on`);
   const panel = await openFilterPanel(page, page.getByTestId("main-content"));
+  // The agent narrowing is the panel's first row, the agent's name with the × that takes it off
+  // (the panels design, 4.3 and F12), where the panel listed its chip before (F14), as
+  // `inbox-phone.e2e.ts` reads it in the phone's sheet.
   await expect(
-    panel.getByRole("button", { name: /^Remove Asks from .+ filter$/ }),
+    panel.locator("[data-inbox-agent-row]"),
     `${where}: the Filter panel does not list the agent narrowing`
+  ).toHaveCount(1);
+  await expect(
+    panel.getByRole("button", { exact: true, name: "Remove agent filter" }),
+    `${where}: the Filter panel's agent narrowing has no control that removes it`
   ).toHaveCount(1);
   await closeControlPanel(page.getByTestId("main-content"));
 }
@@ -2207,15 +2294,27 @@ async function expectFlagAndColumn(
  *  the wide layout the chips that do not fit stand behind one `+N more`, each chip once; in the
  *  narrow one none stands in the line, the trigger's badge says their number and no Clear filters
  *  is drawn; at every width the trigger's panel lists them all at its top, each with the control
- *  that removes it. `at` names the page, its width and the narrowings on. */
+ *  that removes it. An Inbox's line is read the same way, its trigger's name counting them (the
+ *  panels design, F13), and its panel (`inbox`) is one field list instead: no chip stands in it,
+ *  each chip of the line names a ticked value of its own field, where the panel listed the chip
+ *  before, and Clear filters stands at the foot of the fields (F12 and F14). `at` names the page,
+ *  its width and the narrowings on. */
 async function expectNarrowingsListed(
   page: Page,
   bar: Locator,
   root: Locator,
   count: number,
-  at: string
+  at: string,
+  inbox = false
 ): Promise<void> {
   const many = await readBar(bar);
+  if (inbox) {
+    await expect(
+      control(bar, CONTROL.panelTrigger),
+      `${at}: ${saidOf(many)}, its trigger does not count the narrowings`
+    ).toHaveAccessibleName(`Filter · ${count}`);
+  }
+  let chips: readonly string[] = [];
   if (many.width < NARROW_BELOW) {
     expect(
       many.controls.find((each) => each.control === CONTROL.panelTrigger)?.words,
@@ -2227,13 +2326,40 @@ async function expectNarrowingsListed(
     ).toEqual([]);
   } else {
     const { line, listed } = await chipsOfBar(page, bar, count, at);
-    expect(new Set([...line, ...listed]).size, `${at}: ${count} chips, each once`).toBe(count);
+    chips = [...line, ...listed];
+    expect(new Set(chips).size, `${at}: ${count} chips, each once`).toBe(count);
   }
   const panel = await openFilterPanel(page, root);
-  await expect(
-    panel.getByRole("button", { name: REMOVE_CHIP }),
-    `${at}: the panel's top does not list every narrowing with its remove control`
-  ).toHaveCount(count);
+  if (inbox) {
+    await expect(control(panel, CONTROL.chip), `${at}: the panel draws a chip`).toHaveCount(0);
+    for (const chip of chips) {
+      // "Remove Type: Question filter": the field's label and the value its row holds ticked.
+      const [, field = "", value = ""] = /^Remove (.+?): (.+) filter$/.exec(chip) ?? [];
+      const held = panel
+        .getByRole("button", { exact: true, name: `Filter by ${field.toLowerCase()}` })
+        .locator("[data-field-value]");
+      await expect(
+        held,
+        `${at}: the panel's fields hold no ${field} that "${chip}" names`
+      ).toBeVisible();
+      const values = await settledValue(`${at}: the panel's ${field} field's values`, () =>
+        held.getAttribute("title")
+      );
+      expect(
+        values?.split(", "),
+        `${at}: the panel's ${field} field does not hold the value "${chip}" names`
+      ).toContain(value);
+    }
+    await expect(
+      panel.getByRole("button", { exact: true, name: "Clear filters" }),
+      `${at}: the panel's fields end in no Clear filters`
+    ).toHaveCount(1);
+  } else {
+    await expect(
+      panel.getByRole("button", { name: REMOVE_CHIP }),
+      `${at}: the panel's top does not list every narrowing with its remove control`
+    ).toHaveCount(count);
+  }
   await closeControlPanel(root);
   await expect(control(bar, CONTROL.panelTrigger)).toHaveAttribute("aria-expanded", "false");
 }
@@ -2555,7 +2681,7 @@ export async function expectBarDesign(
   const at = `${where}, ${await narrowBar(page, name, scene, surface, count, phone, where)}`;
   if (phone) await closeControlPanel(surface.root);
   expectControlSizes((await readBar(bar, phone)).controls, at, phone);
-  await expectNarrowingsListed(page, bar, surface.root, count, at);
+  await expectNarrowingsListed(page, bar, surface.root, count, at, INBOXES.includes(name));
 }
 
 /**
@@ -2637,14 +2763,7 @@ async function expectSurfaceNoGrowth(
       Math.abs(after - first),
       `${where}: ${act} moved the first row from ${Math.round(first)}px to ${Math.round(after)}px`
     ).toBeLessThanOrEqual(1);
-    if (run === surface.panel) {
-      await page.keyboard.press("Escape");
-      await expect(
-        control(rowControls(surface.root), CONTROL.panelTrigger),
-        `${where}: Escape left the filter panel open`
-      ).toHaveAttribute("aria-expanded", "false");
-      await surface.shutOptions?.();
-    }
+    if (run === surface.panel) await escapeFilterPanel(page, surface, where);
     if (run === surface.display) {
       await shutDisplayMenu(page, surface.root);
       await surface.shutOptions?.();

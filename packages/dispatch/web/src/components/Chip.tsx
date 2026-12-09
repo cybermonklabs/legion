@@ -8,7 +8,9 @@ import {
   pageHairBg,
   pageHairBorder,
   pageInkBorder,
+  pageMarkBg,
   pagePaperBg,
+  pageRowHoverBg,
   surfaceMutedStrongBg,
 } from "../theme/classes";
 import {
@@ -18,6 +20,7 @@ import {
   dangerText,
   focusVisibleRing,
   pageInkFill,
+  pageInkText,
   pageMutedText,
   secondaryButtonHoverBorder,
   surfaceMutedBg,
@@ -41,10 +44,13 @@ type ChipTone = "neutral" | keyof typeof askBlockPill;
 type ChipSize = ControlSize | "narrow-or-short";
 
 /** One of the issue page's own shapes, which a host inside `NoTooltips` may pick in place of
- *  `Chip`'s own: the page's pill (the prototype's chip), or its composer's kind chip
- *  (`theme/classes.ts`'s `pageComposer`), smaller, outlined in the kind's colour at rest and
- *  filled with it while pressed, and on a phone drawn only while the box holds the caret. */
-type ChipPageShape = "pill" | { readonly composerKind: keyof typeof pageComposer.chipOn };
+ *  `Chip`'s own: the page's pill (the prototype's chip); its ghost switch, a row of chips drawn
+ *  as ghost controls with the one that is on marked by the page's own selected ground (the
+ *  Threads view's choices, dispatch://INFRA-6758, the design's Part 5, 21.2 rules 3 and 7, the
+ *  triage's item 28); or its composer's kind chip (`theme/classes.ts`'s `pageComposer`),
+ *  smaller, outlined in the kind's colour at rest and filled with it while pressed, and on a
+ *  phone drawn only while the box holds the caret. */
+type ChipPageShape = "ghost" | "pill" | { readonly composerKind: keyof typeof pageComposer.chipOn };
 
 /** What a chip of `Chip`'s own shape or the page's pill says by its colours: selected, its tone;
  *  else whether it warns or rests. */
@@ -92,18 +98,32 @@ const pageChipColours: Record<ChipLook, string> = {
   med: "border-page-question bg-page-question text-page-paper",
 };
 
+/** The type, room, focus ring and forced-colours mark the page's pill and its ghost switch
+ *  share. */
+const PAGE_PILL_TYPE = `px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline}`;
+
 /** The page's pill (the prototype's chip): its shape, type, focus ring and forced-colours mark.
  *  Its colours are the page's colours of the chip's look, as `Chip`'s own shape takes them inside
  *  `NoTooltips`: at rest the page's hairline, paper and muted words, the words in its failed red
  *  where the chip warns; selected, its ink, or the page's colour of its tone. */
-const pagePillShape = `max-w-full rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline}`;
+const pagePillShape = `max-w-full rounded-full border ${PAGE_PILL_TYPE}`;
+
+/** The page's ghost switch: the pill's shape and type with no border, so a row of these draws
+ *  one look rather than an outlined chip beside a filled one. Its words are the page's muted
+ *  grey, which fills with the row's hover grey under the pointer; the one that is on draws the
+ *  page's own mark ground under its ink. */
+const pageGhostShape = `max-w-full rounded-full ${PAGE_PILL_TYPE}`;
 
 /** The class of the page's shape a host picks: the page's pill, in `colours`, the page's colours
- *  of the chip's look, or the composer's kind chip, in its kind's colours at rest or pressed
- *  whatever the chip's tone and whether it warns, since its kind is its tone, and whose words
+ *  of the chip's look; the ghost switch, in its own two looks, which say only whether the chip
+ *  is on; or the composer's kind chip, in its kind's colours at rest or pressed whatever the
+ *  chip's tone and whether it warns, since its kind is its tone, and whose words
  *  `pageComposerControl` centres in the box's 24 px target (`styles.css`). */
 function pageShapeClass(shape: ChipPageShape, colours: string, selected: boolean): string {
   if (shape === "pill") return `${pagePillShape} ${colours}`;
+  if (shape === "ghost") {
+    return `${pageGhostShape} ${selected ? `${pageMarkBg} ${pageInkText}` : `${pageMutedText} ${pageRowHoverBg}`}`;
+  }
   const kindColours = selected ? pageComposer.chipOn : pageComposer.chipOff;
   return `${pageComposer.chip} ${pageComposerControl} ${kindColours[shape.composerKind]}`;
 }

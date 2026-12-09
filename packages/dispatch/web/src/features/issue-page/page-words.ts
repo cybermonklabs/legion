@@ -67,6 +67,19 @@ import type { CheckWhen, DeliveryAttemptState, ResultCommitStands } from "@legio
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor } from "../../api/types";
+import {
+  ASK_APPROVAL_WORDS,
+  ASK_CARD_WORDS,
+  ASK_DECLINE_WORDS,
+  ASK_FORM_WORDS,
+  ASK_HAND_ON_WORDS,
+  ASK_LINE_WORDS,
+  ASK_LINK_WORDS,
+  ASK_RECORD_WORDS,
+  ASK_SHARED_WORDS,
+  ASK_SNOOZE_WORDS,
+  ASK_THREAD_WORDS,
+} from "../ask-body/ask-body-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
@@ -648,6 +661,21 @@ export const PROGRESS_NOUNS = joinWords("PROGRESS_NOUNS", {
 export const STATE_LINES = joinWords("STATE_LINES", {
   advances_at_cap: `An issue advances at most ${MAX_ISSUE_ADVANCES} priorities.`,
   closed: "This issue is closed.",
+  /** What the People group's "Messages go to" row says of where a person's answers, comments
+   *  and messages are delivered beside the route (the design's 11.2, People): the agent that
+   *  holds the claim gets its own copy, and with neither a route nor a claim a comment goes to
+   *  the agents that wrote the spec. */
+  route_claim_copy: "The agent that holds the claim gets its own copy.",
+  route_goes_to_spec:
+    "With no route and no claim, a comment goes to the agents that wrote the spec.",
+  /** What the Review group says under a gated step whose approval the tree's design gate waits
+   *  on (the design's 11.2, Review; the issue read's `design_gates`): the step is not approved,
+   *  or its document changed since its approval, so the work under this issue is held. */
+  tree_waits: "The tree waits on its approval.",
+  /** The header's two refusals, each a write Dispatch refused (INFRA-6758, root R22): the
+   *  reader's pin of the issue, and a change to the issue's own fields. */
+  header_pin_failed: "Could not save pin status.",
+  header_update_failed: "Could not update this issue.",
   /** What Details says of a GitHub link whose issue or pull request Dispatch cannot read, since
    *  it holds no GitHub token for the link's repository, which today's pages say in the link's
    *  tooltip (`features/issue/GitHubLink.tsx`). It is that tooltip's sentence without
@@ -884,9 +912,6 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   approval_document_criteria: "the verification",
   approval_document_decisions: "the decisions",
   approval_document_spec: "the spec",
-  /** What a stale approval chip says of the document's latest version inside `NoTooltips`,
-   *  where no `title` carries it: "Approved v3 · latest v5" (`features/doc/ApprovalChip.tsx`). */
-  approval_latest: "latest",
   /** The words between Request changes, or a stale approval's Approve, and the document it
    *  reviews, in those names: "Request changes to the spec", "Approve v5 of the spec". */
   approval_request_changes_to: "to",
@@ -955,9 +980,17 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   copy_reference: "Copy reference",
   /** Draws a pinned version of the open document against the document as it stands (R16). */
   diff_vs_current: "Diff vs current",
-  /** The issue's properties panel and the header control that opens it (R14). The panel stands
-   *  beside the column above 761 px. At 761 px and below it is a full-screen sheet with a shade. */
+  /** The one panel of the issue's properties, which opened over the right of the page: the
+   *  shell's drawer still says it where a document's threads stand (R14), beside the column
+   *  above 761 px and as a full-screen sheet with a shade at 761 px and below. The properties
+   *  themselves stand in the sidebar now (the design's Part 2, 11.2). */
   details: "Details",
+  /** The agents subscribed to the issue, which the header's "⋯" lists with Unsubscribe (the
+   *  design's 11.3): the list is read only once the menu has opened it. */
+  agents_following: "Agents following",
+  /** The sidebar of the issue's properties, which Shift+M opens and closes where the page
+   *  folds it to one line of its group names (the design's 11.5). */
+  issue_properties: "Issue properties",
   /** The one row a branch below the three drawn levels folds to, which opens it in place: the
    *  count before it is the branch's own and carries `AUTHOR_TEXT_ATTRIBUTE` (R1), and the
    *  words agree with it: "1 more row below", "3 more rows below". A node is a row to the
@@ -1138,9 +1171,12 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** Sends a mention's delivery to its agent again, in the facts of the focused comment, while
    *  that is safe (the old conversation's delivery line). */
   retry: "Retry",
-  /** Why the repository shown may not be the issue's own, said beside the control rather than
-   *  in a tooltip (R11, R21). */
-  repository_inherited: "inherited or the project's default",
+  /** Where the repository shown comes from, where it is not the issue's own, said beside the
+   *  control rather than in a tooltip (R11, R21): the project's default gives it
+   *  (`repository_inherited`), or an issue above it does, which `repository_from` names with
+   *  that issue's key (the design's 11.2, Code; step 9's review, fix 29). */
+  repository_from: "from",
+  repository_inherited: "from the project",
   /** Writes the reader's own comment back from the line that edits it. */
   save: "Save",
   /** Each editor's save, naming what it writes. */
@@ -1628,11 +1664,37 @@ export const ANSWER_SOURCES: readonly unknown[] = freeze([
 export const ANSWER_PHRASES: readonly string[] = freeze(ANSWER_SOURCES.flatMap(phrasesIn));
 
 /**
- * Everything the page's own chrome may say, as the declarations above say it. `DECLARED_WORDS`
- * is derived from this list and from nothing else, so a word added to a name, a label or a line
- * joins the set by itself, and a word added nowhere is not in it.
+ * The card's own words (`ask-body/ask-body-words.ts`), which the page draws wherever it draws
+ * the card: the question and approval items of its Dashboard, and the cards of its margin. The
+ * card is the same card on every surface (the design's Part 2, 9.2), so its head's Snooze and
+ * its state are its list's words and not this page's chrome: they join what the page may show
+ * without joining what it says unasked or in answer to a press.
  */
-const WORD_SOURCES: readonly unknown[] = [...UNASKED_SOURCES, ...ANSWER_SOURCES];
+const ASK_CARD_SOURCES: readonly unknown[] = freeze([
+  ASK_APPROVAL_WORDS,
+  ASK_CARD_WORDS,
+  ASK_DECLINE_WORDS,
+  ASK_FORM_WORDS,
+  ASK_HAND_ON_WORDS,
+  ASK_LINE_WORDS,
+  ASK_LINK_WORDS,
+  ASK_RECORD_WORDS,
+  ASK_SHARED_WORDS,
+  ASK_SNOOZE_WORDS,
+  ASK_THREAD_WORDS,
+]);
+
+/**
+ * Everything the page's own chrome may say, as the declarations above say it, and everything
+ * the card it draws may say (`ASK_CARD_SOURCES`). `DECLARED_WORDS` is derived from this list
+ * and from nothing else, so a word added to a name, a label or a line joins the set by itself,
+ * and a word added nowhere is not in it.
+ */
+const WORD_SOURCES: readonly unknown[] = [
+  ...UNASKED_SOURCES,
+  ...ANSWER_SOURCES,
+  ...ASK_CARD_SOURCES,
+];
 
 /**
  * Every word the page's own chrome may show, lowercase and sorted, with no word that appears in

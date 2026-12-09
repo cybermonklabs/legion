@@ -124,13 +124,14 @@ const ownerProjectJoin = `
 
 // askedOfPersonJoins are the three tables askedOfPersonExpression reads beside the ask aliased
 // a: its issue as i, its own document as ar, and the project of whichever of the two owns it as
-// p. Six FROM clauses carry them - askReadFrom and askWaitingOnPerson below, the active CTE of
+// p. Seven FROM clauses carry them - askReadFrom and askWaitingOnPerson below, the active CTE of
 // listOpenAsks (api/asks.go), the not-exists subquery of myRepliesOwner (api/replies.go), the
-// read putAskAskedOf takes before it writes (api/ask_asked_of.go) and projectOfAsk
-// (api/project_scope.go) - and each builds them from this one text, so the rule and the tables
-// it names move together. The six clauses serve seven reads: askReadFrom serves two of them,
-// askReadColumns and the Inbox's person filter, which share one statement, and each other clause
-// serves one. TestOneExpressionDecidesWhoWaits holds them to this one spelling as it holds the
+// read putAskAskedOf takes before it writes (api/ask_asked_of.go), projectOfAsk
+// (api/project_scope.go) and the reader's answers read, readMyAnswers (api/answers.go) - and
+// each builds them from this one text, so the rule and the tables it names move together. The
+// seven clauses serve eight reads: askReadFrom serves two of them, askReadColumns and the Inbox's
+// person filter, which share one statement, and each other clause serves one.
+// TestOneExpressionDecidesWhoWaits holds them to this one spelling as it holds the
 // expression to its own.
 //
 // Each is an outer join: a question owned by an issue has no document row and one owned by a

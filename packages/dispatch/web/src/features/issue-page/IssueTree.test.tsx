@@ -59,6 +59,7 @@ import type {
 import { pageFocusedRow } from "../../theme/classes";
 import { createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
+import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
 import { writePin } from "../issue/pin-write";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -91,7 +92,6 @@ import {
 } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
 import { buildIssueTree, type IssueTreeReads, type NodeChip, type TreeNode } from "./issue-tree";
-import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import * as nodeCaret from "./node-caret";
 import { EDITOR_BOX_ATTRIBUTE, MAC_PLATFORM } from "./node-caret";
 import { lineOrKindWord } from "./node-line";
@@ -544,6 +544,10 @@ function renderPageTree(
   client.setQueryData(["whoami"], { kind: "user", login: reader });
   // The writer's own reads, answered, so it asks the network for nothing.
   client.setQueryData(["asks", KEY], []);
+  // The threaded asks a question's card is drawn from (`AskRowCard.tsx`), answered with none:
+  // a row keeps its own words and its own options until that read brings it an ask, which is
+  // the state these rows read.
+  client.setQueryData(["asks", KEY, "thread"], []);
   client.setQueryData(["comments", KEY], [...comments]);
   client.setQueryData(["issue-messages", KEY], [...messages]);
   const held: PageHold = {};
@@ -654,7 +658,7 @@ function controlOutside(): { readonly control: HTMLElement; readonly presses: ()
 function cardInDetails(): HTMLElement {
   const thread = "A thread on the statement";
   return render(
-    <aside {...{ [DETAILS_ATTRIBUTE]: "" }}>
+    <aside {...{ [ISSUE_SIDEBAR_ATTRIBUTE]: "" }}>
       <button type="button">{thread}</button>
     </aside>
   ).getByRole("button", { name: thread });
@@ -1118,7 +1122,7 @@ test("Tab out of the outline lets go of the row at once: no body, no focused loo
 // as the focus went into the box, so Details drew the issue's by the time Tab reached it, and its
 // controls for the row - "What references this row" among them - could not be reached by Tab.
 // The facts stay while the focus is in the box, through each of its stops and on into Details.
-test("Tab from a row into the box at the page's foot, through it and on into Details keeps the row's facts", async () => {
+test("Tab from a row into the box at the page's foot, through it and on into the sidebar keeps the row's facts", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const view = renderTree(
@@ -1152,7 +1156,7 @@ test("Tab from a row into the box at the page's foot, through it and on into Det
   expect(document.activeElement === card, "Tab from the box did not go on to Details").toBe(true);
   expect(
     view.focusedNode()?.id,
-    "the focus going on from the box at the page's foot into Details let go of the row's facts"
+    "the focus going on from the box at the page's foot into the sidebar let go of the row's facts"
   ).toBe("comment-1");
 });
 
@@ -1427,6 +1431,7 @@ test("an open question's option is reached by f and picked by Enter", async () =
       askId: "ask-1",
       multiple: false,
       nodeId: "ask-1",
+      opened: true,
       selected: [label],
     })
   );
@@ -1466,9 +1471,10 @@ test("Home from a chip of the first row brings the row back on screen after the 
   // off: 400 px above the window's top. Every other box, and that one before, is empty.
   let scrolledOff = false;
   const off = { bottom: -360, top: -400 };
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
+    if (!(this instanceof HTMLElement)) return new DOMRect();
     return scrolledOff && this.matches('[data-node-row][data-node-id="comment-1"]')
       ? new DOMRect(0, off.top, 800, off.bottom - off.top)
       : new DOMRect();
@@ -2037,7 +2043,7 @@ test("the focus given back to a row's editor after a press in Details brings the
   await select(wordsOf(editable, "r1"), 5);
   // Details beside the outline, with its heading and its Close.
   const details = render(
-    <aside {...{ [DETAILS_ATTRIBUTE]: "" }}>
+    <aside {...{ [ISSUE_SIDEBAR_ATTRIBUTE]: "" }}>
       <h2>Details</h2>
       <button type="button">Close</button>
     </aside>
@@ -2351,9 +2357,10 @@ test("the row the reader is editing in places nothing of its own as it grows", a
   // The statement's row 100 px down and 40 px tall, whole on the screen, until it grows to three
   // windows' height, its foot far below the window's.
   let grown = false;
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
+    if (!(this instanceof HTMLElement)) return new DOMRect();
     return this.matches("[data-node-row]") && this.dataset.nodeId === "spec#b-r1"
       ? new DOMRect(0, 100, 800, grown ? 3 * window.innerHeight : 40)
       : new DOMRect();
@@ -2634,9 +2641,10 @@ function pageAroundEditingRow(layout: RowLayout): EditingPage {
     const cap = Number.parseFloat(box.style.maxHeight);
     return new DOMRect(0, layout.stands, 800, Number.isNaN(cap) ? layout.drawn : cap);
   };
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
+    if (!(this instanceof HTMLElement)) return new DOMRect();
     const held = this.matches("[data-node-row]")
       ? this.querySelector<HTMLElement>(`[${EDITOR_BOX_ATTRIBUTE}]`)
       : null;
@@ -6117,9 +6125,10 @@ test("a zoom into a row taller than the window places its crumb line, and the ro
   let tall = 2 * window.innerHeight;
   // The row given the tall box: the row `.` zooms into, then the row `,` takes the focus to.
   let tallRow = "comment-1";
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
+    if (!(this instanceof HTMLElement)) return new DOMRect();
     if (this.matches("p") && this.querySelector("[data-crumb]") !== null) {
       return new DOMRect(0, 10 - scrolledTo, 390, 20);
     }
@@ -6240,9 +6249,10 @@ test(", from the row . zoomed into brings that row on screen and holds it there 
   // The one row given a box: how tall it is, and where it stands down the page. Every other row
   // is given none, which reads as whole on screen.
   let given = { height: 40, id: "comment-2", top: 300 };
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
+    if (!(this instanceof HTMLElement)) return new DOMRect();
     return this.matches("[data-node-row]") && this.dataset.nodeId === given.id
       ? new DOMRect(0, given.top - scrolledTo, 800, given.height)
       : new DOMRect();
@@ -6324,9 +6334,10 @@ test(", from a row under the zoom's root places the root's row alone, not the ro
   // Where each row given a box stands down the page, 40 px tall; a row given none reads as whole
   // on screen.
   let tops: Readonly<Record<string, number>> = {};
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
+    if (!(this instanceof HTMLElement)) return new DOMRect();
     const top = this.matches("[data-node-row]") ? tops[this.dataset.nodeId ?? ""] : undefined;
     return top === undefined ? new DOMRect() : new DOMRect(0, top - scrolledTo, 800, 40);
   });
@@ -6380,9 +6391,10 @@ test("a press on a crumb zooms out with the focus left on the row the reader is 
   // until a press has started. Every other element is given no box, which reads as whole on
   // screen.
   let top: number | undefined;
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
+    if (!(this instanceof HTMLElement)) return new DOMRect();
     const row = this.closest<HTMLElement>("[data-node-row]");
     if (top === undefined || row?.dataset.nodeId !== "comment-1a") return new DOMRect();
     if (this === row) return new DOMRect(0, top - scrolledTo, 800, 40);
@@ -6477,9 +6489,10 @@ test("a press on a crumb keeps the row the reader is on drawn and focused where 
   // undefined until a press has started. Every other element is given no box, which reads as
   // whole on screen.
   let placed: { readonly id: string; readonly top: number } | undefined;
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
+    if (!(this instanceof HTMLElement)) return new DOMRect();
     const row = this.closest<HTMLElement>("[data-node-row]");
     if (placed === undefined || row?.dataset.nodeId !== placed.id) return new DOMRect();
     if (this === row) return new DOMRect(0, placed.top - scrolledTo, 800, 40);
@@ -6620,9 +6633,10 @@ test("z holds the focused row on screen as the page grows, with the focus on a c
   // The second row 300 px down and whole on screen, until the bodies drawn above it push it below
   // the window's foot.
   let top = 300;
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
+    if (!(this instanceof HTMLElement)) return new DOMRect();
     return this.matches("[data-node-row]") && this.dataset.nodeId === "comment-2"
       ? new DOMRect(0, top, 800, 40)
       : new DOMRect();
@@ -7898,9 +7912,10 @@ test("the first row the page opens on scrolls nothing, and the first j places th
   // box is empty.
   const tall = 2 * window.innerHeight;
   const second = { bottom: 100 + tall + 40, top: 100 + tall };
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
+    if (!(this instanceof HTMLElement)) return new DOMRect();
     const id = this.matches("[data-node-row]") ? this.dataset.nodeId : undefined;
     if (id === "comment-1") return new DOMRect(0, 100, 800, tall);
     if (id === "comment-2") return new DOMRect(0, second.top, 800, second.bottom - second.top);
@@ -9037,6 +9052,7 @@ test("r and a on the focused row set the page's writer", async () => {
       askId: "ask-1",
       multiple: false,
       nodeId: "ask-1",
+      opened: true,
       selected: [],
     })
   );
@@ -9306,6 +9322,7 @@ function seedBodyReads(
   client.setQueryData(issueResultsQuery(KEY).queryKey, { checks: [] } as never);
   client.setQueryData(["decisions", KEY], decisionsRead([]));
   client.setQueryData(["asks", KEY], []);
+  client.setQueryData(["asks", KEY, "thread"], []);
   if (comments !== undefined) client.setQueryData(["comments", KEY], comments);
   client.setQueryData(["issue-messages", KEY], []);
 }
@@ -13363,9 +13380,10 @@ test("a comment's row drawn after the reader acted since following its address m
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const comments = spyOn(api, "listComments");
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
+    if (!(this instanceof HTMLElement)) return new DOMRect();
     return this.matches('[data-node-row][data-node-id="reply-b"]')
       ? new DOMRect(0, window.innerHeight + 2000, 800, 40)
       : new DOMRect();

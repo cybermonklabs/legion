@@ -1,9 +1,9 @@
 /** @stack stub
  *  A decision block (`:::ask`) written into a comment's body, drawn as the decision card in the
  *  Conversation: the header naming it a decision, the urgency pill, the options as the card's
- *  rows, the source list folded away, the urgency accent and the line saying the question is
- *  text. Every assertion reads what the read-only engine draws from one fixed comment body, so
- *  the row runs against a recording rather than against a harness
+ *  rows, the source list folded away, a frame with no urgency colour, and the line saying the
+ *  question is text. Every assertion reads what the read-only engine draws from one fixed comment
+ *  body, so the row runs against a recording rather than against a harness
  *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The rest of
  *  `text-typed-blocks.e2e.ts` stayed where it is: those rows assert inside the live
  *  document editor.
@@ -75,8 +75,13 @@ test("a comment's ask block shows the decision card @pr", async ({ page, scene }
   await expect(source).toHaveCount(1);
   await expect(source).toBeHidden();
 
-  // The card's urgency accent: a 4px left border.
-  await expect(decision).toHaveCSS("border-left-width", "4px");
+  // The card's urgency: a word, the pill above, and no longer a 4px left border in its colour.
+  // The design makes urgency a word everywhere and gives each colour one job (Part 5, 22.2
+  // fault 2, and 21.2 rule 7), so the frame's left edge is the hairline of its other sides.
+  const rightEdge = await decision.evaluate(
+    (element) => getComputedStyle(element).borderRightWidth
+  );
+  await expect(decision).toHaveCSS("border-left-width", rightEdge);
 
   // The one card the thread drew says the question is text, and offers nothing to answer it
   // with.

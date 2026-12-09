@@ -551,10 +551,16 @@ export async function askBack(card: Locator, text: string): Promise<void> {
   await card.locator("[data-ask-action]").click();
 }
 
-/** Opens the popover the asker's name opens on `card` (`PanelTrigger`, its chevron beside the
- *  name), which holds the session's copy handles and the Reaches list, and answers that list: the
- *  card itself carries no line of it. */
+/** Opens Reaches on a framed card, or the asker's recipient popover on a direct-body host. */
 export async function openAskRecipients(card: Locator): Promise<Locator> {
+  await expect(card).toBeVisible();
+  if ((await card.locator("[data-ask-byline]").count()) > 0) {
+    const recipients = card.getByRole("region", { name: "Recipients" });
+    const reaches = recipients.getByRole("button", { name: /^Reaches/ });
+    await expect(reaches).toBeVisible();
+    if ((await reaches.getAttribute("aria-expanded")) !== "true") await reaches.click();
+    return recipients;
+  }
   await card.locator('[data-control="panel-trigger"]').click();
   return card.page().getByRole("dialog").getByRole("region", { name: "Recipients" });
 }

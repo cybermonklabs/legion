@@ -83,12 +83,16 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[4],
   }),
   ...answers("AppShell | - | form | (inboxBarOnPhone) ? …", { reason: REASONS[4] }),
+  ...answers("AppShell | - | form | (inboxTightHead) ? …", { reason: REASONS[4] }),
   ...answers("AppShell | - | form | ((isCompactViewport || issueFrame) && navigationOpen) ? …", {
     reason: REASONS[4],
   }),
   ...answers("AppShell | - | form | (!issueFrame && !fillsViewport) ? …", { reason: REASONS[4] }),
   ...answers("AppShell | - | form | (fillsViewport) ? …", { reason: REASONS[4] }),
   ...answers("AppShell | - | form | (isCompactViewport) ? …", { reason: REASONS[4] }),
+  ...answers("AppShell | - | form | marginColumnShown && !isCompactViewport && …", {
+    reason: REASONS[4],
+  }),
   ...answers("AppShell | - | form | (fillsViewport) ? …", { reason: REASONS[4] }),
   ...answers(
     "useKeyboardFrame | - | form | if (!enabled || element === null || viewport == null) return …",

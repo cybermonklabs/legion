@@ -156,12 +156,31 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   expect(await counted("Reply")).toBe(4);
   expect(await counted("Agent message")).toBe(3);
 
-  // The search box narrows the values the popover lists.
-  const search = page.getByRole("combobox", { name: "Search type" });
-  await search.fill("rep");
-  await expect(options.getByRole("option")).toHaveCount(1);
-  await expect(options.getByRole("option").first()).toHaveAttribute("aria-label", "Reply, 4 rows");
+  // Type lists its five values whole, with no search line (the panels design, F9): each value
+  // stands in view in the open field.
+  await expect(page.getByRole("combobox", { name: "Search type" })).toHaveCount(0);
+  await expect(options.getByRole("option")).toHaveCount(5);
+  // The five options were counted above, so the open field's list is settled here.
+  const labels = await options
+    .getByRole("option")
+    .evaluateAll((all) => all.map((option) => option.getAttribute("aria-label")));
+  for (const [index, label] of labels.entries()) {
+    await expect(options.getByRole("option").nth(index), `${label}`).toBeInViewport();
+  }
+
+  // Project keeps its search line, which narrows the values the field lists: CORE's nine rows,
+  // and No project's three Agent rows.
+  const projects = await openField(page, "project");
+  const search = page.getByRole("combobox", { name: "Search project" });
+  await search.fill("cor");
+  await expect(projects.getByRole("option")).toHaveCount(1);
+  await expect(projects.getByRole("option").first()).toHaveAttribute("aria-label", "CORE, 9 rows");
   await search.fill("");
+  await expect(projects.getByRole("option")).toHaveCount(2);
+  await page.keyboard.press("Escape");
+  await expect(projects).toHaveCount(0);
+  // Back to Type, whose values the rest of this row presses (`options`).
+  await openField(page, "type");
 
   // Each value alone lists only its own rows.
   for (const [value, name, count] of [
@@ -216,13 +235,15 @@ const deletedRoot = stubbed(async () => {
 });
 
 deletedRoot(
-  "below 1280 px a deleted root's line ends in an ellipsis inside the row's title, however long the deleting name @phone @pr",
+  "beside the reading column below 1280 px, a deleted root's line ends in an ellipsis inside the row's title, however long the deleting name @pr",
   async ({ page, scene }) => {
     // Below 1280 px with touch on, the title's link is an `inline-flex` touch target, so the
     // deleted line is a flex item of it, which the link's own ellipsis does not reach: the line
     // cuts itself. With a mouse the link keeps the display its own classes give it, and its own
     // ellipsis cuts the line, drawn inline as its text.
-    await page.setViewportSize({ height: 844, width: 390 });
+    // A row draws the thread's line beside the reading column alone: the phone layout's row
+    // shows the reply instead.
+    await page.setViewportSize({ height: 900, width: 1100 });
     await page.goto("/");
     const line = page.locator(`[data-inbox-row="${scene.row}"] a [data-post-deleted]`);
     await expect(line).toContainText(LONG_LOGIN);

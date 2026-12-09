@@ -5,7 +5,6 @@ import type { Actor, Artifact } from "../../../api/types";
 import {
   pageFocusedRow,
   pageKindBullet,
-  pageKindTag,
   pageOwnWordsRule,
   pageWordsText,
 } from "../../../theme/classes";
@@ -13,6 +12,7 @@ import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-
 import { useAgentText } from "../../refs/AgentName";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";
+import { AskRowCard, useRowAsk } from "../AskRowCard";
 import { DecisionActions, rowActionSelector } from "../DecisionActions";
 import type { ParentLine } from "../issue-tree";
 import { NodeGlyph } from "../NodeGlyph";
@@ -25,6 +25,7 @@ import {
   NodeOptions,
   RowActs,
   RowMargin,
+  RowReport,
   type Tone,
   useClamp,
   useRowOnScreen,
@@ -32,7 +33,7 @@ import {
 import { DeletedLine, lineOrKindWord, NodeParentLine, useNodeLine } from "../node-line";
 import { shortDay } from "../node-time";
 import { type ThreadMark, ThreadReadMark } from "../outline-thread-read";
-import { useOutlineWriter } from "../outline-writer";
+import { answerOf, conversationItem, useOutlineWriter } from "../outline-writer";
 import { authorText, pageChrome } from "../page-structure";
 import {
   type AuthorKind,
@@ -65,12 +66,13 @@ interface RowPerson {
  * on one line, at the right end of the first line from 761 px up and under the words on a
  * phone, with how it stands under them.
  *
- * An ask draws what its row in the conversation draws, by the same parts: its question, cut at
- * six lines once it is answered, its options, which are the choices of its answer while it is
- * open, and the person's answer as the store holds it, drawn by the row's own reader
- * (`RowText`), a paragraph to each block of its words, with no sentence of the page's beside
- * it. A declined ask says who declined it, and draws their note where they wrote one: a
- * question the person declined, never an answer.
+ * A question is drawn as the one ask card (`AskRowCard.tsx`, `inbox/AskCard.tsx`), the card the
+ * Inbox's reading pane draws, without the issue line, since the page is that issue: its head,
+ * its question, its options, its thread and the box that answers it, or, once it is settled,
+ * its record - the answer the store holds, or the badge and the note of a question the person
+ * declined. Nothing of it is cut (the owner's finding of 2026-11-30 22:49Z, "I would expect the
+ * decisions to be shown the same way that they are, like the same card that you would see in
+ * your inbox"). Its own Answer and Change answer write the answer, so the row draws neither.
  *
  * A decision draws its words - whole where it waits for the reader's review, cut as an agent's
  * words are anywhere else (ruling 6) - how it stands in the states the page declares
@@ -175,17 +177,25 @@ export function DecisionsRow({
   // Where the reader writes: an open question's options and Answer set it (R16).
   const writer = useOutlineWriter();
   const press = useRowOnScreen(row, focused);
-  // An answered question and an agent's decision are cut at six lines, as an agent's words are
-  // on every row; a question that waits on the reader and a decision that waits for their
-  // review are drawn whole, since they are what the reader is asked to read (rulings 1 and 6).
-  // So is the node an address names, which the reader was sent to read: R5 (d) cuts no other
-  // words.
-  const cuttable =
-    entry.kind === "ask"
-      ? standing?.token === "answered" && !node.waiting
-      : entry.kind === "decision"
-        ? !review
-        : false;
+  // A question of the list is drawn as the one ask card, whole, as the Inbox's reading pane
+  // draws it (the owner's finding of 2026-11-30 22:49Z, "the same card that you would see in
+  // your inbox"): the card holds its head, its question, its options, its thread and the box
+  // that answers it, and its own Answer and Change answer write the answer (`AskRowCard.tsx`).
+  // Nothing of it is cut.
+  //
+  // A decision's words are cut at six lines, as an agent's words are on every row, unless it
+  // waits for the reader's review, which is what they are asked to read (rulings 1 and 6); and
+  // the node an address names, which the reader was sent to read, is drawn whole: R5 (d) cuts
+  // no other words.
+  const askItem = entry.kind === "ask" ? conversationItem(node) : undefined;
+  const askId = askItem?.kind === "ask" ? askItem.id : undefined;
+  // Until the ask's read answers the row stands as it was, so nothing it drew goes while the
+  // read runs (`useRowAsk`).
+  const cardAsk = useRowAsk(askId);
+  // Whether the row draws the question as the one ask card, which holds its own options, answer
+  // and acts, so the row draws none of them itself.
+  const cardOpen = cardAsk !== undefined;
+  const cuttable = !cardOpen && entry.kind === "decision" && !review;
   const clamp = useClamp(words, cuttable);
   const [opened, setOpened] = useState(false);
   const clamped = clamp !== undefined && !opened && !body;
@@ -196,6 +206,32 @@ export function DecisionsRow({
     const name = statementNames.get(shape.id) ?? "";
     return name === "" ? [] : [{ name, shape }];
   });
+  // The row's own words, which a question's card stands in place of once its read answers
+  // (`useRowAsk`).
+  const rowWords = (
+    <div
+      className={`relative text-[15px] leading-6 ${
+        standing?.token === "replaced" ? `line-through ${pageQuietText}` : pageWordsText
+      } ${clamped ? "overflow-clip" : ""}`}
+      data-node-words=""
+      ref={words}
+      style={clamped ? { maxHeight: clamp.height } : undefined}
+    >
+      {deleted === null ? (
+        <RowText focused={focused} markdown={node.text} source={node.source} tree={node.tree} />
+      ) : (
+        <p className="break-words" {...authorText}>
+          <DeletedLine deleted={deleted} />
+        </p>
+      )}
+      {clamped && !clamp.pictures ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-[linear-gradient(transparent,var(--color-page-paper))]"
+        />
+      ) : null}
+    </div>
+  );
   return (
     <div
       aria-level={level}
@@ -220,34 +256,13 @@ export function DecisionsRow({
         </span>
         <div className={NODE_ROW_LAYOUT.content} data-node-content="">
           {/* A replaced decision's words are struck through and grey, beside the word that
-              says so (the prototype's `.replaced`). */}
-          <div
-            className={`relative text-[15px] leading-6 ${
-              standing?.token === "replaced" ? `line-through ${pageQuietText}` : pageWordsText
-            } ${clamped ? "overflow-clip" : ""}`}
-            data-node-words=""
-            ref={words}
-            style={clamped ? { maxHeight: clamp.height } : undefined}
-          >
-            {deleted === null ? (
-              <RowText
-                focused={focused}
-                markdown={node.text}
-                source={node.source}
-                tree={node.tree}
-              />
-            ) : (
-              <p className="break-words" {...authorText}>
-                <DeletedLine deleted={deleted} />
-              </p>
-            )}
-            {clamped && !clamp.pictures ? (
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-[linear-gradient(transparent,var(--color-page-paper))]"
-              />
-            ) : null}
-          </div>
+              says so (the prototype's `.replaced`). A question draws none of this: its card
+              holds its question, its options, its answer and how it closed. */}
+          {cardAsk === undefined ? (
+            rowWords
+          ) : (
+            <AskRowCard held={answerOf(writer, node.id)} read={cardAsk} />
+          )}
           {/* G's control under cut words, the one every view that cuts a node's words draws,
               so it opens and closes the rest as the outline's rows do. The body draws the words
               whole, so it offers nothing to open there. */}
@@ -259,13 +274,13 @@ export function DecisionsRow({
               tabStops={false}
             />
           )}
-          {node.options === undefined ? null : (
-            <NodeOptions body={body} node={node} writer={writer} />
+          {node.options === undefined || cardOpen ? null : (
+            <NodeOptions node={node} writer={writer} />
           )}
-          {node.answer === undefined ? null : (
+          {node.answer === undefined || cardOpen ? null : (
             <AskAnswer answerer={agentText.author(node.answer.by)} node={node} own={ownAnswer} />
           )}
-          {entry.kind !== "ask" || entry.declined === undefined ? null : (
+          {entry.kind !== "ask" || entry.declined === undefined || cardOpen ? null : (
             <Declined by={person(entry.declined.by)} declined={entry.declined} focused={focused} />
           )}
           {entry.kind !== "decision" || entry.change === undefined ? null : (
@@ -294,8 +309,12 @@ export function DecisionsRow({
                   {shape.path === undefined ? (
                     <span {...authorText}>{name}</span>
                   ) : (
+                    // The page's own link look, never the statement kind's teal: a kind is
+                    // said by its mark and its word, never by colour, and this line's link
+                    // read as the passed green's neighbour (the design's Part 5, 21.2 rule 7;
+                    // the triage's item 20).
                     <Link
-                      className={`dispatch-inline-link font-semibold hover:underline ${pageKindTag.statement}`}
+                      className={`dispatch-inline-link font-semibold underline hover:no-underline ${pageInkText}`}
                       tabIndex={-1}
                       to={shape.path}
                       {...authorText}
@@ -351,30 +370,28 @@ export function DecisionsRow({
               author, and an agent's whole session title where the margin names it by its role's
               word alone (ruling 5) - and the control that keeps the body open (R6). The open
               body also draws the rest of a cut text and what each option says beside its name,
-              in their own places above. */}
+              in their own places above.
+
+              Where the question's own card stands on the row, the card says who asked in its
+              byline and holds its own Reply and its "⋯" with the copy handles (the design's
+              Part 2, 9.2 row 4 and 9.3), so the row draws neither under it: the card's Reply
+              stood twice, once in the card and once as a 12 px text control beneath it (the
+              triage's item 19; 21.2 rule 8). The control that keeps the row open is the row's
+              own and stays. */}
           {body ? (
             <div
               className="mt-1 flex min-w-0 flex-col gap-1 text-sm"
               data-node-body=""
               data-pinned={pinned ? "" : undefined}
             >
-              <BodyAuthor author={author} />
+              {cardOpen ? null : <BodyAuthor author={author} />}
               <KeepOpen onPin={onPin} pinned={pinned} tabStops={false} />
             </div>
           ) : null}
-          {focused && writer !== undefined ? (
+          {focused && writer !== undefined && !cardOpen ? (
             <RowActs node={node} ownAnswer={ownAnswer} writer={writer} />
           ) : null}
-          {report === undefined ? null : (
-            <p
-              className={`text-xs leading-5 ${pageMutedText}`}
-              data-row-report=""
-              role="status"
-              {...pageChrome}
-            >
-              {report}
-            </p>
-          )}
+          <RowReport line={report} />
         </div>
         {/* The outline's own margin (`NodeRow.tsx`), given how the entry stands as its node's
             state: the token of the one reading `entryStanding` gives the row and the panel alike.
@@ -394,8 +411,13 @@ export function DecisionsRow({
             state: standing?.token,
             waiting: entry.kind === "decision" ? review : node.waiting,
           }}
-          tabStops={false}
           tone={tone}
+          // Where the question's own card stands on the row, the rail stands under it rather
+          // than beside it: the row's third column is content-sized, so a rail of its own
+          // width made each card as wide as that row's rail left it - one card about 20 px
+          // narrower than its neighbours (`decisions-2947-1440x900-whole-7.png`; the triage's
+          // item 21; the design's Part 5, 21.2 rules 1 and 2).
+          under={cardOpen}
         />
         {threadRead === undefined ? null : <ThreadReadMark mark={threadRead} />}
       </div>

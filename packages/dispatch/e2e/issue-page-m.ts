@@ -12,7 +12,7 @@ import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { issueProject } from "../web/src/lib/issue-key";
 import { baseUrl, e2eAgentToken, getIssue } from "./api";
-import { gotoIssue, issuePage, marginShell, openDetails } from "./issue-page";
+import { gotoIssue, issuePage, issueSidebar, openDetails } from "./issue-page";
 import { focusRow, nodeRow, unfoldEveryBranch } from "./issue-page-g";
 import { focusedNodeId, openEveryDeeperBranch } from "./issue-page-i";
 import { settledState } from "./settled";
@@ -35,7 +35,10 @@ import { settledState } from "./settled";
  * `settledState` of `e2e/settled.ts`, and `baseUrl`, `e2eAgentToken` and `getIssue` of
  * `e2e/api.ts`, and copies none of them.
  *
- * The DOM a row reads, all of it inside Details (`[data-testid="desktop-margin-shell"]`):
+ * The DOM a row reads, all of it inside the sidebar (`[data-issue-sidebar]`), which holds every
+ * property the Details panel held (the design's Part 2, 11.2). Its History group draws the three
+ * newest events and "Show the history"; the whole list below is what that control, or an address
+ * of the history, draws in their place (`showWholeHistory` of `e2e/issue-page.ts`):
  *
  * - **The history** `[data-testid="issue-history"]`, a `section` named "History"
  *   (`IssueHistory.tsx`). Each day is `[data-history-day="<YYYY-MM-DD>"]`, drawn open under its
@@ -52,8 +55,8 @@ import { settledState } from "./settled";
  *   focused node's id, or the issue's key with no node focused (`FocusedNodeFacts.tsx`); its
  *   deliveries are `[data-deliveries] li`, its controls `[data-focused-controls]`, and what
  *   references the row is `[data-node-references]` (`node-references/NodeReferences.tsx`).
- * - **The people** in the People section: "Subscribers" and the row
- *   `[data-details-row="collaborators"]` (`details-more.tsx`).
+ * - **The people** in the People group: "Subscribers" and the row
+ *   `[data-sidebar-row="Collaborators"]` (`IssueSidebarGroups.tsx`).
  * - **The runs and the handoffs**, entries of the history (`history-entries.tsx`): under the
  *   history's heading the line `[data-step-variant]` where the newest run names an experiment;
  *   then, still above the entries, each task the plan says something of or none of whose steps
@@ -268,9 +271,10 @@ export async function newestHistoryEntry(page: Page): Promise<Locator> {
   return entry;
 }
 
-/** The facts of the row the reader's focus is on, in Details. */
+/** The facts of the row the reader's focus is on, in the sidebar's "The row you are on" group
+ *  (the design's Part 2, 11.2; they stood in the Details panel before). */
 export function focusedNodeFacts(page: Page): Locator {
-  return marginShell(page).getByTestId("focused-node-facts");
+  return issueSidebar(page).getByTestId("focused-node-facts");
 }
 
 /**
@@ -477,7 +481,19 @@ export function bandPlaces(page: Page, ids: readonly string[]): Promise<Record<s
     while (box !== null && !["auto", "scroll"].includes(getComputedStyle(box).overflowY)) {
       box = box.parentElement;
     }
-    const view = box === null ? { bottom: innerHeight, top: 0 } : box.getBoundingClientRect();
+    // Where no box of its own scrolls the history the page is that box, and its view is the
+    // band the page places content in: the window less its `scroll-padding`, which keeps the
+    // band that stays at the top clear of whatever a scroll brings into view (`styles.css`).
+    const paddingOf = (style: CSSStyleDeclaration, side: "Bottom" | "Top") =>
+      Number.parseFloat(side === "Top" ? style.scrollPaddingTop : style.scrollPaddingBottom) || 0;
+    const onPage = getComputedStyle(document.documentElement);
+    const view =
+      box === null
+        ? {
+            bottom: innerHeight - paddingOf(onPage, "Bottom"),
+            top: paddingOf(onPage, "Top"),
+          }
+        : box.getBoundingClientRect();
     const screen = view.bottom - view.top;
     const band = { bottom: view.bottom + screen, top: view.top - screen };
     const places: Record<string, { above: boolean; edge: boolean; near: boolean }> = {};
@@ -505,7 +521,14 @@ export function whollyInHistoryView(part: Locator): Promise<boolean> {
     while (box !== null && !["auto", "scroll"].includes(getComputedStyle(box).overflowY)) {
       box = box.parentElement;
     }
-    const view = box === null ? { bottom: innerHeight, top: 0 } : box.getBoundingClientRect();
+    const onPage = getComputedStyle(document.documentElement);
+    const view =
+      box === null
+        ? {
+            bottom: innerHeight - (Number.parseFloat(onPage.scrollPaddingBottom) || 0),
+            top: Number.parseFloat(onPage.scrollPaddingTop) || 0,
+          }
+        : box.getBoundingClientRect();
     const at = element.getBoundingClientRect();
     return at.height > 0 && at.top >= view.top - 1 && at.bottom <= view.bottom + 1;
   });
@@ -535,7 +558,7 @@ export async function expectHandoffLanded(
   id: string,
   what: string
 ): Promise<void> {
-  await expect(marginShell(page), `${what}: the address did not open Details`).toBeVisible();
+  await expect(historyPanel(page), `${what}: the address drew no whole history`).toBeVisible();
   await expect(
     historyPanel(page).locator(`[data-history-entry="${entry}"]`),
     `${what}: the address did not mark the entry that holds the handoff`
@@ -619,10 +642,11 @@ export function drawnInstant(page: Page, at: string): Promise<string> {
 }
 
 /**
- * What keeps a value of a run from being read whole, one line each, or none: Details' box, the
- * nearest box above the history that scrolls it, scrolling sideways; and each run's value wider
- * than its own box, standing out past a side of Details' box, or cut by an ellipsis or a line
- * clamp on it or inside it.
+ * What keeps a value of a run from being read whole, one line each, or none: the box the
+ * history scrolls in - the nearest box above it that scrolls, or the page itself where none
+ * does, since the sidebar holds the history in the page's own flow (the design's Part 2, 11.2)
+ * - scrolling sideways; and each run's value wider than its own box, standing out past a side
+ * of that box, or cut by an ellipsis or a line clamp on it or inside it.
  */
 export function runValuesUnread(page: Page): Promise<string[]> {
   return historyPanel(page).evaluate((history) => {
@@ -630,12 +654,17 @@ export function runValuesUnread(page: Page): Promise<string[]> {
     while (box !== null && !["auto", "scroll"].includes(getComputedStyle(box).overflowY)) {
       box = box.parentElement;
     }
-    if (box === null) return ["the history is in no box that scrolls"];
     const found: string[] = [];
-    if (box.scrollWidth > box.clientWidth) {
-      found.push(`Details scrolls sideways: ${box.scrollWidth} px in ${box.clientWidth} px`);
+    const scrolls = box ?? document.documentElement;
+    if (scrolls.scrollWidth > scrolls.clientWidth) {
+      found.push(
+        `the history's box scrolls sideways: ${scrolls.scrollWidth} px in ${scrolls.clientWidth} px`
+      );
     }
-    const sides = box.getBoundingClientRect();
+    const sides =
+      box === null
+        ? { left: 0, right: document.documentElement.clientWidth }
+        : box.getBoundingClientRect();
     for (const value of history.querySelectorAll<HTMLElement>("[data-step-field] > dd")) {
       const field = value.parentElement?.getAttribute("data-step-field");
       const run = value.closest("[data-step-run]")?.getAttribute("data-step-run");

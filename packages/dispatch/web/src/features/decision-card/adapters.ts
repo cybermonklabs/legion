@@ -94,6 +94,29 @@ export function withStatementTexts(
   };
 }
 
+/** How many runes the server cuts a stored excerpt at (`ReferenceTarget.name`;
+ *  `issue-page/target-naming.ts`). An excerpt as long as that was cut there, in the middle of
+ *  whatever word stood at the cap. */
+const EXCERPT_RUNES = 480;
+
+/**
+ * The words of a stored excerpt as a reader reads a cut: an excerpt the server cut at its cap
+ * ends after a whole word, with "…" (the design's Part 5, 21.2 rule 4, "it ends in '…' after
+ * whole words where it can"; the triage's item 18, a Dashboard statement drawn as "…three
+ * routes o"). An excerpt shorter than the cap is whole and is given back as it stands, and one
+ * holding no space is cut at the cap, since there is no whole word to end on.
+ */
+export function excerptWords(name: string): string {
+  // A string's UTF-16 length is never under its count of runes, so one shorter than the cap in
+  // units is shorter in runes too, and whole.
+  if (name.length < EXCERPT_RUNES) return name;
+  const runes = [...name];
+  if (runes.length < EXCERPT_RUNES) return name;
+  const cut = runes.slice(0, EXCERPT_RUNES).join("");
+  const lastSpace = cut.search(/\s\S*$/u);
+  return `${(lastSpace > 0 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
+}
+
 /** A decision's text as a card's host draws it below the heading the card draws (R21): its
  *  top-level blocks by the rule the Decisions tab draws them by (`blocksBelowHeading`), over its
  *  reading, or over its markdown where the answer carried no reading. The margin and the
@@ -111,6 +134,13 @@ export function textBelowHeading(
     markdown,
     tree: { ...tree, content: blocksBelowHeading(content as DisplayTree[], name) },
   };
+}
+
+/** The decision's own record, which its heading links and its frame head's "⋯" menu opens.
+ *  None where its reference names no page this app draws. */
+export function decisionPlace(decision: Pick<DecisionEntry, "ref">): string | undefined {
+  const route = parseDispatchReference(decision.ref);
+  return route === undefined ? undefined : referenceHref(route);
 }
 
 /** The path that opens the issue's spec at `blockId`: through the spec's own document route when

@@ -29,6 +29,8 @@ import {
 import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
+import { dsControlBox } from "./design-controls";
+import { refusableLook } from "./RefusableButton";
 import { useTooltips } from "./tooltips";
 
 /**
@@ -98,13 +100,15 @@ export function SplitButton({
   actionMark,
   actionRefusal = null,
   actionRefusalShownBy,
+  form,
   groups,
+  look,
   menuOpen,
   onActionRefusedPress,
   onMenuOpenChange,
   wordsMark,
 }: {
-  action: string;
+  action?: string;
   /** The label while a press is in flight, or while an upload holds it: `aria-disabled`, and a
    *  press that does nothing (`RefusableButton`'s `busy`). */
   actionBusy?: string;
@@ -120,7 +124,11 @@ export function SplitButton({
   actionRefusal?: string | null;
   /** The id of the line on screen that already says `actionRefusal` (`AskAnswerArea`). */
   actionRefusalShownBy?: string;
+  /** The answer form when the control stands below the thread, outside that form. */
+  form?: string;
   groups: readonly (readonly SplitButtonItem[])[];
+  /** The reviewed ask card's 28/36 px control height, with its separate coarse-pointer target. */
+  look?: "card";
   menuOpen: boolean;
   /** Told of a press the action's refusal swallowed, for a host whose line reads nothing until
    *  then (`AskAnswerArea`). */
@@ -190,48 +198,59 @@ export function SplitButton({
       : ON_PAGE.live;
   return (
     <div
-      className={`relative inline-flex shrink-0 rounded-lg border shadow-xs ${frameLook}`}
+      className={`relative inline-flex shrink-0 ${look === "card" ? "rounded-md" : "rounded-lg border shadow-xs"} ${action === undefined ? "" : frameLook}`}
       data-control={CONTROL.splitButton}
       ref={groupRef}
     >
-      <button
-        aria-describedby={actionReasonId}
-        aria-disabled={cannotPress ? true : undefined}
-        className={`${HALF} rounded-l-[7px] pr-3.5 pl-4 text-sm font-semibold ${actionLook}`}
-        data-ask-action=""
-        onClick={(event) => {
-          close();
-          if (isBusy) {
-            event.preventDefault();
-            return;
-          }
-          if (isRefused) {
-            event.preventDefault();
-            onActionRefusedPress?.();
-            return;
-          }
-          if (actionHeld) {
-            event.preventDefault();
-          }
-        }}
-        title={tooltips ? (actionRefusal ?? undefined) : undefined}
-        type="submit"
-        {...wordsMark}
-        {...actionMark}
-      >
-        {actionBusy ?? action}
-      </button>
-      {!isRefused || actionRefusalShownBy !== undefined ? null : (
-        <span className="sr-only" id={ownActionReasonId} {...wordsMark}>
-          {actionRefusal}
-        </span>
+      {action === undefined ? null : (
+        <>
+          <button
+            aria-describedby={actionReasonId}
+            aria-disabled={cannotPress ? true : undefined}
+            className={`${look === "card" ? `${dsControlBox} rounded-r-none` : `${HALF} rounded-l-[7px] pr-3.5 pl-4 text-sm`} font-semibold ${actionLook}`}
+            data-ask-action=""
+            form={form}
+            onClick={(event) => {
+              close();
+              if (isBusy) {
+                event.preventDefault();
+                return;
+              }
+              if (isRefused) {
+                event.preventDefault();
+                onActionRefusedPress?.();
+                return;
+              }
+              if (actionHeld) {
+                event.preventDefault();
+              }
+            }}
+            title={tooltips ? (actionRefusal ?? undefined) : undefined}
+            type="submit"
+            {...wordsMark}
+            {...actionMark}
+          >
+            {actionBusy ?? action}
+          </button>
+          {!isRefused || actionRefusalShownBy !== undefined ? null : (
+            <span className="sr-only" id={ownActionReasonId} {...wordsMark}>
+              {actionRefusal}
+            </span>
+          )}
+          <span aria-hidden="true" className={`w-px self-stretch ${ruleLook}`} />
+        </>
       )}
-      <span aria-hidden="true" className={`w-px self-stretch ${ruleLook}`} />
       <button
         aria-expanded={menuOpen}
         aria-haspopup="menu"
         aria-label="More actions"
-        className={`${HALF} flex items-center rounded-r-[7px] px-2.5 ${chevronLook}`}
+        className={
+          look === "card"
+            ? action === undefined
+              ? refusableLook("card-secondary", tooltips)
+              : `${dsControlBox} rounded-l-none px-2.5 ${chevronLook}`
+            : `${HALF} flex items-center rounded-r-[7px] px-2.5 ${chevronLook}`
+        }
         data-ask-menu-button=""
         onClick={() => onMenuOpenChange(!menuOpen)}
         onKeyDown={(event) => {
@@ -307,7 +326,7 @@ export function SplitButton({
                       // item's shortcut, so the item's name is its label alone.
                       aria-keyshortcuts={item.hotkey === "Esc" ? "Escape" : item.hotkey}
                       aria-label={item.label}
-                      className={`group flex min-h-11 w-full items-center justify-between gap-6 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
+                      className={`group flex ${look === "card" ? "ds-control h-7 max-md:h-9" : "min-h-11 sm:min-h-9"} w-full items-center justify-between gap-6 rounded-md px-2.5 text-left text-sm outline-none ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
                       data-ask-menu-item={item.id}
                       key={item.id}
                       onClick={() => run(item)}

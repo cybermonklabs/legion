@@ -17,9 +17,9 @@ type SaveControl = "drawn" | "disabled" | "removed" | "replaced";
 
 /**
  * A region whose focus the keeper keeps: a Save control the props disable, remove or replace, a
- * sibling the props remove, a Details button whose press keeps the focus where it is, as the
- * header's Details control does, and two fallback buttons. The first fallback finds Save's
- * replacement among what the change added; the other two are the fallback buttons, in order.
+ * sibling the props remove, a Details button whose press keeps the focus where it is, and two
+ * fallback buttons. The first fallback finds Save's replacement among what the change added;
+ * the other two are the fallback buttons, in order.
  */
 function Region({
   firstFallbackDisabled = false,
@@ -620,9 +620,9 @@ function Popover({ onDismiss, onDone }: { onDismiss: () => void; onDone: () => v
  * dialog of its own drawn as an `aside`, holding a Field. The palette is a dialog the app draws
  * in its root, as the layer and the region are drawn, which takes the focus as it opens and gives
  * it back as it shuts. The Details control hides the layer, and cancels its mousedown so a press
- * of it leaves the focus where it is, as the header's own does. The props remove the Opener, as a
- * write does while the layer is open; draw the Load more; draw the palette; remove the Close, the
- * layer's own control; and close the layer.
+ * of it leaves the focus where it is. The props remove the Opener, as a write does while the
+ * layer is open; draw the Load more; draw the palette; remove the Close, the layer's own control;
+ * and close the layer.
  */
 function LayerRegion({
   close = true,

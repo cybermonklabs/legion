@@ -213,10 +213,17 @@ test("a node draws its kind at the right of its row and every node starts at one
       "the one-line statement is taller than 29 px"
     ).toBeLessThanOrEqual(29);
 
-    // A child: its status, what blocks it and who holds it, and no author (R5).
+    // A child: its status, what blocks it and who holds it, and no author (R5). Its status word
+    // stands before its title, with its key and its status mark (`ChildIssueLead`; the triage's
+    // item 54), where it stood first among the facts after the title before. The mark names the
+    // status too, in its own `title`, so the read takes the word the unit draws in letters: the
+    // page's own words beside the mark and the key.
     const child = nodeRow(page, seeded.child).first();
     const facts = child.locator("[data-child-facts]");
-    await expect(facts).toContainText(issueStatusWord((await getIssue(seeded.child)).status));
+    await expect(
+      child.locator("[data-child-lead] > [data-page-chrome]"),
+      "the child's row draws no status word before its title"
+    ).toContainText(issueStatusWord((await getIssue(seeded.child)).status));
     await expect(facts).toContainText(seeded.blocker);
     await expect(facts).toContainText(PROPERTY_LABELS.blocked_by);
     await expect(facts.locator("a", { hasText: seeded.blocker })).toHaveCount(1);

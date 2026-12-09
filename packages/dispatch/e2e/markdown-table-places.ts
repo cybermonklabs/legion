@@ -25,11 +25,11 @@ import {
   syncArchitectureSource,
   withOpenedAsk,
 } from "./api";
-import { connectedDot, documentEditor, indexedBlockAsk, openSpec, setSheet } from "./editor";
+import { connectedDot, documentEditor, indexedBlockAsk, openSpec } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { askCard, inboxPane, selectRow } from "./inbox-pane";
+import { askCard, headControls, inboxPane, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
-import { openIssueDetails } from "./issue-details";
+import { issueReferencedBy } from "./issue-details";
 import { blockNode, focusRow, nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
 import { daemonOf, historyItem, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
@@ -45,6 +45,7 @@ import {
   SESSION_TITLE,
 } from "./reference-surfaces";
 import { MESSAGE_REFUSED, refusePosts } from "./sends";
+import { settledState } from "./settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -101,12 +102,15 @@ const noBlockTable: Partial<Record<DispatchReadingSurface, string>> = {
   "earlier-chosen-option": "Inline MarkdownBody in completion and activity",
   "event-line": "MarkdownPreview or inline MarkdownBody in SentenceParts",
   "inbox-ask-row": "MarkdownPreview draws a clamped question in the list row",
+  "inbox-phone-reply": "MarkdownPreview draws a clamped inline reply preview, not block tables",
   "inbox-thread-title": "MarkdownPreview inside the row's owner link",
   "issue-components-reason": "IssueComponentsLine draws the reason with inline MarkdownBody",
   "margin-suggestion-diff":
     "ThreadCard uses inline MarkdownBody under the diff host, which paints plain text",
   "margin-thread-preview": "PostPreview of a closed thread",
-  "my-reply-subject": "MarkdownPreview draws a clamped thread subject in the header",
+  // The Reply thread's subject line went with the bold head that drew the thread's first
+  // message a second time (c-fixes row 19), so the page draws no `my-reply-subject` surface:
+  // those words are read where the column draws them now, as `inbox-thread-turn`.
   "not-architectural-reason": "AttachmentLists draws the reason with inline MarkdownBody",
   "person-node-title": "A first line drawn by MarkdownPreview",
   "reference-hover-card": "MarkdownPreview inside the card's link",
@@ -219,7 +223,20 @@ export async function visitTablePlaces(
       await page.goto(`/agents/${SESSION_ID}/live`);
       return frontLiveView(page);
     };
-    // Pin is visible on hover in a Conversation turn. On the phone the Pinned tab lives
+    // The review margin is a sheet below 1280 px, including the Inbox's 1024 px split width
+    // on a mouse. Open the sheet where it is drawn, not only on the iphone project.
+    const openReviewPanel = async () => {
+      const panel = page.getByTestId("margin-sheet");
+      const toggle = panel.getByRole("button", { name: /Open review panel/ });
+      const shown = await settledState("the review panel", [
+        ["open", panel.getByRole("tab", { name: "Comments" })],
+        ["shut", toggle],
+      ]);
+      if (shown === "shut") await toggle.click();
+      await expect(panel.getByRole("tab", { name: "Comments" })).toBeVisible();
+      return panel;
+    };
+    // Pin is visible on hover in a Conversation turn. Below 1280 px the Pinned tab lives
     // in the review sheet, not beside the page.
     const openPinned = async (target: Locator) => {
       await target.hover();
@@ -228,8 +245,7 @@ export async function visitTablePlaces(
         "aria-pressed",
         "true"
       );
-      await setSheet(page, project, true);
-      const margin = page.getByTestId("margin-sheet");
+      const margin = await openReviewPanel();
       await margin.getByRole("tab", { name: "Pinned" }).click();
       return margin.getByRole("article");
     };
@@ -377,27 +393,10 @@ export async function visitTablePlaces(
       "answers-answer": inbox(async () => {
         const asked = await ask();
         await answer(asked.id, markdown);
-        await page.goto("/answers");
-        return page.locator(`[data-answer-row="${asked.id}"]`);
-      }),
-      "approval-ask-question": inbox(async () => {
-        const { artifact } = await createIssueArtifact(
-          key,
-          { content: ANCHOR, name: "release-notes.md" },
-          AGENT
-        );
-        // ApprovalQuestion adds its own first sentence before the summary. Start the table after
-        // a paragraph break so it is still a block in the resulting question.
-        const requested = withOpenedAsk(
-          await requestApproval(
-            artifact.id,
-            { summary: `Review the checks:\n\n${markdown}` },
-            AGENT
-          )
-        );
-        await page.goto("/");
-        await selectRow(page, requested.ask.id);
-        return inboxPane(page).getByTestId("pane-approval-question");
+        // Done's record of the answered ask, in the card it opens as (the panels design, 6.5).
+        await page.goto("/?show=done");
+        await selectRow(page, asked.id);
+        return page.locator(`[data-answer-card="${asked.id}"] [data-answer-row="${asked.id}"]`);
       }),
       "approval-review-reason": documents(async () => {
         const { artifact } = await createProjectDocument(
@@ -425,13 +424,44 @@ export async function visitTablePlaces(
           text: "Run the smoke check first.",
         });
         const record = await openAskRecord(asked.id);
-        await record.getByText("Show 1 earlier answer").click();
-        return record.locator("details");
+        // Design 9.3 keeps earlier answers one press away. The card now draws that answer
+        // in the panel its button names, rather than under a native details disclosure.
+        const earlier = record.getByRole("button", { name: "Show 1 earlier answer" });
+        await earlier.click();
+        return record.locator(`[id="${await earlier.getAttribute("aria-controls")}"]`);
       }),
-      "ask-card-question": inbox(async () => {
-        const asked = await ask(markdown);
-        return openAsk(asked.id);
-      }),
+      "ask-card-question": inbox(
+        async () => {
+          const asked = await ask(markdown);
+          return openAsk(asked.id);
+        },
+        {
+          // An approval request's question in the Inbox's reading column is this same mount:
+          // the column hands the shared ask card the test id it marks the question with and
+          // draws none of its own, so the one surface holds both (`dispatch-reading-surfaces.ts`,
+          // where `approval-ask-question` is folded into `ask-card-question`).
+          name: "approval request",
+          open: async () => {
+            const { artifact } = await createIssueArtifact(
+              key,
+              { content: ANCHOR, name: "release-notes.md" },
+              AGENT
+            );
+            // ApprovalQuestion adds its own first sentence before the summary. Start the table
+            // after a paragraph break so it is still a block in the resulting question.
+            const requested = withOpenedAsk(
+              await requestApproval(
+                artifact.id,
+                { summary: `Review the checks:\n\n${markdown}` },
+                AGENT
+              )
+            );
+            await page.goto("/");
+            await selectRow(page, requested.ask.id);
+            return inboxPane(page).getByTestId("pane-approval-question");
+          },
+        }
+      ),
       "ask-edit-history": inbox(async () => {
         const asked = await ask(markdown);
         await editAsk(asked.id, { question: QUESTION }, AGENT);
@@ -585,11 +615,12 @@ export async function visitTablePlaces(
         await page.goto(`/projects/${PROJECT}/documents/${artifact.slug}`);
         await expect(documentEditor(page)).toContainText(ANCHOR);
         await expect(connectedDot(page)).toHaveText("connected");
+        await openReviewPanel();
         return openMarginThread(page, project, root.id);
       }),
       "margin-decision-passage": documents(async () => {
         await openSpec(page, key, ANCHOR);
-        await setSheet(page, project, true);
+        await openReviewPanel();
         return page
           .getByRole("article", { name: `Decision: ${DECISION}` })
           .locator("[data-decision-text]");
@@ -623,11 +654,13 @@ export async function visitTablePlaces(
           if (width !== size.width) await page.setViewportSize({ ...size, width });
         }
         await page.goto(`/issues/${target.key}`);
-        const details = await openIssueDetails(page);
-        await details.getByRole("button", { name: /^Referenced by/ }).click();
-        const panel = details.getByRole("region", { name: "Referenced by" });
-        await panel.getByRole("button", { name: "Show more" }).click();
-        return panel;
+        // "Referenced by (N)" stands at the foot of the page, under the body (the design's
+        // 11.3), not in the sidebar. The page draws each excerpt whole there, with no clamp and
+        // no Show more (`refs/ReferencedBy.tsx`'s `Excerpt`, `whole`), so the panel holds the
+        // whole table once it opens.
+        const foot = issueReferencedBy(page);
+        await foot.getByRole("button", { name: /^Referenced by/ }).click();
+        return foot.getByRole("region", { name: "Referenced by" });
       }),
       "resolved-ask": inbox(async () => {
         const asked = await ask(markdown);
@@ -637,7 +670,8 @@ export async function visitTablePlaces(
         await page.goto("/");
         await selectRow(page, replyRowId(asked.id));
         const record = inboxPane(page).getByTestId(`ask-${asked.id}`);
-        await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Resolved");
+        // CR-3 puts the settled state once in the frame's head, not in a second body badge.
+        await expect((await headControls(page)).locator("[data-ask-state]")).toHaveText("Resolved");
         return record;
       }),
     };

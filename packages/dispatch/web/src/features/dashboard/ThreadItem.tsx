@@ -1,12 +1,11 @@
 import {
-  type MutationKey,
   type QueryKey,
   type QueryKeyWithDataTag,
   type UseQueryOptions,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type ReactNode, useId, useMemo, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { askThreadQuery, myRepliesKey } from "../../api/queries";
@@ -23,12 +22,14 @@ import type {
 import { useSending } from "../../hooks/useSending";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { newestAttempt } from "../agents/exchange-delivery";
+import { AskAvatar } from "../ask-body/ask-agent";
 import type { AskPalette } from "../ask-body/ask-text";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { deliveryMode } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { AskReplyComposer, takesReply } from "../inbox/AskThread";
+import type { AskCardHead } from "../inbox/AskCard";
+import { AskRowCard, useIssueRowAsk } from "../issue-page/AskRowCard";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
@@ -40,10 +41,9 @@ import { postDeletion } from "../refs/post-marks";
 import { commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
+import { quoteInto } from "../threads/quote-reply";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import { unreadWrites } from "../threads/thread-layout";
-import { DashboardAskBody } from "./DashboardAskBody";
 
 /**
  * A thread of what waits on the reader (dispatch://INFRA-5702/spec#b-r-in-place): a row of the
@@ -124,18 +124,36 @@ function unreadEntries<Write extends Entry>(
   );
 }
 
-function EntryView({ entry, source }: { entry: Entry; source: TextSource | undefined }): ReactNode {
+/** One write of a thread on Dashboard: its author's avatar and name, when it was written, and
+ *  its words under them, laid on the design's named indent - a 20 px mark, 8 px, then the words
+ *  - exactly as a reply of the card is (`inbox/AskThread.tsx`'s reply; the design's Part 5,
+ *  21.2 rules 1 and 5, "A person or agent is the avatar and the name"; the triage's item 45). */
+function EntryView({
+  entry,
+  palette,
+  source,
+}: {
+  entry: Entry;
+  /** The palette the item is drawn in, which its avatar's tile takes. */
+  palette: AskPalette;
+  source: TextSource | undefined;
+}): ReactNode {
   const text = useAgentText();
   return (
-    <li className="space-y-1" data-thread-entry={entry.id}>
-      <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
-        <span className={`font-medium ${pageMutedText}`} {...authorText}>
-          {text.author(entry.author)}
+    <li className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-2" data-thread-entry={entry.id}>
+      <p className={`col-span-2 flex min-w-0 items-center gap-2 text-xs ${pageQuietText}`}>
+        <AskAvatar actor={entry.author} tone={palette} />
+        {/* The name, the "·" and the time are one run of words, so the line's own gaps never
+            stand in place of the spaces they hold (the triage's item 24). */}
+        <span className="min-w-0" {...pageChrome}>
+          <span className={`font-medium ${pageMutedText}`} {...authorText}>
+            {text.author(entry.author)}
+          </span>
+          {" · "}
+          <Timestamp at={entry.created_at} />
         </span>
-        {" · "}
-        <Timestamp at={entry.created_at} />
       </p>
-      <div className={`text-sm ${pageInkText}`}>
+      <div className={`col-start-2 mt-1 text-sm ${pageInkText}`}>
         <RowText markdown={entry.body} source={source} tabStops tree={entry.tree} />
       </div>
     </li>
@@ -222,6 +240,7 @@ function ReplyThread({
     <EntryView
       entry={{ ...post, tree: post.body_tree }}
       key={post.id}
+      palette={palette}
       source={textSourceOf(parentKind, post.id, post.issue_key)}
     />
   );
@@ -229,7 +248,7 @@ function ReplyThread({
     // The thread's writes and the shared reply box are not the page's words, so the item wears
     // the mark of a value, as the margin's own cards do (`IssueMargin.tsx`); each entry's line
     // and the link mark the page's own words inside it (`EntryView`, `ThreadLink`).
-    <div className="space-y-2" {...authorText}>
+    <div className="space-y-3" {...authorText}>
       <QuotableText
         onQuote={
           postDeletion(root) !== null || sending
@@ -237,7 +256,7 @@ function ReplyThread({
             : (blocks) => quoteInto(replySendKey(root.id), blocks)
         }
       >
-        <ol className="space-y-2">
+        <ol className="space-y-4">
           {entry(root)}
           {replies.map(entry)}
         </ol>
@@ -355,80 +374,42 @@ function MessageThread({
   );
 }
 
-/** An ask's thread, from its own read: the ask by its body (`DashboardAskBody`), in the
- *  palette of the page it is drawn on, each reply the reader has not read, the reply control
- *  while the ask takes one, and the link to it. Named apart from the Inbox's `AskThread`, which
- *  the composer census tells mounts apart by. */
+/**
+ * An ask's thread on Dashboard's list, as the one ask card (`issue-page/AskRowCard`, the
+ * design's 9.1 and 17.7): the card draws the ask, its head with the kind and the state, its
+ * thread and the box the reader writes in, so this list rebuilds none of them and every host of
+ * the card on the page draws the same one. A settled ask the reader took part in reaches the
+ * list as a thread row, and the card draws its record and its state there (rows 22 and 23).
+ *
+ * The card is seeded from the one read of the issue's asks with their threads that every host
+ * on the page shares (`useIssueRowAsk`), so it reads no thread of its own; until that read
+ * answers the item draws nothing.
+ */
 function AskThreadItem({
   issueKey,
-  palette,
+  priority,
   row,
-  viewer,
+  unassigned,
+  urgentMark,
 }: {
   issueKey: string;
-  palette: AskPalette;
+  /** The issue's priority, which the card's head draws beside the kind: the asks read carries
+   *  none, so the list hands its own. */
+  priority: AskCardHead["priority"] | undefined;
   row: MyReplyRow;
-  viewer: string | undefined;
+  /** Whether nobody holds the issue, for the head's Assign to me. */
+  unassigned: boolean | undefined;
+  /** P0's mark in the head's priority, which the list names for its page. */
+  urgentMark: AskCardHead["urgentMark"];
 }): ReactNode {
-  // Quote reply (`threads/quote-reply.ts`): an open ask's replies quote into the
-  // ask body's answer box, as its question and options do; a settled ask's record and replies
-  // into the thread's reply box, while no reply is out. Each box is named for this item alone,
-  // since the page can draw the same ask elsewhere beside it.
-  const quoteInstance = useId();
-  const answerQuoteKey = useMemo<MutationKey>(
-    () => ["ask-answer-quote", row.thread_id, quoteInstance],
-    [quoteInstance, row.thread_id]
-  );
-  const replyQuoteKey = useMemo<MutationKey>(
-    () => ["ask-reply-quote", row.thread_id, quoteInstance],
-    [quoteInstance, row.thread_id]
-  );
-  const { sending: replySending } = useSending(["ask-reply", row.thread_id]);
-  // The thread is this item's own read, under the key the ask's form reads it by
-  // (`DashboardAskBody`), so the form reads no thread of its own and the ask it draws is this one.
-  const read = useQuery(askThreadQuery(row.thread_id)).data;
-  const open = read?.ask.state === "open";
-  const takesQuote = read !== undefined && !open && takesReply(read.ask) && !replySending;
-  const recordQuoteRef = useQuoteTargetRef(
-    takesQuote ? { quote: (blocks) => quoteInto(replyQuoteKey, blocks) } : null
-  );
-  if (read === undefined) return null;
-  const ask = read.ask;
-  const replies = unreadEntries(row, read.replies ?? [], viewer);
+  const read = useIssueRowAsk(issueKey, row.thread_id);
   return (
-    // As `ReplyThread`'s: the ask body and the entries mark their own words.
-    <div className="space-y-2" {...authorText}>
-      <DashboardAskBody
-        ask={ask}
-        palette={palette}
-        quote={{ answer: answerQuoteKey, record: recordQuoteRef }}
-      />
-      {replies.length === 0 ? null : (
-        <QuotableText
-          onQuote={
-            open
-              ? (blocks) => quoteInto(answerQuoteKey, blocks)
-              : takesQuote
-                ? (blocks) => quoteInto(replyQuoteKey, blocks)
-                : undefined
-          }
-        >
-          <ol className="space-y-2">
-            {replies.map((reply) => (
-              <EntryView
-                entry={{ ...reply, tree: reply.body_tree }}
-                key={reply.id}
-                source={textSourceOf("comment", reply.id, reply.issue_key)}
-              />
-            ))}
-          </ol>
-        </QuotableText>
-      )}
-      {takesReply(ask) ? (
-        <AskReplyComposer ask={ask} quoteKey={replyQuoteKey} uploadOwner={{ issue: issueKey }} />
-      ) : null}
-      <ThreadLink to={buildIssuePath({ id: ask.id, key: issueKey, kind: "ask" })} />
-    </div>
+    <AskRowCard
+      {...(priority === undefined ? {} : { priority })}
+      read={read}
+      {...(unassigned === undefined ? {} : { unassigned })}
+      urgentMark={urgentMark}
+    />
   );
 }
 
@@ -437,21 +418,40 @@ export function ThreadItem({
   closed,
   issueKey,
   palette = "main",
+  priority,
   row,
+  unassigned,
+  urgentMark,
   viewer,
 }: {
   /** The issue is closed, which takes replies all the same; the composer says so itself. */
   closed: boolean;
   issueKey: string;
-  /** The palette an ask's body and a comment's or a message's reply control draw in
-   *  (`DashboardAskBody`, `MentionComposer`): `main`'s unless the list hands the page's. */
+  /** The palette a comment's or a message's reply control draws in (`MentionComposer`):
+   *  `main`'s unless the list hands the page's. An ask draws the card, which takes the page's
+   *  words from the provider it stands in. */
   palette?: AskPalette;
+  /** The issue's priority, for the card's head under an ask row (`AskRowCard`). */
+  priority?: AskCardHead["priority"];
   row: MyReplyRow;
+  /** Whether nobody holds the issue, for the card's Assign to me under an ask row. */
+  unassigned?: boolean;
+  /** P0's mark in the card's head under an ask row (`AskCardHead.urgentMark`): the list's
+   *  page's, as `palette` is. */
+  urgentMark?: AskCardHead["urgentMark"];
   viewer: string | undefined;
 }): ReactNode {
   switch (row.kind) {
     case "ask":
-      return <AskThreadItem issueKey={issueKey} palette={palette} row={row} viewer={viewer} />;
+      return (
+        <AskThreadItem
+          issueKey={issueKey}
+          priority={priority}
+          row={row}
+          unassigned={unassigned}
+          urgentMark={urgentMark}
+        />
+      );
     case "comment":
       return (
         <CommentThread

@@ -66,6 +66,13 @@ export function issueColumnWidth(
   return viewport - rail - pane - 2 * 24;
 }
 
+/** Whether the page is at a phone's width for the issue page and its dialogs: below 768 px,
+ *  where the design gives every control its phone height (Part 3, 15.1). The Inbox splits its
+ *  own layout at another width (`reading-pane.ts`'s `SPLIT_WIDTH`). */
+export function issuePagePhone(page: Page): boolean {
+  return (page.viewportSize()?.width ?? 0) < 768;
+}
+
 /** The rows that have run a `phase`. The automatic `freshDatabase` fixture (`e2e/test.ts`)
  *  empties the database before each row, so a row's first `phase` seeds it as that fixture left
  *  it, and only a later `phase` of the same row empties it again. */
@@ -172,7 +179,7 @@ export function presetMenu(page: Page): Locator {
 }
 
 /** The one menu the page has open: the page opens at most one at a time. It is the one control's
- *  (`presetMenu`) or the Add menu, a `menu` (`IssueAddMenu.tsx`). */
+ *  (`presetMenu`) or another `menu` the page opens. */
 export function openMenu(page: Page): Locator {
   return page.getByRole("menu").or(presetMenu(page));
 }
@@ -199,41 +206,71 @@ export function marginResizeHandle(page: Page): Locator {
   return page.getByLabel("Resize margin");
 }
 
-/** Details' own Close, in its head: a card inside Details can carry a control of that name. */
+/** The shell margin's own Close, in its head: the margin still draws a document's threads on
+ *  the new page, and a card inside it can carry a control of that name. */
 export function detailsClose(page: Page): Locator {
   return marginShell(page)
     .getByTestId("details-close")
     .and(page.getByRole("button", { exact: true, name: CONTROL_LABELS.close }));
 }
 
-/** Opens Details with its key, `Shift+M`, unless it is open already. */
-export async function openDetails(page: Page): Promise<void> {
-  // Details opens only on a press and every load draws it closed, and each caller has waited on
-  // a load or on Details itself since its last press, so one read says whether it is open.
-  if (await marginShell(page).isVisible()) return;
-  await page.keyboard.press("Shift+M");
-  await expect(marginShell(page), "Shift+M did not open Details").toBeVisible();
+/** The issue page's sidebar, where every property the Details panel held now stands (the
+ *  design's Part 2, 11.2): the box its groups are drawn into, at whichever of its three places
+ *  the width puts it. */
+export function issueSidebar(page: Page): Locator {
+  return page.locator("[data-issue-sidebar]").first();
 }
 
-/** Closes Details with its own Close, unless it is closed already, and waits out the frames in
- *  which the drawer hands the focus back, so a key pressed next reaches what the caller focuses
- *  and not the drawer's opener. */
-export async function closeDetails(page: Page): Promise<void> {
-  // Details closes only on a press or a load, and each caller has waited for it to open since
-  // its last press, so one read says whether it is open.
-  if (!(await marginShell(page).isVisible())) return;
-  await expect(detailsClose(page), "Details draws no Close").toHaveCount(1);
-  await detailsClose(page).click();
-  await expect(marginShell(page), "Details did not close from its Close").toBeHidden();
-  await page.evaluate(() => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-    return promise;
+/** The control that opens and closes the sidebar where the page folds it to one line of its
+ *  group names, from 761 to 1279 px (`SidebarFold`); absent at every other width, where the
+ *  groups are always drawn. */
+export function sidebarFold(page: Page): Locator {
+  return page.locator("[data-sidebar-fold] > button[aria-controls]");
+}
+
+/** Opens the sidebar's groups, unless they are drawn already: the key that opened Details,
+ *  `Shift+M`, opens the fold where the page folds them away (the design's 11.5). */
+export async function openDetails(page: Page): Promise<void> {
+  // Whether the groups stand drawn is the width's own answer, settled before this is called:
+  // the page draws them folded from 761 to 1279 px and open at every other width.
+  if (await issueSidebar(page).isVisible()) return;
+  await page.keyboard.press("Shift+M");
+  await expect(issueSidebar(page), "Shift+M did not open the sidebar").toBeVisible();
+}
+
+/** The sidebar's History group as a whole list: the group draws the three newest events and
+ *  "Show the history", which draws the whole list in their place (the design's Part 2, 11.2),
+ *  so a row that reads the log, the runs, the handoffs or the Legion block presses it. Opens the
+ *  sidebar first where the page folds it, and does nothing where the whole list is drawn
+ *  already - an address of the history draws it at once (`details-more.tsx`). The group's own
+ *  read of its three events draws the control, so this waits for whichever of the two the group
+ *  is at rather than passing over a group whose read is still out. */
+export async function showWholeHistory(page: Page): Promise<void> {
+  await openDetails(page);
+  const whole = page.getByTestId("issue-history");
+  const showHistory = issueSidebar(page).getByRole("button", {
+    exact: true,
+    name: CONTROL_LABELS.show_history,
   });
-  expect(
-    await marginShell(page).evaluate((drawer) => drawer.contains(document.activeElement)),
-    "closing Details left the focus inside it"
-  ).toBe(false);
+  await expect(
+    whole.or(showHistory).first(),
+    "the History group drew neither the whole list nor Show the history"
+  ).toBeVisible();
+  // The wait above drew one of the two, so this reads which of them the group is at.
+  if (await whole.isVisible()) return;
+  await showHistory.click();
+  await expect(whole, "Show the history drew no history").toBeVisible();
+}
+
+/** Folds the sidebar's groups away again, where the page folds them; where it does not they
+ *  stay drawn, as nothing hides them there. */
+export async function closeDetails(page: Page): Promise<void> {
+  // The fold is the width's own control, drawn with the page and by no read of this one's.
+  if ((await sidebarFold(page).count()) === 0) return;
+  // The groups are open only where a row opened them, so this reads that row's own state.
+  if (!(await issueSidebar(page).isVisible())) return;
+  await sidebarFold(page).click();
+  await expect(issueSidebar(page), "the sidebar did not fold away").toBeHidden();
 }
 
 /** The Contents pane at the page's left, from 1024 px up with no view on. */

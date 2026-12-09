@@ -1,32 +1,54 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState } from "react";
 
-import { usersQuery } from "../../api/queries";
+import { usersQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
+import { dsGhostTriggerValue } from "../../components/design-controls";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
-import { badgeLow, badgePrimary, pageLabelChip, pagePaneBg } from "../../theme/classes";
-import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
+import {
+  badgeLow,
+  dsOrangeText,
+  pageLabelChip,
+  pagePaneBg,
+  surfaceMutedHoverBg,
+} from "../../theme/classes";
+import {
+  pageQuietText,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import { type AskHandOnWrite, AskHandOnWritesContext, useAskHandOn } from "../inbox/useAskHandOn";
 import {
   badgeReachHandlers,
   badgeSelectBadge,
+  badgeSelectDesignTrigger,
+  badgeSelectDesignWrapper,
   badgeSelectPageBadge,
   badgeSelectPageTrigger,
   badgeSelectPageWrapper,
-  badgeSelectTrigger,
-  badgeSelectWrapper,
 } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
-import { ASK_HAND_ON_WORDS } from "./ask-body-words";
-import { authored, type TextMarks } from "./ask-text";
+import { ASK_HAND_ON_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
+import { authored, ownWords, type TextMarks } from "./ask-text";
 
 /** The row that heads the people: no pick takes it, and it is the value where the server names
  *  nobody. */
 const NOBODY = Object.freeze({ label: ASK_HAND_ON_WORDS.nobody, value: "" });
+
+/** What the hand-on is drawn from: the ask, who holds its issue, and the card's form. */
+interface HandOnProps {
+  ask: Ask;
+  assignee: string | null;
+  /** The ask card's form of the line, above. */
+  framed?: boolean;
+  marks?: TextMarks;
+  /** In the card's form, "Waiting on ‹agent›" where an agent holds the turn. */
+  waitingOnAgent?: ReactNode;
+}
 
 /**
  * Who an open ask waits on, and a control that hands it to somebody else, where a host draws it
@@ -75,35 +97,28 @@ const NOBODY = Object.freeze({ label: ASK_HAND_ON_WORDS.nobody, value: "" });
  * list's own (`MultiSelect`), which draws no mark. A refusal is the server's words, with
  * `QueryError`'s Retry beside them, so it wears the mark of a value, as the body's form wears it
  * for the refusals under its answer box.
+ *
+ * The ask card draws it in its own form (`framed`, the design's Part 2, 9.2 row 9): whose turn it
+ * is and who it is asked of on one line under the thread, the person named once, as the control
+ * that hands the question on. The control is the same shared list; `framed` is the look its
+ * trigger takes, a ghost control of the design language rather than the tinted badge. Where the
+ * question waits on the person it is asked of the trigger reads "Waiting on you", in the one
+ * orange, or "Waiting on ‹login›" for somebody else; after an ask-back the agent it waits on
+ * stands first in words (`waitingOnAgent`) and the trigger reads "Asked of you" or
+ * "Asked of ‹login›"; asked of nobody, "Waiting on a person" stands before "Asked of nobody".
  */
-export function AskHandOn({
-  ask,
-  assignee,
-  marks,
-}: {
-  ask: Ask;
-  assignee: string | null;
-  marks?: TextMarks;
-}): ReactNode {
+export function AskHandOn(props: HandOnProps): ReactNode {
   const writes = useContext(AskHandOnWritesContext);
   return writes === undefined ? (
-    <OwnAskHandOn ask={ask} assignee={assignee} marks={marks} />
+    <OwnAskHandOn {...props} />
   ) : (
-    <HandOnControl ask={ask} assignee={assignee} marks={marks} write={writes.of(ask)} />
+    <HandOnControl {...props} write={writes.of(props.ask)} />
   );
 }
 
 /** The hand-on of a card drawn outside an Inbox, as the card's own write (`useAskHandOn`). */
-function OwnAskHandOn({
-  ask,
-  assignee,
-  marks,
-}: {
-  ask: Ask;
-  assignee: string | null;
-  marks: TextMarks | undefined;
-}): ReactNode {
-  return <HandOnControl ask={ask} assignee={assignee} marks={marks} write={useAskHandOn(ask)} />;
+function OwnAskHandOn(props: HandOnProps): ReactNode {
+  return <HandOnControl {...props} write={useAskHandOn(props.ask)} />;
 }
 
 /** The badge, the list it opens and the refusal under them, drawn from `write`: the Inbox's
@@ -111,14 +126,14 @@ function OwnAskHandOn({
 function HandOnControl({
   ask,
   assignee,
+  framed = false,
   marks,
+  waitingOnAgent,
   write,
-}: {
-  ask: Ask;
-  assignee: string | null;
-  marks: TextMarks | undefined;
-  write: AskHandOnWrite;
-}): ReactNode {
+}: HandOnProps & { write: AskHandOnWrite }): ReactNode {
+  // Who reads the card, which the card's form names "you": read once for the session, as the
+  // shell reads it before any page draws.
+  const viewer = useQuery({ ...whoAmIQuery(), enabled: framed }).data?.login;
   const [wanted, setWanted] = useState(false);
   const people = useQuery({ ...usersQuery(), enabled: wanted });
   const [open, setOpen] = useState(false);
@@ -149,13 +164,17 @@ function HandOnControl({
   const options = assignee === null ? others : [assignee, ...others];
   const handedOnBy = ask.asked_of_by ?? "";
   const handedOnAt = ask.asked_of_at ?? null;
-  const tone = waitingOn === "" ? badgeLow : badgePrimary;
-  // Inside `NoTooltips` each colour is one of the new issue page's: the line is its quiet words,
-  // and the badge its label chip, or the quiet words on the same ground while `waitingOn` is
-  // empty (the ask names no login), as the assignee's badge is drawn there.
+  // On today's pages the person it waits on is a ghost control: words that fill with the
+  // control-edge grey under the pointer, never the blue the design keeps for links, focus and
+  // the unread dot (dispatch://INFRA-6758; the design's Part 5, 21.2 rules 3 and 7). Inside
+  // `NoTooltips` each colour is one of the new issue page's: the line is its quiet words, and the
+  // badge its label chip, or the quiet words on the same ground while `waitingOn` is empty (the
+  // ask names no login), as the assignee's badge is drawn there.
   const badgeTone =
     page === null
-      ? `${tone.bg} ${tone.text}`
+      ? waitingOn === ""
+        ? `${badgeLow.bg} ${badgeLow.text}`
+        : `${textSecondaryOnSurface} ${surfaceMutedHoverBg}`
       : waitingOn === ""
         ? `${pagePaneBg} ${pageQuietText}`
         : pageLabelChip;
@@ -170,6 +189,117 @@ function HandOnControl({
         {authored(marks, waitingOn)}
       </span>
     );
+  const handedOn =
+    handedOnBy === "" || handedOnAt === null ? null : (
+      <span
+        className={page === null ? undefined : "min-w-0 max-w-full [overflow-wrap:anywhere]"}
+        {...marks?.pageChrome}
+      >
+        {`${ASK_HAND_ON_WORDS.handed_on_by} `}
+        {authored(marks, handedOnBy)} <Timestamp at={handedOnAt} />
+      </span>
+    );
+  const failure = write.failed ? (
+    <span className="basis-full" {...marks?.authorText}>
+      <QueryError
+        message={write.error ?? ASK_HAND_ON_WORDS.failed}
+        onRetry={write.retry}
+        retrying={write.pending}
+      />
+    </span>
+  ) : null;
+  /** The shared list under `trigger`'s look, whose children are the words the trigger shows. */
+  const list = (trigger: string, shown: ReactNode) => (
+    <MultiSelect
+      ariaDisabled={held}
+      chevron={false}
+      disabledOption={NOBODY}
+      emptyMessage={people.isPending ? "Loading people…" : "Nobody matches that."}
+      error={people.isError ? "Could not load the people list." : null}
+      label={ASK_HAND_ON_WORDS.hand_to}
+      mode="single"
+      onOpenChange={(next) => setOpen(next && !held)}
+      onPick={(login) => {
+        if (login !== waitingOn) write.submit(login);
+      }}
+      open={open}
+      optionLabel={(login) =>
+        login === assignee ? `${login} ${ASK_HAND_ON_WORDS.assignee}` : login
+      }
+      options={options}
+      searchLabel="Search people"
+      triggerClassName={trigger}
+      // The server's own answer, `""` where it names nobody, which only a Dispatch older
+      // than every project naming a default answers: the Nobody row holds that value, so it
+      // is marked picked and no pick takes it, and the badge's words still name the trigger
+      // after the list's name.
+      value={waitingOn}
+    >
+      {shown}
+    </MultiSelect>
+  );
+
+  if (framed) {
+    const reader = waitingOn !== "" && waitingOn === viewer;
+    const person = reader ? ASK_LINE_WORDS.you : waitingOn;
+    // The words of the control, each in its own mark inside `NoTooltips` (R21): "Waiting on"
+    // and "Asked of" are the page's own, and the person they name is a value - a login the
+    // reader's installation stores, or the page's word for the reader.
+    const control = write.pending ? (
+      ownWords(marks, ASK_HAND_ON_WORDS.handing_on)
+    ) : waitingOn === "" ? (
+      ownWords(marks, ASK_HAND_ON_WORDS.asked_of_nobody)
+    ) : (
+      <>
+        {ownWords(
+          marks,
+          `${waitingOnAgent === undefined ? ASK_LINE_WORDS.waiting_on : ASK_HAND_ON_WORDS.asked_of} `
+        )}
+        {reader ? ownWords(marks, person) : authored(marks, person)}
+      </>
+    );
+    // The turn's words, where the control alone does not say them: the agent the ask waits on,
+    // or a person, where it is asked of nobody.
+    const turn =
+      waitingOnAgent ??
+      (waitingOn === "" && !write.pending ? (
+        <span data-testid={`turn-${ask.id}`} {...marks?.pageChrome}>
+          {ASK_HAND_ON_WORDS.waiting_on_a_person}
+        </span>
+      ) : null);
+    return (
+      <div
+        className={`mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold ${page === null ? textSecondaryOnSurface : pageQuietText}`}
+        data-ask-turn=""
+      >
+        {turn}
+        <span
+          className="inline-flex min-w-0 max-w-full"
+          data-ask-hand-on={ask.id}
+          {...badgeReachHandlers(() => setWanted(true))}
+        >
+          {/* Where no words stand before it, the control starts the line, so it is pulled left
+              by its own padding and its words begin at the card's content edge (step 9's
+              review, fix 18; the design's Part 5, 21.2 rule 1). */}
+          {list(
+            `${dsGhostTriggerValue} ${turn === null ? "-ml-2" : ""} ${reader && waitingOnAgent === undefined ? dsOrangeText : ""}`,
+            // The control names a person, a value the reader's installation stores, so it breaks
+            // inside the word and the box grows with it rather than the login running past the
+            // card (the design's Part 5, 21.2 rule 4).
+            <span
+              className="min-w-0 max-w-full [overflow-wrap:anywhere]"
+              data-testid={turn === null ? `turn-${ask.id}` : undefined}
+            >
+              {control}
+            </span>
+          )}
+        </span>
+        {handedOn === null ? null : <span className="font-normal">{handedOn}</span>}
+        {failure}
+      </div>
+    );
+  }
+
   // Inside `NoTooltips` who the ask waits on and who handed it on are values, so each breaks
   // anywhere and the badge's wrapper and the trigger in it narrow to the line rather than keep
   // their width; the trigger still covers the badge however many lines it takes
@@ -181,35 +311,12 @@ function HandOnControl({
       {/* The wrapper is the tap target with the focus ring, and the badge inside it is the
           list's trigger. */}
       <span
-        className={page === null ? badgeSelectWrapper : badgeSelectPageWrapper}
+        className={page === null ? badgeSelectDesignWrapper : badgeSelectPageWrapper}
         data-ask-hand-on={ask.id}
         {...badgeReachHandlers(() => setWanted(true))}
       >
-        <MultiSelect
-          ariaDisabled={held}
-          chevron={false}
-          disabledOption={NOBODY}
-          emptyMessage={people.isPending ? "Loading people…" : "Nobody matches that."}
-          error={people.isError ? "Could not load the people list." : null}
-          label={ASK_HAND_ON_WORDS.hand_to}
-          mode="single"
-          onOpenChange={(next) => setOpen(next && !held)}
-          onPick={(login) => {
-            if (login !== waitingOn) write.submit(login);
-          }}
-          open={open}
-          optionLabel={(login) =>
-            login === assignee ? `${login} ${ASK_HAND_ON_WORDS.assignee}` : login
-          }
-          options={options}
-          searchLabel="Search people"
-          triggerClassName={page === null ? badgeSelectTrigger : badgeSelectPageTrigger}
-          // The server's own answer, `""` where it names nobody, which only a Dispatch older
-          // than every project naming a default answers: the Nobody row holds that value, so it
-          // is marked picked and no pick takes it, and the badge's words still name the trigger
-          // after the list's name.
-          value={waitingOn}
-        >
+        {list(
+          page === null ? badgeSelectDesignTrigger : badgeSelectPageTrigger,
           <span
             className={`${page === null ? badgeSelectBadge : badgeSelectPageBadge} ${badgeTone}`}
             {...marks?.pageChrome}
@@ -220,26 +327,10 @@ function HandOnControl({
                 ? ASK_HAND_ON_WORDS.asked_of_nobody
                 : askedOf}
           </span>
-        </MultiSelect>
+        )}
       </span>
-      {handedOnBy === "" || handedOnAt === null ? null : (
-        <span
-          className={page === null ? undefined : "min-w-0 max-w-full [overflow-wrap:anywhere]"}
-          {...marks?.pageChrome}
-        >
-          {`${ASK_HAND_ON_WORDS.handed_on_by} `}
-          {authored(marks, handedOnBy)} <Timestamp at={handedOnAt} />
-        </span>
-      )}
-      {write.failed ? (
-        <span className="basis-full" {...marks?.authorText}>
-          <QueryError
-            message={write.error ?? ASK_HAND_ON_WORDS.failed}
-            onRetry={write.retry}
-            retrying={write.pending}
-          />
-        </span>
-      ) : null}
+      {handedOn}
+      {failure}
     </div>
   );
 }

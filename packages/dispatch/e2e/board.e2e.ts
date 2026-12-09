@@ -477,7 +477,9 @@ test("project list rows and board cards set an issue's priority in place", async
     const listRow = page.getByRole("row", { name: `${issue.key} Prioritized card`, exact: true });
     const listControl = listTrigger(listRow, `Priority of ${issue.key}`);
     await expect(priorityBadge(listRow, "P1")).toBeVisible();
-    // The badge stays small; the tap target around it is 32 px from md.
+    // The badge stays small; the tap target around it is 32 px from md. The project Board is
+    // #3729's surface and keeps its own look: this part's control height is a look of its own
+    // (`badgeSelectDesignWrapper`), carried only by the surfaces its design draws.
     const listBox = await listControl.boundingBox();
     expect(listBox?.height ?? 0).toBeGreaterThanOrEqual(32);
     const listPatch = page.waitForRequest(

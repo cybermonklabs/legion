@@ -10,7 +10,7 @@
  */
 
 /** An ask card anywhere on the page, wherever it is rendered. */
-const ASK_CARD = "[data-ask-card]";
+export const ASK_CARD = "[data-ask-card]";
 
 /** An ask body that draws an ask to answer, anywhere on the page: `AskBody`'s root while its ask
  *  takes an answer, the one element that carries `data-ask-answering`. Dashboard draws it with no
@@ -26,4 +26,16 @@ export function outsideAskCard(): boolean {
   // or not; anywhere else, only a card's own article holds the page's keys off.
   if (document.activeElement?.closest(ASK_ANSWERING) != null) return false;
   return document.activeElement?.closest(ASK_CARD) == null;
+}
+
+/** The card's frame head, which carries the Inbox's own controls for the row - Snooze,
+ *  Priority, Dismiss and the "⋯" that holds Open page (the design's Part 2, 9.2 and 9.4) -
+ *  rather than anything the ask is answered with. */
+const ASK_CARD_HEAD = "[data-ask-card-head]";
+
+/** Whether the reader stands in a card's frame head: the page's own controls for the row,
+ *  drawn inside the card's frame since the loose head line over it went (step 9's review,
+ *  fix 5). A key pressed there is the page's, as it was on that line. */
+export function inAskCardHead(): boolean {
+  return document.activeElement?.closest(ASK_CARD_HEAD) != null;
 }

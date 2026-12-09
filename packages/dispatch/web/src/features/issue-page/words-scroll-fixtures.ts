@@ -9,10 +9,17 @@ import {
 } from "../../theme/css-source";
 
 /**
- * Rules of `styles.css` that give blocks in a node's words their own sideways scroll
- * (decision 282). Keep the row's rule and the shared Markdown rules: the latter reach a
- * table through its `.dispatch-markdown` wrapper. The unit test DOM loads none of
- * `styles.css`, so tests append this sheet and read the computed styles on the actual blocks.
+ * The rules of `styles.css` that give a block in a node's words a sideways scroll of its own
+ * (decision 282): each names a Markdown body (`.dispatch-markdown`, which a node's words draw
+ * their text in) or the row itself, and declares `overflow-x: auto`. The rule covered
+ * `[data-node-words]` alone until step 9's review, fix 28, where a code block clipped at a
+ * card's edge moved it onto every Markdown body - a comment, an ask, a message, a node's words
+ * - so one rule now scrolls them all, a table among them, which reaches the rule through its
+ * `.dispatch-markdown` wrapper. A unit test's DOM applies the rules a test gives it, and
+ * `getComputedStyle` reads them back, but it never loads `styles.css`: a case that reads what
+ * these rules do appends this sheet itself (`wordsScrollSheet`) and reads the computed styles
+ * on the blocks themselves. Throws where `styles.css` holds none, so no case passes on no
+ * rules.
  */
 export function wordsScrollSheet(): HTMLStyleElement {
   const css = withoutComments(

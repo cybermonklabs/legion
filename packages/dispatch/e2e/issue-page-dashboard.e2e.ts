@@ -24,7 +24,7 @@
 // - Dashboard draws no outline (no `tree` "Issue tree" and no Contents pane), none of the labels
 //   of the issue's three sentences, and no children's section (`issue-children`).
 // - The header's count of what waits is `issue-whose-turn` (`waitingCount` of
-//   `e2e/issue-page-p.ts`), which reads "Waiting on you (N)".
+//   `e2e/issue-page-p.ts`), which reads "Waiting on you · N".
 // - An ask item takes the page's focus when the focus goes inside it. Details then holds
 //   `[data-testid="focused-node-facts"]`, whose `data-focused-node` is the ask's id, and inside it
 //   `section[data-node-references]` with the `button` that opens what references the ask. These
@@ -48,8 +48,9 @@ import { fileURLToPath } from "node:url";
 
 import {
   ASK_APPROVAL_WORDS,
+  ASK_DECLINE_WORDS,
   ASK_FORM_WORDS,
-  ASK_LINE_WORDS,
+  ASK_KIND_WORDS,
 } from "../web/src/features/ask-body/ask-body-words";
 import {
   DECISION_ACT_WORDS,
@@ -116,7 +117,7 @@ import {
   contentsPane,
   gotoIssue,
   issuePage,
-  marginShell,
+  issueSidebar,
   openMenu,
   PRESET_CHOOSER,
   phase,
@@ -335,10 +336,10 @@ test("Dashboard is the first tab and each of its numbers is the seed's", async (
       await expect(card).toContainText(seed.decisions.author);
     }
 
-    // The question asked at urgency high draws that urgency's word beside its kind.
-    const urgent = itemOf(waiting, { id: seed.asks.urgent, kind: "question" }).locator(
-      "[data-ask-body]"
-    );
+    // The question asked at urgency high draws that urgency's word beside its kind. The card's
+    // head holds both now - the kind with its mark, then the urgency word (the design's Part 2,
+    // 9.2 row 1) - so the item is read whole and not its body alone.
+    const urgent = itemOf(waiting, { id: seed.asks.urgent, kind: "question" });
     await expect(urgent).toContainText(URGENCY_LABELS.high);
     expect(
       await wordsBeside(urgent, NODE_TYPE_NAMES.ask, URGENCY_LABELS.high),
@@ -552,7 +553,7 @@ test("the header counts Dashboard's items on every view and drops one per act", 
   await phase(browser, seeded, async (page, seed) => {
     const key = seed.key;
     const waiting = waitingOf(issuePage(page));
-    const counted = (items: number) => `Waiting on you (${items})`;
+    const counted = (items: number) => `Waiting on you · ${items}`;
 
     // On Dashboard the header reads Dashboard's own count.
     await gotoIssue(page, presetPath(key, "dashboard"));
@@ -595,14 +596,14 @@ test("the header counts Dashboard's items on every view and drops one per act", 
       ).toHaveText(counted(left));
     };
 
-    // The approval request, answered with Approve.
+    // The approval request, answered with the card's own Approve: Dashboard draws the ask card
+    // on every item now (the design's Part 2, 9.2), and while a document of the request still
+    // waits on the reader the card answers it with the request's own two options, "Approve"
+    // and "Request changes", under the thread - not a radio of those options with Answer under
+    // them, and not the chip's "Approve v3", which the chip carries only once no document
+    // waits (`inbox/ApprovalRequestReview.tsx`, the design's Part 2, 9.2 row 10d).
     const request: WaitingItem = { id: seed.asks.approval.id, kind: "approval" };
-    // The ask body answers an approval request as every surface does: its Approve option, then
-    // Answer.
-    await itemOf(waiting, request)
-      .getByRole("radio", { name: /^Approve/ })
-      .check();
-    await itemOf(waiting, request).getByRole("button", { exact: true, name: "Answer" }).click();
+    await itemOf(waiting, request).getByRole("button", { exact: true, name: "Approve" }).click();
     await gone(request);
 
     // The stale Verification approval, approved again at the newest version.
@@ -712,27 +713,25 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
     await expect(answer, "the question's item draws no answer box").toHaveCount(1);
     await answer.focus();
     await expect(answer).toBeFocused();
-    await expectLoadSettled(reads);
-    expect(askReads(), "Dashboard read the focused question before Details opened").toBe(0);
 
-    // Details, opened by its control, which leaves the focus where it is, reads the ask and draws
-    // its facts.
-    const control = page.getByTestId("issue-details-control");
-    await expect(control, "the page draws no Details control").toHaveCount(1);
-    await control.click();
-    await expect(marginShell(page), "the Details control opened no Details").toBeVisible();
-    await expect(answer, "opening Details took the focus off the question").toBeFocused();
-    await expect
-      .poll(askReads, {
-        message: `opening Details on the focused question sent no GET /api/v1/asks/${ask}`,
-      })
-      .toBeGreaterThan(0);
-    const facts = marginShell(page).getByTestId("focused-node-facts");
-    await expect(facts, "Details draws no facts of the focused question").toHaveAttribute(
+    // The facts of the row the reader is on stand in the sidebar's own group, which is always
+    // drawn and stands behind no panel (the design's 11.2), so they draw the question as the
+    // focus reaches it; the Details control and the drawer it opened are gone (11.4). They draw
+    // it from the read the page already holds - R8's one read of the issue's asks with their
+    // threads, which every card on the page is seeded from
+    // (`issue-page/AskRowCard.tsx`, `dashboard-support.ts`'s `namedByR8`) - so they send no
+    // read of their own: a read for each ask the reader focuses is a read R8 does not name.
+    const facts = issueSidebar(page).getByTestId("focused-node-facts");
+    await expect(facts, "the sidebar draws no facts of the focused question").toHaveAttribute(
       "data-focused-node",
       ask
     );
+    await expect(answer, "drawing the question's facts took the focus off it").toBeFocused();
     await expect(facts).toContainText(new RegExp(`\\b${NODE_TYPE_NAMES.ask}\\b`, "i"));
+    expect(
+      askReads(),
+      `the facts of the focused question sent GET /api/v1/asks/${ask}, which the page's one read of its asks already holds`
+    ).toBe(0);
 
     // What references the ask is read when the reader opens it, and not before.
     const references = facts.locator("section[data-node-references] > button[aria-expanded]");
@@ -1036,9 +1035,8 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
   await phase(browser, seeded, async (page, seed) => {
     const waiting = waitingOf(issuePage(page));
     const roles = SEEDED_LEGION.roles.filter((role) => role.state !== "retired");
-    // Dashboard's own words, and the words of the ask body, the decision card and a thread item
-    // that the first five items draw between them. The ask body draws no "Asked of" label: its
-    // hand-on is an item of its split button's menu.
+    // The first five draw two threads, a stale review, a framed approval request and a decision.
+    // The request keeps dedicated approval actions and its note's plain Reply.
     const labels = [
       DASHBOARD_WORDS.parts.phase,
       DASHBOARD_WORDS.parts.waiting,
@@ -1049,9 +1047,8 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
       ...roles.map((role) => ROLE_WORDS[role.state] ?? ""),
       DASHBOARD_WORDS.thread_link,
       PRESET_NAMES.verification,
-      ASK_APPROVAL_WORDS.requested,
-      ASK_LINE_WORDS.kind,
-      ASK_FORM_WORDS.answer,
+      ASK_KIND_WORDS.approval,
+      ASK_APPROVAL_WORDS.reply,
       DECISION_STATE_WORDS.waiting_review,
       DECISION_ACT_WORDS.keep,
     ];
@@ -1077,12 +1074,22 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
         chrome: [...labels, DASHBOARD_WORDS.next_five, ...authorLine.chrome],
       });
 
-      // Every item: the questions below the first five add the urgency word and an option.
+      // The remaining shared question cards add their kind, urgency and explicit sends.
+      // Every seeded question waits on this reader, so none draws an own-turn label.
       await nextFive(waiting).click();
       await expectItemsDrawn(waiting, seed.items, `every item ${at}`);
+      await expect(waiting.locator('[data-testid^="turn-"]')).toHaveCount(0);
       await expectMarked(page, seed, `every item ${at}`, {
         author: [...values, seed.asks.byOption.option, ...authorLine.author],
-        chrome: [...labels, ASK_LINE_WORDS.urgency.high, ...authorLine.chrome],
+        chrome: [
+          ...labels,
+          ASK_KIND_WORDS.question,
+          URGENCY_LABELS.high,
+          ASK_DECLINE_WORDS.decline,
+          ASK_FORM_WORDS.ask_back,
+          ASK_FORM_WORDS.answer,
+          ...authorLine.chrome,
+        ],
       });
     }
   });

@@ -4,8 +4,6 @@ import type { Swatch } from "./palette";
 import * as P from "./palette";
 import {
   badgeBlocking,
-  calloutDangerBg,
-  calloutWarningBg,
   focusVisibleRing,
   pageInkText,
   primaryButtonBg,
@@ -141,6 +139,7 @@ export const THEME_COLORS = {
   checkbox: pair(P.SKY_600),
   "quote-accent": pair(P.SKY_400),
   "quote-accent-success": pair(P.EMERALD_400),
+  "quote-line": pair(P.SLATE_300),
   "reference-line": pair(P.SKY_300),
   backdrop: pair(P.SLATE_950),
   rail: pair(P.SLATE_950),
@@ -409,8 +408,11 @@ export const CALLOUT_SUCCESS_TIMESTAMP_TEXT = THEME_COLORS.success;
 export const calloutSuccessBodyText = "text-callout-success-body";
 export const calloutSuccessTimestampText = "text-success";
 /** A blockquote's left-border accent stripe: purely decorative (2px, no text), so it stays one
- * fixed shade in both schemes rather than a scheme-switching role. */
-export const quoteAccentBorder = "border-quote-accent";
+ * fixed shade in both schemes rather than a scheme-switching role. The shade is a grey: blue is
+ * for links, focus, the selected item and the unread dot alone, and a quoted line is none of
+ * them (the design's Part 5, 21.2 rule 7; the triage's item 35, which read the bar blue on
+ * today's Conversation). */
+export const quoteAccentBorder = "border-quote-line";
 export const successQuoteAccentBorder = "border-quote-accent-success";
 /** A quoted anchor's body text (the quote itself, not the callout around it) — a recurring
  * pair distinct from `TEXT_SECONDARY`/`TEXT_MUTED` (AskCard, CommentsTab, and Composer all use
@@ -622,30 +624,10 @@ export const askUrgencyBlockingBorder = "border-l-dot-danger";
 export const askUrgencyHighBorder = "border-l-dot-warning";
 export const askUrgencyMedBorder = "border-l-accent";
 export const askUrgencyLowBorder = "border-l-ink-disabled";
-/** Reusable urgency accents for cards that need priority without adding another chip to the
- * content flow. */
-export const askUrgencyAccent = {
-  blocking: askUrgencyBlockingBorder,
-  high: askUrgencyHighBorder,
-  low: askUrgencyLowBorder,
-  med: askUrgencyMedBorder,
-} as const;
-/** A decision (`:::ask`) block rendered inside a document: the inbox card's left accent above,
- * plus a faint tint of the same hue on the card body so the block reads as a decision before its
- * pill is read. The three urgent tints are the danger/warning/info callout backgrounds; low
- * urgency has no hue of its own and sits on the recessed surface. Its muted text uses the
- * stronger `TEXT_MUTED_ON_SURFACE_MUTED` shade because plain `TEXT_MUTED` measures under AA on
- * the amber tint; its malformed notice is `dangerText`. */
-export const askBlockTint = {
-  blocking: calloutDangerBg,
-  high: calloutWarningBg,
-  low: surfaceRecessedBg,
-  med: calloutInfoBg,
-} as const;
-/** The urgency pill on that tinted card, also the composer's urgency picker. The badge tones'
- * dark backgrounds are the same `*-950` shades as the tint, so a pill built from `badge*` would
- * vanish in dark mode; these lift the pill one step to `*-900` on dark and keep the badge text.
- * Low sits on the recessed surface and keeps the plain badge. */
+/** The urgency pill of the composer's urgency picker (`Chip`), first drawn on a decision block's
+ * tinted card. The badge tones' dark backgrounds are the same `*-950` shades as that tint, so a
+ * pill built from `badge*` would vanish in dark mode; these lift the pill one step to `*-900` on
+ * dark and keep the badge text. Low sits on the recessed surface and keeps the plain badge. */
 export const ASK_BLOCK_PILL_BLOCKING_BG = THEME_COLORS["badge-danger-raised"];
 export const ASK_BLOCK_PILL_HIGH_BG = THEME_COLORS["badge-warning-raised"];
 export const ASK_BLOCK_PILL_MED_BG = THEME_COLORS["badge-info-raised"];
@@ -897,6 +879,8 @@ export const PAGE_COLORS = {
   "icon-rail-text": pair(P.ICON_RAIL_TEXT),
   "page-bullet": pair(P.PAGE_BULLET, P.SLATE_500),
   "page-agent": pair(P.PAGE_AGENT, P.SLATE_400),
+  "page-avatar": pair(P.PAGE_INK, P.SLATE_700),
+  "page-avatar-text": pair(P.PAGE_PAPER, P.SLATE_200),
   "page-check": pair(P.PAGE_CHECK, P.INDIGO_400),
   "page-check-tint": pair(P.PAGE_CHECK_TINT, P.INDIGO_950),
   "page-child": pair(P.PAGE_CHILD, P.PINK_400),
@@ -906,8 +890,10 @@ export const PAGE_COLORS = {
   "page-decision-tint": pair(P.PAGE_DECISION_TINT, P.VIOLET_950),
   "page-failed": pair(P.PAGE_FAILED, P.RED_400),
   "page-guide": pair(P.PAGE_GUIDE, P.SLATE_800),
+  "page-held": pair(P.PAGE_HAIR, P.SLATE_800),
+  "page-held-text": pair(P.PAGE_MUTED, P.SLATE_400),
   "page-hair": pair(P.PAGE_HAIR, P.SLATE_700),
-  "page-in-progress": pair(P.PAGE_IN_PROGRESS, P.BLUE_400),
+  "page-in-progress": pair(P.PAGE_IN_PROGRESS, P.AMBER_400),
   "page-ink": pair(P.PAGE_INK, P.SLATE_100),
   "page-issue": pair(P.PAGE_ISSUE, P.STONE_300),
   "page-lens": pair(P.PAGE_LENS, P.FUCHSIA_400),
@@ -961,24 +947,42 @@ export const pagePersonBg = "bg-page-person";
 export const pageIssueBg = "bg-page-issue";
 export const pageWaitingBg = "bg-page-waiting";
 
-/** Compact approval and header controls follow the frame when it contains them. */
+/** Compact approval controls follow the frame when it contains them. */
 export const pageCompactControlSize = "layout-md:min-h-0 layout-md:py-px";
 
-/** The header's small bordered control (the prototype's `.hbtn`): Details, the overflow menu and
- *  the phone's `☰`. `layout-md:` draws 1 px vertical padding from 48 rem (768 px at the default
- *  font size), measured on the frame when present and on the window otherwise. Below that width,
- *  `min-h-6` keeps the control at least 24 px tall. Below 1280 px, where a pointer of the device
- *  is coarse, the 44 px floor in `styles.css` outranks those classes until the new header's own
- *  rule lowers that floor, so its controls fit the height limit (dispatch://INFRA-1196 R13,
- *  rulings 3 and 8). */
-export const pageHeaderControl = `inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium ${pageCompactControlSize} layout-md:min-w-0 border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
+/** The header's small ghost control (the prototype's `.hbtn`): the overflow menu, Keys and the
+ *  phone's `☰`, and with 14 px words the header's acts (`pageHeaderAct`). It is the design
+ *  language's one control height at each width (Part 3, 15.1): 28 px from 768 px up and 36 px
+ *  below it, with the 44 px press square `ds-control` draws around it under a finger, which
+ *  takes no room in the layout.
+ *
+ *  It draws no rule: the design's one outlined style is the secondary beside a primary, and a
+ *  header of outlined acts read as a row of equal, competing buttons (the design's Part 5,
+ *  21.2 rule 3; step 9's review, fix 17). It keeps the page's own paper, which is the ground
+ *  it stands on, and darkens under the pointer as every ghost control does. The one place that
+ *  still draws the rule is Request changes with Approve beside it, which adds it there
+ *  (`doc/ApprovalChip.tsx`). */
+const pageHeaderBox = `ds-control inline-flex h-7 min-w-7 shrink-0 items-center justify-center gap-2 rounded-[7px] px-2 leading-5 font-medium max-md:h-9 max-md:min-w-9 bg-page-paper text-page-muted hover:bg-page-mark ${focusVisibleRing}`;
+export const pageHeaderControl = `${pageHeaderBox} text-xs`;
+/** The same control for the header's own acts that say their words - Pin, Close issue, and
+ *  Reopen into Backlog on a closed issue - in the design language's 14 px for everything a
+ *  reader presses (the design's Part 5, 21.2 rule 4; the triage's item 66, which read "Reopen
+ *  into Backlog" and "Pin" at 12 px). */
+export const pageHeaderAct = `${pageHeaderBox} text-sm`;
 /** The filter row's box for words, opened from its control (`IssuePresets.tsx`): the page's
  *  hairline rule, its paper and its ink, the rule in the ink while it holds the caret. */
 export const pageField =
   "border-page-hair bg-page-paper text-page-ink placeholder:text-page-quiet focus:border-page-ink";
 /** An issue's status as the header's pill draws it (the prototype's `.st-*`): in progress, under
- *  test and in review in the in-progress blue, done in the passed green, and every other status
- *  in the not-run grey. The pill's glyph and its word say the status; the colour repeats it. */
+ *  test and in review in the page's yellow, done in the passed green, and every other status
+ *  in the not-run grey. The pill's glyph and its word say the status; the colour repeats it.
+ *
+ *  The yellow is rule 7's own: "Yellow only for an issue in progress or in review", where this
+ *  token held the blue rule 7 keeps for links, focus, the selected item and the unread dot, so
+ *  the half-filled circle drew the wrong job's colour. The token itself is the page's amber
+ *  now (`styles.css`, `palette.ts`; the design's Part 5, 21.2 rule 7, and 22.1 row 3, "a
+ *  half-filled yellow circle for in progress"; the triage's item 35; INFRA-6758's architect,
+ *  2026-12-04). */
 export const pageStatusProgressText = "text-page-in-progress";
 export const pageStatusDoneText = "text-page-passed";
 export const pageStatusIdleText = "text-page-not-run";
@@ -987,8 +991,12 @@ export const pageStatusIdleText = "text-page-not-run";
 export const pageWaitingChip = "border-page-waiting bg-page-waiting-tint text-page-waiting-text";
 /** A label as the header and Details draw it (the prototype's `.lchip`). */
 export const pageLabelChip = "border-page-hair bg-page-pane text-page-muted";
-/** A person's initial in a filled circle (the prototype's `.ava`). */
-export const pageAvatar = "bg-page-ink text-page-paper";
+/** A person's initial in a filled circle (the prototype's `.ava`), and the ask card's author
+ *  tile (`ask-body/ask-agent.tsx`): the ink's tile with the paper's letters in the light scheme,
+ *  and in the dark a slate tile with light letters, where the ink and the paper drew a white
+ *  one. */
+export const pageAvatar = "bg-page-avatar text-page-avatar-text";
+registerText("page avatar letters", pageColor("page-avatar-text"), pageColor("page-avatar"));
 export const pageSegmentProgressBg = "bg-page-in-progress";
 export const pageSegmentBg = "bg-page-hair";
 /** A row of Details (the prototype's `.frow`): its rule, and the hover of a row that is a
@@ -1001,6 +1009,26 @@ export const pageFailedText = "text-page-failed";
 /** The filter row's word for the decisions waiting for the reader's review (the prototype's
  *  `.sig.dec`), in the decisions' violet. */
 export const pageDecisionText = "text-page-decision";
+
+/**
+ * The design language of the issue header and the ask card (dispatch://INFRA-6758, the design's
+ * Part 3): its colour tokens are the issue page's own palette, so each composite here names a
+ * `page-*` colour by the job the design gives it. The card is the pane grey inside a hairline
+ * rule, its head the mark grey; a ghost control fills with the mark grey under the pointer, or
+ * in the head with the hairline grey. A status is yellow while the work moves, green once it is
+ * done, and the quiet grey before it starts; red is what is wrong now, orange what waits on the
+ * reader (and, where the reader chose the coloured proposal, P1 and High).
+ */
+export const dsCardFrame = "border-page-line bg-page-pane";
+export const dsCardHead = `${pageMarkBg}`;
+export const dsGhostHoverOnHead = "hover:bg-page-hair";
+export const dsStatusMovingText = "text-page-step";
+export const dsStatusDoneText = `${pageStatusDoneText}`;
+export const dsStatusIdleText = "text-page-quiet";
+export const dsStrokePaper = "stroke-page-paper";
+export const dsRedText = `${pageFailedText}`;
+export const dsOrangeText = "text-page-waiting-text";
+export const dsLinkText = "text-page-question";
 
 /** A node's row of the outline (the prototype's `.card`): its words, one step off the ink; the
  *  reader's own words in the ink itself (`.k-his .body`); the grey of what stands beside them
@@ -1148,8 +1176,8 @@ export const pageRowAct = "hover:text-page-ink hover:underline";
 export const pageRowOption =
   "-ml-1.5 flex w-[calc(100%+6px)] items-baseline gap-2 rounded-[5px] px-1.5 text-left hover:bg-page-waiting-tint aria-pressed:bg-page-waiting-tint aria-pressed:font-semibold aria-pressed:text-page-ink";
 
-/** The shape of the issue page's Add menu (`IssueAddMenu.tsx`), the prototype's `#menu`. The
- *  caller says which edge it hangs from (`left-0` or `right-0`). */
+/** The shape of a menu the issue page opens, the prototype's `#menu`. The caller says which
+ *  edge it hangs from (`left-0` or `right-0`). */
 export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] ${pageHairBorder} ${pagePaperBg}`;
 /** One item of that menu, the prototype's `.mi`: 14 px in the ink, the mark grey under the
  *  pointer. */
@@ -1270,6 +1298,14 @@ for (const ground of ["page-paper", "page-pane"] as const) {
 // grey it turns.
 registerText("page-muted text on page-mark", pageColor("page-muted"), pageColor("page-mark"));
 registerText("page-muted text on page-hair", pageColor("page-muted"), pageColor("page-hair"));
+// A held filled send's words on its ground (`components/RefusableButton.tsx`'s `PAGE_FILLED`):
+// at the normal text's ratio in both schemes, since its label may be the only thing on screen
+// saying why it holds.
+registerText(
+  "page-held-text text on page-held",
+  pageColor("page-held-text"),
+  pageColor("page-held")
+);
 
 /** The icon rail the issue page draws in place of the navigation column (R14): the prototype's
  *  `#rail`, dark in both schemes, its current entry white on a lighter ground with an accent

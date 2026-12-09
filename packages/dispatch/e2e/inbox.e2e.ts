@@ -25,10 +25,10 @@ import { recordClipboard } from "./clipboard";
 import { needsYouCards } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { listTrigger, pickFromList } from "./filters";
-import { peekTrigger } from "./inbox-drawer";
+import { openDrawerRow, peekTrigger } from "./inbox-drawer";
 import {
-  assigneeFilter,
   assigneeOptions,
+  assigneeValue,
   clearAssigneeFilter,
   closeAssigneeFilter,
   openAssigneeFilter,
@@ -97,35 +97,38 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     // column, which draws the row it is given.
     const blockingAccent = await askCard(page, blocking.id);
     await expect(blockingAccent).toHaveAccessibleName("Urgency: Blocking");
+    // The card's accent is the urgency as one word, 12 px weight 600 (`UrgencyWord`'s `card`
+    // place; the design's Part 2, 9.2), where the card's old head shouted it.
+    await expect(blockingAccent).toContainText("Blocking");
     await expect(blockingAccent).not.toContainText("BLOCKING");
     const highAccent = await askCard(page, high.id);
     await expect(highAccent).toHaveAccessibleName("Urgency: High");
+    await expect(highAccent).toContainText("High");
     await expect(highAccent).not.toContainText("HIGH");
     const mediumAccent = await askCard(page, medium.id);
     await expect(mediumAccent).toHaveAccessibleName("Urgency: Medium");
-    // The card spends no word on a question's urgency - its accent is the whole mark, and its
-    // accessible name says it - while the row it belongs to wears the urgency
-    // mark the list gained, which is the word itself (`RowUrgencyMark`, outside the card).
-    await expect(highAccent.getByText("High", { exact: true })).toHaveCount(0);
-    await expect(mediumAccent.getByText("Medium", { exact: true })).toHaveCount(0);
+    // The card names a medium question's urgency in the same word, in the quiet grey rather
+    // than in red or the ink (`UrgencyWord`'s `card` place), and the row it belongs to wears
+    // the urgency mark the list gained, which is the word itself (`UrgencyWord`'s `row` place,
+    // outside the card).
+    await expect(mediumAccent.getByText("Medium", { exact: true })).toHaveCount(1);
     await expect(inboxRow(page, medium.id).getByText("Medium", { exact: true })).toHaveCount(1);
 
     const blockingCard = await askCard(page, blocking.id);
-    // The ask's own reference is on the provenance line; the session's own handles - its ID,
-    // its title, its tmux target - are in the popover the chevron beside the asker's name opens,
-    // so the line fits a phone and a 280 px margin without pushing the reference out of reach
-    // (LEGION-67).
+    // The ask's own reference and the session's handles - its ID, its title, its tmux target -
+    // all stand in the head's "⋯" menu, which the card draws closed as hidden (`AskMoreMenu`;
+    // the design's Part 2, 9.2), so the card's line fits a phone and a 280 px margin without
+    // pushing any of them out of reach (LEGION-67).
     const reference = `dispatch://${issue.key}/ask/${blocking.id}`;
-    await expect(blockingCard.getByRole("button", { name: /^Copy / })).toHaveCount(1);
-    await blockingCard.getByRole("button", { expanded: false, name: /e2e-session/ }).click();
-    const handles = page
-      .getByRole("dialog")
-      .filter({ has: page.getByRole("button", { name: "Copy session ID e2e-session" }) });
+    await expect(blockingCard.getByRole("button", { name: /^Copy / })).toHaveCount(0);
+    await blockingCard.locator("[data-ask-more]").first().click();
+    const handles = blockingCard.locator("[data-ask-more-menu]");
     const copyButtons = handles.getByRole("button", { name: /^Copy / });
-    await expect(copyButtons).toHaveCount(3);
+    await expect(copyButtons).toHaveCount(4);
     expect(
       await copyButtons.evaluateAll((buttons) => buttons.map((button) => button.ariaLabel))
     ).toEqual([
+      `Copy reference ${reference}`,
       "Copy session ID e2e-session",
       "Copy session title e2e-session-title",
       "Copy tmux target dev:4.7",
@@ -135,7 +138,8 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     await handles.getByRole("button", { name: "Copy session title e2e-session-title" }).click();
     await handles.getByRole("button", { name: "Copy tmux target dev:4.7" }).click();
     await page.keyboard.press("Escape");
-    await expect(handles).toHaveCount(0);
+    await expect(handles).toBeHidden();
+    await blockingCard.locator("[data-ask-more]").first().click();
     await blockingCard.getByRole("button", { name: `Copy reference ${reference}` }).click();
     await expect.poll(copied).toEqual(["e2e-session", "e2e-session-title", "dev:4.7", reference]);
     await page.screenshot({ fullPage: true, path: testInfo.outputPath("askcard-1280.png") });
@@ -571,9 +575,10 @@ test("inbox shows current asks and answers issue asks in the margin @pr", async 
   await alicePage.goto("/");
   const documentCard = await askCard(alicePage, documentAsk.id);
   await expect(documentCard).toContainText("Does this design need review?");
-  // The document a question belongs to names the row it is listed on.
+  // The document a question belongs to names the row it is listed on, by its name in the key's
+  // place (spec R9, R15).
   await expect(
-    inboxRow(alicePage, documentAsk.id).getByText("CORE · Design notes", { exact: true })
+    inboxRow(alicePage, documentAsk.id).getByText("Design notes", { exact: true })
   ).toBeVisible();
   // And nobody is left holding it: the filter for what no person was resolved for lists nothing.
   await navigateInApp(alicePage, "/?assignee=unassigned");
@@ -710,8 +715,10 @@ test("under Waiting on, Sort by priority puts a P0 ask ahead of a P2 ask clarifi
     const page = await alice.newPage();
     await page.goto(`/issues/${p0Issue.key}`);
     // `Priority of <KEY>` is the issue's own grade; the header also carries the control that
-    // adds a priority the issue advances, whose name holds that word too.
-    const priority = listTrigger(page, `Priority of ${p0Issue.key}`);
+    // adds a priority the issue advances, whose name holds that word too. The page's Needs you
+    // card draws the same grade in its own head (`AskFrameHead`; the design's Part 2, 9.2), so
+    // the header's control is read inside the header.
+    const priority = listTrigger(page.getByTestId("issue-header"), `Priority of ${p0Issue.key}`);
     await pickFromList(priority, "P0");
     await expect(priority).toHaveAccessibleName(`Priority of ${p0Issue.key} P0`);
     await expect.poll(() => getIssue(p0Issue.key)).toMatchObject({ priority: 0 });
@@ -1339,7 +1346,7 @@ test("the Inbox opens on the reader's own questions, every visit, and ?assignee=
     await expect(alicePage.getByText("Nothing needs you")).toBeVisible();
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(0);
     await openFilterFields(alicePage);
-    await expect(assigneeFilter(alicePage)).toHaveText("Assignee · you");
+    await expect(assigneeValue(alicePage)).toHaveText("You");
     const shot = testInfo.outputPath(`inbox-own-work-${testInfo.project.name}.png`);
     await alicePage.screenshot({ path: shot, fullPage: true });
     await testInfo.attach(`the Inbox on the reader's own work (${testInfo.project.name})`, {
@@ -1364,7 +1371,7 @@ test("the Inbox opens on the reader's own questions, every visit, and ?assignee=
     await expect(alicePage.getByTestId(`ask-${theirsAsk.id}`)).toBeVisible();
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(1);
     await openFilterFields(alicePage);
-    await expect(assigneeFilter(alicePage)).toHaveText("Assignee · bob");
+    await expect(assigneeValue(alicePage)).toHaveText("bob");
 
     // And nothing of that visit is remembered: the bare address is her own work again.
     await alicePage.goto("/");
@@ -1468,7 +1475,9 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
     await expect(page).toHaveURL(`/?item=${hersAsk.id}&assignee=alice&assignee=bob`);
     await pickAssignee(page, "carol");
     await expect(page).toHaveURL(`/?item=${hersAsk.id}&assignee=alice&assignee=bob&assignee=carol`);
-    await expect(assigneeFilter(page)).toHaveText("Assignee · 3");
+    // The row names the three people picked, or counts them where their names do not fit.
+    await expect(assigneeValue(page)).toHaveAttribute("title", "You, bob, carol");
+    await expect(assigneeValue(page)).toHaveText(/^(You, bob, carol|You \+2|3 people)$/);
     await closeAssigneeFilter(page);
     for (const ask of [hersAsk, theirsAsk, carolsAsk, documentAsk]) {
       await expect(inboxRow(page, ask.id)).toBeVisible();
@@ -1479,7 +1488,10 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
     // person, so no question the server answers is held by nobody.
     await openAssigneeFilter(page);
     await pickAssignee(page, "Unassigned");
-    await expect(assigneeFilter(page)).toHaveText("Assignee · 4");
+    await expect(assigneeValue(page)).toHaveAttribute("title", "You, bob, carol, Unassigned");
+    await expect(assigneeValue(page)).toHaveText(
+      /^(You, bob, carol, Unassigned|You \+3|4 people)$/
+    );
     await closeAssigneeFilter(page);
     await expect(page.locator("[data-inbox-row]")).toHaveCount(4);
 
@@ -1494,12 +1506,15 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
       await second.close();
     }
 
-    // Negative control: an address naming nobody lists nothing, and refuses nothing.
+    // Negative control: an address naming nobody lists nothing, and refuses nothing. A row
+    // under the pointer must leave too: a new filter is the reader's choice, not a server edit
+    // the list holds the row through.
+    await inboxRow(page, hersAsk.id).locator("time").first().hover();
     await navigateInApp(page, "/?assignee=nobody@example.invalid");
     await expect(page.getByText("Nothing matches this filter")).toBeVisible();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
     await openFilterFields(page);
-    await expect(assigneeFilter(page)).toHaveText("Assignee · nobody@example.invalid");
+    await expect(assigneeValue(page)).toHaveText("nobody@example.invalid");
   } finally {
     await alice.close();
   }
@@ -1514,6 +1529,11 @@ test("clearing the filter lists every question, and the Unassigned filter lists 
   const hers = await createIssue({ project: "CORE", title: "Alice's issue" });
   const hersAsk = await createAsk(hers.key, { question: "Alice's decision" }, session);
   const carols = await createIssue({ project: "CORE", title: "Carol's issue" }, session);
+  // Nobody holds it: a new issue falls to the project's default assignee, so the one the agent
+  // made is cleared here, and its question still reaches carol as the project's default
+  // (`coalesce(a.asked_of, i.assignee, p.default_assignee)`). That is what "Assign to me" is
+  // drawn on (the design's Part 2, 9.2 row 1).
+  await patchIssue(carols.key, { assignee: null }, session);
   const carolsAsk = await createAsk(carols.key, { question: "Anyone's decision" }, session);
   // Named for the page's own `document`, which this test's blur below needs unshadowed.
   const notes = await createProjectDocument("CORE", {
@@ -1535,7 +1555,7 @@ test("clearing the filter lists every question, and the Unassigned filter lists 
     // Cleared, the list holds every open question, the document's included.
     // The trigger is read while the panel it stands in is still open, then both are shut.
     await clearAssigneeFilter(page);
-    await expect(assigneeFilter(page)).toHaveText("Assignee · everyone");
+    await expect(assigneeValue(page)).toHaveText("Everyone");
     await closeAssigneeFilter(page);
     await expect(page).toHaveURL(`/?item=${hersAsk.id}&assignee=everyone`);
     for (const ask of [hersAsk, carolsAsk, documentAsk]) {
@@ -1554,14 +1574,20 @@ test("clearing the filter lists every question, and the Unassigned filter lists 
     await expect(page.getByText("Nothing matches this filter")).toBeVisible();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
 
-    // And no row offers to be taken, wherever it is listed: "Assign to me" is what a row nobody
-    // holds carries, and there is none.
+    // And a row offers to be taken where nobody holds its issue, whoever its question reaches
+    // (the design's Part 2, 9.2 row 1: "Assign to me" while nobody holds the issue): the issue
+    // the agent made, whose question falls to carol, offers it; the reader's own issue and the
+    // document's question, which has no issue to hold, do not.
     await navigateInApp(page, "/?assignee=everyone");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
-    for (const ask of [hersAsk, carolsAsk, documentAsk]) {
+    for (const [ask, offers] of [
+      [hersAsk, 0],
+      [carolsAsk, 1],
+      [documentAsk, 0],
+    ] as const) {
       await expect(
-        (await askControls(page, ask.id)).getByRole("button", { name: /^Assign / })
-      ).toHaveCount(0);
+        (await askCard(page, ask.id)).getByRole("button", { name: /^Assign / })
+      ).toHaveCount(offers);
     }
   } finally {
     await alice.close();
@@ -1781,21 +1807,38 @@ for (const refusal of [
       );
       await page.goto("/");
       // The two boxes that hold this question's Snooze, and so its refusal: the head of the pane
-      // its row opens on the Inbox page, beside the list from 1280 px and in place of it below,
-      // and the drawer card's Actions group, bounded to the card (`max-w-full`), at every width.
-      const legs: { box: () => Promise<Locator>; name: string }[] = [
-        { box: () => askControls(page, ask.id), name: "the Inbox page's view" },
-        {
-          box: async () => {
-            await page.goto(`/issues/${issue.key}`);
-            await peekTrigger(page).click();
-            return page
-              .getByRole("dialog", { name: "Inbox" })
-              .locator(`[data-inbox-row="${ask.id}"]`);
+      // its row opens on the Inbox page, beside the list from the split width and in place of it
+      // below, and the drawer card's Actions group, bounded to the card (`max-w-full`), at every
+      // width.
+      const legs: { box: () => Promise<Locator>; key: (box: Locator) => Locator; name: string }[] =
+        [
+          {
+            box: () => askControls(page, ask.id),
+            // The issue the view names: the card head's issue unit beside the list, and the
+            // reading view's strip below the split width, where the head draws none (the
+            // design's Part 2, 9.2 and 9.4). Both are the same unit, so the view holds one.
+            key: () =>
+              page
+                .locator('[data-testid="inbox-pane"], [data-testid="inbox-reading-view"]')
+                .locator("[data-issue-unit]")
+                .first(),
+            name: "the Inbox page's view",
           },
-          name: "the drawer's card",
-        },
-      ];
+          {
+            box: async () => {
+              await page.goto(`/issues/${issue.key}`);
+              await peekTrigger(page).click();
+              // One row is open at a time in the drawer (the design's Part 2, 9.1), so the
+              // question's own row is opened before its Snooze is pressed.
+              await openDrawerRow(page, ask.id);
+              return page
+                .getByRole("dialog", { name: "Inbox" })
+                .locator(`[data-inbox-row="${ask.id}"]`);
+            },
+            key: (box) => box.locator("[data-issue-unit]").first(),
+            name: "the drawer's card",
+          },
+        ];
       for (const leg of legs) {
         const controls = await leg.box();
         await expect(controls, leg.name).toBeVisible();
@@ -1814,8 +1857,10 @@ for (const refusal of [
         ).toBeLessThanOrEqual(viewport);
         // The refusal never draws over the issue key. Where it lands is that box's own business:
         // beside the key when it is wide enough and on the line below when it is not. Asserting
-        // "below" pinned one of those two layouts and went red on the other.
-        const key = await controls.locator("[data-inbox-owner]").first().boundingBox();
+        // "below" pinned one of those two layouts and went red on the other. The key is the
+        // issue unit each surface draws (`AskFrameHead`'s `IssueUnit`); the head's "⋯" menu
+        // holds an Open page link of the same issue, drawn hidden, which has no box to measure.
+        const key = await leg.key(controls).boundingBox();
         // The refusal itself, not its Retry: the alert is the wide thing, and measuring the
         // narrow control inside it checked something the assertion does not claim.
         const alert = await controls.getByRole("alert").boundingBox();
@@ -1867,7 +1912,12 @@ test("an ask card's time stays with its author, never opening a line of its own 
       const box = await locator.boundingBox();
       return Math.round((box?.y ?? -1) + (box?.height ?? 0) / 2);
     };
-    const chip = card.getByRole("button", { name: /Reviewing PR #1489/ });
+    // A session is one `[data-agent-name]` span - its state mark, its name, its attribution -
+    // and its handles stand in the head's "⋯" menu, not behind a chip of its own (`AgentName`).
+    const chip = card
+      .locator("[data-agent-name]")
+      .filter({ hasText: /Reviewing PR #1489/ })
+      .first();
     const time = card.locator("time").first();
     await expect(chip).toBeVisible();
     await expect(time).toBeVisible();
@@ -1878,11 +1928,11 @@ test("an ask card's time stays with its author, never opening a line of its own 
   }
 });
 
-// Below 1280 px the Inbox page lists short rows and reads the row a reader opens in place of the
-// list (INFRA-5200). The controls the card used to carry in its row are the reading view's: its
-// head's priority and Snooze, and the card's own split button - Answer, and Ask back and Decline
-// to answer in its menu - and the asker's popover, which holds Reaches. These
-// rows press each of them there, on a phone, and read the write back from the server.
+// Below the split width the Inbox page draws its phone layout and reads the row a reader opens
+// in place of the list. The controls the card used to carry in its row are the reading view's:
+// its head's priority and Snooze, and the card's own Answer, Ask back, Decline to answer and
+// Reaches.
+// These rows press each of them there, on a phone, and read the write back from the server.
 
 // SLOW(>=2s): two questions seeded, then a priority and an answer written through the reading
 // view and each read back from the server.
@@ -1920,18 +1970,18 @@ test("on a phone the reading view a row opens sets its issue's priority, opens w
     expect((await patch).postDataJSON()).toEqual({ priority: 0 });
     await expect.poll(() => getIssue(first.key)).toMatchObject({ priority: 0 });
 
-    // More lies over the top of the item, where the card's first line and its asker stand: the
-    // reader shuts it before reaching for who the question reaches, in the asker's popover.
-    const more = readingView(page).getByRole("button", { exact: true, name: "More" });
-    await more.click();
-    await expect(more).toHaveAttribute("aria-expanded", "false");
+    // The open card owns its controls; there is no empty strip More above it.
+    await expect(readingView(page).getByRole("button", { exact: true, name: "More" })).toHaveCount(
+      0
+    );
     const card = inboxPane(page).getByTestId(`ask-${ask.id}`);
     const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches");
-    const asker = card.locator('[data-control="panel-trigger"]');
-    await expect(asker).toHaveAttribute("aria-expanded", "true");
-    await page.keyboard.press("Escape");
-    await expect(recipients).toHaveCount(0);
+    const reaches = recipients.getByRole("button", { name: /^Reaches/ });
+    await expect(reaches).toHaveAttribute("aria-expanded", "true");
+    await reaches.click();
+    await expect(reaches).toHaveAttribute("aria-expanded", "false");
+    await expect(recipients.getByRole("list", { name: "Followers" })).toHaveCount(0);
 
     await card.getByRole("radio", { name: "Ship" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();

@@ -14,7 +14,6 @@ import { parseNodeReference, referenceHref } from "../../refs/routes";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "../details-error";
 import { useListPages } from "../details-leaves";
 import type { FocusedNode } from "../focused-node";
-import { useMarginDrawer } from "../margin-slot";
 import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";
 import { authorText, pageChrome } from "../page-structure";
@@ -103,15 +102,14 @@ function useIssueItemWords(
  * address it cites, and is drawn nowhere. The rows are drawn 20 at a time, with Show more under
  * them (`ReferenceList`).
  *
- * It costs no request on the first load and none per node. Two gates hold that: the
- * reader opens the list, and Details is open around it, which on the issue page it is not when
- * the page loads. The list closes again when the focus moves to another row, so a reader
- * walking the outline with Details open reads one node's references and not every node's. The
+ * It costs no request on the first load and none per node: it reads only once the reader opens
+ * the list. The list closes again when the focus moves to another row, so a reader walking the
+ * outline reads one node's references and not every node's. The
  * read is `referencesQuery`, under the key every other Referenced-by panel reads
  * (`["references", "to", <address>]`), so a node read here and opened elsewhere is read once
  * and an event that changes it refreshes both (`api/event-refresh.ts`). Once it has answered, the
- * citing blocks' own addresses (`citingBlockRefs`) are one batched names read behind the same two
- * gates, `referenceTargetsQuery` under its own key, kept fresh by events as every names read of
+ * citing blocks' own addresses (`citingBlockRefs`) are one batched names read behind the same
+ * open list, `referenceTargetsQuery` under its own key, kept fresh by events as every names read of
  * the page is (`EVENT_FRESH`): a set the page holds an answer for is read again when an event
  * changes what it names, never for its age, and on a window focus only after it failed. A block
  * of an item of this issue whose words the page holds is named by them, so its address is in no
@@ -129,7 +127,6 @@ export function NodeReferences({
    *  node the model gives no address, which nothing can reference. */
   reference: string | undefined;
 }): ReactNode {
-  const drawer = useMarginDrawer();
   const panelId = useId();
   // Which row the reader opened the list on. The focus moving to another row closes it, and a
   // reader coming back to the row finds it closed: the row the list was opened on is let
@@ -138,10 +135,9 @@ export function NodeReferences({
   if (openedOn !== undefined && openedOn !== node.id) setOpenedOn(undefined);
   const addressed = node.type === "issue" ? undefined : reference;
   const open = addressed !== undefined && openedOn === node.id;
-  // Outside the shell no drawer holds the panel and it is always open; on the issue page it is
-  // the Details drawer, which opens shut.
-  const reading = open && (drawer === undefined || drawer.open);
-  const query = useQuery({ ...referencesQuery(addressed), enabled: reading });
+  // The list reads as soon as it is open, wherever it stands: `open` is the reader's own press
+  // on this control, which they can only make where the list is drawn.
+  const query = useQuery({ ...referencesQuery(addressed), enabled: open });
   // The issue the focused row is of: a citing node of another issue, or of a project, says
   // which, as the old panel's "Comment · LAY-9" did; a citing item of this issue is named
   // by its words.
@@ -162,12 +158,12 @@ export function NodeReferences({
     [open, query.data]
   );
   // The citing blocks' own words: one batched names read of their addresses once the references
-  // have answered, behind the references read's own gates.
+  // have answered, while the list is open.
   const lineRefs = useMemo(() => citingBlockRefs(edges, itemWords), [edges, itemWords]);
   const targets = useQuery({
     ...referenceTargetsQuery(lineRefs),
     ...EVENT_FRESH,
-    enabled: reading && lineRefs.length > 0,
+    enabled: open && lineRefs.length > 0,
   });
   const rows = useMemo(
     () =>
@@ -209,7 +205,7 @@ export function NodeReferences({
       </button>
       {open ? (
         <div id={panelId}>
-          {reading && query.isPending && !failed ? (
+          {query.isPending && !failed ? (
             <p className={`mt-1 text-xs ${pageQuietText}`} {...pageChrome}>
               {ANSWER_LINES.references_loading}
             </p>

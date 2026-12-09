@@ -323,7 +323,7 @@ const allAgentsSelected: LayoutState = {
   requiredGroups: ["chosen-agents"],
 };
 
-/** The Inbox row `id` opened, the way the pointer opens it: below the wide layout its reading
+/** The Inbox row `id` opened, the way the pointer opens it: below the split width its reading
  *  view stands in place of the list, from it up the reading column shows it beside the list. */
 async function openInboxRow(page: Page, id: string): Promise<void> {
   await page.locator(`[data-inbox-row="${id}"]`).first().locator("time").first().click();
@@ -376,40 +376,27 @@ const inboxBackToList: LayoutState = {
 
 /** The lists of chips today's issue page draws from the stress issue's data: its 13 labels, its
  *  13 components, its 15 pull requests, and its links that are no pull request. Each is a list of
- *  R3, which `components/CappedGroup.tsx` marks with these names. The header draws the labels as
- *  the page loads; the components, the pull requests and the links are rows of its Details, which
- *  the reader opens (`issueDetailsOpen`). */
-const ISSUE_HEADER_GROUPS = ["labels"];
-const ISSUE_DETAILS_GROUPS = [...ISSUE_HEADER_GROUPS, "components", "pull-requests", "links"];
+ *  R3, which `components/CappedGroup.tsx` marks with these names. Every one of them is a row of
+ *  the page's sidebar (the design's Part 2, 11.2 and 11.4), and from 761 to 1279 px the page
+ *  folds the sidebar to one line of its group names until the reader opens it, so the page as it
+ *  loads draws none of them at every width, and the state that opens the sidebar
+ *  (`issueDetailsOpen`) requires all four at every width. */
+const ISSUE_DETAILS_GROUPS = ["labels", "components", "pull-requests", "links"];
 
-/** Opens today's issue header's Details as a reader does. Whether it is open is the reader's
- *  choice, kept in this browser (`issue.details`), so once Details is drawn the choice is
- *  forgotten again: the row's next fresh load reads the page as it loads for a reader who never
- *  opened it. */
-async function openIssueHeaderDetails(page: Page): Promise<void> {
-  await openIssueDetails(page);
-  // Every login's choice: the key is the preference's and then the login
-  // (`userPreferenceStorageKey`).
-  const prefix = userPreferenceStorageKey("", "issue.details");
-  await page.evaluate((keyPrefix) => {
-    for (const key of Object.keys(window.localStorage)) {
-      if (key.startsWith(keyPrefix)) window.localStorage.removeItem(key);
-    }
-  }, prefix);
-}
-
-/** Today's issue header with its Details open. */
+/** Today's issue page with its sidebar open, as a reader opens it (`openIssueDetails`). */
 const issueDetailsOpen: LayoutState = {
-  act: openIssueHeaderDetails,
+  act: async (page) => {
+    await openIssueDetails(page);
+  },
   name: "details-open",
   requiredGroups: ISSUE_DETAILS_GROUPS,
 };
 
-/** Details open, and every capped group on the page opened by its "+N", each then showing every
- *  entry by the reader's own choice (`data-layout-open`). */
+/** The sidebar open, and every capped group on the page opened by its "+N", each then showing
+ *  every entry by the reader's own choice (`data-layout-open`). */
 const issueGroupsExpanded: LayoutState = {
   act: async (page) => {
-    await openIssueHeaderDetails(page);
+    await openIssueDetails(page);
     await openCappedGroups(page, { atLeast: 1 });
   },
   name: "groups-expanded",
@@ -808,7 +795,7 @@ const additions: Readonly<
   // Each child's links are a capped group of their own, in every state: a state's groups replace
   // the route's.
   "issue-children": {
-    requiredGroups: [...ISSUE_HEADER_GROUPS, "child-links"],
+    requiredGroups: ["child-links"],
     states: ISSUE_STATES.map((state) => ({
       ...state,
       requiredGroups: [...(state.requiredGroups ?? []), "child-links"],
@@ -840,11 +827,10 @@ const reviewed: readonly LayoutRoute[] = reviewRoutes
     path,
     pattern,
     ready,
-    // Today's issue page, whichever tab: the header draws the labels as it loads, and its Details
-    // the components and the pull requests.
-    ...(name.startsWith("issue-")
-      ? { requiredGroups: ISSUE_HEADER_GROUPS, states: ISSUE_STATES }
-      : {}),
+    // Today's issue page, whichever tab: its sidebar draws the labels, the components and the
+    // pull requests once the reader has it open, which its states require
+    // (`ISSUE_DETAILS_GROUPS`).
+    ...(name.startsWith("issue-") ? { states: ISSUE_STATES } : {}),
     ...additions[name],
   }));
 
@@ -913,7 +899,9 @@ export const layoutRoutes: readonly LayoutRoute[] = [
         page.locator(drawn),
         // The stress issue's whole title, and its labels: one of them drawn, or - where the page
         // folds every one of them by width under INFRA-1196's R13, as at 360 px - its count of all
-        // thirteen.
+        // thirteen. From 761 to 1279 px the labels stand in the sidebar the page folds to one line
+        // of its group names (the design's 11.2), so there the line the issue's read drew is what
+        // the page shows of them.
         page
           .locator("[data-issue-page]")
           .getByRole("heading", { exact: true, level: 1, name: STRESS_TITLE }),
@@ -926,6 +914,7 @@ export const layoutRoutes: readonly LayoutRoute[] = [
               .locator("[data-issue-page]")
               .getByRole("button", { exact: true, name: `+${STRESS_LABELS.length} labels` })
           )
+          .or(page.locator("[data-issue-page] [data-sidebar-fold] > button[aria-controls]"))
           .first(),
         // The header's count of what waits on the reader: the stress issue gives alice one item,
         // a decision, which `useWaitingItems` draws only once the decisions document's comments

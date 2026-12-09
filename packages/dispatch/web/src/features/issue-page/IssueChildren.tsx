@@ -2,6 +2,7 @@ import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueChild } from "../../api/types";
+import { StatusGlyph } from "../../components/StatusGlyph";
 import { pageKindTag } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
@@ -15,8 +16,9 @@ import { issueStatusWord } from "./page-words";
  * each child a row the reader focuses and moves through as any other, and no section above the
  * outline. The row's words are the child's title (`tree-drafts.ts`'s `addChildren`); after them,
  * in the margin's small grey, how it stands, what blocks it and who holds it
- * (`ChildIssueFacts`); and its key is the row's tag, a link to its own page (`ChildIssueTag`).
- * The header keeps the children's bar and both counts (R13).
+ * (`ChildIssueFacts`); and its key stands before the title, a link to its own page, in the unit
+ * `ChildIssueLead` draws (`[data-child-lead]`). The header keeps the children's bar and both
+ * counts (R13).
  *
  * Every colour is the page's own palette: the key in the child kind's colour, the keys that
  * block it in the ink with the bullets' grey under them, as a link in a node's words is drawn,
@@ -25,9 +27,10 @@ import { issueStatusWord } from "./page-words";
  * no tree's keys reach keeps them in it (R9).
  */
 
-/** The key of a child issue as its row's tag: the child's own page, in the child kind's colour
- *  (the prototype's `tagH`). */
-export function ChildIssueTag({
+/** The key of a child issue, which stands before its title in `ChildIssueLead`
+ *  (`[data-child-lead]`): the child's own page, in the child kind's colour (the prototype's
+ *  `tagH`). */
+function ChildIssueTag({
   child,
   tabStops = false,
 }: {
@@ -44,6 +47,34 @@ export function ChildIssueTag({
     >
       {child.key}
     </Link>
+  );
+}
+
+/**
+ * What stands before a child's title on its row: the child's status mark, its key, and the
+ * status in a word after the key. An issue is its status mark, its key and its title, in that
+ * order, and this row drew the title first, the status word after it and the key at the end of
+ * the row, with no mark at all (the design's Part 5, 21.2 rule 5 and 22.9 fault 1, which says
+ * the word after the key because one mark draws both Triage and Backlog; the triage's
+ * item 54). The key is the row's one link, as it was as the row's tag; the mark and the word
+ * are the page's own chrome beside it, and the "·" keeps the words on both sides of it, so no
+ * line of a wrapped row begins or ends with one (22.2 fault 6).
+ */
+export function ChildIssueLead({
+  child,
+  tabStops = false,
+}: {
+  child: IssueChild;
+  tabStops?: boolean;
+}): ReactNode {
+  return (
+    <span data-child-lead="">
+      <StatusGlyph className="mr-1 inline-block align-[-3px]" set="chosen" status={child.status} />
+      <ChildIssueTag child={child} tabStops={tabStops} />
+      <span className="whitespace-nowrap" {...pageChrome}>
+        {` · ${issueStatusWord(child.status)} · `}
+      </span>
+    </span>
   );
 }
 
@@ -71,12 +102,10 @@ export function ChildIssueFacts({
       data-child-facts=""
       data-child-status={child.status}
     >
-      <span {...pageChrome}>{issueStatusWord(child.status)}</span>
       {blockers.length === 0 ? null : (
         // Two keys run together read as one key ("CORE-2CORE-3"), so each follows the last
         // after a comma and a space, as a reader reads a list of keys in a line of text.
         <span data-testid="issue-child-blocked-by">
-          <span {...pageChrome}> · </span>
           <span {...pageChrome}>{PROPERTY_LABELS.blocked_by}</span>{" "}
           {blockers.map((key, index) => (
             <Fragment key={key}>
@@ -98,7 +127,10 @@ export function ChildIssueFacts({
           (`e2e/two-builds.multiprocess.e2e.ts`). */}
       {child.claim == null ? null : (
         <span>
-          <span {...pageChrome}> · </span>
+          {/* The "·" parts one fact from the last, so it is drawn only where a fact stands
+              before this one: the status word moved before the title with the key, and a line
+              that begins with "·" says nothing (the design's Part 5, 22.2 fault 6). */}
+          {blockers.length === 0 ? null : <span {...pageChrome}> · </span>}
           <span {...pageChrome}>{PROPERTY_LABELS.claim}</span>{" "}
           <span data-child-holder="" {...authorText}>
             <AgentName actor={child.claim.actor} author kind="static" />

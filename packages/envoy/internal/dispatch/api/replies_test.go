@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -111,6 +113,164 @@ func TestMyRepliesListsACommentThreadASessionRepliedIn(t *testing.T) {
 	if bob := getMyReplies(t, handler, "bob", ""); bob.Total != 0 || len(bob.Rows) != 0 {
 		t.Fatalf("bob's page = %#v, want none of alice's rows", bob)
 	}
+}
+
+// At merge base 3602398c an unpaged comment-thread read costs BEGIN, select now(), the page
+// query and COMMIT. tracedIssueReadOptions leaves the identity lookup uncounted.
+const repliesReadRoundTripsAtMergeBase = 4
+
+// Reply rows carry their issue's current status, document-only threads carry no issue, and
+// selecting status adds no round trips to the page read.
+func TestMyRepliesCarryTheIssueStatus(t *testing.T) {
+	t.Parallel()
+	counter := &roundTrips{}
+	options, _ := tracedIssueReadOptions(t, counter)
+	handler, _, _ := newTestServer(t, options)
+	issue := createInteractionIssue(t, handler, "TEST", "A status on its Reply row", "A spec")
+	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Ship it on Friday?"}, "alice")
+	sessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "Friday works.", "reply_to": root.ID,
+	})
+	document := createProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n\nStep one.\n")
+	onDocument := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{"body": "Is step one current?"}, "alice")
+	if onDocument.Code != http.StatusCreated {
+		t.Fatalf("document comment: status=%d body=%s", onDocument.Code, onDocument.Body.String())
+	}
+	documentRoot := decodeBody[model.Comment](t, onDocument)
+	sessionComment(t, handler, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{"body": "Yes.", "reply_to": documentRoot.ID})
+
+	counter.take()
+	response := countedGet(t, handler, "/api/v1/me/replies")
+	counted := counter.take()
+	if response.Code != http.StatusOK {
+		t.Fatalf("list my replies: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if len(counted) != repliesReadRoundTripsAtMergeBase {
+		t.Fatalf("the replies read made %d round trips, want the %d it made at the merge base:\n%s",
+			len(counted), repliesReadRoundTripsAtMergeBase, strings.Join(roundTripLines(counted), "\n"))
+	}
+	page := decodeBody[model.MyRepliesResponse](t, response)
+	if row := replyRow(t, page, root.ID); row.Issue == nil || row.Issue.Status != model.IssueStatusTriage {
+		t.Fatalf("issue on the row = %#v, want status %q", row.Issue, model.IssueStatusTriage)
+	}
+	if row := replyRow(t, page, documentRoot.ID); row.Issue != nil || row.Document == nil {
+		t.Fatalf("the document thread's row = %#v, want its document and no issue", row)
+	}
+
+	if moved := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{
+		"status": "in_progress",
+	}, "alice"); moved.Code != http.StatusOK {
+		t.Fatalf("move the issue to in_progress: status=%d body=%s", moved.Code, moved.Body.String())
+	}
+	row := replyRow(t, getMyReplies(t, handler, "alice", ""), root.ID)
+	if row.Issue == nil || row.Issue.Status != "in_progress" {
+		t.Fatalf("issue on the row after the move = %#v, want status in_progress", row.Issue)
+	}
+}
+
+// A Reply row's reply carries the reading of its first line for a caller that sent
+// `Dispatch-Trees: 1`, and a caller that sent none is given no such key at all, as no reply
+// carried one before. The line is read where it stands (shapeBuilt), so the tree costs the read no
+// round trip: both reads below make the merge base's. A reply's line is read in the body mode of
+// the comment it is, which draws Legion's footer as nothing, and an answer's in the latest mode of
+// its ask, which keeps it. A reply its author deleted has no line and carries no tree.
+func TestMyRepliesCarryTheFirstLineTree(t *testing.T) {
+	t.Parallel()
+	counter := &roundTrips{}
+	options, _ := tracedIssueReadOptions(t, counter)
+	handler, _, _ := newTestServer(t, options)
+	issue := createInteractionIssue(t, handler, "TEST", "A tree on its Reply row", "A spec")
+	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Ship it on Friday?"}, "alice")
+	sessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "Friday **works** " + bodyTreeFooter + "\nDetails below.", "reply_to": root.ID,
+	})
+	document := createProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n\nStep one.\n")
+	seedUnreadThread(t, handler, "/api/v1/artifacts/"+document.ID+"/comments", "Is step one current?")
+	withdrawn := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Ship it on Monday?"}, "alice")
+	deleteThreadComment(t, handler, sessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "Monday works.", "reply_to": withdrawn.ID,
+	}).ID, "")
+
+	// read is one counted read of the page as alice, with the header where trees is true.
+	read := func(trees bool) (*httptest.ResponseRecorder, model.MyRepliesResponse) {
+		t.Helper()
+		ctx := context.WithValue(context.Background(), countedRead{}, true)
+		request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/me/replies", nil)
+		request.Header.Set("X-Dispatch-User", "alice")
+		if trees {
+			request.Header.Set(displayTreesHeader, "1")
+		}
+		counter.take()
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		counted := counter.take()
+		if response.Code != http.StatusOK {
+			t.Fatalf("list my replies (trees=%v): status=%d body=%s", trees, response.Code, response.Body.String())
+		}
+		if len(counted) != repliesReadRoundTripsAtMergeBase {
+			t.Fatalf("the replies read (trees=%v) made %d round trips, want the %d it made at the merge base:\n%s",
+				trees, len(counted), repliesReadRoundTripsAtMergeBase, strings.Join(roundTripLines(counted), "\n"))
+		}
+		page := decodeBody[model.MyRepliesResponse](t, response)
+		if len(page.Rows) != 3 {
+			t.Fatalf("the replies read (trees=%v) answered %d rows, want the three threads: %s", trees, len(page.Rows), response.Body.String())
+		}
+		return response, page
+	}
+
+	// The key itself is looked for in the bytes the server wrote: a decoded nil tree cannot tell
+	// a key left out from one written as null.
+	bare, page := read(false)
+	for index, row := range page.Rows {
+		if tree, held := valueAt(t, bare, fmt.Sprintf("rows.%d.reply.first_line_tree", index)); held {
+			t.Errorf("GET /api/v1/me/replies without Dispatch-Trees carries first_line_tree %s on the reply of thread %s, want no such key", tree, row.ThreadID)
+		}
+	}
+
+	treed, page := read(true)
+	for index, row := range page.Rows {
+		tree, held := valueAt(t, treed, fmt.Sprintf("rows.%d.reply.first_line_tree", index))
+		if row.Reply.FirstLine == "" {
+			if held {
+				t.Errorf("the reply of thread %s has no line and carries first_line_tree %s, want no such key", row.ThreadID, tree)
+			}
+			continue
+		}
+		if !held {
+			t.Fatalf("GET /api/v1/me/replies with Dispatch-Trees carries no first_line_tree on the reply of thread %s: %s", row.ThreadID, treed.Body.String())
+		}
+		if want := sameShape(t, pmdoc.DisplayJSON(row.Reply.FirstLine, pmdoc.DisplayBody)); !bytes.Equal(tree, want) {
+			t.Errorf("the first_line_tree of thread %s's reply is\n\t%s\nwant the body mode's tree of %q\n\t%s", row.ThreadID, tree, row.Reply.FirstLine, want)
+		}
+	}
+	if reply := replyRow(t, page, withdrawn.ID).Reply; reply.FirstLine != "" || reply.DeletedAt == nil {
+		t.Fatalf("the withdrawn thread's reply = %+v, want a deleted reply with no line", reply)
+	}
+	requireTreeWithoutTheFooter(t, "the comment thread's reply", json.RawMessage(replyRow(t, page, root.ID).Reply.FirstLineTree), "works")
+
+	// An answer's line is read in the latest mode of its ask. This read is not counted: a row
+	// whose newest write is an answer costs the read that answer's own statement (answerReplyRows).
+	asked := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		"question": "Which region?",
+		"options":  []map[string]string{{"label": "eu-west-1"}, {"label": "us-east-1"}},
+	}, "alice")
+	if asked.Code != http.StatusCreated {
+		t.Fatalf("alice's ask: status=%d body=%s", asked.Code, asked.Body.String())
+	}
+	ask := decodeBody[model.Ask](t, asked)
+	if answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
+		"selected": []string{"eu-west-1"}, "text": "Closest to the users. " + bodyTreeFooter,
+	}, "bob"); answered.Code != http.StatusOK {
+		t.Fatalf("bob's answer: status=%d body=%s", answered.Code, answered.Body.String())
+	}
+	answer := replyRow(t, decodeBody[model.MyRepliesResponse](t, treesRequest(t, handler, "/api/v1/me/replies", true)), ask.ID).Reply
+	if answer.Kind != "answer" || answer.FirstLine == "" || answer.FirstLineTree == nil {
+		t.Fatalf("the ask's reply = %+v, want bob's answer with its line's tree", answer)
+	}
+	if got, want := sameShape(t, json.RawMessage(answer.FirstLineTree)), sameShape(t, pmdoc.DisplayJSON(answer.FirstLine, pmdoc.DisplayLatest)); !bytes.Equal(got, want) {
+		t.Errorf("the answer's first_line_tree is\n\t%s\nwant the latest mode's tree of %q\n\t%s", got, answer.FirstLine, want)
+	}
+	requireTreeKeepsTheFooter(t, "the answer's first_line_tree", "an answer read in the latest mode of its ask", json.RawMessage(answer.FirstLineTree))
 }
 
 // A Reply row's subject and its reply's first line are cut at 160 runes where no reference crosses

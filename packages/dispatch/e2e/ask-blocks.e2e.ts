@@ -72,7 +72,12 @@ test("agentWrittenAskBlockAppearsAndAnswersInPlace", async ({ browser }, testInf
       contentType: "application/json",
     });
     await page.screenshot({ path: testInfo.outputPath("specchrome-1770.png") });
-    expect(desktopMetrics[0]).toBeLessThanOrEqual(96);
+    // 96 px was `main`'s budget for this header, whose state chips were 24 px tall. Every
+    // control of the header is the design language's one control height now - 28 px on a
+    // desktop (dispatch://INFRA-6758 R2, the design's Part 3) - and the status, which is the
+    // page's one filled badge, is a control a press changes (11.1 row 3), so the one line of
+    // state is 2 px taller and the header 98 px. The budget holds that and no more.
+    expect(desktopMetrics[0]).toBeLessThanOrEqual(98);
 
     await page.setViewportSize({ width: 1280, height: 800 });
     const tabletMetrics = await Promise.all([
@@ -187,10 +192,9 @@ test("a reader asks back from a decision block: the question threads under the b
     await expect(thread.locator(".dispatch-markdown pre")).toHaveCSS("overflow-x", "auto");
     await expect(hosted.getByRole("button", { exact: true, name: "Answer" })).toBeVisible();
     await expect(block).not.toContainText("Answered by");
-    // The turn passed to the asker, and the block says so from the refetched issue asks.
-    await expect(block.getByTestId(`turn-${blockAsk.id}`)).toHaveText(
-      "Waiting on session:e2e-seed…"
-    );
+    // The turn passed to the asker, and the block says so from the refetched issue asks. A
+    // session with no title is named "An agent", never by its id (the design's Part 2, 9.2 row 4).
+    await expect(block.getByTestId(`turn-${blockAsk.id}`)).toHaveText("Waiting on An agent");
     await expect
       .poll(() => getAsk(blockAsk.id))
       .toMatchObject({
@@ -314,7 +318,11 @@ test("a resolved decision block is read-only", async ({ browser }) => {
     const ask = documentEditor(page).locator('[data-dispatch-ask-block="resolved-decision"]');
     // The hosted card's resolution record, with its reason; no composer.
     const hosted = await expectHosted(ask);
-    await expect(hosted.getByTestId("ask-resolution-badge")).toHaveText("Resolved");
+    // The record says how the question closed in words: a block's card draws no badge, and no
+    // card head stands over it there (CR-1 and CR-3 of
+    // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+    await expect(hosted).toContainText(/Resolved by /);
+    await expect(hosted.getByTestId("ask-resolution-badge")).toHaveCount(0);
     await expect(hosted).toContainText("The decision is no longer needed.");
     await expect(ask.locator("form")).toHaveCount(0);
   } finally {

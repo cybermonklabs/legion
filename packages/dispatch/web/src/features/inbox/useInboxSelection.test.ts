@@ -58,7 +58,7 @@ function renderSelection(list: List) {
   const marked = () =>
     list.listed
       .filter((row) => hook.result.current.marked.has(rowId(row)))
-      .map((row) => (row.kind === "thread" ? row.thread.thread_id : row.ask.id));
+      .map((row) => (row.kind === "thread" ? row.thread.thread_id : rowId(row)));
   return { hook, marked };
 }
 

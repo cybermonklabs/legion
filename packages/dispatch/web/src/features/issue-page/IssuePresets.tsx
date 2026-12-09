@@ -2,7 +2,6 @@ import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState 
 import { useLocation, useNavigate } from "react-router-dom";
 import { DisplayMenu } from "../../components/DisplayMenu";
 import {
-  pageDecisionText,
   pageFailedText,
   pageHairBorder,
   pageHeaderControl,
@@ -437,8 +436,11 @@ function Signal({
             <span {...pageChrome}> {FILTER_SIGNAL_WORDS[signal.unit]}</span>
           )}
           {signal.flag === undefined ? null : (
+            // "failing" in the red a failure takes; "to review" in the bar's own quiet words,
+            // not the decisions' violet: a colour outside its jobs on the view bar (the design's
+            // Part 5, 21.2 rule 7; the triage's item 67, "12 to review").
             <span
-              className={signal.flag.word === "failing" ? pageFailedText : pageDecisionText}
+              className={signal.flag.word === "failing" ? pageFailedText : undefined}
               data-preset-flag={signal.flag.word}
               {...pageChrome}
             >

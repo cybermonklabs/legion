@@ -42,45 +42,70 @@ const longNameTest = stubbed(async () => {
   return { issue: issue.key, reply: reply.id, root: root.id, title };
 });
 
-test("on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only @pr", async ({
+test("on a phone the ask card's ⋯ opens the asker's copy handles, and the asker's name opens its live conversation @phone @phone-only @pr", async ({
   page,
   scene,
 }) => {
   await page.goto("/");
   // The card of the row the reader opens, read in place of the list on a phone.
   const card = await askCard(page, scene.runAsk);
-  const asker = card.getByRole("button", { expanded: false, name: /Running agent \(current\)/ });
-  const live = card.getByRole("link", {
-    exact: true,
-    name: `Open live conversation with ${runCurrent}`,
-  });
-  await expect(asker).toBeVisible();
+  // The copy handles stand in the head's "⋯" menu (`AskMoreMenu`), and the asker's name is
+  // itself the link to its live view (the design's Part 2, 9.2 rows 2 and 4), as
+  // `agent-name.e2e.ts`'s phone row reads the name: so the opener is "⋯", and the live link the
+  // name.
+  const more = card.locator("[data-ask-more]").first();
+  const live = card.getByRole("link", { exact: true, name: runCurrent }).first();
+  await expect(more).toBeVisible();
+  await expect(more).toHaveAttribute("aria-expanded", "false");
   await expect(live).toBeVisible();
-  const [askerBox, liveBox] = await Promise.all([asker.boundingBox(), live.boundingBox()]);
-  if (askerBox === null || liveBox === null) {
-    throw new Error("the asker button or the live link has no box");
+  const [moreBox, liveBox] = await Promise.all([more.boundingBox(), live.boundingBox()]);
+  if (moreBox === null || liveBox === null) {
+    throw new Error("the asker's ⋯ or the live link has no box");
   }
   const overlaps =
-    askerBox.x < liveBox.x + liveBox.width &&
-    liveBox.x < askerBox.x + askerBox.width &&
-    askerBox.y < liveBox.y + liveBox.height &&
-    liveBox.y < askerBox.y + askerBox.height;
+    moreBox.x < liveBox.x + liveBox.width &&
+    liveBox.x < moreBox.x + moreBox.width &&
+    moreBox.y < liveBox.y + liveBox.height &&
+    liveBox.y < moreBox.y + moreBox.height;
   expect(overlaps).toBe(false);
-  expect(liveBox.height).toBeGreaterThanOrEqual(44);
+  // The live link's 44 px press square under a finger: the box `styles.css` draws around the
+  // name, which takes no room in the line (`data-byline-name`), read as the press-square audit
+  // of `header-ask-card.e2e.ts` reads one, and pressed 21 px above and below the name's middle,
+  // where a press lands on the link only if nothing cuts the square.
+  const square = await live.evaluate((link) => {
+    const box = link.getBoundingClientRect();
+    // A drawn box's computed height is its used height, in px.
+    const after = getComputedStyle(link, "::after");
+    const drawn = after.content !== "none" && after.position === "absolute";
+    const middle = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    const lands = (y: number) => document.elementFromPoint(middle.x, y)?.closest("a") === link;
+    return {
+      height: Math.max(box.height, drawn ? Number.parseFloat(after.height) : 0),
+      landsAbove: lands(middle.y - 21),
+      landsBelow: lands(middle.y + 21),
+    };
+  });
+  expect(square.height, "the live link's press square").toBeGreaterThanOrEqual(44);
+  expect(
+    { above: square.landsAbove, below: square.landsBelow },
+    "a press 21 px above or below the live link's middle misses it"
+  ).toEqual({ above: true, below: true });
   const widths = await page.evaluate(() => ({
     client: document.documentElement.clientWidth,
     scroll: document.documentElement.scrollWidth,
   }));
   expect(widths.scroll).toBe(widths.client);
 
-  // The asker's chevron opens a popover holding the session's handles.
-  await asker.tap();
-  const handles = page.getByRole("dialog");
+  await more.tap();
+  const handles = card.locator("[data-ask-more-menu]");
   await expect(
     handles.getByRole("button", { name: `Copy session ID ${runId}`, exact: true })
   ).toBeVisible();
+  // The open menu stands over the card under "⋯"; Escape shuts it, as a reader shuts it, so the
+  // name's press reaches the name.
   await page.keyboard.press("Escape");
-  await expect(handles).toHaveCount(0);
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await expect(handles).toBeHidden();
   await live.tap();
   await expect(page).toHaveURL(new RegExp(`${livePath(runId)}$`));
 });

@@ -6,9 +6,9 @@
  * is shown, every message rendered whole with `MarkdownBody`, laid out by the one order-and-
  * collapse rule (`threads/thread-layout.ts`), each message the reader has not read marked
  * **New**, and ending in the composer of the thread's own page, so a reply sent from here goes
- * where one sent there goes. The reading pane draws it - beside the list from 1280 px, in place
- * of the list below - the drawer's card draws it, and inside a document it is drawn in the slot
- * under the block it is anchored to (`ThreadPane.tsx`).
+ * where one sent there goes. The reading pane draws it - beside the list from the split width,
+ * 1024 px, in place of the list below - the drawer's card draws it, and inside a document it is
+ * drawn in the slot under the block it is anchored to (`ThreadPane.tsx`).
  *
  * What is unread is the row's own answer, never a count this module works out: a Reply row
  * carries the thread's read mark (`read_through`) and an Agent row the ids of its unread replies.
@@ -37,24 +37,22 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
-  badgePrimary,
   quoteAccentBorder,
   quoteBodyText,
   textMutedOnCanvas,
   textPrimaryOnSurfaceMuted,
 } from "../../theme/classes";
 import {
-  borderDefault,
   dangerText,
   linkHoverText,
   linkText,
-  surfaceMutedBg,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
+import { AskAvatar } from "../ask-body/ask-agent";
 import { type ComposerOwner, commentListKey } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
@@ -75,14 +73,18 @@ import { type DwellRef, useDwell } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
 import { quoteInto } from "../threads/quote-reply";
 import { QuotableText } from "../threads/SelectedWordsBar";
+import { ThreadHead } from "../threads/ThreadHead";
 import { threadLayout, unreadWrites } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskCard } from "./AskCard";
+import { DismissControl } from "./DismissControl";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
-import { threadOwner } from "./list-row";
+import { rowApprovalGate, threadOwner } from "./list-row";
+import { ApprovalLines } from "./ReadingPaneHead";
 import { ThreadOn } from "./ThreadOn";
+import { UnreadMark } from "./ThreadTitle";
 
 /** One message of a thread, whatever route it was read from. A flattened view model, so the two
  *  marks a corrected post carries are read into it rather than from the row. */
@@ -139,27 +141,35 @@ function ThreadTurnView({
   unread: boolean;
 }): ReactNode {
   return (
+    // No fill and no indent around a reply: the thread is a run of bylines on the card's own
+    // ground, each reply laid on the named indent's two columns - the 20 px mark, then 8 px,
+    // then the words - exactly as an ask's reply is (`AskThread.tsx`'s `AskReply`; CR-4, the
+    // design's Part 2, 10.3 row 2 and Part 5, 21.2 rules 1, 7 and 8; the triage's item 51).
     <div
-      className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
+      className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-2 text-sm"
       data-inbox-thread-first-unread={first === true ? "" : undefined}
       data-inbox-thread-turn={turn.id}
       data-inbox-thread-unread={unread ? "" : undefined}
     >
-      <p className={`mb-1 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`}>
-        <span>
-          <AgentName actor={turn.author} inline />
+      {/* The author's square or round avatar, the unread dot and then who wrote it, what the
+          thread is on and when, exactly as an ask's reply draws its byline (`AskThread.tsx`'s
+          `AskReply`; the design's Part 2, 9.2 row 8, which 10.3 row 2 gives a reply thread and
+          an agent message thread too). A filled "NEW" chip said unread by a badge, where the
+          design's one unread mark is the blue dot (step 9's review, fix 5). The line does not
+          wrap its own items, so the avatar never stands alone above the name it belongs to
+          (the design's Part 5, 22.4 fault 11; the triage's item 52). */}
+      <p
+        className={`col-span-2 flex min-h-7 min-w-0 items-center gap-2 text-xs ${textMutedOnSurfaceMuted}`}
+      >
+        <AskAvatar actor={turn.author} tone="main" />
+        {unread ? <UnreadMark /> : null}
+        <span className="min-w-0" data-reply-byline="">
+          <AgentName actor={turn.author} inline markAfterName />
           <ThreadOn owner={threadOn} /> · <Timestamp at={turn.created_at} />
           <EditedMark at={turn.edited} deleted={turn.deleted} />
         </span>
-        {unread ? (
-          <span
-            className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase ${badgePrimary.bg} ${badgePrimary.text}`}
-          >
-            New
-          </span>
-        ) : null}
       </p>
-      <div className={textPrimaryOnSurfaceMuted}>
+      <div className={`col-start-2 mt-1 ${textPrimaryOnSurfaceMuted}`}>
         <PostBody
           deleted={turn.deleted}
           markdown={turn.body}
@@ -168,7 +178,7 @@ function ThreadTurnView({
           tree={turn.tree}
         />
       </div>
-      {turn.note}
+      <div className="col-start-2">{turn.note}</div>
     </div>
   );
 }
@@ -205,10 +215,10 @@ function ThreadTurns({
   threadOn: OpenAskOwner | null;
   unread: ReadonlySet<string>;
 }): ReactNode {
-  const [order] = useThreadOrder();
+  const [order, setOrder] = useThreadOrder();
   const [showEarlier, setShowEarlier] = useState(false);
   const firstUnread = useRef<HTMLDivElement>(null);
-  const { composerFirst, folded, shown } = threadLayout({
+  const { composerFirst, folded, foldedUnread, shown } = threadLayout({
     collapse: true,
     order,
     replies,
@@ -227,12 +237,13 @@ function ThreadTurns({
     const unreadFrom = firstUnread.current;
     if (unreadFrom !== null) placeInView(unreadFrom, { block: "start" });
   }, [openAt]);
-  /** The first message of the thread, in drawn order, that the reader has not read. */
+  /** The first message of the thread, in drawn order, that the reader has not read: the first
+   *  one on screen, since the fold may hold unread ones beyond the five a thread unfolds. */
   const firstUnreadId = [...(root === undefined ? [] : [root]), ...shown].find((turn) =>
     unread.has(turn.id)
   )?.id;
   // The thread's newest message, whatever order it is drawn in: the one the read mark watches.
-  // Every message is drawn and an unread one is never folded away, so it is always on the page.
+  // The newest two are never folded away, so it is always on the page.
   const newestId = (replies.at(-1) ?? root)?.id;
   const turnView = (turn: ThreadTurn): ReactNode => (
     <div key={turn.id} ref={turn.id === firstUnreadId ? firstUnread : undefined}>
@@ -258,10 +269,15 @@ function ThreadTurns({
           {folded.map(turnView)}
         </div>
       )}
+      unread={foldedUnread}
     />
   );
   return (
     <div className="mt-2 space-y-2" data-inbox-thread={threadId}>
+      {/* "N replies" and the order control, the same head an ask's thread draws (the design's
+          Part 2, 10.3 row 2). The root is the thread's first message, not a reply, so the count
+          is the replies' (`threads/ThreadHead.tsx`). */}
+      <ThreadHead count={replies.length} onOrderChange={setOrder} order={order} />
       {root === undefined ? null : turnView(root)}
       {composerFirst ? composer : fold}
       {shown.length === 0 ? null : <div className="space-y-2">{shown.map(turnView)}</div>}
@@ -618,6 +634,14 @@ function AskThreadBody({
         : { artifact: artifactId }
   );
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
+  // The issue's status, which the head's issue unit draws: the one the row carries, else the
+  // read the issue's other threads here already hold (`CommentThreadBody`, `MessageThreadBody`)
+  // for a row from a server that writes none.
+  const rowStatus = thread.issue?.status;
+  const readStatus = useQuery({
+    ...issueQuery(issueKey),
+    enabled: issueKey !== undefined && rowStatus === undefined,
+  }).data?.status;
   useInboxOpenResult(
     open,
     read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
@@ -636,6 +660,27 @@ function AskThreadBody({
           Inbox's, by ask, so the card drawn for an ask shows that ask's own. */}
       <AskCard
         ask={read.data.ask}
+        approvalState={<ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />}
+        // The head names the issue, its status and its priority from this row (or the issue's
+        // read, for a status the row lacks), which the ask's own read does not carry
+        // (`AskCardHead.issue`, `.priority`).
+        head={{
+          issue:
+            thread.issue === undefined
+              ? undefined
+              : { ...thread.issue, status: rowStatus ?? readStatus },
+          issueLine: true,
+          openPage: thread.ref,
+          priority: {
+            priority: thread.priority ?? null,
+            priority_from: thread.priority_from ?? null,
+            resolved_priority: thread.resolved_priority ?? null,
+          },
+          // The Inbox's own control on a thread row, which the column drew on a loose line over
+          // the card before its frame head took it (the design's Part 2, 10.3 row 1; step 9's
+          // review, fix 5).
+          trail: <DismissControl shown thread={thread} />,
+        }}
         initialThread={read.data}
         key={read.data.ask.id}
         owner={thread.document}
@@ -871,8 +916,12 @@ export function ThreadBody({
     );
   };
   return (
+    // The frame's head parts the thread from what stands above it, so the body draws no rule of
+    // its own under it: a second line there was a border where nothing separates (the design's
+    // Part 5, 21.2 rules 1 and 8; the triage's item 51). The 12 px above it is the room the
+    // design gives a section's parts.
     <div
-      className={`border-t pt-2 ${borderDefault}`}
+      className="pt-3"
       data-inbox-thread-body={thread.kind}
       data-testid={`inbox-thread-${thread.kind}`}
     >

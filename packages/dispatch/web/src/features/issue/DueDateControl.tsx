@@ -19,7 +19,7 @@ import {
 } from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
 import { DUE_DATE_REFUSAL_WORDS, type DueDateRefusalWords } from "./due-date-words";
-import { useDetailsRefusal } from "./HeaderDetails";
+import { useSidebarRefusal } from "./IssueSidebar";
 import { useIssueDueDate } from "./useIssueDueDate";
 
 /** Where the control is drawn, which decides how its parts lay out. */
@@ -41,40 +41,45 @@ interface DueDateLayout {
  * The control's layout in each place it is drawn, as `RepoControl`'s same two modes lay out the
  * repository's box.
  *
- * - `today`: the value of the Due date row of today's issue header's Details. The line is as wide
- *   as its row and wraps, so a refusal moves whole onto the next line under the box rather than
- *   squeezing it. The place takes the row's width up to 28 rem and the box fills it, keeping
- *   `pr-8` beside the clear control laid over its right end.
- * - `page-details`: inside `NoTooltips`, the value of a row of the new issue page's Details. The
+ * - `today`: the value of the Due date row of the sidebar as today's issue page draws it, outside
+ *   `NoTooltips` (the design's 11.2; the panel of properties it stands in place of is gone). The
+ *   line is as wide as its row and wraps, so a refusal moves whole onto the next line under the
+ *   box rather than squeezing it. The place takes the row's width up to 28 rem and the box fills
+ *   it, keeping `pr-8` beside the clear control laid over its right end.
+ * - `page-details`: inside `NoTooltips`, the value of a row of the new issue page's sidebar. The
  *   line and the box fill the row's value, and the clear control is on the line under the box, at
- *   the line's start: below 1280 px `styles.css` sets every input in 16 px and, where a pointer
- *   is coarse, gives every button a 44 px minimum width, which leaves a narrow row's box no room
- *   beside a control laid over it.
- *   The box keeps its calendar button.
+ *   the line's start: below 1280 px `styles.css` sets every input in 16 px, which leaves a narrow
+ *   row's box no room beside a control laid over it. The box keeps its calendar button.
+ *
+ * Each part of the control is one of the design language's controls (`ds-control`, the design's
+ * Part 3, 15): 28 px tall on a desktop and 36 px below 768 px, with a 44 px touch target its
+ * `::after` draws, as the repository's box beside it is (`RepoControl`). The 44 px floor
+ * `styles.css` holds every other control to below 1280 px, where a pointer of the device is
+ * coarse, gives way to it.
  */
 const DUE_DATE_LAYOUTS: Readonly<Record<DueDateLayoutMode, DueDateLayout>> = {
   today: {
     box: "w-full min-w-0",
-    clear: "absolute inset-y-0 right-0 inline-flex w-8",
+    clear: "ds-control absolute inset-y-0 right-0 inline-flex w-8",
     line: "w-full min-w-0 flex-wrap",
     place: "inline-flex w-full min-w-0 max-w-md",
   },
   "page-details": {
     box: "w-full min-w-0",
-    clear: "inline-flex min-h-11 min-w-11 md:min-h-7 md:min-w-8",
+    clear: "ds-control inline-flex h-7 w-7 max-md:h-9 max-md:w-9",
     line: "w-full min-w-0 max-w-full flex-wrap",
     place: "flex w-full min-w-0 max-w-full flex-wrap gap-y-1",
   },
 };
 
-/** Inside `NoTooltips`, the wrapper of the text a row of Details draws in the box's place. */
+/** Inside `NoTooltips`, the wrapper of the text a row of the sidebar draws in the box's place. */
 const TEXT_PLACE = "inline-flex min-w-0 max-w-full";
 
 /** Inside `NoTooltips`, the new issue page's colours: the box as `RepoControl` draws its box - the
  *  page's hairline rule, its paper and its ink, and `main`'s focus rule, the application's one
  *  focus indicator - the clear control in the muted grey that turns ink under the pointer, "None"
- *  in the quiet grey every empty row of Details draws, which turns muted under the pointer, and
- *  the day in the ink. */
+ *  in the quiet grey every empty row of the sidebar draws, which turns muted under the pointer,
+ *  and the day in the ink. */
 const ON_PAGE = {
   box: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
   clear: `${pageMutedText} hover:text-page-ink`,
@@ -83,16 +88,17 @@ const ON_PAGE = {
 } as const;
 
 /** The name the due date's box answers to on every page: the property it sets and the issue it
- *  is on, so a voice user saying what they read reaches it (WCAG 2.5.3). The new issue page's add
- *  menu reaches the box by this name rather than drawing a second one. */
+ *  is on, so a voice user saying what they read reaches it (WCAG 2.5.3). The text a row of the
+ *  sidebar draws in the box's place answers to a name that begins with it
+ *  (`dueDateTextControlName`). */
 export function dueDateControlName(issueKey: string): string {
   return `Due date of ${issueKey}`;
 }
 
-/** The name of the button a row of Details draws in the box's place: the text it shows, then the
- *  box's name - `None, Due date of <KEY>` while the issue has no due date, else
- *  `<YYYY-MM-DD>, Due date of <KEY>`. It takes the issue's state rather than the text, so the add
- *  menu, which finds the button by this name, names the text the button draws. The words are the
+/** The name of the button a row of the sidebar draws in the box's place: the text it shows, then
+ *  the box's name - `None, Due date of <KEY>` while the issue has no due date, else
+ *  `<YYYY-MM-DD>, Due date of <KEY>`. It takes the issue's state rather than the text, so a
+ *  caller that finds the button by this name names the text the button draws. The words are the
  *  page's list's, passed in, since this file imports nothing of that list
  *  (`components/tooltips.tsx`). */
 export function dueDateTextControlName(
@@ -144,31 +150,31 @@ export type DueDateControlFailure = {
  * since the same day sent again would be refused again. Any other refusal is said as a refused
  * repository is: in Dispatch's words, with Retry where the write store offers it. A save the
  * reader stopped says what it may have done. A failed write shows `QueryError`, unless the host
- * says it in a line of its own (`sayFailure`), as the new issue page's Details does. In a row of
- * today's header's Details a refusal is also reported to the row (`useDetailsRefusal`), which
- * says it under the header while Details is closed.
+ * says it in a line of its own (`sayFailure`), as the issue pages' sidebar does. In a row of that
+ * sidebar a refusal is also reported to the row (`useSidebarRefusal`), which says it under the
+ * header while the sidebar is folded away.
  *
  * On a closed issue Dispatch refuses its due date (`ISSUE_CLOSED`), so the box and its clear
  * control are disabled (`disabled`) and a refusal's line offers no Retry.
  *
- * Outside `NoTooltips` the control is the value of the Due date row of today's issue header's
- * Details, which names it, so it draws no label of its own. Inside `NoTooltips` (the new issue
- * page) it carries no `title`, and with `inRow` it is the value of a row of Details, which draws
- * the label. There the row draws its value as text, as the other rows of Details do: "None", in
- * the page's quiet words with their mark, while the issue has no due date, else the day, the
- * issue's value with the author's mark, in the ink. Each is a button whose name begins with the
- * words it draws (WCAG 2.5.3) and says what it sets - `None, Due date of <KEY>`,
- * `<YYYY-MM-DD>, Due date of <KEY>` - and whose press draws the box in its place, at the row's
- * full width, with the focus in it. The box gives the row back to the text when it is left, on
- * Escape in the box or on its clear control, and once a write made from it is no longer out; while
- * it holds a draft or a write that is out, it stays. Its clear control is part of the box there:
- * a focus moved between the two leaves neither, and the row is given back to the text once the
- * focus leaves both. A press of the control leaves the focus in the box while its write is out.
- * Whichever of the text and the box takes the other's place takes the focus the other held, where
- * that focus fell to the document with it. Escape in the box's place is the box's alone there:
- * marked `defaultPrevented` and stopped, it passes by the dialog binding of a sheet around the
- * box, as Details is on a phone. On a closed issue the row draws the day, or "None", as plain
- * text, with no box to open.
+ * Outside `NoTooltips` the control is the value of the Due date row of the sidebar as today's
+ * issue page draws it, which names it, so it draws no label of its own. Inside `NoTooltips` (the
+ * new issue page) it carries no `title`, and with `inRow` it is the value of a row of that
+ * sidebar, which draws the label. There the row draws its value as text, as the other rows of
+ * the sidebar do: "None", in the page's quiet words with their mark, while the issue has no due
+ * date, else the day, the issue's value with the author's mark, in the ink. Each is a button
+ * whose name begins with the words it draws (WCAG 2.5.3) and says what it sets -
+ * `None, Due date of <KEY>`, `<YYYY-MM-DD>, Due date of <KEY>` - and whose press draws the box
+ * in its place, at the row's full width, with the focus in it. The box gives the row back to the
+ * text when it is left, on Escape in the box or on its clear control, and once a write made from
+ * it is no longer out; while it holds a draft or a write that is out, it stays. Its clear control
+ * is part of the box there: a focus moved between the two leaves neither, and the row is given
+ * back to the text once the focus leaves both. A press of the control leaves the focus in the box
+ * while its write is out. Whichever of the text and the box takes the other's place takes the
+ * focus the other held, where that focus fell to the document with it. Escape in the box's place
+ * is the box's alone there: marked `defaultPrevented` and stopped, it passes by the dialog
+ * binding of a sheet the sidebar stands in, as the margin's is on a phone. On a closed issue the
+ * row draws the day, or "None", as plain text, with no box to open.
  *
  * Its groups, in this order: the box (or the text in its place) with its clear control, one
  * group; then the line that says a refusal.
@@ -214,7 +220,7 @@ export function DueDateControl({
       ? (write.error ?? `Could not update the due date of ${issueKey}.`)
       : DUE_DATE_REFUSAL_WORDS[words];
   const retry = disabled || words !== undefined ? undefined : write.retry;
-  useDetailsRefusal(write.failed && !stopped ? message : null);
+  useSidebarRefusal(write.failed && !stopped ? message : null);
   const box = useRef<HTMLInputElement>(null);
   // The draft goes back to the issue's day as it is written: the control draws the day written
   // from the press on (`dueDate`), and a rollback puts the previous one back under it.
@@ -264,10 +270,12 @@ export function DueDateControl({
   const textMark = dueDate === null ? page?.pageChrome : page?.authorText;
   return (
     <div className={`flex ${layout.line} items-center gap-2 text-sm ${lineText}`}>
-      {/* `relative` places the clear control today's box lays over its right end. */}
+      {/* `relative` places the clear control today's box lays over its right end, and
+          `ds-press` carries the 44 px press square for the box inside it: a field draws no
+          `::after` of its own (`styles.css`; the design's Part 5, 22.3). */}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the place takes no key of its own; it only hears an Escape the box or its clear control inside it sends up, so it needs no role. */}
       <span
-        className={`relative ${showsText ? TEXT_PLACE : layout.place} items-center`}
+        className={`ds-press relative ${showsText ? TEXT_PLACE : layout.place} items-center`}
         onKeyDown={
           page === null || showsText
             ? undefined
@@ -294,7 +302,7 @@ export function DueDateControl({
         ) : showsText ? (
           <button
             aria-label={dueDateTextControlName(issueKey, { dueDate, words: page })}
-            className={`min-h-11 min-w-0 max-w-full rounded-sm text-left [overflow-wrap:anywhere] outline-none focus-visible:ring-2 md:min-h-7 ${dueDate === null ? ON_PAGE.none : ON_PAGE.day} ${focusVisibleRing}`}
+            className={`ds-control min-h-7 min-w-0 max-w-full rounded-sm text-left [overflow-wrap:anywhere] outline-none focus-visible:ring-2 max-md:min-h-9 ${dueDate === null ? ON_PAGE.none : ON_PAGE.day} ${focusVisibleRing}`}
             onBlur={() => {
               focusHeld.current = false;
             }}
@@ -315,7 +323,7 @@ export function DueDateControl({
           <>
             <input
               aria-label={dueDateControlName(issueKey)}
-              className={`min-h-11 ${layout.box} rounded-sm border py-0.5 pl-1.5 text-sm outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${dueDate === null || page !== null ? "pr-1.5" : "pr-8"} ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
+              className={`ds-control h-7 ${layout.box} rounded-sm border px-2 text-sm outline-none focus-visible:ring-2 disabled:opacity-50 max-md:h-9 ${dueDate === null || page !== null ? "" : "pr-8"} ${page === null ? inputClasses(false) : ON_PAGE.box} ${focusVisibleRing}`}
               disabled={disabled}
               onBlur={(event) => {
                 // Inside `NoTooltips` a focus moved from the box to its clear control stays in the

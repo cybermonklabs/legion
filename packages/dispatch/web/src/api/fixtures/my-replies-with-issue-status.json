@@ -1,0 +1,74 @@
+{
+  "rows": [
+    {
+      "thread_id": "1a6882dd-33d0-4063-a34c-617153680591",
+      "kind": "comment",
+      "ref": "/projects/TEST/documents/runbook?comment=1a6882dd-33d0-4063-a34c-617153680591",
+      "document": {
+        "project": "TEST",
+        "slug": "runbook",
+        "name": "Runbook"
+      },
+      "resolved_priority": null,
+      "priority_from": null,
+      "project": "TEST",
+      "subject": "Is step one current?",
+      "reply": {
+        "id": "eb43bf6b-161a-411c-99ad-5087c1619c38",
+        "kind": "reply",
+        "author": {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        },
+        "first_line": "Yes.",
+        "created_at": "2026-12-08T22:37:50.659183Z"
+      },
+      "root_author": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "read_through": "2026-12-08T22:37:50.654487Z",
+      "unread": true,
+      "unread_count": 1,
+      "version": 1
+    },
+    {
+      "thread_id": "bad97c08-ef24-428a-a0de-395e925a38ac",
+      "kind": "comment",
+      "ref": "/issues/TEST-1/comments/bad97c08-ef24-428a-a0de-395e925a38ac",
+      "issue": {
+        "key": "TEST-1",
+        "title": "A status on its Reply row",
+        "status": "triage"
+      },
+      "resolved_priority": null,
+      "priority_from": null,
+      "project": "TEST",
+      "subject": "Ship it on Friday?",
+      "reply": {
+        "id": "b8d8c098-de7f-4492-86a5-a10282bfa089",
+        "kind": "reply",
+        "author": {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        },
+        "first_line": "Friday works.",
+        "created_at": "2026-12-08T22:37:50.636904Z"
+      },
+      "root_author": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "read_through": "2026-12-08T22:37:50.625978Z",
+      "unread": true,
+      "unread_count": 1,
+      "version": 1
+    }
+  ],
+  "total": 2,
+  "limit": 0,
+  "offset": 0,
+  "as_of": "2026-12-08T22:37:50.662816Z"
+}

@@ -81,18 +81,19 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
   barAction,
-  chooseShow,
+  chooseViewField,
   control,
   controlRow,
-  displayChoice,
   filterPicker,
   listOf,
   listTrigger,
   openDisplayMenu,
   openFilterPanel,
+  openViewField,
   pickFilterOption,
   pickFromList,
   shutDisplayMenu,
+  viewFieldRow,
 } from "./filters";
 import { focusHolder } from "./focus";
 import { nextFrames, settledScrollTop } from "./frames";
@@ -100,9 +101,11 @@ import { drawer, peekTrigger } from "./inbox-drawer";
 import {
   assigneeFilter,
   assigneeOptions,
+  assigneeValue,
   closeAssigneeFilter,
   inboxSearchBox,
   pickAssignee,
+  showDone,
 } from "./inbox-filter";
 import {
   askCard,
@@ -131,6 +134,7 @@ import { modKey } from "./keyboard-palette";
 import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { sessionIds } from "./session-ids";
 import { expandedState, settledState, settledValue } from "./settled";
 import {
@@ -737,17 +741,19 @@ test("each page's own parameters open the rows they name", async ({ page }) => {
     idsWhere((row) => row.id === rows[2]?.id),
     "?q= lists the one row whose question holds those words"
   );
-  // `?show=dismissed` is the reader's other list, which nothing has been dismissed into. The
-  // reading is the **Show** control's own, not the empty list's: a list that has not drawn yet
-  // is empty too, so a count of nothing would pass whatever the address said.
-  await page.goto("/?assignee=everyone&show=dismissed");
-  const showing = await openDisplayMenu(page, "View", page.getByTestId("main-content"));
-  await expect(
-    showing.getByRole("group", { name: "Show" }).locator('input[value="dismissed"]'),
-    "?show=dismissed does not put the Show control on the dismissed list"
-  ).toBeChecked();
-  await page.keyboard.press("Escape");
-  await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
+  // Local Done and main's Dismissed list keep distinct addresses and controls.
+  for (const view of ["done", "dismissed"] as const) {
+    const address = `/?assignee=everyone&show=${view}`;
+    await page.goto(address);
+    await expect(page.getByTestId("main-content").locator("[data-done-control]")).toHaveAttribute(
+      "aria-pressed",
+      String(view === "done")
+    );
+    await expect(page).toHaveURL(new RegExp(`[?&]show=${view}(&|$)`));
+    if (view === "dismissed")
+      await expect(page.getByText("Nothing dismissed", { exact: true })).toBeVisible();
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
+  }
   // `?sort=` and `?group=` keep every row and change its place.
   await page.goto("/?assignee=everyone&sort=priority&group=none");
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
@@ -1011,7 +1017,8 @@ test("the four parameters this change adds ride in the address and survive a rel
   // The drawer's own state is its own: narrowing it over the project List writes no parameter.
   // The narrowing takes in the drawer: its bar takes the narrow layout in every window 768 px
   // wide or wider, so no chip stands in its line, Filter's badge stands for the one narrowing,
-  // and the open panel lists it at its top with its remove control (R8).
+  // and the open panel shows it as the ticked value of its field, with no chip (R8; the panels
+  // design, F14).
   await openIssuesTab(page, scene.project, "List");
   await expect(page.locator("[data-issue-row]").first()).toBeVisible();
   const before = page.url();
@@ -1022,10 +1029,15 @@ test("the four parameters this change adds ride in the address and survive a rel
   const peekBar = controlRow(peek);
   await expect(control(peekBar, CONTROL.panelTrigger)).toHaveAccessibleName("Filter · 1");
   await expect(control(peekBar, CONTROL.chip), "a chip stands in the drawer's line").toHaveCount(0);
+  const fields = await openFilterPanel(page, peek);
   await expect(
-    (await openFilterPanel(page, peek)).getByRole("button", { name: REMOVE_CHIP }),
-    "the drawer's Filter panel does not list its narrowing"
-  ).toHaveCount(1);
+    fields.getByRole("button", { name: REMOVE_CHIP }),
+    "the drawer's Filter panel draws its narrowing as a chip"
+  ).toHaveCount(0);
+  await expect(
+    fields.getByRole("button", { exact: true, name: "Filter by type" }),
+    "the drawer's Filter panel does not show its narrowing in its field"
+  ).toContainText("Question");
   await closeControlPanel(peek);
   expect(page.url(), "the drawer wrote its narrowing into the page's address").toBe(before);
 });
@@ -1178,11 +1190,11 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   );
   await expectInboxFacetCounts(page, main, "assignee", bobs);
 
-  // The six sorts and the seven groupings, worked from the display menu.
+  // The six sorts and the seven groupings, worked from the display menu, whose sections are rows
+  // that open their choices under them (the panels design, 5).
   await page.goto("/?assignee=everyone&group=none");
   for (const sort of ["newest", "priority", "urgency", "type", "project", "assignee"] as const) {
-    const menu = await openDisplayMenu(page, "View", main);
-    await menu.getByRole("group", { name: "Sort by" }).locator(`input[value="${sort}"]`).click();
+    await chooseViewField(await openDisplayMenu(page, "View", main), "Sort", sort);
     await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
     expect(await drawnIds(page), `the ${sort} sort`).toEqual(sortedIds(rows, sort, at));
   }
@@ -1199,8 +1211,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     "waiting-on",
     "none",
   ] as const) {
-    const menu = await openDisplayMenu(page, "View", main);
-    await menu.getByRole("group", { name: "Group by" }).locator(`input[value="${group}"]`).click();
+    await chooseViewField(await openDisplayMenu(page, "View", main), "Group", group);
     await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
     const expected =
       group === "none"
@@ -1214,16 +1225,15 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   }
   await page.keyboard.press("Escape");
 
-  // The dismissed view and the thread order.
+  // Done, by its control where View's Show stood (the panels design, 6.2), and the thread order.
+  await showDone(page, true);
+  await expect(page).toHaveURL(/show=done/);
+  await showDone(page, false);
   const menu = await openDisplayMenu(page, "View", main);
-  await menu.getByRole("group", { name: "Show" }).locator('input[value="dismissed"]').click();
-  await expect(page).toHaveURL(/show=dismissed/);
-  await menu.getByRole("group", { name: "Show" }).locator('input[value="inbox"]').click();
-  await menu.getByRole("group", { name: "Thread order" }).locator("input").last().click();
-  await expect(
-    menu.getByRole("group", { name: "Thread order" }).locator("input").last()
-  ).toBeChecked();
-  await page.keyboard.press("Escape");
+  await chooseViewField(menu, "Thread order", "newest");
+  await expect(viewFieldRow(menu, "Thread order")).toContainText("Newest first");
+  await expect((await openViewField(menu, "Thread order")).locator("input").last()).toBeChecked();
+  await shutDisplayMenu(page, main);
 
   // Mark all read, from the bar's More, and the fold of one group.
   await page.goto("/?assignee=everyone&group=type");
@@ -1243,7 +1253,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   // sort, the grouping and the view. The agent is the session that asked the seed's questions,
   // so the narrowing is on and its chip drawn before the press.
   await page.goto(
-    `/?assignee=bob&type=question&priority=P0&urgency=blocking&project=CORE&agent=${encodeURIComponent(THREAD_SESSION.session_id)}&q=rule&sort=priority&group=type&show=dismissed`
+    `/?assignee=bob&type=question&priority=P0&urgency=blocking&project=CORE&agent=${encodeURIComponent(THREAD_SESSION.session_id)}&q=rule&sort=priority&group=type&show=done`
   );
   await expect(controlRow(main).getByRole("button", { name: /^Remove Asks from / })).toBeVisible();
   await controlRow(main).getByRole("button", { exact: true, name: "Clear filters" }).click();
@@ -1255,7 +1265,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   expect(address.searchParams.get("q"), "Clear filters took the text").toBe("rule");
   expect(address.searchParams.get("sort"), "Clear filters took the sort").toBe("priority");
   expect(address.searchParams.get("group"), "Clear filters took the grouping").toBe("type");
-  expect(address.searchParams.get("show"), "Clear filters took the view").toBe("dismissed");
+  expect(address.searchParams.get("show"), "Clear filters took the view").toBe("done");
 
   // Blocked on you, then one field's narrowing, which the switch's choice does not clear, then
   // Clear filters, which takes the field off and keeps `section=needs-you` (ST7 rows 5 and 6).
@@ -1276,8 +1286,12 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   // Below the reading column's width, the short rows have no answer or action controls.
   // These keys must still reach those controls by opening the item first.
   // `l` checks the reading column where it is available, and `g i` checks the global binding.
+  // This part draws that column from 1024 px (`SPLIT_WIDTH`, `e2e/reading-pane.ts`), where
+  // `main` drew it from 1280, so the walk runs at the phone layout's widest window,
+  // `PHONE_LAYOUT_WIDTH`: at 1024 a row is always selected and Enter goes straight into the
+  // column's answer box, which is not the claim these keys are read for.
   const copied = await recordClipboard(page);
-  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
   await page.goto("/?assignee=everyone&group=none");
   const listed = main.locator("[data-inbox-row]");
   await expect(listed).toHaveCount(rows.length);
@@ -1294,14 +1308,19 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await expect(search, "the f key").toBeFocused();
   await page.keyboard.press("Escape");
   await expect(rowOf(order[0] ?? ""), "the Escape key, out of the search box").toBeFocused();
+  // Below the split width no row is selected and the list's keys carry the focus itself
+  // (`Inbox.tsx`'s `move`), so each key below is read on the row it takes the reader to.
+  // Beside the reading column, which the `l` key reads at 1440 px, those same keys move the
+  // row the column shows and leave the focus where the reader put it.
+  const onRow = (id: string, message: string) => expect(rowOf(id), message).toBeFocused();
   await page.keyboard.press("j");
-  await expect(rowOf(order[1] ?? ""), "the j key").toBeFocused();
+  await onRow(order[1] ?? "", "the j key");
   await page.keyboard.press("k");
-  await expect(rowOf(order[0] ?? ""), "the k key").toBeFocused();
+  await onRow(order[0] ?? "", "the k key");
   await page.keyboard.press("ArrowDown");
-  await expect(rowOf(order[1] ?? ""), "the ArrowDown key").toBeFocused();
+  await onRow(order[1] ?? "", "the ArrowDown key");
   await page.keyboard.press("ArrowUp");
-  await expect(rowOf(order[0] ?? ""), "the ArrowUp key").toBeFocused();
+  await onRow(order[0] ?? "", "the ArrowUp key");
   const ledger = seeded((row) => row.type === "question" && row.priority === "P0");
   const ask = rowOf(ledger.id);
   const view = readingView(page);
@@ -1313,7 +1332,11 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   };
   await ask.focus();
   await page.keyboard.press("Enter");
-  await expect(readingViewOf(page, ledger.id), "the Enter key, which opens the row").toBeVisible();
+  // Below the split width the open item is the reading view that stands in the list's place
+  // (`inbox-reading-view`), which says by its own mark which row it reads; the reading column
+  // beside the list is what the window at 1440 px draws, which the `l` key below reads.
+  const openItem = readingViewOf(page, ledger.id);
+  await expect(openItem, "the Enter key, which opens the row").toBeVisible();
   await expect(
     paneScroller(page),
     "the Enter key, which leaves the focus on the view"
@@ -1325,17 +1348,14 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   ).toBeFocused();
   await escapeToRow(ask, "the Escape key, back to the row");
   await page.keyboard.press("h");
-  await expect(
-    readingViewOf(page, ledger.id).locator("[data-inbox-snooze]"),
-    "the h key"
-  ).toBeFocused();
+  await expect(openItem.locator("[data-inbox-snooze]"), "the h key").toBeFocused();
   await page.keyboard.press("Escape");
   await expect(ask).toBeFocused();
   await page.keyboard.press("y");
   await expect
     .poll(async () => (await copied()).join(" "), { message: "the y key" })
     .toContain(ledger.issueKey ?? "");
-  await expect(readingViewOf(page, ledger.id), "the y key opens the row").toBeVisible();
+  await expect(openItem, "the y key opens the row").toBeVisible();
   await escapeToRow(ask);
   const decisionRow = seeded((row) => row.type === "decision");
   const decision = rowOf(decisionRow.id);
@@ -1364,8 +1384,8 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.keyboard.press("g");
   await page.keyboard.press("i");
   await expect(page, "the g i keys").toHaveURL(/\/$/);
-  // `l` takes the focus into the reading column, which the Inbox draws from 1280 px for the row
-  // it has selected.
+  // `l` takes the focus into the reading column, which this part's Inbox draws from the split
+  // width, 1024 px, for the row it has selected.
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/?assignee=everyone&group=none");
   await rowOf(order[0] ?? "")
@@ -2764,8 +2784,9 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   const peek = drawer(page);
   const listed = peek.locator("[data-inbox-row]");
   // The drawer's bar is narrower than 640 px at every window this row drives but the one it
-  // widens for Clear filters, so its chips stand at the top of its Filter panel rather than in its
-  // line (R8): each narrowing is read, and taken off, there. `lineChips` are the line's.
+  // widens for Clear filters, so no chip stands in its line (R8): each narrowing is read, and
+  // taken off, in its Filter panel, where it is the ticked value of its own field (the panels
+  // design, F14). `lineChips` are the line's; `chips` are any its panel would draw.
   const chips = page
     .getByRole("dialog", { name: "Filter" })
     .getByRole("button", { name: REMOVE_CHIP });
@@ -2816,24 +2837,29 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await closeControlPanel(peek);
   await expect(listed, "the assignee control").toHaveCount(rows.length);
   await openFilterPanel(page, peek);
-  await expect(chips.filter({ hasText: "Assignee: everyone" })).toHaveCount(1);
+  await expect(chips, "the drawer's Filter panel draws its narrowings as chips").toHaveCount(0);
+  await expect(assigneeValue(page), "the cleared assignee reads Everyone").toHaveText("Everyone");
   await closeControlPanel(peek);
 
-  // The four fields, each with its chip, which the Filter panel lists and takes off.
-  for (const [field, value, chip, matches] of [
-    ["type", /^Question,/, "Type: Question", (row: ViewRow) => row.type === "question"],
-    ["priority", /^P0,/, "Priority: P0", (row: ViewRow) => row.priority === "P0"],
-    ["urgency", /^Blocking,/, "Urgency: Blocking", (row: ViewRow) => row.urgency === "blocking"],
-    ["project", /^CORE,/, "Project: CORE", (row: ViewRow) => row.project === "CORE"],
+  // The four fields, each narrowing shown as its field's value in the Filter panel, and taken
+  // off there by unticking it.
+  for (const [field, value, word, matches] of [
+    ["type", /^Question,/, "Question", (row: ViewRow) => row.type === "question"],
+    ["priority", /^P0,/, "P0", (row: ViewRow) => row.priority === "P0"],
+    ["urgency", /^Blocking,/, "Blocking", (row: ViewRow) => row.urgency === "blocking"],
+    ["project", /^CORE,/, "CORE", (row: ViewRow) => row.project === "CORE"],
   ] as const) {
     await pickInboxField(page, field, value, peek);
     const expected = idsOf(matches);
     await expect(listed, `the drawer's ${field} field`).toHaveCount(expected.length);
     expect((await drawnIds(peek)).sort(), `the drawer's ${field} field`).toEqual(expected);
     await openFilterPanel(page, peek);
-    await expect(chips.filter({ hasText: chip }), `the ${field} field's chip`).toHaveCount(1);
-    await chips.filter({ hasText: chip }).click();
+    await expect(
+      page.getByRole("button", { exact: true, name: `Filter by ${field}` }),
+      `the ${field} field's value`
+    ).toContainText(word);
     await closeControlPanel(peek);
+    await pickInboxField(page, field, value, peek);
     await expect(listed).toHaveCount(rows.length);
   }
 
@@ -2850,19 +2876,20 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   );
   await typeTrigger.click();
   await closeControlPanel(peek);
-  await openFilterPanel(page, peek);
-  await chips.filter({ hasText: "Priority: P0" }).click();
-  await closeControlPanel(peek);
+  await pickInboxField(page, "priority", /^P0,/, peek);
   await expect(listed).toHaveCount(rows.length);
 
-  // The six sorts, under no banding, and the seven groupings. Each sort's order is the client's
-  // (`sortRows`, `features/inbox/grouping.ts`), the assignee's as much as the others', which
-  // `sortedIds` models from the seed.
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Group by", "none").click();
+  // The six sorts, under no banding, and the seven groupings, from the View menu's rows (the
+  // panels design, 5). Each sort's order is the client's (`sortRows`,
+  // `features/inbox/grouping.ts`), the assignee's as much as the others', which `sortedIds`
+  // models from the seed.
+  await chooseViewField(await openDisplayMenu(page, "View", peek), "Group", "none");
   for (const sort of ["newest", "priority", "urgency", "type", "project", "assignee"] as const) {
     const menu = await openDisplayMenu(page, "View", peek);
-    await displayChoice(menu, "Sort by", sort).click();
-    await expect(displayChoice(menu, "Sort by", sort)).toBeChecked();
+    await chooseViewField(menu, "Sort", sort);
+    await expect(viewFieldRow(menu, "Sort")).toContainText(
+      sort === "newest" ? "Newest first" : `${sort[0]?.toUpperCase()}${sort.slice(1)}`
+    );
     await expect
       .poll(() => drawnIds(peek), { message: `the drawer's ${sort} sort` })
       .toEqual(sortedIds(rows, sort, at));
@@ -2876,8 +2903,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     "waiting-on",
     "none",
   ] as const) {
-    const menu = await openDisplayMenu(page, "View", peek);
-    await displayChoice(menu, "Group by", group).click();
+    await chooseViewField(await openDisplayMenu(page, "View", peek), "Group", group);
     const expected =
       group === "none"
         ? []
@@ -2890,7 +2916,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
       .poll(() => bandHeadings(peek), { message: `the drawer's ${group} grouping` })
       .toEqual(expected);
   }
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Sort by", "newest").click();
+  await chooseViewField(await openDisplayMenu(page, "View", peek), "Sort", "newest");
   await shutDisplay(peek);
   await expect.poll(() => drawnIds(peek)).toEqual(sortedIds(rows, "newest", at));
 
@@ -3026,18 +3052,17 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     .poll(dismissed, { message: "the two dismissals" })
     .toEqual([comment.id, message.id].sort());
 
-  // The Dismissed view, and Move to Inbox from it.
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Show", "dismissed").click();
-  await shutDisplay(peek);
+  // Done, by the drawer's Done control where View's Show stood (the panels design, 6.2), and
+  // Move to Inbox from it.
+  await showDone(page, true, peek);
   await expect
-    .poll(async () => (await drawnIds(peek)).sort(), { message: "the Dismissed view" })
+    .poll(async () => (await drawnIds(peek)).sort(), { message: "Done's dismissed threads" })
     .toEqual([comment.id, message.id].sort());
   await rowOf(comment.id).getByRole("checkbox").first().check();
   await bar.getByRole("button", { exact: true, name: "Move to Inbox selected threads" }).click();
   await expect(rowOf(comment.id), "Move to Inbox selected threads").toHaveCount(0);
   await expect.poll(dismissed, { message: "Move to Inbox" }).toEqual([message.id]);
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Show", "inbox").click();
-  await shutDisplay(peek);
+  await showDone(page, false, peek);
   await expect(rowOf(comment.id)).toHaveCount(1);
 
   // What waits on the reader, counted on the switch's Blocked on you, and choosing it narrowing
@@ -3072,10 +3097,10 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await search.fill("rule");
   const menu = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
-    ["Sort by", "priority"],
-    ["Group by", "type"],
+    ["Sort", "priority"],
+    ["Group", "type"],
   ] as const) {
-    await displayChoice(menu, section, value).click();
+    await chooseViewField(menu, section, value);
   }
   await shutDisplay(peek);
   await controlRow(peek).getByRole("button", { exact: true, name: "Clear filters" }).click();
@@ -3086,28 +3111,31 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     "aria-pressed",
     "true"
   );
-  // The Dismissed view takes the switch's choice off, and no switch is drawn in it.
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Show", "dismissed").click();
-  await shutDisplay(peek);
-  await expect(sections, "the switch is drawn in the Dismissed view").toHaveCount(0);
+  // Done takes the switch's choice off, and no switch is drawn in it.
+  await showDone(page, true, peek);
+  await expect(sections, "the switch is drawn in Done").toHaveCount(0);
   expect(page.url(), "the drawer wrote its choices into the page's address").toBe(address);
   if (size !== null) await page.setViewportSize(size);
+  // Clear filters kept the view: Done is still shown. Done holds the sort and the grouping, so
+  // they are read in the Inbox again, which keeps them.
+  await expect(peek.locator("[data-done-control]"), "Clear filters took the view").toHaveAttribute(
+    "aria-pressed",
+    "true"
+  );
+  await showDone(page, false, peek);
   const kept = await openDisplayMenu(page, "View", peek);
-  for (const [section, value] of [
-    ["Sort by", "priority"],
-    ["Group by", "type"],
-    ["Show", "dismissed"],
+  for (const [section, word] of [
+    ["Sort", "Priority"],
+    ["Group", "Type"],
   ] as const) {
-    await expect(
-      displayChoice(kept, section, value),
-      `Clear filters took the ${section}`
-    ).toBeChecked();
+    await expect(viewFieldRow(kept, section), `Clear filters took the ${section}`).toContainText(
+      word
+    );
   }
 
   // The thread order and a folded band, stored for the reader and found again after a reload.
-  await displayChoice(kept, "Show", "inbox").click();
-  await displayChoice(kept, "Group by", "priority").click();
-  await displayChoice(kept, "Thread order", "newest").click();
+  await chooseViewField(kept, "Group", "priority");
+  await chooseViewField(kept, "Thread order", "newest");
   await shutDisplay(peek);
   await search.fill("");
   const p0 = peek.getByTestId("inbox-list").locator("h2 button").filter({ hasText: /^P0 / });
@@ -3119,9 +3147,9 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(listed.first()).toBeVisible();
   await expect(p0, "the folded band, after a reload").toHaveAttribute("aria-expanded", "false");
   await expect(
-    displayChoice(await openDisplayMenu(page, "View", peek), "Thread order", "newest"),
+    viewFieldRow(await openDisplayMenu(page, "View", peek), "Thread order"),
     "the thread order, after a reload"
-  ).toBeChecked();
+  ).toContainText("Newest first");
   await shutDisplay(peek);
 
   // `o` opens the row's issue, which takes the reader out of the drawer.
@@ -3291,12 +3319,10 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
     control(bar, CONTROL.panelTrigger),
     "Filter counts Blocked on you"
   ).toHaveAccessibleName("Filter");
-  const view = await openDisplayMenu(page, "View", main);
   await expect(
-    displayChoice(view, "Show", "inbox"),
+    main.locator("[data-done-control]"),
     "Blocked on you did not keep the Inbox view"
-  ).toBeChecked();
-  await page.keyboard.press("Escape");
+  ).toHaveAttribute("aria-pressed", "false");
 
   // All takes `section` out and changes nothing else: every item shows again.
   await all.click();
@@ -3306,15 +3332,15 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   // Her three asks, the one handed back to its agent, and the unread thread.
   await expect(rows).toHaveCount(mine.length + 2);
 
-  // With Blocked on you chosen, the Dismissed view takes `section` out and lists the dismissed
-  // thread, and no switch is drawn there.
+  // With Blocked on you chosen, Done takes `section` out and lists the dismissed thread, and no
+  // switch is drawn there (the panels design, 6.8).
   await blocked.click();
   await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
-  await chooseShow(page, "Dismissed");
-  await expect(page).toHaveURL(/[?&]show=dismissed(&|$)/);
+  await showDone(page, true);
+  await expect(page).toHaveURL(/[?&]show=done(&|$)/);
   await expect(page).not.toHaveURL(/section=/);
-  await expect(rows, "the Dismissed view lists no dismissed thread").toHaveCount(1);
-  await expect(sections, "the switch is drawn in the Dismissed view").toHaveCount(0);
+  await expect(rows, "Done lists no dismissed thread").toHaveCount(1);
+  await expect(sections, "the switch is drawn in Done").toHaveCount(0);
 
   // The agent link must replace the section filter, not combine the two narrowings.
   await page.goto("/");
@@ -3909,21 +3935,21 @@ const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAt
   },
 };
 
-/** The issue header's Assignee badge from `md`, at the base: its wrapper, the badge's own item in
- *  the header's wrapping row, 32 px (`badgeSelectWrapper`'s `md:min-h-8`), with the native
- *  select laid over the badge taking no room - the list's 44 px trigger now, which overhangs it
- *  below 1280 px (`badgeSelectTrigger`). */
-const ASSIGNEE_BADGE = 32;
+/** The issue header's Assignee badge from `md`: its wrapper, the badge's own item in the
+ *  header's wrapping row. The header is this part's design too, so the wrapper is that same
+ *  28 px (`badgeSelectHeaderWrapper`), where the base read 32. */
+const ASSIGNEE_BADGE = 28;
 
-/** The Repository row's value in the Details of today's issue header from `md`: the line around
- *  the shared list trigger's wrapper, which is that wrapper's 32 px (`badgeSelectPageWrapper`'s
- *  `md:min-h-8`), since the trigger overhangs the wrapper below 1280 px (`badgeSelectPageTrigger`).
- *  The reference is still the head's own shared trigger box, not a reading at the base: R3's
+/** The Repository row's value where this part draws it: the issue's sidebar, which the reader
+ *  opens in place of `main`'s Details panel (the design's Part 2, 11.2). The row's value is a
+ *  box of its own around the shared list's trigger and the words beside it, 52 px, where
+ *  `main`'s Details line was the trigger's wrapper alone at 32 px (`badgeSelectPageWrapper`'s
+ *  `md:min-h-8`). The reference is the shared trigger's box, not a reading at the base: R3's
  *  intended difference from main's visible text box, which this change replaces with the shared
  *  list's trigger. At 6ef60ff0, the merge base when that line was read, the line holds that text
  *  box, and the same read of that line, this row's run over that commit's build, measured 44 px at
  *  1024x768. */
-const REPOSITORY_LINE = 32;
+const REPOSITORY_LINE = 52;
 
 /** The parts a Board card or a List row draws now where it drew `parts` at the base. R3 changes
  *  one of them, the issue's priority: the base drew the badge's words with a native select laid
@@ -6247,13 +6273,11 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
     await page.goto("/");
     await expect(inboxRow(page, ask.id)).toBeVisible();
     const card = await askCard(page, ask.id);
-    const heading = (await openAskRecipients(card)).getByRole("heading", {
-      name: /^(?:Reaches|Recipients)\b/u,
-    });
-    await expect(heading).toBeVisible();
+    const reaches = (await openAskRecipients(card)).getByRole("button", { name: /^Reaches\b/u });
+    await expect(reaches).toBeVisible();
     await expect.poll(() => held.length).toBeGreaterThan(0);
-    // The subscriber read is held, so what the heading names now is the unanswered state.
-    const whileOut = (await heading.textContent()) ?? "";
+    // The subscriber read is held, so the disclosure cannot claim an answered count.
+    const whileOut = (await reaches.textContent()) ?? "";
     wrong.push(
       ...[whileOut]
         .filter((label) => /^Reaches \d/u.test(label))
@@ -6265,7 +6289,7 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
     holding = false;
     for (const route of held.splice(0)) await route.continue();
     // The control: once the subscribers answer, the card counts all three.
-    await expect(heading).toHaveText(/^Reaches 3\b/u);
+    await expect(reaches).toHaveText(/^Reaches 3\b/u);
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });

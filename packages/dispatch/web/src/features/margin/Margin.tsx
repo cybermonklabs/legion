@@ -224,8 +224,8 @@ export const KEEPS_DETAILS_ATTRIBUTE = "data-keeps-details";
 /**
  * Details opens to the right of the new issue page's column above 761 px. The shell gives
  * `main` a right margin equal to the drawer's width. The reader can resize it from its leading
- * edge, and the width preference survives reloads. Details starts closed on each load.
- * At 761 px and below, Details is a full-screen sheet that holds focus while open.
+ * edge, and the width preference survives reloads. The shell starts the drawer closed on a fresh
+ * load. At 761 px and below, Details is a full-screen sheet that holds focus while open.
  * The shade covers the page, and pressing it closes the sheet.
  *
  * Its head names it and closes it, in the words the page's root hands the shell
@@ -251,12 +251,10 @@ function DetailsDrawer({
   const { open, page, setOpen } = drawer;
   useDetailsFocusKeeper(box, open);
   // The shell hands a new `setOpen` whenever its drawer changes - a new `page` among them - so
-  // the effects below read the latest through these refs and run on `open` alone: a drawer that
-  // stays open neither moves the focus nor records a new opener.
+  // the effects below read the latest `setOpen` through a ref and run on `open` alone: a drawer
+  // that stays open neither moves the focus nor records a new opener.
   const setOpenNow = useRef(setOpen);
   setOpenNow.current = setOpen;
-  const pageNow = useRef(page);
-  pageNow.current = page;
   // The phone's sheet covers the page, so it is a dialog: the focus stays inside it, the page
   // under it does not scroll, and Escape closes it and gives the focus back (`useDialog`).
   const sheet = useDialog<HTMLElement>({
@@ -264,10 +262,10 @@ function DetailsDrawer({
     onClose: () => setOpenNow.current(false),
     open: open && isPhoneViewport,
   });
-  // An open dialog masks every global binding, `Shift+M` among them, so the sheet binds its own
-  // in the dialog's scope: it closes Details, as the global one does at every other width, while
-  // Details is the innermost dialog the focus is in. A dialog over it - another layer, or a
-  // thread's own dialog drawn inside it - holds the focus, and the key leaves Details open.
+  // An open dialog masks global bindings, so the phone's sheet binds its own `Shift+M` in the
+  // dialog's scope. It closes Details only while Details is the innermost dialog the focus is in.
+  // A dialog over it - another layer, or a thread's own dialog drawn inside it - holds the focus,
+  // and the key leaves Details open.
   useKeymap(
     DIALOG_SCOPE,
     open && isPhoneViewport
@@ -284,17 +282,12 @@ function DetailsDrawer({
         ]
       : []
   );
-  // From the phone's width up the drawer sits beside the page the reader keeps working in, so it
-  // holds no focus of its own: opening it puts the focus on its Close - unless the page asked this
-  // one open to leave the focus where it is (`MarginDrawerPage.takesLeaveFocus`), as the new
-  // page's Details control does. Close, Escape, Shift+M, and the page's own control return lost
+  // Above the phone's width the drawer stands beside the page without trapping the focus.
+  // Opening it puts the focus on its Close. Close, Escape and the page's own control return lost
   // focus in the closing commit if the opener is still connected. A redrawn opener can take
   // focus by id after that commit, but never after the reader moves focus elsewhere.
   const redrawnOpener = useRef<{ id: string; drawerBox: HTMLElement | null } | null>(null);
   useLayoutEffect(() => {
-    // A request the open did not take - the phone's sheet takes the focus as a dialog - is
-    // answered here, so that it leaves no later open the focus where it is.
-    const leavesFocus = pageNow.current?.takesLeaveFocus() === true;
     if (open) redrawnOpener.current = null;
     if (!open || isPhoneViewport) return;
     // The drawer as it is now: the commit that closes it detaches the `aside`'s ref before this
@@ -306,7 +299,7 @@ function DetailsDrawer({
         ? active
         : null;
     const openerId = opener?.id;
-    if (!leavesFocus) closeButton.current?.focus({ preventScroll: true });
+    closeButton.current?.focus({ preventScroll: true });
     // Escape closes the drawer before the page's own Escape does anything else: the press is the
     // drawer's alone. A field keeps its own Escape, which leaves the field, wherever it is -
     // inside the drawer or beside it. So does a layer over the drawer or inside it: an open

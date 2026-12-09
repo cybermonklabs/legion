@@ -226,7 +226,10 @@ test("an approval request offers no decline, which the server refuses", async ()
   const { view } = renderCard(<AskCard ask={ask} initialThread={thread(ask)} />);
   const card = within(view.container);
   try {
-    await card.findByRole("radio", { name: "Approve" });
+    // The card answers an approval with its own two controls, not option rows (the design's
+    // Part 2, 9.2 row 10d).
+    await card.findByRole("button", { name: "Approve" });
+    expect(card.queryByRole("button", { name: "Decline to answer" })).not.toBeInTheDocument();
     const user = userEvent.setup();
     expect(await menuItems(user, view.container)).not.toContain("Decline to answer");
   } finally {
@@ -255,7 +258,9 @@ test("a declined ask shows Declined and the person's note, and offers no decline
   const card = within(view.container);
   try {
     const record = await card.findByTestId("ask-ask-1");
-    expect(within(record).getByTestId("ask-resolution-badge").textContent).toBe("Declined");
+    // The state stands once, in the card's head (CR-1, CR-3), and the record says it in words.
+    expect(view.container.querySelector("[data-ask-state]")?.textContent).toBe("Declined");
+    expect(within(record).queryByTestId("ask-resolution-badge")).toBeNull();
     expect(record.textContent).toContain("alice declined to answer");
     // The note is Markdown (`MarkdownBody`), empty until the lazy Markdown engine loads.
     await waitFor(() => expect(record.textContent).toContain(note));
@@ -294,7 +299,7 @@ test("a decline sends the person's note and closes the question", async () => {
 
     await waitFor(() => expect(sent).toEqual([{ note }]));
     const record = await card.findByTestId("ask-ask-1");
-    expect(within(record).getByTestId("ask-resolution-badge").textContent).toBe("Declined");
+    expect(view.container.querySelector("[data-ask-state]")?.textContent).toBe("Declined");
     // The note is Markdown (`MarkdownBody`), empty until the lazy Markdown engine loads.
     await waitFor(() => expect(record.textContent).toContain(note));
     expect(card.queryByRole("dialog")).not.toBeInTheDocument();
@@ -523,7 +528,7 @@ test("a read of the thread asked before a decline answered does not put back the
     })
   );
   const card = within(view.container);
-  const badge = () => card.queryByTestId("ask-resolution-badge")?.textContent;
+  const badge = () => view.container.querySelector("[data-ask-state]")?.textContent;
   try {
     await card.findByRole("button", { name: "More actions" });
     let asked = Promise.resolve();

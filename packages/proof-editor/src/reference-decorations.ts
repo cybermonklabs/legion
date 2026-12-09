@@ -122,10 +122,17 @@ type ReferenceChange =
 
 const referencesKey = new PluginKey<ReferenceDecorations>("dispatch-reference-decorations");
 
-/** The class that hides a resolved candidate's stored text while its title is drawn. */
+/** The class that takes a resolved candidate's stored text out of the flow, where its title
+ *  stands in its place (lib.css). */
 const HIDDEN_TEXT_CLASS = "dispatch-reference-text";
 /** The class of the drawn title. */
 const TITLE_CLASS = "dispatch-reference";
+/** The class of the mark and the key a title begins with, which keep one line (lib.css). */
+const TITLE_KEY_CLASS = "dispatch-reference-key";
+/** An issue key or a repository's pull request number, the first word of a title that names
+ *  one: a word a line never breaks inside, although it holds a hyphen or a slash the browser
+ *  would break after (the design's 22.4 fault 3). */
+const KEY_WORD = /^(?:[A-Za-z][A-Za-z0-9]*-\d+|\S+#\d+)$/;
 /** Stands in for the characters of a link's text and an inline node other than a hard break: no
  *  reference can start right after it or run through it, and a key right before it ends there, as
  *  the `[` or `)` of the link's stored Markdown would. */
@@ -405,9 +412,15 @@ function revealedRanges(
   return ranges.sort().join(" ");
 }
 
-/** The title drawn over a resolved candidate: a link carrying its target's address, or, for a
- *  target that opens no page, the same words as no link; after the mark of the status the target
- *  names (`statusMark`), on the title's one line, and named by its `label` where it has one. */
+/** The title drawn in a resolved candidate's place: a link carrying its target's address, or, for
+ *  a target that opens no page, the same words as no link; after the mark of the status the
+ *  target names (`statusMark`), and named by its `label` where it has one.
+ *
+ *  The title stands in the document's flow, so a title longer than the line has room for wraps
+ *  between its words. The mark and a first word that is a key are drawn in one span the line
+ *  never breaks inside, so no line ends in "INFRA-" and no mark is left on the line above its
+ *  key (the design's 22.4 fault 3). The element's own text is the whole title either way, which
+ *  is what a screen reader reads and what the hover card shows. */
 function titleWidget(
   target: ReferenceTarget,
   statusMark: EditorReferences["statusMark"]
@@ -424,10 +437,18 @@ function titleWidget(
     if (label !== undefined) {
       drawn.setAttribute("aria-label", label);
     }
+    const space = title.indexOf(" ");
+    const key = space === -1 ? title : title.slice(0, space);
+    const head = document.createElement("span");
+    head.className = TITLE_KEY_CLASS;
     if (status !== undefined) {
-      drawn.append(statusMark(document, status), " ");
+      head.append(statusMark(document, status), " ");
     }
-    drawn.append(title);
+    // A key is held together whole; with no key, the mark alone keeps the line of the word after
+    // it, which the rest of the title follows.
+    const headWord = KEY_WORD.test(key) || space === -1 ? key : title.slice(0, space + 1);
+    head.append(headWord);
+    drawn.append(head, title.slice(headWord.length));
     // A press on the title neither moves the caret nor focuses the editor, so the title stays
     // drawn until the click lands and the host follows it.
     drawn.addEventListener("mousedown", (event) => event.preventDefault());

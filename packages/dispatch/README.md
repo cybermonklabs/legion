@@ -13,6 +13,11 @@ the Inbox at `/`, an issue workspace at `/issues/:key/*`, and the
 settings page at `/settings`; TanStack Query and the live socket's events
 feed keep the issue, Inbox, documents, and sidebar current.
 
+An Inbox `?item=` link to a row beyond its group's first 50 rows shows that group's rows down to the named row.
+
+Reply previews use `reply.first_line_tree` when the replies read supplies it.
+An older server's response uses the existing client-rendering path.
+
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
 conversation and the Activity tab holds the issue's whole event history. The Spec document
@@ -25,6 +30,39 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 (1280 px at a 16 px default font), controls have a default minimum target of 44 px if any pointer
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
+
+The new issue page keeps its sidebar's groups mounted when the window moves them between the right
+column, the fold under the header, and the phone's foot. Folding and reopening keeps the
+history's "New since you last read" line at the visit's original read mark, even if another tab
+has since marked newer entries read. Markdown tables scroll inside their own frames, including
+the whole final column.
+
+The new issue page (`?issue_page=new`) keeps its properties beside the body from 1280 px.
+That column stays below the sticky header and scrolls independently when its groups exceed the available height.
+Scrolling the body still scrolls the page.
+From 761 to 1279 px the properties remain in the expandable group line under the header, and at 760 px and below they remain after the body.
+The Repository row keeps its complete wrapping value above a separate Edit control, so a long repository name does not increase the control's height.
+In the sidebar's issue lists, a short status word moves below a crowded issue key instead of splitting, and a long custom status wraps inside its entry.
+
+Ask cards use the same structure on each page.
+An answered approval request uses its own recorded answer.
+Its head shows "Approved vN" for the reviewed version, or "Changes requested".
+A later document review does not change that result.
+Only an approved choice has a green tick.
+Other recorded choices use the ink.
+
+The priority control uses its page header's P0 mark.
+Today's issue page and the Inbox use the square.
+The new issue page uses the bars.
+A settled card shows no priority chevron.
+
+One rule separates the question from its thread.
+"Referenced by (N)" follows the controls.
+The thread order control appears when there are at least two replies.
+
+On a phone, a byline's agent name truncates only between whole words.
+A trailing issue key remains whole.
+Ages and reference separators stay with their neighbouring words.
 
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.

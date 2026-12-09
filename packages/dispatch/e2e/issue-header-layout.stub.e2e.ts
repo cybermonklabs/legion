@@ -8,8 +8,9 @@
  *  `bun run e2e:stub:record -- issue-header-layout.stub`. */
 import { expect, type Page } from "@playwright/test";
 
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { expectTimeout } from "./expect-timeout";
-import { issueDetailsButton } from "./issue-details";
+import { issueSidebar, sidebarFold } from "./issue-page";
 import { pinFontFaces } from "./layout-check";
 import type { LayoutSeed } from "./layout-routes";
 import { seedLayoutStress } from "./layout-seed";
@@ -37,10 +38,17 @@ async function openIssue(page: Page, scene: LayoutSeed, width: number): Promise<
   await page.goto(`/issues/${scene.issue}/conversation`);
   await pinFontFaces(page);
   const header = page.getByTestId("issue-header");
-  // Drawn in full: the title, the claim and the labels.
+  // Drawn in full: the title, the claim and the labels. The claim and the labels stand in the
+  // page's sidebar now, the claim as the value of its "Claimed by" row (the design's Part 2,
+  // 11.2, People and Labels; 11.4 takes both out of the header), so they are read there: the
+  // page has drawn them once their reads have answered, at 360 px after the body and at 1280 px
+  // beside it.
   await expect(header.getByRole("heading", { level: 1 })).toBeVisible();
-  await expect(header.getByTestId("issue-claim")).toBeVisible();
-  await expect(header.locator('[data-layout-group="labels"] > *').first()).toBeVisible();
+  const sidebar = issueSidebar(page);
+  await expect(
+    sidebar.locator(`[data-sidebar-row="${PROPERTY_LABELS.claim}"]`).getByTestId("issue-claim")
+  ).toBeVisible();
+  await expect(sidebar.locator('[data-layout-group="labels"] > *').first()).toBeVisible();
   await expect(page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab")).toHaveCount(
     11
   );
@@ -56,7 +64,11 @@ test("today's issue header below its title, with Details closed, is at most 360 
     for (const width of [360, 1280]) {
       await openIssue(page, scene, width);
       const header = page.getByTestId("issue-header");
-      await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "false");
+      // The Details panel is gone (the design's 11.4), so no panel of it can stand open in the
+      // header: at 360 and 1280 px the sidebar's groups are always drawn outside the header, and
+      // the page carries no control that opens them. The fold, what is left of Details' control,
+      // stands only from 761 to 1279 px (11.2), as `issue.e2e.ts` reads at 390 px.
+      await expect(sidebarFold(page)).toHaveCount(0);
       // The header's bottom less the title block's bottom, and where each group sits inside the
       // header (its top and height), for the record.
       const measured = await header.evaluate((element) => {

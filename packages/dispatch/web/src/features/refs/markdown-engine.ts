@@ -1072,6 +1072,21 @@ function sameHeadline(
   );
 }
 
+/** `characters` cut to at most `max`, after the last whole word that ends inside that room: a
+ *  title cut inside a word reads as another word - a block's title in a sentence read "…the
+ *  honest work it holds, and eac…." on Threads (`threads-linux1622-1440x900-whole-2.png`; the
+ *  triage's item 26; the design's Part 5, 21.2 rule 4, "it ends in '…' after whole words where
+ *  it can"). Where the room holds no space at all - one long token, a URL, an identifier - the
+ *  cut is `max` itself, which is all the room there is. */
+function headlineCut(characters: readonly string[], max: number): string {
+  // The character after the room says whether a word ends exactly at its edge, which is a cut
+  // at a word as much as a space inside the room is.
+  const window = characters.slice(0, max + 1).join("");
+  const space = window.lastIndexOf(" ");
+  const kept = space <= 0 ? characters.slice(0, max).join("") : window.slice(0, space);
+  return kept.trimEnd();
+}
+
 /** The headline of a parsed document (`useMarkdownHeadline`). The line is read from the parsed
  *  document, never from the markdown, by the projection that reads a whole text, so the two
  *  cannot disagree on what a line holds. */
@@ -1089,6 +1104,6 @@ function headlineOf(
     named: projected.named,
     questions: projected.questions,
     cut,
-    text: cut ? `${characters.slice(0, max).join("")}…` : characters.join(""),
+    text: cut ? `${headlineCut(characters, max)}…` : characters.join(""),
   };
 }

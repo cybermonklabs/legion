@@ -15,8 +15,10 @@ import type { Ask } from "../../api/types";
 import { type AskPress, useAskWrites } from "./ask-writes";
 import { issueAsk } from "./inbox-fixture";
 import {
+  answerOutstanding,
   type OutstandingAnswerWrite,
   type OutstandingAnswerWrites,
+  type PressSurface,
   useInboxAnswerWrite,
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
@@ -137,6 +139,68 @@ test("an answer that lands with no surface drawn for its ask leaves no entry beh
     });
     await waitFor(() => expect(seen.writes?.of(ASK.id).isPending).toBe(false));
     expect(seen.writes?.of(ASK.id).submittedAt).toBe(0);
+  } finally {
+    view.unmount();
+  }
+});
+
+// The column holds an ask while the reader's own answer of it is out or refused
+// (`answerOutstanding`). Once Dispatch has taken the answer the hold goes with it, so a column
+// whose ask the server later drops lets go of it as it does of any row.
+test("an answer that lands lets go of the column's hold on its ask", async () => {
+  const seen: Seen = {};
+  const answer = Promise.withResolvers<Ask>();
+  const wrapper = signedIn();
+  const view = render(<Answers answered={answer.promise} drawn seen={seen} />, { wrapper });
+  try {
+    act(() => seen.press?.({ ask: ASK }));
+    expect(answerOutstanding(ASK.id)).toBe(true);
+    await act(async () => {
+      answer.resolve(ASK);
+      await answer.promise;
+    });
+    await waitFor(() => expect(seen.writes?.of(ASK.id).isSuccess).toBe(true));
+    expect(answerOutstanding(ASK.id)).toBe(false);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A surface letting go of the write while it is still out lets go of nothing: the store keeps a
+// press that is out, Dispatch's to decide, and the column keeps its hold on the ask with it.
+test("forgetting an answer that is still out keeps the column's hold on its ask", async () => {
+  const seen: Seen = {};
+  const answer = Promise.withResolvers<Ask>();
+  const wrapper = signedIn();
+  const view = render(<Answers answered={answer.promise} drawn seen={seen} />, { wrapper });
+  try {
+    act(() => seen.press?.({ ask: ASK }));
+    act(() => seen.writes?.forget(ASK.id));
+    expect(seen.writes?.of(ASK.id).isPending).toBe(true);
+    expect(answerOutstanding(ASK.id)).toBe(true);
+  } finally {
+    await act(async () => {
+      answer.resolve(ASK);
+      await answer.promise;
+    });
+    view.unmount();
+  }
+});
+
+// A Retry makes a failed press again and nothing else: with no failed press of the ask - none was
+// made - nothing goes out, so nothing holds the column on the ask either.
+test("a retry with no failed press to make again leaves the column's hold off", () => {
+  const seen: Seen = {};
+  const answered = Promise.resolve(ASK);
+  const wrapper = signedIn();
+  const view = render(<Answers answered={answered} drawn seen={seen} />, { wrapper });
+  const surface: PressSurface = {
+    current: { label: () => "Answer", method: "POST", write: () => answered },
+  };
+  try {
+    act(() => seen.writes?.retry(ASK.id, surface));
+    expect(answerOutstanding(ASK.id)).toBe(false);
+    expect(seen.writes?.of(ASK.id).isPending).toBe(false);
   } finally {
     view.unmount();
   }

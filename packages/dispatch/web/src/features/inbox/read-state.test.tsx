@@ -3,7 +3,7 @@
  * it was, drawn as read (INFRA-450). Only a dismiss takes a row out of the list.
  */
 
-import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -39,12 +39,24 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { Inbox } from "./Inbox";
+import { setWindowWidth } from "./inbox-page-fixture";
 import { ThreadRowCard } from "./ThreadRowCard";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
+//
+// Every row of this file reads the Inbox at a desktop width, where the page draws its whole head
+// and the list heads every band; happy-dom's own window is 1024 px wide, inside the middle
+// widths, where the head is one row and the first band draws no heading over its first row
+// (spec R2 v12, c-fixes row 27). A row that reads another width sets its own, as one here does.
+// Put back the width this file found before the next file runs.
+let restoreWindowWidth: () => void = () => {};
 beforeAll(async () => {
+  restoreWindowWidth = setWindowWidth(1440);
   await warmMarkdownRenderer();
+});
+afterAll(() => {
+  restoreWindowWidth();
 });
 
 const AS_OF = "2026-10-12T02:00:00Z";
@@ -148,16 +160,9 @@ function newestTurn(id: string): Element {
   return watched;
 }
 
-/** The width the Inbox shows its reading column from (1280 px); happy-dom answers `matchMedia`
- *  from the window it is given. */
+/** A window well past the split width, where the Inbox shows its reading column. */
 function widenToReadingPane(): () => void {
-  const window_ = window as unknown as {
-    happyDOM: { setViewport(size: { width: number }): void };
-    innerWidth: number;
-  };
-  const was = window_.innerWidth;
-  window_.happyDOM.setViewport({ width: 1440 });
-  return () => window_.happyDOM.setViewport({ width: was });
+  return setWindowWidth(1440);
 }
 
 function mockCommentReads(): void {
@@ -175,6 +180,7 @@ function mockCommentReads(): void {
 }
 
 test("a card read by the dwell rule stays in the list, drawn as read", async () => {
+  const user = userEvent.setup();
   const viewport = installIntersectionObserver();
   const mark = answerThreadReads().mockResolvedValue(undefined);
   mockCommentReads();
@@ -182,6 +188,12 @@ test("a card read by the dwell rule stays in the list, drawn as read", async () 
   const client = seeded([row]);
   renderInbox(client, { pane: false });
   try {
+    // The drawer opens no row of its own: a press on a row opens its card, and that one row is
+    // the card (`openInDrawer`), as the browser rows that read the drawer press one first.
+    const listed = await screen.findByTestId("inbox-list");
+    const closed = listed.querySelector<HTMLElement>('[data-inbox-row="reply:comment-1"]');
+    if (closed === null) throw new Error("the list drew no row for the thread");
+    await user.click(closed);
     await screen.findByTestId("inbox-thread-comment");
     await waitFor(() => expect(document.querySelector('[aria-label="Unread"]')).not.toBeNull());
 

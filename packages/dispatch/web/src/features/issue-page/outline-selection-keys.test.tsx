@@ -10,6 +10,7 @@ import { newQueryClient, signedInAsReader } from "../../__tests__/draft-matrix-f
 import { api } from "../../api/client";
 import type { Artifact, Comment } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
+import { installAskCardApiMocks } from "../inbox/ask-card-fixture";
 import { issueAsk, mockAskReads, selectWords, stateCardBox } from "../inbox/inbox-fixture";
 import { MarginSheet, type MarginSheetModel } from "../margin/MarginSheet";
 import { MarginProvider } from "../margin/margin-context";
@@ -53,6 +54,8 @@ import { useIssueKeymap } from "./useIssueKeymap";
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+installAskCardApiMocks();
 
 const originalMatchMedia = window.matchMedia;
 afterEach(() => {
@@ -127,10 +130,7 @@ function ThreadsPage(): ReactNode {
  *  (`ThreadsView.tsx`'s `useFrameQuery`), not the window's. */
 function renderRecord(id: string) {
   answerThreads();
-  const spies = [
-    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "listAgents").mockResolvedValue([]),
-  ];
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const view = render(
     <MemoryRouter initialEntries={[threadsAt(id)]}>
       <AppProviders client={signedInAsReader(newQueryClient())}>
@@ -144,17 +144,17 @@ function renderRecord(id: string) {
   return {
     done(): void {
       view.unmount();
-      for (const spy of spies) spy.mockRestore();
+      listAgents.mockRestore();
     },
   };
 }
 
-/** The opened record of `id`, once the entry `entryId` of it has drawn `words`. */
-async function openedRecord(id: string, entryId: string, words: string): Promise<HTMLElement> {
+/** The opened record of `id`, once its entry or ask question has drawn `words`. */
+async function openedRecord(id: string, selector: string, words: string): Promise<HTMLElement> {
   return waitFor(() => {
     const record = document.querySelector<HTMLElement>(`[data-thread-record="${id}"]`);
     if (record === null) throw new Error(`the record of ${id} is not open`);
-    const entry = record.querySelector(`[data-thread-entry="${entryId}"]`);
+    const entry = record.querySelector(selector);
     if (!entry?.textContent?.includes(words)) {
       throw new Error(`the record's entry has not drawn "${words}"`);
     }
@@ -184,7 +184,11 @@ for (const [place, focus] of Object.entries(RECORD_PLACES)) {
     const user = userEvent.setup();
     const drawn = renderRecord(COMMENT.id);
     try {
-      const record = await openedRecord(COMMENT.id, COMMENT.id, COMMENT.body);
+      const record = await openedRecord(
+        COMMENT.id,
+        `[data-thread-entry="${COMMENT.id}"]`,
+        COMMENT.body
+      );
       const foot = record.querySelector<HTMLElement>('[data-thread-box="foot"]');
       if (foot === null) throw new Error("the record draws no box at its foot");
       const reply = within(foot).getByRole<HTMLTextAreaElement>("textbox");
@@ -206,9 +210,13 @@ for (const [place, focus] of Object.entries(RECORD_PLACES)) {
     const defineWords = spyOn(api, "defineWords").mockImplementation(() => new Promise(() => {}));
     const drawn = renderRecord(OPEN_QUESTION.id);
     try {
-      const record = await openedRecord(OPEN_QUESTION.id, OPEN_QUESTION.id, OPEN_QUESTION.question);
-      // The record draws the question by the ask body alone (`DashboardAskBody`), no card around
-      // it: its root, while the question takes an answer, carries `data-ask-answering`.
+      const record = await openedRecord(
+        OPEN_QUESTION.id,
+        `[data-ask-card="${OPEN_QUESTION.id}"] [data-ask-question]`,
+        OPEN_QUESTION.question
+      );
+      // The record's shared AskCard keeps its answerable body's key scope. Select the question
+      // inside that body, rather than treating the frame's page words as the asker's question.
       const body = record.querySelector<HTMLElement>("[data-ask-answering]");
       if (body === null) throw new Error("the record draws no ask body for the question");
       stateCardBox(body);
@@ -362,17 +370,10 @@ function detailsModel(): MarginSheetModel {
   };
 }
 
-/** The host of Details' panel, which these cases draw none of. */
-const HOLDS_NO_PANEL = () => {};
-
-/** Details' fill of the margin's slot while a document's editor is on the page, as
- *  `slots/details.tsx`'s `DetailsFill` fills it then: the margin's own cards, the threads and
- *  questions of the open document, above the panel, which these keys do not read. */
+/** Fills the margin slot with the open document's conversation cards for these key cases. */
 function DetailsFill(): null {
   const fill = useCallback(
-    (conversation: ReactNode) => (
-      <IssueMarginCards conversation={conversation} panelHost={HOLDS_NO_PANEL} />
-    ),
+    (conversation: ReactNode) => <IssueMarginCards conversation={conversation} />,
     []
   );
   useFillMarginSlot(fill);
@@ -449,11 +450,6 @@ function focusedRowId(): string | undefined {
 test("with words selected in a Details thread beside the outline, q quotes them and the outline's q stands down", async () => {
   desktopWidth();
   const user = userEvent.setup();
-  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
-    event_head: "0",
-    kind: "user",
-    login: "alice",
-  });
   const getAsk = mockAskReads([ask]);
   const view = renderOutline();
   try {
@@ -468,7 +464,6 @@ test("with words selected in a Details thread beside the outline, q quotes them 
   } finally {
     view.unmount();
     getAsk.mockRestore();
-    whoAmI.mockRestore();
   }
 });
 
@@ -477,11 +472,6 @@ test("with words selected in a Details thread beside the outline, q quotes them 
 test("with no words selected, q moves to the next open question and d defines nothing", async () => {
   desktopWidth();
   const user = userEvent.setup();
-  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
-    event_head: "0",
-    kind: "user",
-    login: "alice",
-  });
   const getAsk = mockAskReads([ask]);
   const defineWords = spyOn(api, "defineWords").mockImplementation(() => new Promise(() => {}));
   const view = renderOutline();
@@ -498,6 +488,5 @@ test("with no words selected, q moves to the next open question and d defines no
     view.unmount();
     defineWords.mockRestore();
     getAsk.mockRestore();
-    whoAmI.mockRestore();
   }
 });

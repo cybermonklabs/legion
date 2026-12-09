@@ -67,29 +67,19 @@ test("Claimed by, a Conversation turn, an Inbox ask card and a margin comment sh
       running: false,
     });
 
-    // Inbox ask cards: the asker's control, which opens its popover of copy handles and Reaches,
-    // stays, and the live link sits beside it, never inside it. The card is the pane's, beside
-    // the list from 1280 px and in place of it below, so
-    // each question is read on the card its row opens.
+    // The framed asker's name is its live link, beside the list from 1024 px and in place below.
     await page.goto("/");
     for (const [askId, id, name, running] of [
       [seeded.runAsk, runId, runCurrent, true],
       [seeded.stopAsk, stopId, stopStamped, false],
     ] as const) {
-      const card = await askCard(page, askId);
-      await expectAgent(card, id, { name, running });
-      const live = card.getByRole("link", {
-        exact: true,
-        name: `Open live conversation with ${name}`,
-      });
+      const byline = (await askCard(page, askId)).locator("[data-ask-byline]");
+      const asker = byline.locator(`[data-agent-name="${id}"]`);
+      await expect(asker).toHaveCount(1);
+      await expectAgent(byline, id, { name, running });
+      const live = asker.getByRole("link", { exact: true, name });
       await expect(live).toHaveAttribute("href", livePath(id));
       expect(await live.evaluate((link) => link.closest("button") === null)).toBe(true);
-      await expect(
-        card.getByRole("button", {
-          expanded: false,
-          name: new RegExp(name.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")),
-        })
-      ).toBeVisible();
     }
 
     // Margin comments, each in its opened thread.
@@ -185,18 +175,14 @@ test("the page reads the agent list once, asks nothing per agent, and shows a re
   }
 });
 
-// The ask card's provenance line holds the asker's control, which opens the asker's popover, with
-// the live link beside it, and the time. On a phone the live link's 44 px touch box leaves the
-// asker's name a few letters ("Le…") unless the asker gets a line of its own. The turn is named
-// under the question only where it is not the reader's own, so the reader's own
-// question names none.
+// The byline draws the live asker name and time. A question waiting on the reader names no turn.
 //
 // It stayed on the real stack after a measurement, not by the exclusion rules: moved to the
 // stubbed layer it read `scrollWidth` 144 against `clientWidth` 116 and failed, because the
 // claim is a text measurement and a stubbed page paints before its web fonts have loaded, where
 // the real stack's server round trips give them the time. A row whose claim is a width needs a
 // settled font, and this layer is faster than that.
-test("on a phone the ask card's asker reads its whole name beside the live link, and names no turn of the reader's own @phone", async ({
+test("on a phone the ask card's live asker link reads its whole name and names no turn of the reader's own @phone", async ({
   browser,
 }) => {
   const seeded = await seed();
@@ -204,15 +190,11 @@ test("on a phone the ask card's asker reads its whole name beside the live link,
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    // The card of the row the reader opens: below 1280 px it is read in place of the list.
+    // Below the split width the card is read in place of its list.
     const card = await askCard(page, seeded.runAsk);
     await expect(card.getByTestId(`turn-${seeded.runAsk}`)).toHaveCount(0);
-    await expect(
-      card.getByRole("link", { exact: true, name: `Open live conversation with ${runCurrent}` })
-    ).toBeVisible();
-    const name = card
-      .getByRole("button", { expanded: false, name: /Running agent \(current\)/ })
-      .locator(`[title="${runCurrent} · ${runId}"]`);
+    const name = card.getByRole("link", { exact: true, name: runCurrent }).first();
+    await expect(name).toHaveAttribute("href", /\/agents\/.+\/live$/);
     await expect(name).toHaveText(runCurrent);
     const fits = await name.evaluate((element) => ({
       client: element.clientWidth,

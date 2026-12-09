@@ -2,15 +2,13 @@ import { type FocusEvent, type ReactNode, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { pageHairBorder } from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import {
   cardPaths,
+  decisionPlace,
+  excerptWords,
   fromEntry,
   textBelowHeading,
   withStatementTexts,
@@ -24,8 +22,10 @@ import {
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
+import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
+import type { PriorityUrgentMark } from "../issue/PriorityControl";
+import { AskRowCard, useIssueRowAsk } from "../issue-page/AskRowCard";
 import { useSetFocusedNode } from "../issue-page/focused-node";
-import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import {
   DASHBOARD_WORDS,
@@ -36,7 +36,6 @@ import {
 import { RowText } from "../issue-page/RowText";
 import { buildDispatchReference } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
-import { DashboardAskBody } from "./DashboardAskBody";
 import { textMarks } from "./row-text";
 import { ThreadItem } from "./ThreadItem";
 import type { DashboardNames } from "./useDashboardNames";
@@ -51,24 +50,50 @@ export type DashboardPage = "today" | "new";
  *  always drew there. */
 const PALETTES: Readonly<Record<DashboardPage, CardPalette>> = { new: "page", today: "main" };
 
+/** P0's mark in a card's head on each page: the bars the new page's header draws, and on today's
+ *  page the square its header draws, so a card and the header above it say P0 one way. */
+const URGENT_MARKS: Readonly<Record<DashboardPage, PriorityUrgentMark>> = {
+  new: "bars",
+  today: "square",
+};
+
 /** How many items the list draws at a time (R4). */
 export const WAITING_STEP = 5;
 
-/** A question or an approval request, by the ask body, answered in place (`DashboardAskBody`),
- *  in the page's palette on the new page. On the new page, the focus going inside the item sets
- *  the page's focused node to the ask, so Details draws that ask's facts where it draws a focused
- *  node's (dispatch://INFRA-5702/spec#b-r-reads); today's page draws no Details panel. */
+/**
+ * A question or an approval request of the list, as the one ask card (`issue-page/AskRowCard`,
+ * the design's 9.1 and 17.7): its head with the kind, the urgency, the issue's priority, Snooze
+ * and the "⋯", the question, its options, the thread and the box the reader answers in, with no
+ * issue line, since the page is that issue. Both pages host the same card (root R39), and
+ * neither rebuilds it; the card is seeded from the one read of the issue's asks with their
+ * threads that every host on the page shares, so it reads no thread of its own and draws
+ * nothing until that read answers.
+ *
+ * On the new page, the focus going inside the item sets the page's focused node to the ask, so
+ * the sidebar draws that ask's facts where it draws a focused node's
+ * (dispatch://INFRA-5702/spec#b-r-reads); today's page has no such group.
+ */
 function AskItem({
   ask,
-  issueKey,
+  issue,
   page,
 }: {
   ask: IssueAskRow;
-  issueKey: string;
+  issue: IssueDetails;
   page: DashboardPage;
 }): ReactNode {
   const setFocusedNode = useSetFocusedNode();
-  const body = <DashboardAskBody ask={ask} palette={PALETTES[page]} />;
+  // The ask with its thread, from the one read every host of the card on the page shares, so
+  // the card reads no thread of its own; until it answers the item draws nothing.
+  const read = useIssueRowAsk(issue.key, ask.id);
+  const body = (
+    <AskRowCard
+      priority={issue}
+      read={read}
+      unassigned={issue.assignee === null}
+      urgentMark={URGENT_MARKS[page]}
+    />
+  );
   if (page === "today") return body;
   // The ask as the page's focused node reads it: the ask by its own id, its address, its words,
   // who asked it and how it stands, which is open for every ask the list holds.
@@ -77,24 +102,24 @@ function AskItem({
       author: ask.author,
       id: ask.id,
       item: { id: ask.id, kind: "ask" },
-      reference: buildDispatchReference({ id: ask.id, key: issueKey, kind: "ask" }),
-      source: textSourceOf("ask", ask.id, issueKey),
+      reference: buildDispatchReference({ id: ask.id, key: issue.key, kind: "ask" }),
+      source: textSourceOf("ask", ask.id, issue.key),
       state: NODE_STATE_WORDS.ask.open,
       text: ask.question,
       ...(ask.question_tree === undefined ? {} : { tree: ask.question_tree }),
       type: "ask",
     });
   // The focus leaving the item hands the page back to the issue itself, as the outline does
-  // (`IssueTree.tsx`'s `useReleaseFocus`), unless it went to Details, where the reader reads the
-  // ask's facts, or stays inside the item.
+  // (`IssueTree.tsx`'s `useReleaseFocus`), unless it went to the sidebar, where the reader reads
+  // the ask's facts, or stays inside the item.
   const release = (event: FocusEvent<HTMLDivElement>) => {
     const to = event.relatedTarget;
     if (to instanceof Node && event.currentTarget.contains(to)) return;
-    if (to instanceof Element && to.closest(`[${DETAILS_ATTRIBUTE}]`) !== null) return;
+    if (to instanceof Element && to.closest(`[${ISSUE_SIDEBAR_ATTRIBUTE}]`) !== null) return;
     setFocusedNode(undefined);
   };
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: this observes focus bubbling from the ask body's own controls to publish the page's focused node for Details; the wrapper itself is not interactive.
+    // biome-ignore lint/a11y/noStaticElementInteractions: this observes focus bubbling from the card's own controls to publish the page's focused node for the sidebar; the wrapper itself is not interactive.
     <div onBlur={release} onFocus={focus}>
       {body}
     </div>
@@ -146,8 +171,12 @@ function DecisionItem({
   const { reads, tree: headingTree, words: name } = useDecisionHeadingWords(decision, source);
   const shown = useMemo(
     () =>
+      // The words of the stored excerpt, and where the server cut it at its cap, ending after a
+      // whole word with "…" (`excerptWords`): the statement read "…three routes o" on today's
+      // Dashboard, cut inside a word with no ellipsis (the triage's item 18; the design's Part
+      // 5, 21.2 rule 4).
       withStatementTexts(fromEntry(decision), (reference) => ({
-        text: names.excerptOf(reference),
+        text: excerptWords(names.excerptOf(reference)),
       })),
     [decision, names]
   );
@@ -167,7 +196,9 @@ function DecisionItem({
     },
     marks: textMarks,
     palette,
-    paths: cardPaths(issue.key, primarySpec(issue)),
+    // The decision's own place: the frame head's "⋯" opens it, and the heading links it (the
+    // design's Part 2, 9.7 row 1), as the comments margin's card already draws it.
+    paths: { ...cardPaths(issue.key, primarySpec(issue)), decision: decisionPlace(decision) },
     renderText: (text) => {
       // The card draws the decision's heading above the text, so neither the text's own heading
       // nor the plain block that names it is drawn again, as the margin leaves them out
@@ -225,7 +256,7 @@ function ItemBody({
   switch (item.kind) {
     case "question":
     case "approval":
-      return <AskItem ask={item.ask} issueKey={issue.key} page={page} />;
+      return <AskItem ask={item.ask} issue={issue} page={page} />;
     case "stale":
       return <StaleItem document={item.document} issue={issue} />;
     case "decision":
@@ -243,7 +274,10 @@ function ItemBody({
           closed={issue.closed_at !== null}
           issueKey={issue.key}
           palette={PALETTES[page]}
+          priority={issue}
           row={item.row}
+          unassigned={issue.assignee === null}
+          urgentMark={URGENT_MARKS[page]}
           viewer={viewer}
         />
       );
@@ -284,7 +318,11 @@ export function WaitingList({
       <div className="flex items-baseline gap-3">
         {items === undefined ? null : (
           <p
-            className={`text-3xl leading-none font-semibold tabular-nums ${pageInkText}`}
+            // The design language's three type sizes: the count and the heading beside it are
+            // the largest of them, 20 px, where a 30 px count and a 16 px heading made a fourth
+            // and a fifth (the design's Part 5, 21.2 rule 4; the triage's item 46).
+            className={`text-xl leading-none font-semibold tabular-nums ${pageInkText}`}
+            data-dashboard-heading=""
             data-testid="dashboard-waiting-count"
             {...{ elementtiming: "issue-page-content" }}
             {...authorText}
@@ -292,7 +330,11 @@ export function WaitingList({
             {items.length}
           </p>
         )}
-        <h2 className={`text-base font-semibold ${pageInkText}`} {...pageChrome}>
+        <h2
+          className={`text-xl font-semibold ${pageInkText}`}
+          data-dashboard-heading=""
+          {...pageChrome}
+        >
           {DASHBOARD_WORDS.parts.waiting}
         </h2>
       </div>
@@ -304,7 +346,20 @@ export function WaitingList({
         <ol className="space-y-3">
           {shown.map((item) => (
             <li
-              className={`rounded-xl border p-3 ${pageHairBorder}`}
+              // A question and an approval request are the one ask card, which draws the card's
+              // own frame and its own content edge (`issue-page/AskRowCard`): a frame here would
+              // nest a second one around those words, where the design draws one card's chrome
+              // (step 9's review, visual issue a #8; 21.2 rules 1 and 8). A thread on an ask is
+              // that same card (`ThreadItem`'s `AskThreadItem`), so it draws none either (the
+              // triage's item 44). Every other item draws no frame of its own, so the list
+              // gives it this one.
+              className={
+                item.kind === "question" ||
+                item.kind === "approval" ||
+                (item.kind === "thread" && item.row.kind === "ask")
+                  ? "min-w-0"
+                  : `rounded-xl border p-3 ${pageHairBorder}`
+              }
               data-testid={`dashboard-item-${item.kind}-${item.id}`}
               key={`${item.kind}-${item.id}`}
             >
@@ -315,13 +370,20 @@ export function WaitingList({
       )}
       {left > 0 ? (
         <button
-          className={`rounded-lg border px-3 py-1 text-sm font-medium ${pageLineBorder} ${pageMutedText}`}
+          // A ghost control that starts its line: no outline standing alone under a list of
+          // cards, and its words on the list's own edge (the design's Part 5, 21.2 rules 1
+          // and 3; the triage's items 28 and 30).
+          className={`${dsGhostControlStart} ${pageMutedText}`}
+          data-dashboard-more=""
           onClick={onMore}
           type="button"
           {...pageChrome}
         >
           {DASHBOARD_WORDS.next_five}
-          <span className={pageQuietText}>
+          {/* `whitespace-pre`: below 80rem under a finger every button is an inline flex box
+              (`styles.css`), so each child of it is a flex item and the edge spaces of this
+              one's text collapse - "Show the next five· 29 left" (the triage's item 24). */}
+          <span className={`whitespace-pre ${pageQuietText}`}>
             {" · "}
             <span {...authorText}>{left}</span>
             {` ${DASHBOARD_WORDS.left}`}

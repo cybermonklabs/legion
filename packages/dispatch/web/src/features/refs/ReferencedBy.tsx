@@ -4,8 +4,9 @@ import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
+import { ChevronDownIcon, dsGhostControlStart } from "../../components/design-controls";
 import { heldPress } from "../../components/held-press";
-import { pageRowAct } from "../../theme/classes";
+import { pageRowAct, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   linkHoverText,
@@ -389,6 +390,12 @@ function Excerpt({
  *  zero is a fact, not an affordance: it renders as plain text, since opening it would only say
  *  nothing references the node. `controls` names the panel the host renders when expanded.
  *
+ *  It reads "Referenced by (N)", the count in brackets, and it is a quiet control of the design
+ *  language - one control height, in the ink - not a link (CR-6 of
+ *  dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be; c-fixes row 22). Its
+ *  chevron says it opens, and turns over while the panel stands open: without one it read as a
+ *  heading.
+ *
  *  A block of a document has no such count - no listing the tabs read carries one - so `count`
  *  is left out there and the control offers itself without one, the panel's own read being the
  *  first thing that knows. */
@@ -403,10 +410,13 @@ export function ReferencedByToggle({
   expanded: boolean;
   onToggle: () => void;
 }): ReactNode {
+  // The count stands in brackets after the words, as the design writes it: "Referenced by (N)"
+  // (the design's Part 2, 9.2 row 11 and 11.3; step 9's review, fix 29). A bare number after
+  // the words read as part of them.
   if (count === 0) {
     return (
       <span
-        className={`inline-flex min-h-11 shrink-0 items-center px-2 py-1 text-sm ${textMutedOnSurface}`}
+        className={`-ml-2 inline-flex h-7 shrink-0 items-center px-2 text-sm ${textMutedOnSurface}`}
       >
         Referenced by (0)
       </span>
@@ -417,11 +427,12 @@ export function ReferencedByToggle({
     <button
       aria-controls={controls}
       aria-expanded={expanded}
-      className={`flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-2 py-1 text-sm font-medium ${linkText} ${linkHoverText}`}
+      className={`${dsGhostControlStart} ${textPrimaryOnSurface}`}
       onClick={onToggle}
       type="button"
     >
       {count === undefined ? "Referenced by" : `Referenced by (${count})`}
+      <ChevronDownIcon className={expanded ? "rotate-180" : undefined} />
     </button>
   );
 }

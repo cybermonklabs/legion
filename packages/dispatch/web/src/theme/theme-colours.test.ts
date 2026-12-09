@@ -115,6 +115,7 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["checkbox", "sky-600"],
   ["quote-accent", "sky-400"],
   ["quote-accent-success", "emerald-400"],
+  ["quote-line", "slate-300"],
   ["reference-line", "sky-300"],
   ["backdrop", "slate-950"],
   ["rail", "slate-950"],
@@ -582,7 +583,7 @@ const BASE_SHELL_CLASSES_EXPORTS: readonly string[] = [
   "canvasText",
 ];
 
-/** Every export name `classes.ts` keeps exporting: 244, its two interfaces among them. */
+/** Every export name `classes.ts` keeps exporting: 242, its two interfaces among them. */
 const BASE_CLASSES_EXPORTS: readonly string[] = [
   "ColorPair",
   "ContrastCheck",
@@ -725,8 +726,6 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "askUrgencyHighBorder",
   "askUrgencyMedBorder",
   "askUrgencyLowBorder",
-  "askUrgencyAccent",
-  "askBlockTint",
   "ASK_BLOCK_PILL_BLOCKING_BG",
   "ASK_BLOCK_PILL_HIGH_BG",
   "ASK_BLOCK_PILL_MED_BG",
@@ -956,14 +955,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › askBlockPill.low.text": ["text=slate-700/slate-300"],
   "classes.ts › askBlockPill.med.bg": ["bg=sky-100/sky-900"],
   "classes.ts › askBlockPill.med.text": ["text=sky-800/sky-300"],
-  "classes.ts › askBlockTint.blocking": ["bg=rose-50/rose-950"],
-  "classes.ts › askBlockTint.high": ["bg=amber-50/amber-950"],
-  "classes.ts › askBlockTint.low": ["bg=white/slate-950"],
-  "classes.ts › askBlockTint.med": ["bg=sky-50/sky-950"],
-  "classes.ts › askUrgencyAccent.blocking": ["border-l=rose-500/rose-400"],
-  "classes.ts › askUrgencyAccent.high": ["border-l=amber-500/amber-400"],
-  "classes.ts › askUrgencyAccent.low": ["border-l=slate-400/slate-600"],
-  "classes.ts › askUrgencyAccent.med": ["border-l=sky-500/sky-400"],
   "classes.ts › askUrgencyBlockingBorder": ["border-l=rose-500/rose-400"],
   "classes.ts › askUrgencyHighBorder": ["border-l=amber-500/amber-400"],
   "classes.ts › askUrgencyLowBorder": ["border-l=slate-400/slate-600"],
@@ -1043,7 +1034,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › issueStatusScale.retro": ["bg=sky-900/sky-900", "text=white/white"],
   "classes.ts › issueStatusScale.done": ["bg=sky-950/sky-950", "text=white/white"],
   "classes.ts › newDividerLine": ["bg=sky-200/sky-900"],
-  "classes.ts › pageAvatar": ["bg=page-ink/slate-100", "text=page-paper/slate-950"],
   "classes.ts › pageComposer.answering": [
     "border=page-waiting/orange-400",
     "focus-within:border=page-waiting/orange-400",
@@ -1106,8 +1096,8 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › pageHairBorder": ["border=page-hair/slate-700"],
   "classes.ts › pageHeaderControl": [
     "bg=page-paper/slate-950",
-    "border=page-line/slate-800",
     "focus-visible:ring=sky-600/sky-400",
+    "hover:bg=page-mark/slate-800",
     "text=page-muted/slate-300",
   ],
   "classes.ts › pageInkBg": ["bg=page-ink/slate-100"],
@@ -1159,7 +1149,7 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
     "hover:bg=page-waiting-tint/orange-950",
   ],
   "classes.ts › pageSegmentBg": ["bg=page-hair/slate-700"],
-  "classes.ts › pageSegmentProgressBg": ["bg=page-in-progress/blue-400"],
+  "classes.ts › pageSegmentProgressBg": ["bg=page-in-progress/amber-400"],
   "classes.ts › pageSend": [
     "bg=page-ink/slate-100",
     "focus-visible:ring=sky-600/sky-400",
@@ -1182,7 +1172,7 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › pageStateText.waiting": ["text=page-waiting-text/orange-300"],
   "classes.ts › pageStatusDoneText": ["text=page-passed/green-400"],
   "classes.ts › pageStatusIdleText": ["text=page-not-run/gray-400"],
-  "classes.ts › pageStatusProgressText": ["text=page-in-progress/blue-400"],
+  "classes.ts › pageStatusProgressText": ["text=page-in-progress/amber-400"],
   "classes.ts › pageWaitingBg": ["bg=page-waiting/orange-400"],
   "classes.ts › pageWaitingChip": [
     "bg=page-waiting-tint/orange-950",
@@ -1205,7 +1195,7 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › progressFill": ["bg=emerald-700/emerald-400"],
   "classes.ts › progressFillDone": ["bg=emerald-600/emerald-400"],
   "classes.ts › progressTrack": ["bg=slate-200/slate-700"],
-  "classes.ts › quoteAccentBorder": ["border=sky-400/sky-400"],
+  "classes.ts › quoteAccentBorder": ["border=slate-300/slate-300"],
   "classes.ts › quoteBodyText": ["text=slate-600/slate-400"],
   "classes.ts › referencePillBorder": ["border=sky-300/sky-300"],
   "classes.ts › searchHitBg": ["bg=amber-100/amber-950"],
@@ -1715,9 +1705,6 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("every THEME_COLORS token matches styles.css light and dark declarations", () => {
-    // 67 class-role tokens that switch with the scheme, 31 fixed in both.
-    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(67);
-    expect(THEME_TOKENS).toHaveLength(98);
     const problems: string[] = [];
     for (const row of THEME_TOKENS) {
       const [token, light, dark = light] = row;

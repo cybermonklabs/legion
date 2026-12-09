@@ -23,9 +23,8 @@ import {
 } from "./api";
 import { cliSession, runDispatch } from "./dispatch-cli";
 import { expiredCredentialRequest, setPendingCredentialRequests } from "./fake-broker-helpers";
-import { askCard, inboxRow } from "./inbox-pane";
-import { agentRowId, isThreadRow, replyRowId } from "./inbox-threads";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { askCard, inboxRow, selectRow } from "./inbox-pane";
+import { agentRowId, COMPACT_VIEWPORT_WIDTH, isThreadRow, replyRowId } from "./inbox-threads";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -348,9 +347,10 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
 
   try {
     const page = await alice.newPage();
-    // The row markup differs above and below the reading column's width, so the width is the
-    // spec's own rather than whatever the project's device leaves.
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    // The row markup differs above and below the split width, and the sidebar's entries stand
+    // only from the sidebar's width, so the width is the spec's own rather than whatever the
+    // project's device leaves.
+    await page.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
 
     // The person mints the token on the Settings page. The form holds both scopes unless the
     // reader clears one, and step 6 below reads those boxes; what proves this token holds both
@@ -466,16 +466,21 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     await expect(card).toContainText(`Answered by ${actingThrough}`);
     await expect(card).toContainText("Read DISPATCH_INBOX_FLAG.");
 
-    // The answers page says the same of it. Its rows are the person's own list, so no row names
-    // its answerer; the card a row's Change answer opens is the ask's own, and that card names
-    // the person with the agent beside them. The card opens on the form seeded with the answer,
-    // and Cancel leaves it on the record it would have replaced.
-    await page.goto("/answers");
-    const answerRow = page.locator(`[data-answer-row="${seeded.ordinaryAsk}"]`);
+    // Done says the same of it (the panels design, 6.5): its record is the person's own list, so
+    // no entry names its answerer; the card the ask opens as is the ask's own, and that card names
+    // the person with the agent beside them. The record's Change answer opens the card's form
+    // seeded with the answer, and Cancel leaves it on the record it would have replaced.
+    await page.goto("/?show=done");
+    await selectRow(page, seeded.ordinaryAsk);
+    const answerCard = page.locator(`[data-answer-card="${seeded.ordinaryAsk}"]`);
+    const answerRow = answerCard.locator(
+      `[data-answer-row="${seeded.ordinaryAsk}"][data-done-entry="answer"]`
+    );
     await expect(answerRow).toContainText("Read DISPATCH_INBOX_FLAG.");
     await answerRow.getByRole("button", { name: "Change answer" }).click();
-    const answerCard = page.locator(`[data-answer-card="${seeded.ordinaryAsk}"]`);
-    await expect(answerCard.getByLabel("Your answer")).toHaveValue("Read DISPATCH_INBOX_FLAG.");
+    await expect(answerCard.getByLabel("Your answer", { exact: true })).toHaveValue(
+      "Read DISPATCH_INBOX_FLAG."
+    );
     await answerCard.getByRole("button", { name: "Cancel" }).click();
     await expect(answerCard).toContainText(`Answered by ${actingThrough}`);
 
@@ -571,8 +576,8 @@ test("dispatch inbox lists the reader's unread threads, the page's own thread ro
 
   try {
     const page = await alice.newPage();
-    // The reading column's width, for the reason the row above pins it.
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    // The sidebar's width, for the reason the row above pins it.
+    await page.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
 
     // The reader's own token, as the agent acting for her presents it; the row above mints one
     // on the Settings page, which is where a person makes theirs.

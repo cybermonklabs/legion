@@ -4,9 +4,10 @@ import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useStat
 import { Link } from "react-router-dom";
 
 import { api, issueStateRequest, type WriteBounds } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import { issueQuery, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
+  Actor,
   Agent,
   Artifact,
   CommentWithTrees,
@@ -34,7 +35,6 @@ import {
   linkText,
   primaryButtonBg,
   primaryButtonHoverBg,
-  secondaryButtonBorder,
   surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
@@ -44,6 +44,7 @@ import {
 import { deliveryAttempts } from "../agents/attempts";
 import { placeInView } from "../doc/readers-place";
 import { AskCard } from "../inbox/AskCard";
+import { AskSnoozeWritesProvider } from "../inbox/useAskSnooze";
 import { writePin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
 import { ThreadCard } from "../margin/ThreadCard";
@@ -63,6 +64,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { documentItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
@@ -185,8 +187,15 @@ function UnreadMark(): ReactNode {
  * the card's own top padding, so it covers no text, and `z-[1]` paints it over a card that is
  * positioned itself (`AskCard` again) while staying under the docked composer's `z-[8]`, which
  * the list scrolls behind on a phone.
+ *
+ * It takes no press (`pointer-events-none`): it is words and not a control, and the card's head
+ * draws the "⋯" menu in that corner (dispatch://INFRA-6758, the design's 9.1), whose 44 px touch
+ * target with a finger reaches up into the lift. A mark that took the press would swallow the
+ * part of that target it covers (`e2e/header-ask-card.e2e.ts`, "every control's height is the
+ * design language's control height for its width at 390", which presses 21 px above each
+ * control with touch).
  */
-const CORNER_MARK = "absolute -top-2 right-2 z-[1]";
+const CORNER_MARK = "pointer-events-none absolute -top-2 right-2 z-[1]";
 
 /** The delivery a reply into this thread inherits: the root's target, in the mode of the
  *  thread's most recent attempt (root or any reply). */
@@ -385,7 +394,63 @@ function Thread({
 }
 
 function TurnPin({ onPin, pinned }: { onPin: () => void; pinned: boolean }): ReactNode {
-  return <PinButton label={pinned ? "Unpin" : "Pin"} onClick={onPin} pinned={pinned} quiet />;
+  return (
+    <PinButton design label={pinned ? "Unpin" : "Pin"} onClick={onPin} pinned={pinned} quiet />
+  );
+}
+
+/** The card a message and a handoff each draw: its writer's avatar, the byline - the writer, the
+ *  turn's `time` and the unread mark - with the turn's own body (`children`) under it, and the
+ *  turn's action icons beside them, `actions` first and its pin last; then, under all of that,
+ *  `thread`, a message's replies. */
+function TurnFrame({
+  actions,
+  author,
+  children,
+  current,
+  item,
+  onPin,
+  pinned,
+  register,
+  thread,
+  time,
+}: {
+  actions?: ReactNode;
+  author: Actor;
+  children: ReactNode;
+  current: boolean;
+  item: Conversation;
+  onPin: () => void;
+  pinned: boolean;
+  register?: DwellRef;
+  thread?: ReactNode;
+  time: ReactNode;
+}): ReactNode {
+  return (
+    <li
+      aria-current={current ? "true" : undefined}
+      className={`group mt-2 rounded-lg px-2 py-1 ${surfaceMutedHoverBg}`}
+      data-turn={item.id}
+      ref={register}
+    >
+      <div className="flex gap-2">
+        <Avatar actor={author} />
+        <div className="min-w-0 flex-1">
+          <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnSurface}`}>
+            <AgentName actor={author} className="font-semibold" inline />
+            {time}
+            {item.unread ? <UnreadMark /> : null}
+          </p>
+          {children}
+        </div>
+        <TurnActions>
+          {actions}
+          <TurnPin onPin={onPin} pinned={pinned} />
+        </TurnActions>
+      </div>
+      {thread}
+    </li>
+  );
 }
 
 /** A message's text and quote target, shared by ordinary and targeted message turns. Each kind
@@ -459,28 +524,10 @@ function MessageTurn({
   register?: DwellRef;
   replyDisabled: boolean;
 }): ReactNode {
-  const author = item.root.author;
   return (
-    <li
-      aria-current={current ? "true" : undefined}
-      className={`group mt-2 rounded-lg px-2 py-1 ${surfaceMutedHoverBg}`}
-      data-turn={item.id}
-      ref={register}
-    >
-      <div className="flex gap-3">
-        <Avatar actor={author} />
-        <div className="min-w-0 flex-1">
-          <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnSurface}`}>
-            <AgentName actor={author} className="font-semibold" inline />
-            <span>
-              <Timestamp at={item.root.created_at} />
-              <EditedMark at={item.root.edited_at} deleted={postDeletion(item.root)} />
-            </span>
-            {item.unread ? <UnreadMark /> : null}
-          </p>
-          <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
-        </div>
-        <TurnActions>
+    <TurnFrame
+      actions={
+        <>
           <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "message" }} />
           {postDeletion(item.root) === null ? (
             <ReplyButton
@@ -488,19 +535,34 @@ function MessageTurn({
               onClick={() => onReply(replyTargetFor(item.root, item, issueKey))}
             />
           ) : null}
-          <TurnPin onPin={onPin} pinned={pinned} />
-        </TurnActions>
-      </div>
-      <Thread
-        agents={agents}
-        currentReplyId={currentReplyId}
-        issueKey={issueKey}
-        onQuoteReply={onQuoteReply}
-        onReply={onReply}
-        replyDisabled={replyDisabled}
-        root={item}
-      />
-    </li>
+        </>
+      }
+      author={item.root.author}
+      current={current}
+      item={item}
+      onPin={onPin}
+      pinned={pinned}
+      register={register}
+      thread={
+        <Thread
+          agents={agents}
+          currentReplyId={currentReplyId}
+          issueKey={issueKey}
+          onQuoteReply={onQuoteReply}
+          onReply={onReply}
+          replyDisabled={replyDisabled}
+          root={item}
+        />
+      }
+      time={
+        <span>
+          <Timestamp at={item.root.created_at} />
+          <EditedMark at={item.root.edited_at} deleted={postDeletion(item.root)} />
+        </span>
+      }
+    >
+      <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
+    </TurnFrame>
   );
 }
 
@@ -606,39 +668,29 @@ function HandoffTurn({
   const fieldsId = useId();
   const { author, phase, version } = item.handoff;
   return (
-    <li
-      aria-current={current ? "true" : undefined}
-      className={`group mt-2 rounded-lg px-2 py-1 ${surfaceMutedHoverBg}`}
-      data-turn={item.id}
-      ref={register}
+    <TurnFrame
+      author={author}
+      current={current}
+      item={item}
+      onPin={onPin}
+      pinned={pinned}
+      register={register}
+      time={<Timestamp at={item.handoff.created_at} />}
     >
-      <div className="flex gap-3">
-        <Avatar actor={author} />
-        <div className="min-w-0 flex-1">
-          <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnSurface}`}>
-            <AgentName actor={author} className="font-semibold" inline />
-            <Timestamp at={item.handoff.created_at} />
-            {item.unread ? <UnreadMark /> : null}
-          </p>
-          <p className={`font-medium ${textPrimaryOnSurface}`}>
-            {phase} handoff, version {version}
-          </p>
-          <button
-            aria-controls={expanded ? fieldsId : undefined}
-            aria-expanded={expanded}
-            className={`min-h-8 text-sm font-medium ${linkText}`}
-            onClick={() => setExpanded((open) => !open)}
-            type="button"
-          >
-            {expanded ? "Hide fields" : "Show fields"}
-          </button>
-          {expanded ? <HandoffFields handoffId={item.handoff.id} id={fieldsId} /> : null}
-        </div>
-        <TurnActions>
-          <TurnPin onPin={onPin} pinned={pinned} />
-        </TurnActions>
-      </div>
-    </li>
+      <p className={`font-medium ${textPrimaryOnSurface}`}>
+        {phase} handoff, version {version}
+      </p>
+      <button
+        aria-controls={expanded ? fieldsId : undefined}
+        aria-expanded={expanded}
+        className={`min-h-8 text-sm font-medium ${linkText}`}
+        onClick={() => setExpanded((open) => !open)}
+        type="button"
+      >
+        {expanded ? "Hide fields" : "Show fields"}
+      </button>
+      {expanded ? <HandoffFields handoffId={item.handoff.id} id={fieldsId} /> : null}
+    </TurnFrame>
   );
 }
 
@@ -1137,6 +1189,13 @@ export function ConversationTab({
   // Comments whose card's own reply the store holds, out or refused.
   const heldCardReplies = useHeldSendsUnder(threadRepliesSendKey(sendKey));
   const viewer = useQuery(whoAmIQuery());
+  // The issue the conversation is of, for the priority its cards' heads draw (the design's
+  // Part 2, 9.2 rows 1 and 2): today's Conversation drew a head with neither Snooze nor the
+  // priority (`conversation-1196-today-1440x900.png`, "? Question Low ⋯" with nothing between;
+  // the triage's item 15). The page this tab stands on has already read the issue, and the read
+  // is kept fresh by events, never by its age (`EVENT_FRESH`), so this reads the cache rather
+  // than the server.
+  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
   // The four reads the list is built from, each the issue's whole set: a conversation is listed
   // however old it is, which no window of the event log could promise.
   // The comments are the read the margin already holds for this issue, under the key it owns
@@ -1550,14 +1609,15 @@ export function ConversationTab({
       {/* All / Open / Closed, the one control over the list. It starts on All every visit: a
           reader who filtered yesterday still meets the whole conversation today. */}
       <div className="flex items-center justify-end">
-        <fieldset
-          aria-label="Conversations"
-          className={`flex rounded-md border ${secondaryButtonBorder}`}
-        >
+        <fieldset aria-label="Conversations" className="flex gap-1">
           {FILTERS.map(({ label, value }) => (
             <button
               aria-pressed={filter === value}
-              className={`min-h-11 px-3 text-sm font-medium first:rounded-l-md last:rounded-r-md ${
+              // Ghost controls, the one that is on marked by its fill: the group was an
+              // outlined box standing among ghost controls (the design's Part 5, 21.2 rule 3;
+              // the triage's item 28). Each keeps the box it had - 44 px under a finger, 32 px
+              // from `md` - so no press square of its own stands over its neighbour's.
+              className={`min-h-11 rounded-md px-3 text-sm font-medium md:min-h-8 ${
                 filter === value
                   ? `${surfaceMutedBg} ${textPrimaryOnSurfaceMuted}`
                   : textSecondaryOnCanvas
@@ -1591,15 +1651,25 @@ export function ConversationTab({
           full-screen covers the Conversation the pill acts on, and its own composer sits at the
           foot, so the pill waits for Back. */}
       {jumpShown ? (
-        <button
-          className={`fixed right-6 bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
-          data-testid="jump-to-latest"
-          onClick={follow.jumpToLatest}
-          ref={jumpRef}
-          type="button"
+        // The pill rides the Conversation's own column, not the window: `fixed right-6` put it
+        // over the sidebar's Review group at 1440 px, where Request changes stands, and over
+        // the words of a card below that width (step 9's review, fix 9). The box it sticks in
+        // takes no room in the flow and no press of its own; the pill hangs from its foot, at
+        // the height over the composer it stood at, and at the column's right edge.
+        <div
+          className="pointer-events-none sticky bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-20 flex h-0 justify-end [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem]"
+          data-testid="jump-to-latest-float"
         >
-          Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}
-        </button>
+          <button
+            className={`pointer-events-auto min-h-11 -translate-y-full rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
+            data-testid="jump-to-latest"
+            onClick={follow.jumpToLatest}
+            ref={jumpRef}
+            type="button"
+          >
+            Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}
+          </button>
+        </div>
       ) : null}
       <ol
         // The hook watches this list's newest card for the pill (`use-follow-latest.ts`).
@@ -1703,38 +1773,54 @@ export function ConversationTab({
           return (
             <li
               aria-current={current ? "true" : undefined}
-              className="my-2 flex gap-3"
+              // The card takes the whole of the turn's column, and Pin stands in its head with
+              // the card's own controls: beside the card it took a column of its own, so the
+              // card ended about 40 px short of the column and the pin stood outside its frame
+              // (the design's Part 5, 21.2 rule 1; the triage's item 43).
+              className="my-2"
               data-turn={item.id}
               key={item.id}
               ref={register}
             >
-              <div className="min-w-0 flex-1">
-                {/* The wrapper takes the card's own top margin, which an urgent ask carries for
-                    its notch, so the corner mark sits on the card's edge either way. */}
-                <div className="relative">
-                  {item.unread ? (
-                    <div className={CORNER_MARK}>
-                      <UnreadMark />
-                    </div>
-                  ) : null}
-                  {/* The margin shows this same open ask beside the document, so a full
-                      two-row composer here is the question, its options and its answer
-                      controls twice on one screen. The list is the record: it carries the
-                      compact density, whose options answer in one click and whose note field
-                      stays behind its own disclosure. The row's own thread seeds the card, so a
-                      page of asks makes no per-ask thread request. */}
+              {/* The wrapper takes the card's own top margin, so the corner mark sits on the
+                  card's edge either way. */}
+              <div className="relative min-w-0">
+                {item.unread ? (
+                  <div className={CORNER_MARK}>
+                    <UnreadMark />
+                  </div>
+                ) : null}
+                {/* The margin shows this same open ask beside the document, so a full
+                    two-row composer here is the question, its options and its answer
+                    controls twice on one screen. The list is the record: it carries the
+                    compact density, whose options answer in one click and whose note field
+                    stays behind its own disclosure. The row's own thread seeds the card, so a
+                    page of asks makes no per-ask thread request. */}
+                <AskSnoozeWritesProvider>
                   <AskCard
                     ask={item.ask}
                     currentReplyId={currentReplyId}
+                    // The card's head draws the kind, the urgency, the issue's priority,
+                    // Snooze, the "⋯" and this turn's Pin (the design's Part 2, 9.2 rows 1
+                    // and 2). The issue stands in the page's own header, so the head leaves
+                    // its line out, and the tab holds the ask's own snooze write, as an Inbox
+                    // holds its rows' (`AskSnoozeWritesProvider`); it folds no row away, so
+                    // nothing else is held (the triage's item 15).
+                    head={{
+                      acts: <TurnPin onPin={() => pinConversation(item.id)} pinned={pinned} />,
+                      issueLine: false,
+                      priority: issue.data,
+                      snoozes: true,
+                      viewer: viewer.data?.login,
+                    }}
                     initialThread={{ ask: item.ask, ...item.ask.thread }}
                     initialThreadUpdatedAt={asks.dataUpdatedAt}
                     markRead
                     thread="collapsed"
                     variant="compact"
                   />
-                </div>
+                </AskSnoozeWritesProvider>
               </div>
-              <TurnPin onPin={() => pinConversation(item.id)} pinned={pinned} />
             </li>
           );
         })}

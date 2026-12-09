@@ -7,7 +7,14 @@ import {
   wordsAreAddress,
   wordsFormatting,
 } from "@legion/contracts/dispatch-mentions";
-import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from "react";
+import {
+  createContext,
+  Fragment,
+  type ReactNode,
+  useContext,
+  useLayoutEffect,
+  useState,
+} from "react";
 
 import { dispatchOrigins, hereHref } from "../../api/origins";
 import { StatusGlyph } from "../../components/StatusGlyph";
@@ -277,17 +284,31 @@ function IssueMarked({
   );
 }
 
-/** The name a reference standing as its own words, other than an issue, draws in place of them
- *  once its label resolved: a deleted post's line in the deleted line's italic (`DeletedBody`),
- *  inside the anchor, so the link stays visible, hoverable and clickable; anything else as its
- *  label. */
+/** A resolved reference name. Keep each separator with the words on both sides of it, and a run
+ *  of them whole ("reviewer · CORE-1 · edited", an edited comment by a Legion session), so no
+ *  line starts or ends with one; the rest of a long title or author name may wrap. The card drew
+ *  "KEY-455 ·" over "question". Keep the original spaces in the text so copying and
+ *  accessible names do not change. A deleted post keeps its existing italic treatment. */
 function drawnName(label: string, deleted: boolean): ReactNode {
+  // The split answers plain text, the whitespace before a run (or the label's empty start), and the
+  // run, in turn. That whitespace stays plain, outside the no-break run, so a run starts only where
+  // a word starts and a long word with no separator is read once.
+  const parts = label.split(/(^|\s)(\S+(?: · \S+)+)/u);
+  const words =
+    parts.length === 1
+      ? label
+      : parts.map((part, index) => (
+          // The parts are a fixed projection of this label, with no independent identity.
+          <Fragment key={index}>
+            {index % 3 === 2 ? <span className="whitespace-nowrap">{part}</span> : part}
+          </Fragment>
+        ));
   return deleted ? (
     <span className="italic" data-post-deleted="">
-      {label}
+      {words}
     </span>
   ) : (
-    label
+    words
   );
 }
 

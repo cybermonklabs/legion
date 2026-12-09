@@ -30,6 +30,8 @@ export interface AskCardMenu {
    *  does not take the selection (none selected, or words inside `AskAnchorHeader`'s
    *  `data-ask-anchor`). */
   readonly define: () => (() => void) | undefined;
+  /** The visible Decline control and its dialog, opened by the same menu and key actions. */
+  readonly declineControl: ReactNode;
   /** The hand-on write that Hand this question to… makes. */
   readonly handOn: AskHandOnWrite;
   /** What the menu opens over the card: Decline to answer's dialog, Hand this question to…'s
@@ -37,7 +39,13 @@ export interface AskCardMenu {
   readonly overlays: ReactNode;
   /** The open ask's action, Answer, or Ask back while the reader asks a question back, and the
    *  menu of the card's other actions, wired to `AskAnswerArea`'s refusal state. */
-  readonly splitButton: (state: { onRefusedPress?: () => void; reasonId?: string }) => ReactNode;
+  readonly splitButton: (state: {
+    form?: string;
+    look?: "card";
+    menuOnly?: boolean;
+    onRefusedPress?: () => void;
+    reasonId?: string;
+  }) => ReactNode;
   readonly stopAskingBack: () => boolean;
 }
 
@@ -267,21 +275,29 @@ export function useAskCardMenu({
     ? undefined
     : { "data-dd-action-name": TIMING_ACTION.askAnswer, "data-timing-submit": "" };
   const splitButton = ({
+    form,
+    look,
+    menuOnly = false,
     onRefusedPress,
     reasonId,
   }: {
+    form?: string;
+    look?: "card";
+    menuOnly?: boolean;
     onRefusedPress?: () => void;
     reasonId?: string;
   }) => (
     <div className="inline-flex" ref={actionsRef}>
       <SplitButton
-        action={actionLabel}
+        action={menuOnly ? undefined : actionLabel}
         actionBusy={actionBusy}
         actionHeld={refusing}
         actionMark={actionMark}
         actionRefusal={actionRefusal}
         actionRefusalShownBy={reasonId}
+        form={form}
         groups={menuGroups}
+        look={look}
         menuOpen={menuOpen}
         onActionRefusedPress={onRefusedPress}
         onMenuOpenChange={changeMenuOpen}
@@ -289,21 +305,19 @@ export function useAskCardMenu({
       />
     </div>
   );
+  const declineControl = declinable ? (
+    <DeclineControl
+      ask={displayedAsk}
+      decline={decline}
+      marks={marks}
+      onDeclined={onDeclined}
+      onOpenChange={setDeclineOpen}
+      open={declineOpen}
+      palette={palette}
+    />
+  ) : null;
   const overlays = (
     <>
-      {/* The person's way out of a question they will not answer, which the menu and `n` open.
-          An approval request has none: it is answered with Approve or Request changes. */}
-      {declinable ? (
-        <DeclineControl
-          ask={displayedAsk}
-          decline={decline}
-          marks={marks}
-          onDeclined={onDeclined}
-          onOpenChange={setDeclineOpen}
-          open={declineOpen}
-          palette={palette}
-        />
-      ) : null}
       {handOnOpen ? (
         <PeoplePicker
           anchorRef={actionsRef}
@@ -332,6 +346,7 @@ export function useAskCardMenu({
     actionsRef,
     askingBack,
     define: () => (canDefine() ? define : undefined),
+    declineControl,
     handOn,
     overlays,
     splitButton,

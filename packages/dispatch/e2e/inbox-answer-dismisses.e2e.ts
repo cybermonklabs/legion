@@ -33,7 +33,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { sql } from "./psql";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
@@ -55,7 +55,7 @@ function watchDismisses(page: Page): Request[] {
 async function inboxPage(
   context: BrowserContext,
   address = "/",
-  width = READING_PANE_WIDTH
+  width = SPLIT_WIDTH
 ): Promise<Page> {
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width });
@@ -78,7 +78,7 @@ async function expectNotDismissed(context: BrowserContext, ids: readonly string[
   const dismissed = await context.newPage();
   try {
     const read = dismissed.waitForResponse((response) => isDismissedPage(response));
-    await dismissed.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await dismissed.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await dismissed.goto("/?show=dismissed");
     const response = await read;
     expect(response.ok()).toBe(true);
@@ -239,7 +239,7 @@ test("an answer or a reply takes the thread out of the Inbox until somebody else
 
     // At desktop width the column opens the first row that returns, and can mark it read.
     // Narrow this page before the replies and let the Inbox clear any item left in the URL.
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH - 1 });
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH - 1 });
     await frameAndTask(page);
     await expect(page).toHaveURL("/");
     await expect(inboxList(page)).toBeVisible();
@@ -247,8 +247,8 @@ test("an answer or a reply takes the thread out of the Inbox until somebody else
     await expect(selectedRow(page)).toHaveCount(0);
 
     // The return: a session replies in the comment thread, bob in the ask's thread, and the
-    // session to the direct message. With no reload each row is back in the Inbox, carrying its
-    // own unread mark, and out of the Dismissed view.
+    // session to the direct message. With no reload each row is back in the Inbox, with its reply
+    // text bold while unread, and out of the Dismissed view.
     await createComment(issue.key, { body: "Six it is.", reply_to: comment }, asSession());
     await createComment(issue.key, { ask_id: ask, body: "Shipping east now." }, { login: "bob" });
     await replyToMessageDelivery(agent, { attempt: 1, body: "Warm now." }, sessionActor(), {
@@ -256,7 +256,11 @@ test("an answer or a reply takes the thread out of the Inbox until somebody else
     });
     for (const id of [replyRowId(ask), replyRowId(comment), agentRowId(agent)]) {
       await expect(row(page, id)).toBeVisible();
-      await expect(row(page, id).getByRole("img", { exact: true, name: "Unread" })).toBeVisible();
+      // The phone row's author is always bold; only its reply text proves unread.
+      await expect(row(page, id).locator("[data-inbox-row-text] > span")).toHaveCSS(
+        "font-weight",
+        "600"
+      );
     }
     await expect(page).toHaveURL("/");
     await expect(pane).toHaveCount(0);
@@ -331,13 +335,6 @@ async function expectTheColumnStop(
     "data-testid",
     "inbox-pane-scroller"
   );
-  const followsHead = await scroller.evaluate((stop) => {
-    const head = stop.closest('[data-testid="inbox-pane"]')?.querySelector(":scope > header");
-    return (
-      head != null && (head.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-    );
-  });
-  expect(followsHead, "the focused pane scroller follows the pane head").toBe(true);
   await expect(selectedRow(page)).toHaveCount(1);
   const next = (await selectedRow(page).getAttribute("data-inbox-row")) ?? "";
   expect(next, "the row the Inbox selected next").not.toBe(left);

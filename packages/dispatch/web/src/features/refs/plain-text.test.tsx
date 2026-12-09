@@ -179,7 +179,9 @@ const LONG_QUESTION =
 // ask in the same words.
 test("an ask's citation reads the same from the page's batch, from its own read and in a link", async () => {
   const asker = { id: "planner", kind: "session" };
-  const citation = "CORE-1 · question by session:planner…";
+  // A session nothing names is "An agent" wherever a reader reads it, never its short id, an
+  // address that names nobody (`UNNAMED_AGENT`, `refs/reference-names.tsx`; root R22).
+  const citation = "CORE-1 · question by An agent";
   spies.push(
     spyOn(api, "getAsk").mockResolvedValue({
       answers: [],

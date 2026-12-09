@@ -3346,12 +3346,14 @@ test("an issue's header names the priorities it advances and links to each", asy
     await priorityPage(page);
     await page.goto(`/issues/${seed.rollout}`);
     // Each priority is a chip of its place alone, with its title in its name and its tooltip, in
-    // the Advances row of the header's Details: that row's name is the only "Advances", and the
-    // header's state row, which holds the issue's own status and P0-P3 tag, holds none of them
-    // (dispatch://INFRA-5200, which moves them from the state row #4316 placed them in).
+    // the Advances row of the sidebar: that row's name is the only "Advances", and the header's
+    // state line, which holds the issue's own status and P0-P3 tag, holds none of them
+    // (dispatch://INFRA-5200, which moves them from the state row #4316 placed them in). The
+    // line is `issue-state` now: this part's header draws the status as one compact icon with
+    // the priority beside it, in place of `main`'s "issue-state-actions" group (R2).
     await openIssueDetails(page);
     const header = page.getByTestId("issue-header");
-    const stateRow = header.getByTestId("issue-state-actions");
+    const stateRow = header.getByTestId("issue-state");
     const advancesRow = issueDetailsRow(page, "advances");
     const line = chipsLine(page);
     const link = line.getByRole("link", { name: `#1 ${seed.titles[0]}` });
@@ -3412,7 +3414,12 @@ test("an issue's header names the priorities it advances and links to each", asy
     await openIssueDetails(page);
     await expect(chipsLine(page).getByRole("link")).toHaveCount(0);
     await expect(chipsLine(page)).not.toContainText("Advances");
-    await expect(page.getByRole("button", { name: "Edit priorities" })).toBeVisible();
+    // The row's control says what it does on an issue that advances none, on both pages (the
+    // design's 11.2, Where it sits; step 9's review, fix 29), so its name begins with its
+    // words and ends with the issue's key.
+    await expect(
+      page.getByRole("button", { name: `Add a priority to ${seed.clock}`, exact: true })
+    ).toBeVisible();
 
     // A priority an issue inherits says so, and the picker offers no row that would take it off:
     // that relation is the ancestor's, and a relation on a child places nothing above it. The
@@ -3547,8 +3554,13 @@ test("a person places an issue under a priority from the issue and takes it off 
     await openIssueDetails(page);
 
     // The picker after the chips in the Advances row of the header's Details, as the labels' is
-    // after theirs: a tick stages the set and the close writes it.
-    const picker = chipsLine(page).getByRole("button", { name: "Edit priorities" });
+    // after theirs: a tick stages the set and the close writes it. In a row of Details the
+    // trigger says "Add a priority to KEY" while the issue advances none and "Edit priorities"
+    // once it advances one (the design's 11.2, Where it sits; step 9's review, fix 29), so the
+    // row holds it by either name.
+    const picker = chipsLine(page).getByRole("button", {
+      name: new RegExp(`^(Edit priorities|Add a priority to ${seed.clock})$`),
+    });
     const option = page
       .getByRole("listbox", { name: "Priorities options" })
       .getByRole("option", { exact: true, name: `#2 ${seed.titles[1]}` });

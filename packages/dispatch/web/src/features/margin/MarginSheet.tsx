@@ -19,7 +19,11 @@ import {
 import type { ComposerKind } from "../conversation/composer-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
-import { useMarginDrawer, useMarginSlotFill } from "../issue-page/margin-slot";
+import {
+  useMarginDrawer,
+  useMarginSidebarBoxRef,
+  useMarginSlotFill,
+} from "../issue-page/margin-slot";
 import {
   COMPACT_VIEWPORT_QUERY,
   PHONE_VIEWPORT_QUERY,
@@ -234,6 +238,7 @@ export function MarginSheet({
   // Details is on screen only while it is open: a composer mounted in a closed Details takes the
   // focus once the drawer opens for it (`Margin.tsx`), not while it is hidden.
   const drawerOpen = useMarginDrawer()?.open === true;
+  const sidebarBoxRef = useMarginSidebarBoxRef();
   const sheetDragOrigin = useRef<number | undefined>(undefined);
   const sheetDragMoved = useRef(false);
   const dialog = useDialog<HTMLElement>({
@@ -328,7 +333,10 @@ export function MarginSheet({
             <button
               aria-expanded={sheet.expanded}
               aria-label={reviewToggleLabel}
-              className={`flex h-16 w-full items-center justify-between px-4 text-left text-sm font-semibold ${textPrimaryOnSurface}`}
+              // The label starts on the page's own content edge, 24 px, which the body it
+              // stands under keeps (`app.tsx`'s `p-6`): it stood 8 px inside it (the design's
+              // Part 5, 21.2 rule 1; the triage's item 32).
+              className={`flex h-16 w-full items-center justify-between px-6 text-left text-sm font-semibold ${textPrimaryOnSurface}`}
               onClick={() => {
                 if (sheetDragMoved.current) {
                   sheetDragMoved.current = false;
@@ -365,6 +373,21 @@ export function MarginSheet({
         >
           {covered ? null : (
             <>
+              {/* Today's issue page draws its sidebar's groups here, above the tabs, while the
+                  margin is a column (`useMarginSidebarBox`; the design's 11.2, and
+                  `issue/IssuePage.tsx`: "the sidebar stands in it, above Comments and Pinned";
+                  INFRA-6758's architect, 2026-11-30). Every other page leaves the box empty,
+                  and an empty box takes no room. The groups take nothing from where a card
+                  stands against its mark: the cards are placed from the start of their own
+                  region, and a landing scrolls the margin so the linked card stands at its
+                  mark, with the groups scrolled out of the way (`useCardHold.ts`). */}
+              {compactSheet || drawer ? null : (
+                <div
+                  className={`mb-4 border-b pb-4 empty:hidden ${borderDefault}`}
+                  data-margin-sidebar=""
+                  ref={sidebarBoxRef}
+                />
+              )}
               <div className={`flex items-center justify-between border-b ${borderDefault}`}>
                 <div className="flex" role="tablist">
                   {(owner?.kind === "document"

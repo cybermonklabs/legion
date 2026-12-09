@@ -3265,10 +3265,13 @@ type OpenAskOwner struct {
 	Document *OpenAskDocument `json:"document,omitempty"`
 }
 
-// OpenAskIssue is the issue shape an ask-owned list row needs.
+// OpenAskIssue is the issue shape an ask-owned list row needs. Status is the replies read's
+// alone: its Reply row draws the issue's status as an icon beside the key, as the Inbox's own
+// rows do (INFRA-6758), and the other reads that carry this shape leave it out.
 type OpenAskIssue struct {
-	Key   string `json:"key"`
-	Title string `json:"title"`
+	Key    string `json:"key"`
+	Title  string `json:"title"`
+	Status string `json:"status,omitempty"`
 }
 
 // OpenAskDocument is the project document shape an ask-owned list row needs.
@@ -3310,6 +3313,20 @@ type MyAnswerRow struct {
 	Answer       *AskAnswerWithTree `json:"answer,omitempty"`
 	Current      bool               `json:"current"`
 	Reply        *MyAnswerReply     `json:"reply,omitempty"`
+	// Priority, ResolvedPriority and PriorityFrom are the ask's issue's, as the Inbox's ask row
+	// carries them: the issue's own coarse priority, the one it resolves to through its parents,
+	// and the key of the issue that one comes from where it is not the issue's own. Each is left
+	// out where it holds nothing: on a project document's ask, which has no issue, and on an issue
+	// that resolves none. Urgency is the ask's own, WaitingOnPerson the person it waits on (the
+	// rule every read of an ask shares) and BlockID the decision block it was asked in, left out
+	// for an ask in none. The Inbox's Done narrows an answered ask by them as it narrows an ask
+	// row (INFRA-6758). A reader written before them reads the row as it did.
+	Priority         *int    `json:"priority,omitempty"`
+	ResolvedPriority *int    `json:"resolved_priority,omitempty"`
+	PriorityFrom     *string `json:"priority_from,omitempty"`
+	Urgency          string  `json:"urgency,omitempty"`
+	WaitingOnPerson  string  `json:"waiting_on_person,omitempty"`
+	BlockID          *string `json:"block_id,omitempty"`
 }
 
 // MyAnswersResponse is a page of the caller's answers and ask replies.
@@ -3325,13 +3342,21 @@ type MyAnswersResponse struct {
 // and whose first line is the answer's options and text. DeletedAt and DeletedBy mark a reply
 // its author deleted, whose FirstLine is then empty.
 type MyReplyReply struct {
-	ID        string     `json:"id"`
-	Kind      string     `json:"kind"`
-	Author    Actor      `json:"author"`
-	FirstLine string     `json:"first_line"`
-	CreatedAt time.Time  `json:"created_at"`
-	DeletedAt *time.Time `json:"deleted_at,omitempty"`
-	DeletedBy *Actor     `json:"deleted_by,omitempty"`
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Author    Actor  `json:"author"`
+	FirstLine string `json:"first_line"`
+	// FirstLineTree is FirstLine read as the document a reader is shown, present only for a
+	// caller that sent `Dispatch-Trees: 1` and only where FirstLine holds a line: a reply's in the
+	// body mode its comment or message is read in, an answer's in the latest mode its ask is read
+	// in. The Inbox draws the line through the one renderer every body is drawn with, so without
+	// the tree beside it the browser would parse the line itself
+	// (web/src/features/inbox/RowParts.tsx). It stands here for the reason SubjectTree stands on
+	// MyReplyRow: no event payload carries a reply row.
+	FirstLineTree DisplayTree `json:"first_line_tree,omitempty"`
+	CreatedAt     time.Time   `json:"created_at"`
+	DeletedAt     *time.Time  `json:"deleted_at,omitempty"`
+	DeletedBy     *Actor      `json:"deleted_by,omitempty"`
 }
 
 // MyReplySession is the agent session an Agent row's thread was sent to: the session's id and the

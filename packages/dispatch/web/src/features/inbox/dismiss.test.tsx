@@ -4,7 +4,7 @@
  * (INFRA-450).
  */
 
-import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import {
   QueryClient,
   QueryClientProvider,
@@ -27,6 +27,7 @@ import {
   dismissedThreadsQuery,
   inboxQuery,
   inboxThreadsQuery,
+  myAnswersQuery,
   myRepliesCountQuery,
   myRepliesKey,
   whoAmIQuery,
@@ -39,12 +40,14 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
 } from "../../api/types";
+import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { Inbox } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
+import { PHONE_LAYOUT_WIDTH, setWindowWidth } from "./inbox-page-fixture";
 import { type InboxListRow, rowId } from "./list-row";
 import {
   dismissesThread,
@@ -58,8 +61,19 @@ import { useInboxSelection } from "./useInboxSelection";
 // A thread row's checkbox is named after its subject's plain-text reading (`PlainText`), which
 // reads nothing until the lazy Markdown engine has loaded, and the rows find each checkbox by that
 // name. So the file loads the engine before its first row, in whatever order the rows run.
+//
+// Every row of this file reads the Inbox at a desktop width, where the page draws its whole head
+// and the list heads every band; happy-dom's own window is 1024 px wide, inside the middle
+// widths, where the head is one row and the first band draws no heading over its first row
+// (spec R2 v12, c-fixes row 27). A row that reads another width sets its own, as two here do.
+// Put back the width this file found before the next file runs.
+let restoreWindowWidth: () => void = () => {};
 beforeAll(async () => {
+  restoreWindowWidth = setWindowWidth(1440);
   await warmMarkdownRenderer();
+});
+afterAll(() => {
+  restoreWindowWidth();
 });
 
 /** What a press carries for one of this file's Reply rows: the version the fixture draws them
@@ -106,6 +120,19 @@ function seeded(rows: readonly MyReplyRow[], asks: readonly InboxRow[] = []): Qu
   return client;
 }
 
+/** Seeds the Dismissed view's thread page and an empty answers read, so only dismissed threads
+ *  are drawn beside the column. */
+function seedDismissed(client: QueryClient, rows: readonly MyReplyRow[]): void {
+  client.setQueryData(dismissedThreadsQuery().queryKey, {
+    pageParams: [undefined],
+    pages: [threadsRead(rows)],
+  });
+  client.setQueryData(myAnswersQuery().queryKey, {
+    pageParams: [0],
+    pages: [{ limit: 50, offset: 0, rows: [], total: 0 }],
+  });
+}
+
 function renderInbox(client: QueryClient, address = "/"): void {
   render(
     <MemoryRouter initialEntries={[address]}>
@@ -122,6 +149,12 @@ function rowIds(): string[] {
   return [...document.querySelectorAll("[data-inbox-row]")].map(
     (row) => row.getAttribute("data-inbox-row") ?? ""
   );
+}
+
+/** Draws the rest of the row on the phone layout, below the split width, where a row the reader
+ *  opens is read in place of the list and the focused row is the keys' hand. */
+function onPhoneLayout(): void {
+  restores.push({ mockRestore: setWindowWidth(PHONE_LAYOUT_WIDTH) });
 }
 
 test("the body names either the rows with what the page drew in each or the list's narrowing with its read mark", () => {
@@ -167,7 +200,19 @@ test("a press under the narrowing changes the threads the list answers at or bef
   );
 });
 
-test("the row's Dismiss sends the row's own id and drawn version and takes it out of the list at once", async () => {
+/** The open thread's Dismiss in the reading column's head (`ThreadFrameHead`), once the column
+ *  draws it: a row beside the column holds none of its own (spec R15). */
+function headDismiss(id: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const control = document.querySelector<HTMLElement>(
+      `[data-testid="inbox-pane"] [data-inbox-dismiss="${id}"]`
+    );
+    if (control === null) throw new Error(`the column's head draws no Dismiss of ${id}`);
+    return control;
+  });
+}
+
+test("the open thread's Dismiss sends the row's own id and drawn version and takes it out of the list at once", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
   const settle = Promise.withResolvers<{ dismissed: number }>();
@@ -175,8 +220,9 @@ test("the row's Dismiss sends the row's own id and drawn version and takes it ou
   renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
-  const control = document.querySelector<HTMLElement>('[data-inbox-dismiss="reply:c1"]');
-  await user.click(control as HTMLElement);
+  // The row holds no Dismiss: beside the column the first row is open, and its head holds it.
+  expect(document.querySelector("[data-inbox-row] [data-inbox-dismiss]")).toBeNull();
+  await user.click(await headDismiss("reply:c1"));
 
   // At once, with the request still out: the row is gone and the shared unread count has dropped
   // by the one unread row it took.
@@ -189,11 +235,39 @@ test("the row's Dismiss sends the row's own id and drawn version and takes it ou
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
 });
 
-/** A thread row's own Dismiss, by the row's id. */
+/** A row's own Move to Inbox in the Dismissed view, by the row's id: handled items keep it on
+ *  their rows (spec R15). */
 function dismissOf(id: string): HTMLElement {
-  const control = document.querySelector<HTMLElement>(`[data-inbox-dismiss="${id}"]`);
-  if (control === null) throw new Error(`${id} Dismiss missing`);
+  const control = document.querySelector<HTMLElement>(
+    `[data-inbox-row="${id}"] [data-inbox-dismiss="${id}"]`
+  );
+  if (control === null) throw new Error(`${id} Move to Inbox missing`);
   return control;
+}
+
+/** The Dismissed rows `rows`, drawn beside the column. */
+function renderDismissed(rows: readonly MyReplyRow[]): QueryClient {
+  const client = seeded([]);
+  seedDismissed(client, rows);
+  // happy-dom has no layout: give the virtualized Dismissed list's scroller a viewport before
+  // it mounts, leaving every other element's height alone.
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.getAttribute("data-testid") === "inbox-list"
+        ? 600
+        : (descriptor?.get?.call(this) ?? 0);
+    },
+  });
+  restores.push({
+    mockRestore: () => {
+      if (descriptor) Object.defineProperty(HTMLElement.prototype, "clientHeight", descriptor);
+      else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+    },
+  });
+  renderInbox(client, "/?show=dismissed");
+  return client;
 }
 
 /** The `detail` of each click the document hears, in order, until `stop`: which click of a
@@ -207,19 +281,19 @@ function clickDetails(): { details: number[]; stop: () => void } {
   return { details, stop: () => document.removeEventListener("click", hear, true) };
 }
 
-// A row's Dismiss takes its row out of the list at once, so the row below moves up under the
-// pointer, and the second click of a double click lands on that row's Dismiss. The control acts on
-// the first click of a pointer's run alone, so the gesture sends one dismiss, of the row pressed,
-// and leaves the row that moved up listed. Every dismiss is one write in turn (`inbox:dismiss`),
-// so a second would be sent once the first has landed.
-test("a double click on a row's Dismiss sends one dismiss, though its second click lands on the Dismiss of the row that moved up", async () => {
+// A row's Move to Inbox in Dismissed takes its row out at once, so the row below moves up under
+// the pointer, and the second click of a double click lands on that row's Move to Inbox.
+// The control acts on the first click of a pointer's run alone, so the gesture sends one move, of
+// the row pressed, and leaves the row that moved up listed. Every move is one write in turn
+// (`inbox:dismiss`), so a second would be sent once the first has landed.
+test("a double click on a row's Move to Inbox sends one move, though its second click lands on the Move to Inbox of the row that moved up", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
   const landing = Promise.withResolvers<{ dismissed: number }>();
   dismissed.mockReturnValue(landing.promise);
   const clicks = clickDetails();
   try {
-    renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
+    renderDismissed([replyRow("c1"), replyRow("c9")]);
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
     // One run of the pointer: the second click is the double click's (`detail` 2).
     await user.pointer([
@@ -236,7 +310,7 @@ test("a double click on a row's Dismiss sends one dismiss, though its second cli
     await afterFrameAndTasks();
     await afterFrameAndTasks();
     expect(dismissed.mock.calls.map((call) => call[0])).toEqual([
-      { seen_replies: { "reply:c1": SEEN }, threads: ["reply:c1"] },
+      { restore: true, threads: ["reply:c1"] },
     ]);
   } finally {
     clicks.stop();
@@ -244,17 +318,17 @@ test("a double click on a row's Dismiss sends one dismiss, though its second cli
 });
 
 // A click after the pointer has moved starts a run of its own (`detail` 1), and Enter on a
-// focused Dismiss clicks it with no pointer (`detail` 0): each is a press of its own row, made
-// while the dismisses before it are still out, and each row leaves at once. The writes go one in
+// focused Move to Inbox clicks it with no pointer (`detail` 0): each is a press of its own row,
+// made while the moves before it are still out, and each row leaves at once. The writes go one in
 // turn (`inbox:dismiss`), each once the one before it has landed.
-test("a Dismiss clicked after the pointer moved, and one pressed with Enter, each dismiss their own row", async () => {
+test("a Move to Inbox clicked after the pointer moved, and one pressed with Enter, each move their own row", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
   const landing = Promise.withResolvers<{ dismissed: number }>();
   dismissed.mockReturnValue(landing.promise);
   const clicks = clickDetails();
   try {
-    renderInbox(seeded([replyRow("c1"), replyRow("c5"), replyRow("c9")]));
+    renderDismissed([replyRow("c1"), replyRow("c5"), replyRow("c9")]);
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c5", "reply:c9"]));
     await user.click(dismissOf("reply:c1"));
     await waitFor(() => expect(rowIds()).toEqual(["reply:c5", "reply:c9"]));
@@ -270,10 +344,7 @@ test("a Dismiss clicked after the pointer moved, and one pressed with Enter, eac
     });
     await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(3));
     expect(dismissed.mock.calls.map((call) => call[0])).toEqual(
-      ["reply:c1", "reply:c5", "reply:c9"].map((id) => ({
-        seen_replies: { [id]: SEEN },
-        threads: [id],
-      }))
+      ["reply:c1", "reply:c5", "reply:c9"].map((id) => ({ restore: true, threads: [id] }))
     );
   } finally {
     clicks.stop();
@@ -287,7 +358,7 @@ test("a refused dismiss puts the row back where it stood and says so", async () 
   renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
-  await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
+  await user.click(await headDismiss("reply:c1"));
 
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toBe(dismissRefusalText(1, false, "not found"));
@@ -296,7 +367,8 @@ test("a refused dismiss puts the row back where it stood and says so", async () 
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
 });
 
-test("below 1280 px a dismiss refused from the reading view's head is said where the reader is", async () => {
+test("below the split width a dismiss refused from the reading view's head is said where the reader is", async () => {
+  onPhoneLayout();
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
   dismissed.mockRejectedValue(new ApiError(404, { error: "not found" }));
@@ -315,7 +387,8 @@ test("below 1280 px a dismiss refused from the reading view's head is said where
   expect(screen.getByTestId("inbox-reading-view")).toBeTruthy();
 });
 
-test("below 1280 px a plain click on a thread row's title opens the row in place; a modified click follows the link", async () => {
+test("below the split width a plain click on a thread row's key opens the row in place; a modified click follows the link", async () => {
+  onPhoneLayout();
   const user = userEvent.setup();
   renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
@@ -328,16 +401,16 @@ test("below 1280 px a plain click on a thread row's title opens the row in place
   };
   document.addEventListener("click", record);
   try {
-    const title = () =>
+    const key = () =>
       document.querySelector<HTMLElement>('[data-inbox-row="reply:c9"] a[data-inbox-owner]');
 
     await user.keyboard("{Control>}");
-    await user.click(title() as HTMLElement);
+    await user.click(key() as HTMLElement);
     await user.keyboard("{/Control}");
     expect(followed).toEqual([true]);
     expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
 
-    await user.click(title() as HTMLElement);
+    await user.click(key() as HTMLElement);
     expect(followed).toEqual([true, false]);
     const view = await screen.findByTestId("inbox-reading-view");
     expect(view.getAttribute("data-inbox-reading-row")).toBe("reply:c9");
@@ -346,17 +419,36 @@ test("below 1280 px a plain click on a thread row's title opens the row in place
   }
 });
 
-test("below 1280 px `o` on a focused thread row goes to the thread's own page, not the row's view", async () => {
+test("below the split width `o` on a focused thread row goes to the thread's own page, not the row's view", async () => {
+  onPhoneLayout();
   const user = userEvent.setup();
   const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
   renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
     const row = document.querySelector<HTMLElement>('[data-inbox-row="reply:c9"]') as HTMLElement;
-    const title = row.querySelector<HTMLAnchorElement>("a[data-inbox-owner]") as HTMLAnchorElement;
+    const key = row.querySelector<HTMLAnchorElement>("a[data-inbox-owner]") as HTMLAnchorElement;
     row.focus();
     await user.keyboard("o");
-    expect(assign).toHaveBeenCalledWith(title.href);
+    expect(assign).toHaveBeenCalledWith(key.getAttribute("href"));
+    expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
+  } finally {
+    assign.mockRestore();
+  }
+});
+
+test("below the split width `o` on a focused Agent row, which draws no key, goes to its session's live view", async () => {
+  onPhoneLayout();
+  const user = userEvent.setup();
+  const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
+  renderInbox(seeded([replyRow("c1"), plannerAgentRow()]));
+  try {
+    await waitFor(() => expect(rowIds()).toHaveLength(2));
+    const row = document.querySelector<HTMLElement>('[data-inbox-row^="agent:"]') as HTMLElement;
+    expect(row.querySelector("[data-inbox-owner]")).toBeNull();
+    row.focus();
+    await user.keyboard("o");
+    expect(assign).toHaveBeenCalledWith("/agents/planner/live");
     expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
   } finally {
     assign.mockRestore();
@@ -370,6 +462,8 @@ test("a short row's cut texts carry their whole text as a title: an ask's questi
   const agent = plannerAgentRow({
     session: { id: "planner", name: "Reviewing PR #1489 production-check screen fixes at 390px" },
   });
+  // Beside the column the first row is selected, and the column reads its own thread.
+  restores.push(spyOn(api, "listAgentMessages").mockResolvedValue([]));
   renderInbox(seeded([agent], [ask]));
   await waitFor(() => expect([...rowIds()].sort()).toEqual(["agent:message-1", "ask-long"]));
 
@@ -377,9 +471,19 @@ test("a short row's cut texts carry their whole text as a title: an ask's questi
   const askRow = document.querySelector<HTMLElement>('[data-inbox-row="ask-long"]') as HTMLElement;
   expect(askRow.querySelector(`[title="${CSS.escape(question)}"]`)?.textContent).toBe(question);
   const owner = document
-    .querySelector<HTMLElement>('[data-inbox-row="agent:message-1"] [data-inbox-row-context]')
+    .querySelector<HTMLElement>('[data-inbox-row="agent:message-1"] [data-inbox-row-text]')
     ?.querySelector<HTMLElement>(`[title="${CSS.escape(agent.session.name)}"]`);
   expect(owner?.textContent).toBe(agent.session.name);
+});
+
+test("an Agent row whose session is named only by its id uses the Inbox's unnamed-agent words", async () => {
+  const agent = plannerAgentRow({ session: { id: "planner", name: "planner" } });
+  restores.push(spyOn(api, "listAgentMessages").mockResolvedValue([]));
+  renderInbox(seeded([agent]));
+  await waitFor(() => expect(rowIds()).toEqual(["agent:message-1"]));
+  const text = document.querySelector('[data-inbox-row="agent:message-1"] [data-inbox-row-text]');
+  expect(text?.textContent).toContain(`${ASK_CARD_WORDS.unnamed_agent}: `);
+  expect(text?.textContent).not.toContain("planner");
 });
 
 test("a row a refused dismiss put back is the reader's hand's again, held under the next read", async () => {
@@ -390,7 +494,7 @@ test("a row a refused dismiss put back is the reader's hand's again, held under 
   renderInbox(client);
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
-  await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
+  await user.click(await headDismiss("reply:c1"));
   await screen.findByRole("alert");
 
   // The reader's hand is on the row the refusal put back, and the next read of the list no longer
@@ -643,6 +747,7 @@ test("a thread somebody else starts while a dismiss is out shows once the dismis
 });
 
 test("`e` dismisses the thread row in hand and does nothing on an ask", async () => {
+  onPhoneLayout();
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
   // Held open, so the list under test is the one the key leaves behind rather than the read the
@@ -653,7 +758,7 @@ test("`e` dismisses the thread row in hand and does nothing on an ask", async ()
   renderInbox(seeded([replyRow("c1")], [ask]));
 
   await waitFor(() => expect(rowIds()).toContain("reply:c1"));
-  // The focused row is the key's hand below the reading column's width.
+  // The focused row is the key's hand on the phone layout, where no row is selected.
   const askRow = document.querySelector<HTMLElement>('[data-inbox-row="ask-1"]');
   act(() => askRow?.focus());
   await user.keyboard("e");
@@ -735,12 +840,7 @@ test("Select all in the paged Dismissed view sends the narrowing with that list'
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
   dismissed.mockResolvedValue({ dismissed: 2 });
-  const client = seeded([]);
-  client.setQueryData(dismissedThreadsQuery().queryKey, {
-    pageParams: [undefined],
-    pages: [threadsRead([replyRow("c1"), replyRow("c9")])],
-  });
-  renderInbox(client, "/?show=dismissed");
+  renderDismissed([replyRow("c1"), replyRow("c9")]);
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
@@ -759,68 +859,56 @@ test("Select all in the paged Dismissed view sends the narrowing with that list'
   });
 });
 
-/** The test DOM's window, whose viewport `matchMedia` answers from: from 1280 px the Inbox draws
- *  short rows beside a reading column, below it cards. */
-const testWindow = window as unknown as {
-  happyDOM: { setViewport(size: { width: number }): void };
-  innerWidth: number;
-};
+// A thread row beside the reading column prints its root in one line, so a root its author
+// deleted - whose subject the delete cleared - reads as the deleted line in the title and in every
+// name the row's controls carry, rather than as an empty line; an edited root carries ` · edited`
+// after its title; and a root that stands unedited carries neither. The phone layout's row draws
+// the reply's words rather than the root's (`ThreadShortRow`).
+test("a thread row beside the reading column reads a deleted root as deleted and marks an edited one", async () => {
+  const restoreWidth = setWindowWidth(1440);
+  try {
+    renderInbox(
+      seeded([
+        // The deleted root was edited first, so ` · edited` can be drawn, and only the row's own
+        // reading of the delete keeps it off.
+        replyRow("c1", {
+          deleted_at: "2026-10-12T00:40:00Z",
+          deleted_by: { id: "alice", kind: "user" },
+          edited_at: "2026-10-12T00:10:00Z",
+          subject: "",
+        }),
+        replyRow("c2", { edited_at: "2026-10-12T00:20:00Z", subject: "Edited root" }),
+        replyRow("c9", { subject: "Standing root" }),
+      ])
+    );
+    await waitFor(() => expect(rowIds().sort()).toEqual(["reply:c1", "reply:c2", "reply:c9"]));
+    const row = (id: string) =>
+      document.querySelector<HTMLElement>(`[data-inbox-row="${id}"]`) as HTMLElement;
 
-// A thread row prints its root in one line, so a root its author deleted - whose subject the
-// delete cleared - reads as the deleted line in the title and in every name the row's controls
-// carry, rather than as an empty line; an edited root carries ` · edited` after its title; and
-// a root that stands unedited carries neither. Both layouts draw the same.
-test.each([
-  ["a card, below the reading column's width", undefined],
-  ["a short row, beside the reading column", 1440],
-] as const)(
-  "a thread row drawn as %s reads a deleted root as deleted and marks an edited one",
-  async (_layout, width) => {
-    const was = testWindow.innerWidth;
-    if (width !== undefined) testWindow.happyDOM.setViewport({ width });
-    try {
-      renderInbox(
-        seeded([
-          // The deleted root was edited first, so ` · edited` can be drawn, and only the row's own
-          // reading of the delete keeps it off.
-          replyRow("c1", {
-            deleted_at: "2026-10-12T00:40:00Z",
-            deleted_by: { id: "alice", kind: "user" },
-            edited_at: "2026-10-12T00:10:00Z",
-            subject: "",
-          }),
-          replyRow("c2", { edited_at: "2026-10-12T00:20:00Z", subject: "Edited root" }),
-          replyRow("c9", { subject: "Standing root" }),
-        ])
-      );
-      await waitFor(() => expect(rowIds().sort()).toEqual(["reply:c1", "reply:c2", "reply:c9"]));
-      const row = (id: string) =>
-        document.querySelector<HTMLElement>(`[data-inbox-row="${id}"]`) as HTMLElement;
+    const deleted = row("reply:c1");
+    await waitFor(() =>
+      expect(deleted.querySelector("[data-post-deleted]")?.textContent).toContain(
+        "Deleted by alice"
+      )
+    );
+    expect(deleted.querySelector('[title="Deleted by alice"]')).not.toBeNull();
+    expect(deleted.querySelector('[aria-label="Select Deleted by alice"]')).not.toBeNull();
+    // The row's one control is its checkbox: its Dismiss is the open thread's head's.
+    expect(deleted.querySelector("[data-inbox-dismiss]")).toBeNull();
+    expect(deleted.textContent).not.toContain("edited");
 
-      const deleted = row("reply:c1");
-      await waitFor(() =>
-        expect(deleted.querySelector("[data-post-deleted]")?.textContent).toContain(
-          "Deleted by alice"
-        )
-      );
-      expect(deleted.querySelector('[title="Deleted by alice"]')).not.toBeNull();
-      expect(deleted.querySelector('[aria-label="Select Deleted by alice"]')).not.toBeNull();
-      expect(deleted.querySelector('[aria-label="Dismiss: Deleted by alice"]')).not.toBeNull();
-      expect(deleted.textContent).not.toContain("edited");
+    const edited = row("reply:c2");
+    expect(edited.textContent).toContain("Edited root · edited");
+    expect(edited.querySelector('[aria-label="Select Edited root"]')).not.toBeNull();
 
-      const edited = row("reply:c2");
-      expect(edited.textContent).toContain("Edited root · edited");
-      expect(edited.querySelector('[aria-label="Select Edited root"]')).not.toBeNull();
-
-      const standing = row("reply:c9");
-      expect(standing.textContent).toContain("Standing root");
-      expect(standing.textContent).not.toContain("edited");
-      expect(standing.querySelector("[data-post-deleted]")).toBeNull();
-    } finally {
-      testWindow.happyDOM.setViewport({ width: was });
-    }
+    const standing = row("reply:c9");
+    expect(standing.textContent).toContain("Standing root");
+    expect(standing.textContent).not.toContain("edited");
+    expect(standing.querySelector("[data-post-deleted]")).toBeNull();
+  } finally {
+    restoreWidth();
   }
-);
+});
 
 // A dismissal the reader stopped may have been made: the rows come back as after a refusal, but
 // the page says Dispatch may have made it and that the next press is one of its own, rather
@@ -836,7 +924,7 @@ test("a dismissal the reader stopped says it may have been made, not that it was
   renderInbox(client);
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
-    await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
+    await user.click(await headDismiss("reply:c1"));
     await stopTheLateWrite(client);
     expect(screen.getByRole("alert").textContent).toBe(
       stoppedWriteNote("the dismissal of 1 thread", "made", {
@@ -858,12 +946,7 @@ test("a move back to the Inbox the reader stopped says it may have been made", a
   dismissed.mockRejectedValue(
     new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
   );
-  const client = seeded([]);
-  client.setQueryData(dismissedThreadsQuery().queryKey, {
-    pageParams: [undefined],
-    pages: [threadsRead([replyRow("c1"), replyRow("c9")])],
-  });
-  renderInbox(client, "/?show=dismissed");
+  const client = renderDismissed([replyRow("c1"), replyRow("c9")]);
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
     await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
@@ -883,6 +966,7 @@ test("a move back to the Inbox the reader stopped says it may have been made", a
 // and that the next pick is a press of its own, rather than "Could not snooze" in the stopped
 // write's own words, which are a composer's.
 test("a bulk snooze the reader stopped says it may have been saved, not that it was refused", async () => {
+  onPhoneLayout();
   const snoozes = answerAskSnoozes().mockRejectedValue(
     new NetworkError("/api/v1/me/asks/ask-1/snooze", new TypeError("Failed to fetch"))
   );

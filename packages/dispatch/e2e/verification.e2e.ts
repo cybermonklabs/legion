@@ -576,6 +576,18 @@ test("a check with ci_check shows the pass its CI run concluded at the issue's o
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    // The page reads the head's check runs itself, through Dispatch's GitHub proxy: the header
+    // and the sidebar draw the issue's pull request with its checks (`GitHubLink.tsx`), where
+    // `main`'s page read them only once Details opened. That read reaches the fake too, unless
+    // the proxy answers it from what it read for an earlier row in its window, so the fake's
+    // count would hold the results route's reads and a number of the page's own that no row can
+    // know. The page's own read is answered here in the browser, with no run, and every read the
+    // fake counts is the results route's.
+    await page.route(
+      (url) =>
+        url.pathname === `/api/github/rest/repos/${repository}/commits/${secondHead}/check-runs`,
+      (route) => route.fulfill({ json: { check_runs: [], total_count: 0 } })
+    );
     const answers: string[] = [];
     page.on("response", (response) => {
       if (new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/results`) {

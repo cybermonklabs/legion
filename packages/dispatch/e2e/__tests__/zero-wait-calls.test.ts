@@ -10,6 +10,10 @@ import { probesOfFiles, refusedProbes } from "../zero-wait-probes";
 // `text === "B"` does. The rows of e2e/ask-concurrent-edit.e2e.ts that branched on
 // `secondList.includes("Option B")` were members of the class this issue ends. An answer handed to
 // a function that decides inside it is the one form the check may pass, and its header names it.
+// The fixture's two `Boolean(...)` casts are planted, so `biome.json` turns
+// `complexity/noExtraBooleanCast` off for that one file rather than carrying a suppression
+// comment: a comment on the line above a probe is the reason `e2e/fixed-waits.ts` reads
+// (`reasonEndingAbove`), which would excuse the probe this file asserts is refused.
 const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 const fixture = "__tests__/fixtures/zero-wait-calls.fixture.ts";
 const fixtureProbes = probesOfFiles(e2eDirectory, [fixture]);

@@ -106,11 +106,11 @@ test("the inbox's view and filters round-trip and leave their defaults out of th
     filters: { priority: ["P0", "none"], type: ["reply", "agent"] },
     group: "waiting-on",
     sort: "urgency",
-    show: "dismissed",
+    show: "done",
   } as const;
   const path = buildInboxPath(route);
   expect(path).toBe(
-    "/?show=dismissed&sort=urgency&group=waiting-on&priority=P0%2Cnone&type=reply%2Cagent"
+    "/?show=done&sort=urgency&group=waiting-on&priority=P0%2Cnone&type=reply%2Cagent"
   );
   expect(parseInboxSearch(path.slice(1))).toEqual(route);
 
@@ -174,12 +174,29 @@ test("the inbox's route is read from the address and written back, replacing the
 
 test.each([
   { expected: { agent: "planner", q: "ship" }, search: "agent=planner&q=ship" },
-  { expected: { q: "ship", show: "dismissed" }, search: "q=ship&show=dismissed" },
+  { expected: { q: "ship", show: "done" }, search: "q=ship&show=done" },
 ])("the Inbox replaces a legacy section beside $search", async ({ expected, search }) => {
   const hook = renderAddress(useInboxRoute, ["/agents", `/?${search}&section=needs-you`]);
   try {
     expect(hook.result.current.value[0]).toEqual(expected);
     await waitFor(() => expect(hook.result.current.location.search).toBe(`?${search}`));
+    act(() => hook.result.current.back(-1));
+    expect(hook.result.current.location.pathname).toBe("/agents");
+  } finally {
+    hook.unmount();
+  }
+});
+
+// Dismissed stays distinct from the existing local Done address.
+test("?show=dismissed keeps Dismissed and drops the Inbox-only section", async () => {
+  expect(parseInboxSearch("?q=ship&show=dismissed")).toEqual({ q: "ship", show: "dismissed" });
+  const hook = renderAddress(useInboxRoute, [
+    "/agents",
+    "/?q=ship&show=dismissed&section=needs-you",
+  ]);
+  try {
+    expect(hook.result.current.value[0]).toEqual({ q: "ship", show: "dismissed" });
+    await waitFor(() => expect(hook.result.current.location.search).toBe("?q=ship&show=dismissed"));
     act(() => hook.result.current.back(-1));
     expect(hook.result.current.location.pathname).toBe("/agents");
   } finally {

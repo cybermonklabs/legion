@@ -12,18 +12,27 @@ import type {
   CreateCommentInput,
   TextRewrite,
 } from "../../api/types";
-import { DashboardAskBody } from "../dashboard/DashboardAskBody";
+import { AskBody } from "../ask-body/AskBody";
+import { markdownText } from "../ask-body/ask-text";
+import {
+  answerAsk,
+  createReply,
+  declineAsk,
+  getAskThread,
+  rewriteAsk,
+} from "../ask-body/ask-writes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { quotableSelection } from "../threads/quote-reply";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
+import { useAskAnswerForm } from "./useAskAnswerForm";
 
 // The ask card's controls and layout: one split button whose menu holds the card's other
 // actions in three groups with their keys, the rewrite's one badge, whose turn it is only where
-// it is not the reader's, the line that names who handed the question on, and no urgency or
-// Asked-of label.
+// it is not the reader's, the handed-on attribution, the reviewed frame urgency and the explicit
+// Decline control, with no obsolete Asked-of label.
 
 installAskCardApiMocks();
 // The card draws a question's text and its options through the Markdown engine, a module loaded
@@ -286,18 +295,17 @@ test("an approval request's menu is shorter: it is not rewritten and cannot be d
   }
 });
 
-test("the card draws no urgency label, no Asked-of label and no Decline button of its own", async () => {
+test("the card names urgency in its frame, keeps explicit Decline and draws no Asked-of or own-turn label", async () => {
   const { view } = renderCard(
     keyedCard(openAsk({ asked_of: "alice", waiting_on_person: "alice" }))
   );
   try {
     await card().findByRole("radio", { name: /^Ship/ });
-    // The card's edge and its name keep the urgency (a decision block's header names it in
-    // words, `AskBlockCard.test.tsx`).
+    // The frame names urgency visibly and accessibly, without restoring the removed notch.
     expect(screen.getByRole("article", { name: "Urgency: Blocking" })).toBeTruthy();
-    expect(card().queryByText(/^blocking$/i)).not.toBeInTheDocument();
+    expect(card().getByText("Blocking", { exact: true })).toBeInTheDocument();
     expect(card().queryByText(/Asked of/)).not.toBeInTheDocument();
-    expect(card().queryByRole("button", { name: "Decline to answer" })).not.toBeInTheDocument();
+    expect(card().getByRole("button", { name: "Decline to answer" })).toBeInTheDocument();
     // The reader's own question is waiting on them wherever it is drawn, so the card says
     // nothing of whose turn it is.
     expect(card().queryByText(/Waiting on/)).not.toBeInTheDocument();
@@ -556,12 +564,36 @@ test("a press on the card's own text puts the card in hand, and Enter then puts 
   }
 });
 
+/** The still-supported direct-body contract, without resurrecting a deleted Dashboard wrapper. */
+function DirectBody({ ask }: { ask: Ask }) {
+  const form = useAskAnswerForm({
+    answer: answerAsk,
+    ask,
+    createReply,
+    getAskThread,
+    readThread: false,
+  });
+  return (
+    <AskBody
+      agentNames="live"
+      ask={ask}
+      decline={declineAsk}
+      documentLink
+      form={form}
+      frame="card"
+      kindWords
+      renderText={markdownText}
+      rewrite={rewriteAsk}
+    />
+  );
+}
+
 test("an ask body with no card around it is in hand the same way, and Enter puts the cursor in its answer box", async () => {
   const user = userEvent.setup();
   const ask = openAsk();
   const { view } = renderCard(
     <KeymapProvider>
-      <DashboardAskBody ask={ask} />
+      <DirectBody ask={ask} />
     </KeymapProvider>
   );
   try {
