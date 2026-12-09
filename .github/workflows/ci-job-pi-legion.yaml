@@ -8,8 +8,12 @@ name: CI job pi-legion
 # .github/scripts/check-workflow-files.sh allows it
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 #
-# The split is for the filters. Each job's filter names this file beside ci.yaml, so a change to
-# these steps selects these two jobs alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs these two jobs whole, and envoy-go-build, ci-filters and
+# test run the targets that read every workflow file (//:github_workflows); a change to ci.yaml
+# runs every job whole. A slow suite the lane terms hold back on a pull request, test among
+# them, runs there only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The two are the halves of what was one job, and each runs every one of its steps wherever it
 # runs. pi-legion-build typechecks the plugin and packs it as the release does, which a pull
@@ -49,6 +53,7 @@ env:
 
 jobs:
   pi-legion:
+    name: pi-legion-share
     if: inputs.job == 'pi-legion'
     runs-on: ubuntu-24.04
     # The budget, added up part by part from slow runs of this job rather than
@@ -95,9 +100,17 @@ jobs:
     timeout-minutes: 40
     env:
       JOB_TIMEOUT_MINUTES: 40 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # The nats service below; .bazelrc's ci configuration passes it to the tests.
+      LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
+      BAZEL_UNIT: pi-legion/pi-legion
+      BAZEL_TARGETS: >-
+        //packages/contracts:build
+        //packages/pi-legion:bun_test
+        //packages/pi-legion:bun_test_score
+        //.github/ci/jobs:pi-legion_steps
     # The NATS server the Envoy role claim of extensions/controller-start-omp.test.ts's controller
-    # needs (LEGION_TEST_NATS_URL on the test step), on the copy of nats:2.15.1 the pi-envoy job's
-    # service runs.
+    # needs (LEGION_TEST_NATS_URL above), on the copy of nats:2.15.1 the pi-envoy job's service
+    # runs.
     services:
       nats:
         # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1 (.github/ci-images.yaml)
@@ -107,7 +120,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
       - uses: ./.github/actions/install-jj
       # extensions/legion-phase-stall-omp.test.ts and controller-start-omp.test.ts run the pinned
       # Oh My Pi against stand-ins (packages/pi-shared/test/omp-harness.ts) and refuse on GitHub
@@ -135,32 +147,22 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
-      - run: bun install --frozen-lockfile
-      - name: Build contracts for pi-legion
-        run: bun run build
-        working-directory: packages/contracts
-      # The wrapper records one bun test command per run. Run the two scripts separately and
-      # check that their order matches the package's test script.
-      - name: Test pi-legion
-        run: |
-          main=test:main
-          score=test:score
-          want="bun run $main && bun run $score"
-          got=$(jq -r .scripts.test package.json)
-          if [ "$got" != "$want" ]; then
-            echo "::error::packages/pi-legion/package.json's test script is '$got', but this step runs '$want'." >&2
-            exit 1
-          fi
-          ../../.github/scripts/bun_test_run.py test bun run "$main"
-          ../../.github/scripts/bun_test_run.py score bun run "$score"
-        working-directory: packages/pi-legion
-        env:
-          LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
-      - name: Keep the bun test reports
-        if: always()
-        uses: ./.github/actions/bun-test-reports-upload
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          check-run-id: ${{ job.check_run_id }}
+          job: pi-legion
+          # The suite's `go run` is the host go outside the sandbox: it reads the caches restored above.
+          export-go-env: 'true'
+      # The contracts build and the plugin's test suite, on Bazel's own Bun and install: the two
+      # commands of the package's `test` script are a lane each, and each holds the script to the
+      # two first: `test:main` (its four workers, the target's cpu:4) and `test:score`
+      # (score.test.ts alone).
+      - name: Run the reached pi-legion targets with Bazel
+        uses: ./.github/actions/bazel-test
+        with:
+          job: pi-legion
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: pi-legion
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -170,6 +172,7 @@ jobs:
           job-status: ${{ job.status }}
 
   pi-legion-build:
+    name: pi-legion-build-share
     if: inputs.job == 'pi-legion-build'
     # arm64, as every job of ci.yaml that needs no x86_64 machine runs: what kept pi-legion on
     # ubuntu-24.04 is the pinned Oh My Pi build, whose release ships linux-x64 alone, and this job
@@ -185,64 +188,42 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: pi-legion-build/pi-legion-build
+      BAZEL_TARGETS: >-
+        //packages/contracts:build
+        //packages/pi-legion:typecheck
+        //packages/pi-legion:bun_test_skills_guard
+        //packages/pi-legion:pack
+        //.github/ci/jobs:pi-legion-build_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
-      - name: Build contracts for pi-legion
-        run: bun run build
-        working-directory: packages/contracts
-      - name: Typecheck pi-legion
-        run: bun run typecheck
-        working-directory: packages/pi-legion
-      # The skills' guard: every skill within its budget, every link resolving, and the Legion
-      # guides' sentences on what counts a review round. It is a text check of under a second,
-      # so a pull request runs it here rather than leave it to pi-legion's suite in the merge queue
-      # (.github/ci-notes/ci.md#the-pi-legion-plugins-suite-and-its-build). It runs before the pack,
-      # which rewrites package.json.
-      - name: Check the skills against their guard
-        run: ../../.github/scripts/bun_test_run.py skills-guard bun test src/skills-guard.test.ts
-        working-directory: packages/pi-legion
-      # The release's pack (release.yaml's pi_legion_build job), which is also this job's build: the
-      # manifest pointed at the one bundle, then scripts/pi-plugin-prepack.sh, which bundles
-      # legion.ts, writes dist/THIRD_PARTY_NOTICES (failing the pack on a bundled package whose
-      # license cannot be determined) and stages this plugin's six skills. The listing shows the
-      # tarball ships those, its agents/, and nothing of the Envoy plugin's: no envoy.js, none of
-      # its skills. The manifest declares this tree's daemon API contract as
-      # `legion.daemonApiVersion` (scripts/daemon-contract.sh), as every pack writes it: the
-      # committed manifest names none, and the daemon built from this tree requires it.
-      - name: Pack pi-legion
-        run: |
-          contract=$(bash ../../scripts/daemon-contract.sh)
-          jq --argjson contract "$contract" '.omp.extensions = ["dist/legion.js"] | .legion.daemonApiVersion = $contract' package.json > "$RUNNER_TEMP/package.json"
-          mv "$RUNNER_TEMP/package.json" package.json
-          bun pm pack --destination ../../out/pr-artifacts
-          tar -xzOf ../../out/pr-artifacts/*.tgz package/package.json \
-            | jq -e --argjson contract "$contract" '.legion.daemonApiVersion == $contract' > /dev/null \
-            || { echo "::error::the pi-legion tarball's package.json does not declare legion.daemonApiVersion $contract"; exit 1; }
-          listing=$RUNNER_TEMP/pi-legion-listing
-          tar tzf ../../out/pr-artifacts/*.tgz > "$listing"
-          for shipped in package/dist/legion.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/legion-worker/SKILL.md package/agents/deep-worker.md; do
-            grep -qxF "$shipped" "$listing" || { echo "::error::the pi-legion tarball does not ship $shipped"; exit 1; }
-          done
-          for envoy in package/dist/envoy.js package/dist/skills/dispatch/; do
-            if grep -qF "$envoy" "$listing"; then
-              echo "::error::the pi-legion tarball ships $envoy, which is the Envoy plugin's"
-              exit 1
-            fi
-          done
-        working-directory: packages/pi-legion
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: pi-legion-build
+      # The contracts build, the typecheck, the skills' guard (every skill within its budget, every
+      # link resolving, and the Legion guides' sentences on what counts a review round; a text
+      # check a pull request runs here rather than leave it to pi-legion's suite in the merge
+      # queue, .github/ci-notes/ci.md#the-pi-legion-plugins-suite-and-its-build) and the release's
+      # pack (release.yaml's pi_legion_build job; scripts/pack-check.sh checks what the tarball
+      # ships and its legion.daemonApiVersion), each in a copy of its own, on Bazel's own Bun and
+      # install.
+      - name: Run the reached pi-legion-build targets with Bazel
+        uses: ./.github/actions/bazel-test
+        with:
+          job: pi-legion-build
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: pi-legion-build
+      # The pack target's tarball, from its undeclared outputs, which the step above keeps beside
+      # its BEP file. The pack runs only on a run that reaches it, so a run with no tarball uploads
+      # none.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: pi-legion-pr
-          path: out/pr-artifacts/*.tgz
-      - name: Keep the bun test reports
-        if: always()
-        uses: ./.github/actions/bun-test-reports-upload
-        with:
-          check-run-id: ${{ job.check_run_id }}
+          path: ${{ runner.temp }}/bazel-test/pi-legion-build-pi-legion-build-1/testlogs/packages/pi-legion/pack/test.outputs/*.tgz
+          if-no-files-found: ignore
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
