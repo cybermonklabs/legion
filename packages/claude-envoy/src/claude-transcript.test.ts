@@ -362,6 +362,47 @@ test("a body read whose snapshot's times move without growth while it runs answe
   expect(warnings).toEqual([])
 })
 
+// A body read refuses a snapshot whose times stay moved without growth through every re-check,
+// as an index read does: with the read's warning, so a restore that waits on it never comes back
+// empty with nothing said. The times move with no byte changed, so the anchors still match.
+test("a body read whose snapshot's times stay moved without growth through every re-check is refused with a warning", async () => {
+  const { path, source, warnings } = await twoRowTranscript(() => undefined)
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  const answer = await read.withMessageBodies(async () => {
+    moveTimes(path)
+    return "bodies"
+  })
+  expect(answer).toBeUndefined()
+  expect(warnings).toHaveLength(1)
+  expect(warnings[0]).toStartWith(`${TRANSCRIPT_READ_FAILED} — `)
+})
+
+// An append's moment between its time update and its size update can last far longer than a
+// scheduling slice. On Linux 6.18.55, with one process appending 4096-byte rows 1 ms apart and
+// another seeing each moment through stats at most 5 ms apart, six runs of 20,000 appends each held
+// moments of up to 65, 130, 236, 390, 1,002 and 1,231 ms. A body read across one must answer once
+// the append completes, inside the 2 s a replay waits (AGENT_STREAM_REPLAY_TIMEOUT_MS).
+test("a body read whose snapshot's append stays in progress for a second answers once the append completes", async () => {
+  const { path, source, warnings } = await twoRowTranscript(() => undefined)
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  let appended: Promise<void> | undefined
+  try {
+    const started = performance.now()
+    const answer = await read.withMessageBodies(async () => {
+      moveTimes(path)
+      appended = delay(1_000).then(() => appendFileSync(path, appendedRow))
+      return "bodies"
+    })
+    expect(answer).toBe("bodies")
+    expect(performance.now() - started).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
+  } finally {
+    await appended
+  }
+  expect(warnings).toEqual([])
+})
+
 test("indexes a split UTF-8 row only once complete and drops offsets after a rewrite", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
