@@ -31,7 +31,7 @@ The `c-no-setting` steps run the releases before this change beside the branch (
 
 - The daemon of the reader release's merge (`47a8e01774cf45e16632cd7156c2213f4b5af4bb`), archived and built as the pre-reader base's `legion` is, and run with the OMP stand-in; the steps read its line with its own `legion state`.
 
-- The earlier Dispatch release: `DELIVERY_RANK_EARLIER_DISPATCH_COMMIT`, by default `50dd8299199091f54a5d714b1222d6d88d530593`.
+- The earlier Dispatch release: `DELIVERY_RANK_EARLIER_DISPATCH_COMMIT`, by default `6ca92815b54f911aedaa2c14521377f41a752a48`.
   Select an ancestor of `HEAD` that carries the reader's per-project rank route, `project_rank_orders` and the window's stand-down on an unreadable setting.
   The table and stand-down merges are `c5465e6545e442bfd04d3bfad400a558108a42fe` and `e692215cd3652f767e79ae952250439b468c33af`.
   `build-dispatch-build.sh` also refuses a commit older than `legion-envoy-v30.11.0`.
