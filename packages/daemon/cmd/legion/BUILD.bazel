@@ -259,7 +259,7 @@ go_test(
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     embed = [":legion_lib"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -330,6 +330,7 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/clitest",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
         "//packages/envoy/tlstimeout",
