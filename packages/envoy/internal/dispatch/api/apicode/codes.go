@@ -468,6 +468,9 @@ var (
 	// (definitions.go) in both.
 	VersionNotFound = both("VERSION_NOT_FOUND", http.StatusNotFound)
 	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest)
+	// WebBuildRequired refuses a signed-in page's live socket before upgrade when web_build is
+	// absent or empty. Token-authenticated callers do not need a page build.
+	WebBuildRequired = both("WEB_BUILD_REQUIRED", http.StatusBadRequest)
 )
 
 // The refusals of an opened hit, POST /api/v1/search-records/{id}/opened-hits and its /api/v2
