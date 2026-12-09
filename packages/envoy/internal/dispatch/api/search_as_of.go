@@ -761,12 +761,14 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                  and `+searchAsOfVisibleItem("artifact", "a.ref_key", seen)+
 				project("p.key")+searchRowFilters(searchAsOfIssueStatusOf("a.issue_key", cut), "a.created_by", "v.created_at", searchSince), searchWindowLimit)) + `,
 ` + searchMeaningDocumentProjection
-	// Compare text before reading state. One probe of the comment's state events then answers both
-	// of the arm's tests of them (asof.CommentCreatedAndUnchanged, the lateral s): a creating event
-	// at or before the cut is required (s.created), since a seeded or retained comment can get an
-	// edit version without one, and the updated_since filter takes the present row's edited_at
-	// where no state event of the comment is after the cut (s.unchanged,
-	// searchAsOfMeaningCommentEditedAt). The issue's present row is read once, for both its project,
+	// Read the present comment and one summary of its state events first
+	// (asof.CommentCreatedAndUnchanged, the lateral s). Require a creating event at or before the
+	// cut (s.created), since a seeded or retained comment can get an edit version without one,
+	// and apply the exact at-cut updated_since filter (searchAsOfWrittenSince): the present
+	// edited_at where no state event is after the cut (s.unchanged), otherwise the shadow's
+	// (searchAsOfMeaningCommentEditedAt). OFFSET 0 isolates comments that pass creation, deletion
+	// and written-time eligibility before reading their text versions or metadata.
+	// The issue's present row is read once, for both its project,
 	// which no write changes (searchAsOfIssueProject), and its status at the cut
 	// (searchAsOfIssueStatus), and only where the project test or the status filter needs it: the
 	// lateral present_issue is gated on the search naming a project ($2) or a status. The gate names
@@ -783,13 +785,14 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 			`jsonb_build_object('issue_key', c.issue_key, 'artifact_id', c.artifact_id, 'anchor', c.anchor, 'owner_project', p.key,
                    'owner_slug', a.slug, 'owner_name', a.name, 'created_at', c.created_at)`, `
                 from (
-                  select present_comment.*
-                    from public.comments present_comment
-                    join `+searchAsOfVersionThen("comment", "present_comment", cut)+` on v.body = present_comment.body
-                   where present_comment.id = `+windowItemUUID+` and present_comment.deleted_at is null
+                  select c.*
+                    from public.comments c
+                    cross join lateral (`+asof.CommentCreatedAndUnchanged("c", cut)+`) s, q
+                   where c.id = `+windowItemUUID+` and c.deleted_at is null and s.created`+
+				searchAsOfWrittenSince(searchAsOfMeaningCommentEditedAt, "c.created_at")+`
                   offset 0
                 ) c
-                cross join lateral (`+asof.CommentCreatedAndUnchanged("c", cut)+`) s
+                join `+searchAsOfVersionThen("comment", "c", cut)+` on v.body = c.body
                 left join lateral (
                   select present_issue.key, present_issue.project_key, present_issue.status, present_issue.updated_at
                     from public.issues present_issue
@@ -798,9 +801,9 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                 ) present_issue on true
                 left join artifacts a on a.id = c.artifact_id
                 left join meaning_projects p on p.key = a.project_key, q
-               where s.created`+
+               where true`+
 				project("coalesce(present_issue.project_key, p.key)")+
-				searchAsOfPostRowFilters(searchAsOfIssueStatus("present_issue", cut), "c", searchAsOfMeaningCommentEditedAt), searchWindowLimit)) + `,
+				searchStatusFilter(searchAsOfIssueStatus("present_issue", cut))+searchAuthorFilter("c.author"), searchWindowLimit)) + `,
 ` + searchMeaningCommentJoinedProjection + ",\n"
 	askProject := " and " + searchAsOfAsksOfEveryProject
 	messageProject := project(searchAsOfIssueProject("m.issue_key"))
