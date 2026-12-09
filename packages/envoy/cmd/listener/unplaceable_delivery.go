@@ -7,6 +7,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"sync"
 	"time"
@@ -213,28 +214,34 @@ func noRecordAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMe
 // ERROR line alone (offerAgentDeliveryToLegion). Each listener that decides the message - the one
 // the session's interest row names, or every listener when no row does - hands it off under the
 // one MsgId, so the stream stores it once. Only a message no daemon took has the session's wake
-// reported (reportNoRecordWake).
+// reported (reportNoRecordWake), whose project is that of the registry entry the offer read.
 func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
-	if offerAgentDeliveryToLegion(cfg, message, item, sessionID) {
+	offered, read := offerAgentDeliveryToLegion(cfg, message, item, sessionID)
+	if offered {
 		return
 	}
-	reportNoRecordWake(cfg, message, item, sessionID)
+	reportNoRecordWake(cfg, message, item, sessionID, read)
 }
 
 // reportNoRecordWake reports the wake of sessionID, a session with no record whose message no
-// Legion daemon took (decideNoRecordAgentMessage), with one publish the stream must store
-// (storeAgentWake), and settles the message on its answer. The report is keyed on item's event id,
+// Legion daemon took (decideNoRecordAgentMessage), with one attempt the stream must store on the
+// shared wake subject and, where the session's registry entry names a project, on that project's
+// (storeAgentWake), and settles the message on its answer. The project is the one the entry read
+// names (read, the hand-off's read of it), or, where the hand-off made no read, the one a read
+// made here names, bounded by legionRegistryReadBound on cfg's clock, which can add that bound to
+// one delivery of a message no session and no daemon answers (agentWakeProject); a wake of no
+// known project is counted (wakesWithoutProjectMetric). The report is keyed on item's event id,
 // the stored message's (agentWakeID), as the send route's report of the same message is
-// (reportAgentWake), so the stream keeps one report of the message whichever listeners decide it,
-// and a report it already held under that key counts as stored. A stored report is logged and
-// counted delivery_status="wake_reported", and the message is acknowledged; its attempt entry
-// stays, so a redelivery an acknowledgement lost on the wire brings is an attempt-dedupe skip and
-// reports no second wake. A report the stream did not store sends the message back for the agent
-// wait, so its next delivery reads the record again and tries the report again; it takes a free
-// slot when there is one, and is sent back whether or not it got one. At the stream's last delivery
-// (consumerMaxDeliver), or with nothing that redelivers or bounds the message - a core delivery, or
-// metadata that does not parse - a report not stored is logged and the message is acknowledged,
-// since the stream sends it no more.
+// (reportAgentWake), so the stream keeps one report of the message on each subject whichever
+// listeners decide it, and a copy it already held under that key counts as stored. A stored
+// report is logged and counted delivery_status="wake_reported", and the message is acknowledged;
+// its attempt entry stays, so a redelivery an acknowledgement lost on the wire brings is an
+// attempt-dedupe skip and reports no second wake. A report the stream did not store both copies
+// of sends the message back for the agent wait, so its next delivery reads the record again and
+// tries the report again; it takes a free slot when there is one, and is sent back whether or not
+// it got one. At the stream's last delivery (consumerMaxDeliver), or with nothing that redelivers
+// or bounds the message - a core delivery, or metadata that does not parse - a report not stored
+// is logged and the message is acknowledged, since the stream sends it no more.
 //
 // An edge listener reports no wake (cfg.edge): its grant may not publish the wake topic
 // (natsgrant.Edge), so the stream would never store the report and the message would be sent
@@ -242,7 +249,7 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 // delivery_status="wake_left_to_shared". The shared listeners read the same message from their own
 // durables and report the wake when no listener holds the session's interest row. A session whose
 // row the edge holds gets no wake from any listener.
-func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
+func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, read legionEntryRead) {
 	if cfg.edge != nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
@@ -254,7 +261,9 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		message.finalize(false)
 		return
 	}
-	err := storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID, item.EventID)
+	project := agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, read)
+	project.count(cfg.wakesWithoutProject, wakeKindAgent)
+	err := storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID, item.EventID, project)
 	if err == nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,

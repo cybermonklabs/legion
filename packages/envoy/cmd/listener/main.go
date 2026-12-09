@@ -111,6 +111,12 @@ type listenerDeps struct {
 	// share of its traffic is going to sessions that have stopped answering, before any of them
 	// reaches the gone horizon.
 	sendsToUnresponsive *metrics.Counter
+	// wakesWithoutProject counts the wake reports the routes decide that name no project the
+	// listener knows (wakesWithoutProjectMetric): a role wake of a role that is no Legion role
+	// token, and an agent wake of a session whose registry entry is missing or unread. It is the
+	// counter the delivery paths count theirs on (listenerDeliveryHandlerConfig.wakesWithoutProject);
+	// nil counts nothing, which is what every test that builds listenerDeps itself runs with.
+	wakesWithoutProject *metrics.Counter
 	// senderLimit is the operator's limit on the messages each agent session sends through this
 	// listener (sender_limit.go). nil is no limit, which is what every test that builds
 	// listenerDeps itself runs with.
@@ -1476,6 +1482,9 @@ func main() {
 	startSample := []metrics.GaugeSample{{Labels: [][2]string{{"machine", cfg.MachineID}}, Value: processStart.Unix()}}
 	met.NewGaugeSetFunc(startTimeMetric, "When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment", func() []metrics.GaugeSample { return startSample })
 	fanoutUnresponsiveSkips := met.NewCounter("envoy_fanout_unresponsive_skipped_total", "Topic deliveries to a session past the live window that were not made: a push not sent, or an ad-hoc topic send's receipt not waited for; the message is stored for the session either way")
+	// The wake reports of no project this listener knows, each series declared at 0 from the
+	// start (newWakesWithoutProjectCounter), counted by the routes and the delivery paths alike.
+	wakesWithoutProject := newWakesWithoutProjectCounter(met)
 	// The kept role lanes' outcomes, none labelled by role: a deployment sees unboundedly many
 	// role tokens, and each would be a series of its own for the process's life.
 	roleKeptExpired := met.NewCounter("envoy_role_kept_expired_total", "Kept role copies a walk dropped at the end of their keep window, whether or not a session held the role, by who kept them (kept_by: listener, Dispatch's delivery of a post through the publish route among them, dispatch_outbox, or dispatch_keep_for) and whether the keep window had ended more than an hour before the drop with no walk's claim on the copy (stale)")
@@ -1922,6 +1931,7 @@ func main() {
 		roleKeptExpiredUnaccounted: roleKeptExpiredUnaccounted,
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
+		wakesWithoutProject:     wakesWithoutProject,
 
 		unplaceableRetryWindow: unplaceableRetryWindow,
 		// One set of agent messages held back for the wait, for the life of the process, shared
@@ -2087,6 +2097,7 @@ func main() {
 		confirmed:    dedupe.New(10 * time.Minute),
 
 		sendsToUnresponsive: sendsToUnresponsive,
+		wakesWithoutProject: wakesWithoutProject,
 		senderLimit:         senderMessageLimit,
 		dispatchPrincipal:   dispatchPrincipal,
 		relaySockets:        sockets,
@@ -2270,12 +2281,12 @@ func main() {
 		cistore.StartSummaryLoop(summaryCtx, ciStore, publisher, ciDebounce, listenerCISummaryTick, ciLegacyHeld, logger)
 	}
 
-	// Phase 6b3: Say we are alive and reporting, now and every listenerReadyInterval, on the one
-	// topic the Legion daemons read wakes of released issue pods from. Without it a daemon
-	// cannot tell "the listener sends no reports" from "the listener has nothing to report", so
-	// it releases nothing: this is the positive signal that lets release run at all. It shares
-	// summaryCtx, which the shutdown cancels. An edge listener reports no wake, so it says
-	// nothing here either.
+	// Phase 6b3: Say we are alive and reporting, now and every listenerReadyInterval, on the shared
+	// wake subject alone, which every Legion daemon reads wakes of released issue pods from.
+	// Without it a daemon cannot tell "the listener sends no reports" from "the listener has
+	// nothing to report", so it releases nothing: this is the positive signal that lets release
+	// run at all. It shares summaryCtx, which the shutdown cancels. An edge listener reports no
+	// wake, so it says nothing here either.
 	if edge == nil {
 		startListenerReadyReports(summaryCtx, client, logger, listenerReadyInterval)
 	}

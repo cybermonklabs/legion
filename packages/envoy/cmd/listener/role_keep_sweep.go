@@ -587,8 +587,10 @@ func takenRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig) map[stri
 // copy still inside its keep window where that lane's handover with no holder stopped, holds a
 // copy the listener kept with at least twenty minutes of its keep window left (keptLaneWakesItsRole).
 // The report is published once, under the message id of the interval the listener's clock falls in
-// (publishSweptRoleWake), so every listener that sweeps the role in that interval names the same
-// report and the stream stores one. A lane whose copies read nothing that answers is passed over
+// (publishSweptRoleWake), on the shared wake subject and on the wake subject of the project the
+// role's token names, so every listener that sweeps the role in that interval names the same
+// report and the stream stores one on each subject; a role of no project is counted
+// (wakesWithoutProjectMetric). A lane whose copies read nothing that answers is passed over
 // under a debug line, and the next sweep reads it again. It runs after the
 // sweep's handover of the role has given back the role's guard, so neither this read, which can
 // take up to roleKeepDrainWindow, nor the report's publish holds up a handover of the role that
@@ -617,7 +619,7 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		wakes = wakes || laneWakes
 	}
 	if wakes {
-		publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, role, now)
+		publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, cfg.wakesWithoutProject, role, now)
 	}
 }
 

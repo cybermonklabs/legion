@@ -1,0 +1,743 @@
+package main
+
+// The two copies of a wake report of a known project: the producers of list 1 store each report
+// on the shared wake subject, notifications.legion.wake, which every daemon of today reads, and on
+// the wake subject of the report's project, notifications.legion.<token>.wake, one envelope but for
+// its topic. Each row reads what the stream stores on each subject (readStored), never only what a
+// core subscription hears.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// The project of the rows, project A of c-ci-wakes, and its wake subject and another project's,
+// spelled out rather than built with contracts.LegionWakeSubject, so a listener that names a
+// project's wake subject another way fails the rows.
+const (
+	wakeRowProject        = "acme"
+	wakeRowProjectSubject = "notifications.legion.acme.wake"
+	wakeRowOtherSubject   = "notifications.legion.other.wake"
+	// wakeRowPrincipal is Dispatch's verified principal on the rows' routes, the one caller whose
+	// send may carry a role mark (dispatchFieldRefusal).
+	wakeRowPrincipal = "system:serviceaccount:dispatch:wake-rows"
+)
+
+// wakeCopiesRig is a listener's /v1 routes and delivery configuration over one bus, its bounds
+// held to the give-up (newWakeKeyRig), with a Legion agent registry its hand-off reads and no
+// project of which answers, so no message is handed off and every wake is raised. The routes take
+// Dispatch's principal (wakeRowPrincipal).
+type wakeCopiesRig struct {
+	*senderLimitRig
+	agents *legionagents.Store
+	// issues numbers the issues of the rows' role tokens, so no two rows of a rig name one role.
+	issues atomic.Int64
+}
+
+func newWakeCopiesRig(t *testing.T) *wakeCopiesRig {
+	t.Helper()
+	rig := newWakeKeyRig(t)
+	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn, legionagents.WithReplicas(1),
+		legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open the legion agent registry: %v", err)
+	}
+	registry := newLegionAgentRegistry(agents)
+	handoff := &legionHandoff{client: rig.harness.client, registry: rig.harness.registry, sessions: rig.harness.sessions,
+		agents: registry, logger: rig.deps.delivery.logger, clock: heldToTheGiveUp(t)}
+	rig.deps.legionAgents = registry
+	rig.deps.handoff = handoff
+	rig.deps.delivery.handoff = handoff
+	useDispatchPrincipal(rig.deps, wakeRowPrincipal)
+	return &wakeCopiesRig{senderLimitRig: rig, agents: agents}
+}
+
+// cfg is the rig's delivery configuration, the one its routes read (listenerDeps.delivery).
+func (rig *wakeCopiesRig) cfg() listenerDeliveryHandlerConfig {
+	return *rig.deps.delivery
+}
+
+// role is a role token of project, legion-<project>-<project>-<n>-reviewer, of an issue no other
+// role of the rig names.
+func (rig *wakeCopiesRig) role(project string) string {
+	return legionclaim.RoleToken(project, fmt.Sprintf("%s-%d", strings.ToUpper(project), rig.issues.Add(1)), "reviewer")
+}
+
+// agentOf writes sessionID's entry in the Legion agent registry, naming project, as the daemon
+// writes one (legionagents.Store.Put). The rig writes no answering record of any project, so the
+// hand-off answers no message of the session.
+func (rig *wakeCopiesRig) agentOf(t *testing.T, sessionID, project string) {
+	t.Helper()
+	issue := fmt.Sprintf("%s-%d", strings.ToUpper(project), rig.issues.Add(1))
+	entry := legionagents.Entry{
+		SessionID: sessionID, LegionProject: project, Issue: issue, Role: "implementer",
+		RoleToken: legionclaim.RoleToken(project, issue, "implementer"), Title: "a released agent of " + project,
+		Harness: "omp", StartedAt: "2026-12-09T00:00:00Z",
+	}
+	if _, err := rig.agents.Put(testwait.Context(t), entry); err != nil {
+		t.Fatalf("write %s's registry entry naming %s: %v", sessionID, project, err)
+	}
+}
+
+// sendMarked sends a message to target marked with role from Dispatch's principal, naming
+// sourceSession as its sender, none where it is empty, and answers the status and body.
+func (rig *wakeCopiesRig) sendMarked(t *testing.T, target, role, sourceSession string) (int, string) {
+	t.Helper()
+	body := map[string]any{"target_session": target, "role": role, "source": "dispatch", "message": "for the role's holder"}
+	if sourceSession != "" {
+		body["source_session"] = sourceSession
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := postJSON("/v1/messages/send", string(encoded))
+	request = request.WithContext(withVerifiedPrincipal(request.Context(), wakeRowPrincipal))
+	recorder := httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, request)
+	return recorder.Code, recorder.Body.String()
+}
+
+// publishToRole publishes a message that names no sender to role's topic through the rig's routes,
+// and answers the status and body.
+func (rig *wakeCopiesRig) publishToRole(t *testing.T, role string) (int, string) {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, postJSON("/v1/messages/publish", messageJSON(t, map[string]any{
+		"topic": contracts.RoleTopicPrefix + role, "message": "is anyone there?",
+	}, nil)))
+	return recorder.Code, recorder.Body.String()
+}
+
+// store stores item on its own topic, as a publisher does, and answers its stream sequence.
+func (rig *wakeCopiesRig) store(t *testing.T, item contracts.Envelope) uint64 {
+	t.Helper()
+	ack, err := rig.harness.client.JS().Publish(item.Topic, marshalListenerEnvelope(t, item))
+	if err != nil {
+		t.Fatalf("store %s on %s: %v", item.EventID, item.Topic, err)
+	}
+	return ack.Sequence
+}
+
+// projectCopyHeld is a listener client of the rig's account that reaches the server through a
+// proxy holding back each publish on project A's wake subject whose message names name
+// (testnats.Proxy.Withhold): that copy's publish is sent and goes unanswered, as one whose answer a
+// network lost, until its bound on its caller's clock ends it (wakeReportAttemptBound, which
+// endHeldAttempt moves past), while every other publish and read of the client crosses at once.
+// The copy that Withheld.Release sends on reaches the stream late, as such a copy does, and the
+// next attempt finds it stored under its message id. The client's own timers and its bound on an
+// acknowledgement are held to the give-up, so the caller's bound alone ends the held publish.
+func (rig *wakeCopiesRig) projectCopyHeld(t *testing.T, name string) (*bus.Client, *testnats.Withheld) {
+	t.Helper()
+	proxy := testnats.StartProxy(t, rig.url)
+	client, err := bus.Connect([]string{proxy.URL()}, answeredRequests(t), bus.WithClock(heldToTheGiveUp(t)),
+		bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	if err != nil {
+		t.Fatalf("connect through the proxy: %v", err)
+	}
+	t.Cleanup(client.Close)
+	return client, proxy.Withhold(wakeRowProjectSubject, name)
+}
+
+// endHeldAttempt waits until withheld holds back the project copy's publish of an attempt bounded
+// on fake, and moves fake to that attempt's bound (wakeReportAttemptBound), so the attempt ends
+// unanswered. It fails the test when ended reports that the producer ended first, having published
+// no project copy.
+func endHeldAttempt(t *testing.T, fake *clocktest.Fake, withheld *testnats.Withheld, ended func() bool) {
+	t.Helper()
+	testwait.Until(t, "the project copy's publish to be held back, or the producer to end", func() (bool, bool) {
+		select {
+		case <-withheld.Held():
+			return true, true
+		default:
+		}
+		return false, ended()
+	})
+	select {
+	case <-withheld.Held():
+	default:
+		t.Fatalf("the producer ended having published no copy on %s", wakeRowProjectSubject)
+	}
+	bound := fake.Now().Add(wakeReportAttemptBound())
+	fake.AwaitArmedAt(t, "the bound of the attempt whose project copy is held back", bound)
+	fake.Set(bound)
+}
+
+// wakeRaised is a wake report a row raised: its kind, the role or session it names, and its key,
+// the stream message id of its shared copy, or the start of that key where the row cannot know the
+// rest of it (a key of the report's own, or of the interval its producer's clock fell in).
+type wakeRaised struct {
+	kind, name, key string
+	keyPrefix       bool
+}
+
+// wakeProducer is one call site of list 1 that raises a wake of a known project, and a row that
+// drives it through the listener's own code on a rig, raising one wake of project.
+type wakeProducer struct {
+	site  string
+	raise func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised
+}
+
+// wakeProducers is one row for each call site of list 1 but listener_ready's, which names no
+// project.
+func wakeProducers() []wakeProducer {
+	return []wakeProducer{
+		{
+			site: "send_role.go handOffOrKeepRoleSend: a marked send that names no source session, refused 404",
+			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
+				role := rig.role(project)
+				if status, body := rig.sendMarked(t, "ses_wake_row_unkept_"+id.New(), role, ""); status != http.StatusNotFound {
+					t.Fatalf("the marked send to %s that names no source session: status %d, body %s; want 404", role, status, body)
+				}
+				awaitNoWakeInFlight(t, rig.deps.wakes)
+				return wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}
+			},
+		},
+		{
+			site: "send_role.go handOffOrKeepRoleSend: a marked send kept for the role's next holder",
+			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
+				role := rig.role(project)
+				if status, body := rig.sendMarked(t, "ses_wake_row_kept_"+id.New(), role, "ses_wake_row_kept_sender"); status != http.StatusAccepted {
+					t.Fatalf("the marked send to %s that names its sender: status %d, body %s; want 202 kept", role, status, body)
+				}
+				awaitNoWakeInFlight(t, rig.deps.wakes)
+				return wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}
+			},
+		},
+		{
+			site: "confirmed.go roleSend.noHolder: a role publish no live session holds",
+			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
+				role := rig.role(project)
+				if status, body := rig.publishToRole(t, role); status != http.StatusNotFound {
+					t.Fatalf("the publish to %s, which no session holds: status %d, body %s; want 404", role, status, body)
+				}
+				awaitNoWakeInFlight(t, rig.deps.wakes)
+				return wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}
+			},
+		},
+		{
+			site: "role_keep_sweep.go raiseKeptRoleWake: the sweep's role wake",
+			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
+				role := rig.role(project)
+				cfg := rig.cfg()
+				keepWakingCopy(t, cfg, role)
+				raiseKeptRoleWake(testwait.Context(t), cfg, role, []keptLaneWait{{lane: keptLane{role: role}, from: 1}})
+				return wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.role." + role + ".", keyPrefix: true}
+			},
+		},
+		{
+			site: "api.go sendHandler: a send to a session that has only a known-session record",
+			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
+				target := "ses_wake_row_sent_" + id.New()
+				rig.agentOf(t, target, project)
+				rig.recorded(t, target, nil)
+				sent := rig.sendFrom(t, "ses_wake_row_sender", target, nil)
+				sent.requireStatus(t, "the send to the stopped session", http.StatusOK)
+				awaitNoWakeInFlight(t, rig.deps.wakes)
+				return wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, sent.EventID)}
+			},
+		},
+		{
+			site: "unplaceable_delivery.go reportNoRecordWake: the durable's agent wake",
+			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
+				target := "ses_wake_row_durable_" + id.New()
+				rig.agentOf(t, target, project)
+				item := listenerTestEnvelope(contracts.LegacyAgentSubject(target), "wake-row-"+target)
+				handFollowedMessage(t, rig.harness.client, durableTestHandler(t, rig.cfg()), rig.store(t, item))
+				if reports := deliveryRecords(t, rig.harness.logs.String(), "listener agent wake reported"); !slices.ContainsFunc(reports, func(r deliveryRecord) bool {
+					return r.SessionID == target && r.EventID == item.EventID
+				}) {
+					t.Fatalf("the durable logged no wake of %s for event %s; its wake lines: %+v", target, item.EventID, reports)
+				}
+				return wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, item.EventID)}
+			},
+		},
+		{
+			site: "followed_wake.go reportFollowedWakes: a message on a topic a stopped session follows",
+			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
+				follower := "ses_wake_row_follower_" + id.New()
+				topic := "notifications.team.wake-row-" + strings.ToLower(id.New())
+				rig.agentOf(t, follower, project)
+				putWakeFollower(t, rig.harness, follower, topic, true)
+				item := listenerTestEnvelope(topic, "wake-row-"+topic)
+				handFollowedMessage(t, rig.harness.client, durableTestHandler(t, rig.cfg()), rig.store(t, item))
+				return wakeRaised{kind: wakeKindFollowed, name: follower, key: "legion.wake.followed." + follower + "." + topic + ".", keyPrefix: true}
+			},
+		},
+	}
+}
+
+// keepWakingCopy keeps one message on role's kept lane that the sweep's read of the lane wakes
+// its role for (keptLaneWakesItsRole): a copy the listener kept, young, with its hour ahead of it.
+func keepWakingCopy(t *testing.T, cfg listenerDeliveryHandlerConfig, role string) {
+	t.Helper()
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "wake-row-kept-"+role)
+	if _, err := keepRoleMessage(cfg, role, item, bus.Keep{}); err != nil {
+		t.Fatalf("keep a copy on %s's kept lane: %v", role, err)
+	}
+}
+
+// wakeCopy is one copy of a wake report the stream holds on a wake subject: its sequence, the
+// subject that stores it, its stream message id, its bytes, and its envelope and payload.
+type wakeCopy struct {
+	seq     uint64
+	subject string
+	msgID   string
+	data    []byte
+	item    contracts.Envelope
+	report  wakeReport
+}
+
+func (c wakeCopy) String() string {
+	return fmt.Sprintf("{seq %d on %s, msg id %q, event %s, dedupe key %q, topic %s}", c.seq, c.subject, c.msgID, c.item.EventID, c.item.DedupeKey, c.item.Topic)
+}
+
+// isWakeSubjectForm reports whether subject is the shared wake subject or a project's,
+// notifications.legion.<one token>.wake, as this file spells them.
+func isWakeSubjectForm(subject string) bool {
+	if subject == bus.LegionWakeTopic {
+		return true
+	}
+	rest, legion := strings.CutPrefix(subject, "notifications.legion.")
+	token, wake := strings.CutSuffix(rest, ".wake")
+	return legion && wake && token != "" && !strings.Contains(token, ".")
+}
+
+// wakeReportNames reports whether report is of kind and names name: the role of a role wake, the
+// session of an agent or followed-topic wake, and any listener_ready report for an empty name.
+func wakeReportNames(report wakeReport, kind, name string) bool {
+	if report.Kind != kind {
+		return false
+	}
+	switch kind {
+	case wakeKindRole:
+		return report.Role == name
+	case wakeKindAgent, wakeKindFollowed:
+		return report.Session == name
+	}
+	return name == ""
+}
+
+// storedWakeCopies is every copy of a wake report of kind naming name (wakeReportNames) that the
+// stream on client's server holds on any wake subject, by subject, in stream order, read from the
+// stream itself.
+func storedWakeCopies(t *testing.T, client *bus.Client, kind, name string) map[string][]wakeCopy {
+	t.Helper()
+	messages, err := readStored(testwait.Context(t), client, contracts.LegionNoticeTopicPrefix+">")
+	if err != nil {
+		t.Fatalf("read what the stream holds under %s>: %v", contracts.LegionNoticeTopicPrefix, err)
+	}
+	copies := map[string][]wakeCopy{}
+	for _, message := range messages {
+		if !isWakeSubjectForm(message.Subject) {
+			continue
+		}
+		copy := wakeCopy{seq: message.Sequence, subject: message.Subject, msgID: message.MsgID, data: message.Data}
+		if err := json.Unmarshal(message.Data, &copy.item); err != nil {
+			t.Fatalf("decode the wake report at %d on %s: %v", message.Sequence, message.Subject, err)
+		}
+		if err := json.Unmarshal([]byte(copy.item.Payload), &copy.report); err != nil {
+			t.Fatalf("decode the payload of the wake report at %d on %s: %v", message.Sequence, message.Subject, err)
+		}
+		if wakeReportNames(copy.report, kind, name) {
+			copies[message.Subject] = append(copies[message.Subject], copy)
+		}
+	}
+	return copies
+}
+
+// envelopeButTopic is a stored envelope's fields, every one but its topic.
+func envelopeButTopic(t *testing.T, data []byte) map[string]any {
+	t.Helper()
+	var fields map[string]any
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatalf("decode a stored envelope %s: %v", data, err)
+	}
+	delete(fields, "topic")
+	return fields
+}
+
+// requireOneWakeOnEachSubject fails the test unless copies, a wake's copies as storedWakeCopies
+// reads them, are one copy on the shared subject and one on projectSubject and none on any other
+// subject: the shared copy under raised's key, as its stream message id and its dedupe key, with
+// the event id keyedEventID makes of it, the project copy under that key with its subject
+// appended (bus.ForwardMsgID), each copy's topic the subject that stores it, and the two one
+// envelope but for their topics. It answers the shared copy.
+func requireOneWakeOnEachSubject(t *testing.T, what string, copies map[string][]wakeCopy, raised wakeRaised, projectSubject string) wakeCopy {
+	t.Helper()
+	for subject, held := range copies {
+		if subject != bus.LegionWakeTopic && subject != projectSubject {
+			t.Errorf("%s: the stream holds %v on %s, which is neither the shared wake subject nor %s", what, held, subject, projectSubject)
+		}
+	}
+	shared, project := copies[bus.LegionWakeTopic], copies[projectSubject]
+	if len(shared) != 1 || len(project) != 1 {
+		t.Fatalf("%s: the stream holds %v on %s and %v on %s, want one copy on each", what, shared, bus.LegionWakeTopic, project, projectSubject)
+	}
+	key := shared[0].msgID
+	if raised.keyPrefix && !strings.HasPrefix(key, raised.key) || !raised.keyPrefix && key != raised.key {
+		t.Errorf("%s: the shared copy is stored under msg id %q, want the report's key %q (a prefix: %t)", what, key, raised.key, raised.keyPrefix)
+	}
+	if item := shared[0].item; item.Topic != bus.LegionWakeTopic || item.DedupeKey != key || item.EventID != keyedEventID(key) {
+		t.Errorf("%s: the shared copy %v carries topic %s, dedupe key %q and event %s; want %s, its msg id, and the event id made of it",
+			what, shared[0], item.Topic, item.DedupeKey, item.EventID, bus.LegionWakeTopic)
+	}
+	if want := bus.ForwardMsgID(key, projectSubject); project[0].msgID != want {
+		t.Errorf("%s: the project copy is stored under msg id %q, want %q", what, project[0].msgID, want)
+	}
+	if project[0].item.Topic != projectSubject {
+		t.Errorf("%s: the project copy carries topic %s, want the subject that stores it, %s", what, project[0].item.Topic, projectSubject)
+	}
+	if sharedFields, projectFields := envelopeButTopic(t, shared[0].data), envelopeButTopic(t, project[0].data); !reflect.DeepEqual(sharedFields, projectFields) {
+		t.Errorf("%s: the two copies differ but for their topic:\nshared:  %s\nproject: %s", what, shared[0].data, project[0].data)
+	}
+	return shared[0]
+}
+
+// requireSharedWakeAlone fails the test unless copies are one copy on the shared wake subject and
+// none on any other wake subject, and answers it.
+func requireSharedWakeAlone(t *testing.T, what string, copies map[string][]wakeCopy) wakeCopy {
+	t.Helper()
+	for subject, held := range copies {
+		if subject != bus.LegionWakeTopic {
+			t.Errorf("%s: the stream holds %v on %s, want the wake on %s alone", what, held, subject, bus.LegionWakeTopic)
+		}
+	}
+	shared := copies[bus.LegionWakeTopic]
+	if len(shared) != 1 {
+		t.Fatalf("%s: the stream holds %v on %s, want one copy", what, shared, bus.LegionWakeTopic)
+	}
+	return shared[0]
+}
+
+// wakeSubjectConsumer is a pull consumer on the rig's stream that filters subject alone, as a
+// daemon's wake durable filters its wake subject, made before anything is stored there so it
+// reads from the stream's start.
+func wakeSubjectConsumer(t *testing.T, client *bus.Client, name, subject string) *natsgo.Subscription {
+	t.Helper()
+	js := client.JS()
+	if _, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+		Durable: name, FilterSubject: subject, AckPolicy: natsgo.AckExplicitPolicy, DeliverPolicy: natsgo.DeliverAllPolicy,
+	}); err != nil {
+		t.Fatalf("create the consumer %s of %s: %v", name, subject, err)
+	}
+	t.Cleanup(func() { _ = js.DeleteConsumer(bus.Stream, name) })
+	subscription, err := js.PullSubscribe(subject, name, natsgo.Bind(bus.Stream, name))
+	if err != nil {
+		t.Fatalf("bind the consumer %s: %v", name, err)
+	}
+	t.Cleanup(func() { _ = subscription.Unsubscribe() })
+	return subscription
+}
+
+// consumedWakes fetches n messages from consumer, each acknowledged, with a waiting pull bound by
+// the test's own deadline, and then requires the consumer to hold no message more, and answers the
+// wake reports they carry.
+func consumedWakes(t *testing.T, client *bus.Client, consumer *natsgo.Subscription, name string, n int) []wakeCopy {
+	t.Helper()
+	var read []wakeCopy
+	for len(read) < n {
+		messages, err := consumer.Fetch(n-len(read), natsgo.Context(testwait.Context(t)))
+		if err != nil {
+			t.Fatalf("the consumer %s read %d messages, want %d: %v", name, len(read), n, err)
+		}
+		for _, message := range messages {
+			copy := wakeCopy{subject: message.Subject, msgID: message.Header.Get(natsgo.MsgIdHdr), data: message.Data}
+			if err := json.Unmarshal(message.Data, &copy.item); err != nil {
+				t.Fatalf("decode the message %s read on %s: %v", message.Data, message.Subject, err)
+			}
+			if err := json.Unmarshal([]byte(copy.item.Payload), &copy.report); err != nil {
+				t.Fatalf("decode the payload of the message read on %s: %v", message.Subject, err)
+			}
+			if err := message.Ack(); err != nil {
+				t.Fatalf("acknowledge the message read on %s: %v", message.Subject, err)
+			}
+			read = append(read, copy)
+		}
+	}
+	info, err := client.JS().ConsumerInfo(bus.Stream, name)
+	if err != nil {
+		t.Fatalf("read the consumer %s: %v", name, err)
+	}
+	if info.NumPending != 0 {
+		t.Fatalf("the consumer %s holds %d messages past the %d it was to read", name, info.NumPending, n)
+	}
+	return read
+}
+
+// requireConsumerHoldsNothing fails the test when the consumer name has any message to deliver.
+func requireConsumerHoldsNothing(t *testing.T, client *bus.Client, name string) {
+	t.Helper()
+	info, err := client.JS().ConsumerInfo(bus.Stream, name)
+	if err != nil {
+		t.Fatalf("read the consumer %s: %v", name, err)
+	}
+	if info.NumPending != 0 || info.Delivered.Stream != 0 {
+		t.Fatalf("the consumer %s holds %d messages and has delivered through %d, want none", name, info.NumPending, info.Delivered.Stream)
+	}
+}
+
+// A daemon of today reads the shared wake subject alone, on a consumer that filters it. During the
+// move it still gets one wake of each producer of a project's wake, whose project copy it never
+// reads.
+func TestAWakeOnTheSharedSubjectStillReachesADaemonThatReadsOnlyIt(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	consumer := wakeSubjectConsumer(t, rig.harness.client, "daemon-of-today", bus.LegionWakeTopic)
+	producers := wakeProducers()
+	raised := make([]wakeRaised, len(producers))
+	for i, producer := range producers {
+		raised[i] = producer.raise(t, rig, wakeRowProject)
+	}
+	read := consumedWakes(t, rig.harness.client, consumer, "daemon-of-today", len(producers))
+	for i, producer := range producers {
+		var got []wakeCopy
+		for _, copy := range read {
+			if wakeReportNames(copy.report, raised[i].kind, raised[i].name) {
+				got = append(got, copy)
+			}
+		}
+		if len(got) != 1 || got[0].subject != bus.LegionWakeTopic || got[0].item.Topic != bus.LegionWakeTopic {
+			t.Errorf("%s: the daemon that reads %s alone read %v of the wake, want one copy there", producer.site, bus.LegionWakeTopic, got)
+		}
+	}
+}
+
+// Two listeners build one keyed wake, the sweep's role wake of one interval, each at a time of its
+// own clock. The first stores its shared copy, and its project copy's publish goes unanswered and
+// never reaches the stream (projectCopyHeld, never released); the second meets the duplicate answer
+// on the shared subject and stores the project copy, which completes the report, so it logs it
+// published. The project copy is the shared copy the stream holds, the first listener's, but for
+// its topic, and each subject holds one copy.
+func TestARacedKeyedWakeStoresTheWinningEnvelopeOnTheProjectSubject(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	role := rig.role(wakeRowProject)
+	second := rig.cfg()
+	keepWakingCopy(t, second, role)
+	// Both clocks fall in one interval of the sweep (roleWakeInterval), so both name one report
+	// (sweptRoleWakeID), a second apart.
+	at := time.Now().Truncate(roleWakeInterval).Add(time.Second)
+	first := second
+	first.now = func() time.Time { return at }
+	held, withheld := rig.projectCopyHeld(t, role)
+	attemptClock := clocktest.New(time.Unix(0, 0))
+	first.client, first.clock = held, attemptClock
+	second.client = setupPublishTestClient(t)
+	second.now = func() time.Time { return at.Add(time.Second) }
+	secondLogs := &lockedBuffer{}
+	second.logger = logging.NewWithWriter("second-listener", secondLogs)
+	waiting := []keptLaneWait{{lane: keptLane{role: role}, from: 1}}
+
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		raiseKeptRoleWake(testwait.Context(t), first, role, waiting)
+	}()
+	endHeldAttempt(t, attemptClock, withheld, func() bool {
+		select {
+		case <-passed:
+			return true
+		default:
+			return false
+		}
+	})
+	testwait.Receive(t, "the first listener's pass to end", passed)
+	if copies := storedWakeCopies(t, rig.harness.client, wakeKindRole, role); len(copies[bus.LegionWakeTopic]) != 1 || len(copies[wakeRowProjectSubject]) != 0 {
+		t.Fatalf("the first listener's sweep left %v, want its shared copy alone", copies)
+	}
+	raiseKeptRoleWake(testwait.Context(t), second, role, waiting)
+	if published := secondLogs.Lines("legion wake report published"); !strings.Contains(published, role) || !strings.Contains(published, wakeRowProjectSubject) {
+		t.Errorf("the second listener did not log the report it completed as published on both subjects; its log:\n%s", secondLogs.String())
+	}
+	key := sweptRoleWakeID(role, at)
+	shared := requireOneWakeOnEachSubject(t, "the raced sweep wake", storedWakeCopies(t, rig.harness.client, wakeKindRole, role),
+		wakeRaised{kind: wakeKindRole, name: role, key: key}, wakeRowProjectSubject)
+	if shared.report.At != at.UnixMilli() {
+		t.Errorf("the shared copy is dated %d, want the first listener's %d", shared.report.At, at.UnixMilli())
+	}
+}
+
+// A wake of a project reaches that project's wake subject and the shared one, and no other
+// project's: a message to a session of P, a project of its own (at this base no project has a
+// private form of its subjects, so P's wake goes on notifications.legion.<P>.wake as any project's
+// does), that has no interest row stores its wake on P's subject and on the shared one, the send
+// route's and the durable's under one key, and a consumer of project A's subject gets nothing.
+func TestAWakeOfAProjectReachesNoOtherProjectsSubject(t *testing.T) {
+	t.Parallel()
+	const private, privateSubject = "vault", "notifications.legion.vault.wake"
+	rig := newWakeCopiesRig(t)
+	consumer := "daemon-of-" + wakeRowProject
+	wakeSubjectConsumer(t, rig.harness.client, consumer, wakeRowProjectSubject)
+	target := "ses_wake_of_p_" + id.New()
+	rig.agentOf(t, target, private)
+	rig.recorded(t, target, nil)
+	sent := rig.sendFrom(t, "ses_wake_of_p_sender", target, nil)
+	sent.requireStatus(t, "the send to P's stopped session", http.StatusOK)
+	stored, _ := storedCopyOn(t, rig.harness.client, target)
+	handFollowedMessage(t, rig.harness.client, durableTestHandler(t, rig.cfg()), stored.Sequence)
+	awaitNoWakeInFlight(t, rig.deps.wakes)
+	requireOneWakeOnEachSubject(t, "P's agent wake", storedWakeCopies(t, rig.harness.client, wakeKindAgent, target),
+		wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, sent.EventID)}, privateSubject)
+	requireConsumerHoldsNothing(t, rig.harness.client, consumer)
+}
+
+// A project's copy of a wake, read by the listener's own durable, is a private stream subject's
+// message (bus.ReachesPrivateStreamSubject): it makes no delivery to a session whose row follows
+// notifications.legion.>, live or stopped, no followed-topic wake and no other wake. The rows are
+// written straight to the interest bucket, as a listener of a release that took such a row did,
+// the live one's session on consumer delivery, as every live registration is. A session receives
+// what its own consumer delivers and nothing else, and the consumer the listener builds for the
+// live row (sessionConsumerFilter) filters no subject the copy is on, while the fan-out logs no
+// failed delivery of it either. The control is a message on a team topic both rows follow too:
+// the live row's consumer filters it, and it wakes the stopped one.
+func TestAProjectWakeCopyRaisesNoDeliveryAndNoWake(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const live, stopped = "ses_live_legion_follower", "ses_stopped_legion_follower"
+	control := "notifications.team.wake-copy-control"
+	topics := []string{contracts.LegionNoticeTopicPrefix + ">", control}
+	interests, err := harness.client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatalf("open the interest bucket: %v", err)
+	}
+	for sessionID, machine := range map[string]string{live: harness.config.machineID, stopped: ""} {
+		row := fmt.Appendf(nil, `{"session_id":%q,"machine_id":%q,"topics":[%q,%q],"updated_at":%d,"stopped":%t}`,
+			sessionID, machine, topics[0], topics[1], time.Now().UnixMilli(), machine == "")
+		if _, err := interests.Put(sessionID, row); err != nil {
+			t.Fatalf("store %s's interest row: %v", sessionID, err)
+		}
+		testwait.Eventually(t, "the listener to hold "+sessionID+"'s interest row", func() bool {
+			cached, held := harness.registry.Cached(sessionID)
+			return held && cached.MachineID == machine
+		})
+	}
+	if err := harness.sessions.Put(live, session.SessionEntry{
+		SelfSubscribed: true, MachineID: harness.config.machineID, Delivery: session.DeliveryConsumer, Epoch: "e",
+	}); err != nil {
+		t.Fatalf("register %s: %v", live, err)
+	}
+	testwait.Eventually(t, "the listener's session cache to hold "+live+"'s entry", func() bool {
+		_, err := harness.sessions.Get(live)
+		return err == nil
+	})
+	handler := durableTestHandler(t, wireTestRoleForwarder(t, harness.config))
+	filters := func(subject string) bool {
+		return slices.ContainsFunc(sessionConsumerFilter(live, topics), func(filter string) bool {
+			return slices.ContainsFunc(contracts.TopicForms(subject), func(form string) bool { return bus.SubjectContains(filter, form) })
+		})
+	}
+
+	agent := "ses_wake_copy_subject"
+	key := agentWakeKeyOf(agent, id.New())
+	report := wakeReport{Kind: wakeKindAgent, Session: agent, At: contracts.NowMillis()}
+	item, ok := wakeReportEnvelope(logging.New("test"), report, keyedEventID(key), key)
+	if !ok {
+		t.Fatal("build the wake report")
+	}
+	item.Topic = wakeRowProjectSubject
+	ack, err := harness.client.JS().Publish(wakeRowProjectSubject, marshalListenerEnvelope(t, item), natsgo.MsgId(bus.ForwardMsgID(key, wakeRowProjectSubject)))
+	if err != nil {
+		t.Fatalf("store the project copy: %v", err)
+	}
+	wakesBefore := len(storedWakeCopies(t, harness.client, wakeKindAgent, agent)[wakeRowProjectSubject])
+	handFollowedMessage(t, harness.client, handler, ack.Sequence)
+	if filters(wakeRowProjectSubject) {
+		t.Errorf("the consumer of %s's row %v filters %s, so its relay would deliver the project copy", live, topics, wakeRowProjectSubject)
+	}
+	if lines := sessionLinesOf(t, harness.logs.String(), item.EventID); len(lines) != 0 {
+		t.Errorf("the project copy made the delivery lines %+v, want none", lines)
+	}
+	for _, follower := range []string{live, stopped} {
+		if copies := storedWakeCopies(t, harness.client, wakeKindFollowed, follower); len(copies) != 0 {
+			t.Errorf("the project copy woke %s: %v", follower, copies)
+		}
+	}
+	if copies := storedWakeCopies(t, harness.client, wakeKindAgent, agent); len(copies) != 1 || len(copies[wakeRowProjectSubject]) != wakesBefore {
+		t.Errorf("the stream holds %v of the agent wake, want the project copy alone, no wake raised of it", copies)
+	}
+
+	controlItem := listenerTestEnvelope(control, "wake-copy-control")
+	controlAck, err := harness.client.JS().Publish(control, marshalListenerEnvelope(t, controlItem))
+	if err != nil {
+		t.Fatalf("store the control message: %v", err)
+	}
+	handFollowedMessage(t, harness.client, handler, controlAck.Sequence)
+	if !filters(control) {
+		t.Errorf("control: the consumer of %s's row %v does not filter %s", live, topics, control)
+	}
+	if copies := storedWakeCopies(t, harness.client, wakeKindFollowed, stopped); len(copies[bus.LegionWakeTopic]) != 1 {
+		t.Errorf("control: the team message woke %s %v, want one wake on the shared subject", stopped, copies)
+	}
+}
+
+// sessionLinesOf is every line of the delivery log that names eventID and a session.
+func sessionLinesOf(t *testing.T, logs, eventID string) []deliveryRecord {
+	t.Helper()
+	var found []deliveryRecord
+	for line := range strings.Lines(strings.TrimSpace(logs)) {
+		var record deliveryRecord
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("log line %q is not JSON: %v", line, err)
+		}
+		if record.EventID == eventID && record.SessionID != "" {
+			found = append(found, record)
+		}
+	}
+	return found
+}
+
+// The listener_ready report names no project, so it goes on the shared wake subject alone: two
+// starts of the ready reports on one server, as a listener's restart makes, each store a report
+// there, each under a key of its own, and none on a project's wake subject.
+func TestTheListenerReadyReportStaysOnTheSharedSubjectAcrossARestart(t *testing.T) {
+	t.Parallel()
+	reader := setupPublishTestClient(t)
+	for start := 1; start <= 2; start++ {
+		client := setupPublishTestClient(t)
+		ctx, stop := context.WithCancel(t.Context())
+		startListenerReadyReports(ctx, client, logging.New("test"), time.Hour)
+		testwait.Until(t, fmt.Sprintf("start %d's listener_ready report to be stored", start), func() (int, bool) {
+			stored := len(storedWakeCopies(t, reader, wakeKindReady, "")[bus.LegionWakeTopic])
+			return stored, stored == start
+		})
+		stop()
+	}
+	copies := storedWakeCopies(t, reader, wakeKindReady, "")
+	for subject, held := range copies {
+		if subject != bus.LegionWakeTopic {
+			t.Errorf("the stream holds the listener_ready reports %v on %s, want them on %s alone", held, subject, bus.LegionWakeTopic)
+		}
+	}
+	reports := copies[bus.LegionWakeTopic]
+	if len(reports) != 2 || reports[0].msgID == reports[1].msgID {
+		t.Fatalf("the stream holds the listener_ready reports %v, want one for each start, under keys of their own", reports)
+	}
+	for _, report := range reports {
+		if !strings.HasPrefix(report.msgID, "legion.wake.") || report.item.DedupeKey != report.msgID || report.item.EventID != keyedEventID(report.msgID) {
+			t.Errorf("the listener_ready report %v is not stored under a key of its own (legion.wake.<id>) with the event id made of it", report)
+		}
+	}
+}

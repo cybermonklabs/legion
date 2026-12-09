@@ -967,7 +967,12 @@ const senderStampReadTimeout = 1 * time.Second
 // raised it; one whose probe met no responders raises none, as a lingering entry never did, and
 // nor does a no_receiver target, which runs. The route publishes that report off its answer, and
 // again until the stream acknowledges it, the grant refuses it, wakeReportBudget ends or the
-// listener stops (reportAgentWake, publishWakeReport). When wakeReportsInFlight reports are already
+// listener stops (reportAgentWake, publishWakeReport). The report is stored on the shared wake
+// subject and on the wake subject of the project the target's Legion agent registry entry names:
+// the entry the route's hand-off read, or, where the hand-off made no read, one read the report
+// makes off the route's answer, within legionRegistryReadBound, so the read delays no answer; a
+// target with no entry, or one the listener could not read, is reported on the shared subject
+// alone and counted (wakesWithoutProjectMetric). When wakeReportsInFlight reports are already
 // retrying, the listener drops the report and logs `legion wake report dropped`
 // (wakeReporter.report). The report is keyed on the message the stream holds for the send
 // (agentWakeID): the copy this send stored, or the one an earlier send under the same idempotency
@@ -978,11 +983,11 @@ const senderStampReadTimeout = 1 * time.Second
 // horizon after the one wait, the listener the session's interest row names, or each listener when
 // the session has no row, offers it to the stopped Legion agent's daemon again and, when no daemon
 // takes it, reports the wake again under the same key (decideNoRecordAgentMessage), which the
-// stream already holds, so one message stores one wake report. The daemon takes the first wake of
-// a released role and no second one (TakePodWake). A target that cannot take the payload's
-// delivery mode (deliveryModeVerdict for a session with an entry, stoppedDeliveryModeVerdict for
-// one with only a record) is the 403 naming it. Every one of those answers is written through
-// record, so this route's one line per request is written with it.
+// stream already holds, so one message stores one wake report on each subject. The daemon takes
+// the first wake of a released role and no second one (TakePodWake). A target that cannot take
+// the payload's delivery mode (deliveryModeVerdict for a session with an entry,
+// stoppedDeliveryModeVerdict for one with only a record) is the 403 naming it. Every one of those
+// answers is written through record, so this route's one line per request is written with it.
 //
 // Before any of them, a message of an agent session whose count under the operator's sender limit
 // is empty is the 429 refuseSenderRateLimited writes, with nothing read, reported or stored
@@ -1155,9 +1160,13 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// (bus.Client.UndeployedRefusal), which sent nothing: each costs nothing
 		// (senderCharge.published).
 		wakeOwed := false
+		// entryRead is the hand-off's read of the target's Legion agent registry entry, which the
+		// wake takes its project from (legionHandoffTarget.read); where the hand-off made none, the
+		// wake reads the entry itself, off this route's answer (reportAgentWake).
+		var entryRead legionEntryRead
 		wake := func(eventID string) {
 			if wakeOwed {
-				reportAgentWake(d.wakes, logger, targetSession, eventID)
+				reportAgentWake(d, logger, targetSession, eventID, entryRead)
 				charge.woke()
 			}
 		}
@@ -1173,7 +1182,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// in the agent's place is not the agent connected.
 			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 				session: targetSession, stampSender: true,
-				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly,
+				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
 			}, record, sender, &item)
 			if handoffErr != nil {
 				record.refuseBusUnavailable(w, handoffErr)

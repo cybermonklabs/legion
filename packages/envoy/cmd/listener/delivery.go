@@ -105,8 +105,16 @@ type listenerDeliveryHandlerConfig struct {
 	roleForwards *roleForwarder
 	registry     *store.Registry
 	sessions     *session.SessionRegistry
-	// followedWakes is shared by this listener's handlers, including a durable rebind.
+	// followedWakes is shared by this listener's handlers, including a durable rebind: the
+	// followed-topic reports of the current interval, and the one read of each woken session's
+	// registry entry that interval's reports take their project from (followedWakeMemo.project).
 	followedWakes *followedWakeMemo
+	// wakesWithoutProject counts the wake reports the delivery paths decide that name no project
+	// the listener knows (wakesWithoutProjectMetric): the durable's agent wakes
+	// (reportNoRecordWake), the followed-topic wakes (reportFollowedWakes) and the sweep's role
+	// wakes (raiseKeptRoleWake). main.go sets the counter its routes count on too
+	// (listenerDeps.wakesWithoutProject); nil counts nothing.
+	wakesWithoutProject *metrics.Counter
 	// known is the known-session store a handover pass reads both sessions' last registrations
 	// from (handoverStands), the store listenerDeps.known is; nil on a listener with no store,
 	// whose handover passes copy nothing and end at their first judge, as on a store whose bucket
@@ -227,7 +235,10 @@ type listenerDeliveryHandlerConfig struct {
 	// guards one set of roles. A test that builds a config sets its own.
 	roleKeepDrains *roleKeepGuards
 	// handoff hands an agent-subject message with no session record to the stopped Legion agent's
-	// daemon in place of its wake (decideNoRecordAgentMessage); nil hands nothing off.
+	// daemon in place of its wake (decideNoRecordAgentMessage); nil hands nothing off. Its Legion
+	// agent registry is the one the delivery's agent and followed-topic wakes read a session's
+	// project from where no hand-off read the entry (agentWakeProject); with none, those wakes read
+	// no registry and are unread.
 	handoff *legionHandoff
 	// handoffGiveUpWindow bounds one hand-off that decision makes (offerAgentDeliveryToLegion):
 	// its registry reads and its publish, retries of an id still in process included. A test that

@@ -1,0 +1,98 @@
+{
+  "agent_message": {
+    "shared": {
+      "subject": "notifications.legion.wake",
+      "stream_message_id": "legion.wake.agent.fixture-session.efa61397242045c907864dda7f49fbcb",
+      "envelope": {
+        "event_id": "be026f5f4b8ae77a8372b05242591cd8",
+        "source": "envoy",
+        "source_event_id": "be026f5f4b8ae77a8372b05242591cd8",
+        "topic": "notifications.legion.wake",
+        "dedupe_key": "legion.wake.agent.fixture-session.efa61397242045c907864dda7f49fbcb",
+        "issued_at": 1796854417047,
+        "payload_summary": "legion wake: agent_message fixture-session",
+        "payload": "{\"kind\":\"agent_message\",\"session\":\"fixture-session\",\"at\":1796854417047}",
+        "trace_id": "394fd6a923d34195633467849484db6b"
+      }
+    },
+    "project": {
+      "subject": "notifications.legion.acme.wake",
+      "stream_message_id": "legion.wake.agent.fixture-session.efa61397242045c907864dda7f49fbcb:notifications.legion.acme.wake",
+      "envelope": {
+        "event_id": "be026f5f4b8ae77a8372b05242591cd8",
+        "source": "envoy",
+        "source_event_id": "be026f5f4b8ae77a8372b05242591cd8",
+        "topic": "notifications.legion.acme.wake",
+        "dedupe_key": "legion.wake.agent.fixture-session.efa61397242045c907864dda7f49fbcb",
+        "issued_at": 1796854417047,
+        "payload_summary": "legion wake: agent_message fixture-session",
+        "payload": "{\"kind\":\"agent_message\",\"session\":\"fixture-session\",\"at\":1796854417047}",
+        "trace_id": "394fd6a923d34195633467849484db6b"
+      }
+    }
+  },
+  "followed_topic": {
+    "shared": {
+      "subject": "notifications.legion.wake",
+      "stream_message_id": "legion.wake.followed.fixture-session.notifications.team.fixture.1796854200",
+      "envelope": {
+        "event_id": "dab5c490491eb6e2f65c27f39ec72f1d",
+        "source": "envoy",
+        "source_event_id": "dab5c490491eb6e2f65c27f39ec72f1d",
+        "topic": "notifications.legion.wake",
+        "dedupe_key": "legion.wake.followed.fixture-session.notifications.team.fixture.1796854200",
+        "issued_at": 1796854417051,
+        "payload_summary": "legion wake: followed_topic fixture-session",
+        "payload": "{\"kind\":\"followed_topic\",\"session\":\"fixture-session\",\"topic\":\"notifications.team.fixture\",\"at\":1796854417051}",
+        "trace_id": "091004ba196568ef70086104ba709ff3"
+      }
+    },
+    "project": {
+      "subject": "notifications.legion.acme.wake",
+      "stream_message_id": "legion.wake.followed.fixture-session.notifications.team.fixture.1796854200:notifications.legion.acme.wake",
+      "envelope": {
+        "event_id": "dab5c490491eb6e2f65c27f39ec72f1d",
+        "source": "envoy",
+        "source_event_id": "dab5c490491eb6e2f65c27f39ec72f1d",
+        "topic": "notifications.legion.acme.wake",
+        "dedupe_key": "legion.wake.followed.fixture-session.notifications.team.fixture.1796854200",
+        "issued_at": 1796854417051,
+        "payload_summary": "legion wake: followed_topic fixture-session",
+        "payload": "{\"kind\":\"followed_topic\",\"session\":\"fixture-session\",\"topic\":\"notifications.team.fixture\",\"at\":1796854417051}",
+        "trace_id": "091004ba196568ef70086104ba709ff3"
+      }
+    }
+  },
+  "role_message": {
+    "shared": {
+      "subject": "notifications.legion.wake",
+      "stream_message_id": "legion.wake.93311b366ca14ca32e6d1c20ebb42ffd",
+      "envelope": {
+        "event_id": "2f8c89212ee22054d10fe6f36a18c035",
+        "source": "envoy",
+        "source_event_id": "2f8c89212ee22054d10fe6f36a18c035",
+        "topic": "notifications.legion.wake",
+        "dedupe_key": "legion.wake.93311b366ca14ca32e6d1c20ebb42ffd",
+        "issued_at": 1796854417034,
+        "payload_summary": "legion wake: role_message legion-acme-acme-1-reviewer",
+        "payload": "{\"kind\":\"role_message\",\"role\":\"legion-acme-acme-1-reviewer\",\"at\":1796854417034}",
+        "trace_id": "d8bfb6639c0555c96a43791e4aab2e3e"
+      }
+    },
+    "project": {
+      "subject": "notifications.legion.acme.wake",
+      "stream_message_id": "legion.wake.93311b366ca14ca32e6d1c20ebb42ffd:notifications.legion.acme.wake",
+      "envelope": {
+        "event_id": "2f8c89212ee22054d10fe6f36a18c035",
+        "source": "envoy",
+        "source_event_id": "2f8c89212ee22054d10fe6f36a18c035",
+        "topic": "notifications.legion.acme.wake",
+        "dedupe_key": "legion.wake.93311b366ca14ca32e6d1c20ebb42ffd",
+        "issued_at": 1796854417034,
+        "payload_summary": "legion wake: role_message legion-acme-acme-1-reviewer",
+        "payload": "{\"kind\":\"role_message\",\"role\":\"legion-acme-acme-1-reviewer\",\"at\":1796854417034}",
+        "trace_id": "d8bfb6639c0555c96a43791e4aab2e3e"
+      }
+    }
+  }
+}
