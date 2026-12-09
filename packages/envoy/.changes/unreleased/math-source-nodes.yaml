@@ -15,7 +15,7 @@ body: |-
   Formula source stays literal through CLI display-math edits and reference decoration; streaming prose retains unchanged previews.
   Both parsers avoid repeated scans after an unclosed inline-math opener, keeping failed lookahead linear in the source length.
   Surrounding inline formula marks survive collaborative saves, including link updates and removal.
-  Display fences keep browser indentation and tight-list spacing, and formulas contribute their source to image alternative text.
+  Display fences keep browser indentation, tight-list spacing and a source's final carriage return, and formulas contribute their source to image alternative text.
   Math typing scans escapes without backtracking; ordinary stored display trees retain their existing version.
   A binary that reaches an older store before its type migration installs only the native elements that store version reads.
   Inline formulas charge their live element and raw source text to the write's element budget; ordinary Markdown admission is unchanged.

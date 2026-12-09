@@ -265,6 +265,16 @@
     "cell_canonical": "a b"
   },
   {
+    "source": "a\r",
+    "canonical": "a",
+    "cell_canonical": "a"
+  },
+  {
+    "source": "\\verb\r$\\text{$x$}\r",
+    "canonical": "\\verb|\\$\\text{$x$}|",
+    "cell_canonical": "\\verb|\\$\\text{$x$}|"
+  },
+  {
     "source": "|x|",
     "canonical": "|x|",
     "cell_canonical": "|x|"

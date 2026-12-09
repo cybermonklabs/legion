@@ -1639,6 +1639,17 @@ const fromMarkdown: FromMarkdownExtension = {
         : value;
       this.exit(token);
     },
+    // Go's reader keeps a display formula's lines as they stand, each with its line ending, and
+    // takes off only the last line's line feed (parse.go's mathBlock): mdast-util-math's
+    // exitMathFlow takes off a last CR LF whole, and with it a source's last CR, which the
+    // writer's line feed after it joins into one CR LF.
+    mathFlow(token) {
+      const value = this.resume().replace(/^(\r?\n|\r)/, "");
+      const node = this.stack[this.stack.length - 1] as MathLiteral;
+      this.exit(token);
+      node.value = value.endsWith("\n") ? value.slice(0, -1) : value;
+      this.data.mathFlowInside = undefined;
+    },
   },
 };
 

@@ -26,8 +26,9 @@ func mathPropertySources() []string {
 		"a $$$ b", "$$ a", "a $$", "x\n a $$$$ b\ny", "a\n$$$$\nb", "\\$", "\\\\",
 		// A line of two or more dollars, and runs of dollars inside lines, of a display source.
 		"$$\n", "\n$$$", "x\n$$$$$\ny", "a$$b\n$$$ c $$$$\nd", "\n\n$$\n\n",
-		// Each line ending both parsers read, with whitespace around it.
-		"a\r\nb", "a\rb", "a \n\t b", "a\n\nb",
+		// Each line ending both parsers read, with whitespace around it, and a CR that ends the
+		// source, which a display source keeps though the writer's line feed after it makes a CR LF.
+		"a\r\nb", "a\rb", "a \n\t b", "a\n\nb", "a\r", "\\verb\r$\\text{$x$}\r",
 		// Pipes after an even run of backslashes and after an odd one.
 		"|x|", "\\|x\\|", "a\\|b", "a\\\\|b", "a\\\\\\|b", "a\\|", "\\|b", "\\|1",
 		// A `%` a line feed follows, a CR inside or after it, a `%` on the last line, an escaped one.
