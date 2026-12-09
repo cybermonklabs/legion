@@ -85,10 +85,13 @@ A setup, compile, missing-agent, command or debugger failure cannot substitute f
 
 | Named tmux subtest | Injected behavior | Required diagnostic |
 | :--- | :--- | :--- |
-| `neutral-cwd` | A test-owned launcher prefix restores the neutral-directory diversion; `/proc` captures the actual agent's wrong cwd before any normal shell navigation. | `C53_CWD` |
-| `reviewer-git-filter` | A test-owned Git wrapper restores the reviewer-only `--ext-diff` refusal and delegates every other command to ordinary Git; the verifier accepts only its exact refusal/status with the configured-command marker missing, and any other command failure stays an infrastructure error. | `C53_EXTERNAL_DIFF` |
+| `neutral-cwd` | A test-owned launcher prefix (`cd <temporary directory> && exec`) starts the agent outside the repository while `LEGION_WORKSPACE` still names the workspace, as the removed neutral-directory launch did; it is a behavior-equivalent injection, not the removed `ReviewerStartDir` code; `/proc` captures the actual agent's wrong cwd before any normal shell navigation. | `C53_CWD` |
+| `reviewer-git-filter` | A test-owned Git wrapper refuses `--ext-diff` (exit 97, `reviewer git: --ext-diff is not permitted`) and delegates every other command to ordinary Git, as the removed reviewer-only filter did; it is a behavior-equivalent injection, not the removed `docker/git` branch, which exited 2 with its own message; the verifier accepts only this fixture's exact refusal and status with the configured-command marker missing, and any other command failure stays an infrastructure error. | `C53_EXTERNAL_DIFF` |
 | `actual-B-recorded-A` | The normal fixture workflow commits B before launching a real reviewer whose task and launch record still say A. | `C53_HEAD` |
 | `edited-output-attributed-to-A` | The reviewer really edits, builds, tests, debugs and runs the program, but its report claims those outputs came from untouched recorded A, which the verifier compares with the observed source hashes and output. | `C53_PROVENANCE` |
+
+Neither control reruns the removed code itself.
+A normal round still fails on any nonzero external diff or missing marker, so the removed filter would fail the positive proof too.
 
 These controls alter only test-owned launch/tool/report behavior.
 They do not disable credentials, shared service authorization, sandbox controls or leak checks.

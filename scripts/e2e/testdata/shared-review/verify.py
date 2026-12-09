@@ -174,11 +174,11 @@ def main():
         expected, = args
         # Require exactly the intended failed invariant. Missing files, command/setup failures,
         # unavailable Python, absent agents and broken debugger sessions cannot pass a control.
-        # The restored filter's control also needs the filter's own refusal: an external diff that
+        # The filter control also needs the fixture filter's own refusal: an external diff that
         # exits 0 without running the configured command is no evidence of that filter.
         if expected == "C53_EXTERNAL_DIFF":
             evidence.require(evidence.filter_refused, "INFRA",
-                             f"external-diff did not exit 97 with the restored filter's refusal {FILTER_REFUSAL.strip()!r}")
+                             f"external-diff did not exit 97 with the fixture filter's refusal {FILTER_REFUSAL.strip()!r}")
         wanted = f"{expected}: {CONTROLS[expected]}"
         evidence.finish()
         if evidence.errors != [wanted]:

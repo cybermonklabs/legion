@@ -156,7 +156,7 @@ func (p *sharedReviewProof) spec(head string) runtime.SpawnSpec {
 	spec.Env[workspace.ReviewGitExecEnv] = p.git
 	spec.Env["TMPDIR"] = p.r.dir
 	if p.control == "reviewer-git-filter" {
-		bin := filepath.Join(p.evidence, "restored-reviewer-filter")
+		bin := filepath.Join(p.evidence, "fixture-reviewer-filter")
 		if err := os.MkdirAll(bin, 0o755); err != nil {
 			p.t.Fatal(err)
 		}
