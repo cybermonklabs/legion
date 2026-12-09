@@ -392,6 +392,7 @@ go_test(
         "session_relay_reply_session_test.go",
         "session_relay_restart_test.go",
         "session_relay_resume_test.go",
+        "session_relay_stop_test.go",
         "session_relay_test.go",
         "session_relay_token_test.go",
         "session_relay_too_large_test.go",
