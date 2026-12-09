@@ -112,15 +112,17 @@ func (s *server) meaningWalkNow(ctx context.Context) meaningWalk {
 // store.MeaningGraphPool, and depth the windows the arm keeps of them, searchWindowCandidates.
 //
 // The walk (name_walk) takes the pool nearest windows by Hamming distance between the keys
-// (store.MeaningGraphOrder), materialized, with each window's tuple address and none of its float
-// vector, which the graph does not hold: a 6,144-byte vector is read only for a window the walk
-// kept. name_rescored reads each kept window's vector by that address, which stays valid for the
-// statement's snapshot, so the rescore probes no other index, and scores every one of them by
-// exact cosine; the candidates are the depth nearest of them by that cosine, so the floor, the
-// item fold and the arm's rank read the cosine as the float walk gave it. The pool is wider than
-// the depth because the binary key's order is not the cosine's: store.MeaningGraphPool gives the
-// recall each pool measured, and the fixed real-model recall test holds it
-// (TestMeaningRecallOnFixedRealModelVectors).
+// (store.MeaningGraphOrder), materialized, with each window's tuple address (e.ctid) and none of
+// its float vector. The graph holds the keys alone, and a key is an expression of the vector, so
+// the walk's index scan computes its ORDER BY key for each window it returns and reads that
+// window's vector out of TOAST to do so. name_rescored reads each kept window's vector again, by
+// its address, which stays valid for the statement's snapshot, so the rescore probes no index of
+// embeddings to find the row, and its read of the vector's TOAST finds the pages the walk read;
+// it scores every one of them by exact cosine. The candidates are the depth nearest of them by
+// that cosine, so the floor, the item fold and the arm's rank read the cosine as the float walk
+// gave it. The pool is wider than the depth because the binary key's order is not the cosine's:
+// store.MeaningGraphPool gives the recall each pool measured, and the fixed real-model recall test
+// holds it (TestMeaningRecallOnFixedRealModelVectors).
 //
 // A walk can stop short of the pool: filters reject windows as it reads, and windows whose bits
 // are equal can leave the graph's walk exhausted before it. name_walk_full counts the walk once,

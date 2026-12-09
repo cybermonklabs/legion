@@ -17,9 +17,12 @@ import (
 // the windows a walk takes by exact cosine (api's searchMeaningBinaryCandidates). Those two kinds
 // hold most of embeddings' vectors: in production, 1.06 million comment windows and about 2.7
 // million document windows, where their arms otherwise read every vector of the kind or walk
-// embeddings_cosine, the float graph of every kind's vectors. A key is 192 bytes where a vector is
-// 6,144. The issue, ask and message arms keep the float graph of their own kind's vectors alone
-// (migrations 20261206023335 to 20261206023337), as does a search at a past time for every arm.
+// embeddings_cosine, the float graph of every kind's vectors. A key in the graph is 192 bytes
+// where a vector is 6,144, but the key is an expression of the vector, so a walk still reads the
+// vector of every window it returns, to compute that window's key, and the rescore reads it again
+// (api's searchMeaningBinaryCandidates says how). The issue, ask and message arms keep the float
+// graph of their own kind's vectors alone (migrations 20261206023335 to 20261206023337), as does a
+// search at a past time for every arm.
 //
 // They are built where the search indexes are, after the boot's migrations (BuildSearchIndexes),
 // one at a time after the last of searchIndexes, and not by a migration: each build reads every
