@@ -193,6 +193,7 @@ import {
 import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
 import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
+import { taskEnterKeymap } from "./task-enter";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
 import { keepTheEditableInItsBox } from "./view-container";
@@ -900,6 +901,8 @@ async function theConstruction(
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
     .use(listTabPlugin)
+    // Enter in a checked task keeps its box with its words, not on both items (./task-enter.ts)
+    .use(taskEnterKeymap)
     .use(placeholderPlugin)
     .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
     .use(tableRepairPlugin)

@@ -232,6 +232,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     In a paragraph outside a table cell, they write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where either reader opens a block of HTML at the start of the line (micromark, or goldmark's block parser, which Go's reader keeps).
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it, except before inline HTML in a heading, where both handlers write as the defaults do.
 
+73. `src/lib.ts` installs `taskEnterKeymap` from `./task-enter`, with a comment naming the module.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

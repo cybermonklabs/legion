@@ -28,6 +28,8 @@ body: |-
   When Shift+Tab puts later items under a moved item, and the first of them has nothing after its
   marker and comes straight after the moved item's last paragraph, Dispatch writes a blank line
   before it so the Markdown keeps that item.
+  In a document, Enter in a checked task starts the next item as an unchecked task, as a writing
+  box's newline key does, and the check stays on the words it was on.
 time: 2026-12-08T22:22:55Z
 custom:
   Issue: LINUX-2760

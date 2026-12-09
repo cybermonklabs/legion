@@ -1023,6 +1023,62 @@ for (const { before, last, word } of [
   });
 }
 
+// SLOW(>=2s): Opens a real spec and a real comment, presses Enter at the end of a checked task's
+// words in each one, types the new item's words, and compares the items GFM reads in the box's
+// text and in the Markdown the document stores. The editor's Enter starts an unchecked task, as
+// the box's newline key does; the box keeps the focus, one undo takes back the typing, and one
+// more takes back the key.
+test("comment: Enter at the end of a checked task's words starts an unchecked task, as the editor does", async ({
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  const before = "- [x] One\n- [ ] Two";
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `${before}\n`,
+    title: "Split a checked task",
+  });
+  const stored = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+  await openSpec(page, issue.key, "Two");
+  const editor = documentEditor(page);
+  expect(gfmItems(await stored())).toEqual([
+    ["One", null, 1, true],
+    ["Two", null, 1, false],
+  ]);
+  await placeCaretIn(editor, "after", "One");
+  expect(await selectionInEditor(editor)).toEqual({ anchor: ["One", 3], focus: ["One", 3] });
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Zed");
+  // The document stores the edit a moment after the keys, and GFM then reads an item Zed.
+  let editorItems = gfmItems(await stored());
+  await expect
+    .poll(async () => {
+      editorItems = gfmItems(await stored());
+      return editorItems.some(([words]) => words === "Zed");
+    })
+    .toBe(true);
+  expect(editorItems).toEqual([
+    ["One", null, 1, true],
+    ["Zed", null, 1, false],
+    ["Two", null, 1, false],
+  ]);
+
+  const { field } = await openBox(page, world, "comment");
+  await field.fill(before);
+  await caret(field, before.indexOf("\n"));
+  await field.press("Enter");
+  const split = "- [x] One\n- [ ] \n- [ ] Two";
+  await expect(field).toHaveValue(split);
+  await field.pressSequentially("Zed");
+  await expect(field).toHaveValue("- [x] One\n- [ ] Zed\n- [ ] Two");
+  expect(gfmItems(await field.inputValue())).toEqual(editorItems);
+  await expect(field).toBeFocused();
+  await field.press("ControlOrMeta+z");
+  await expect(field).toHaveValue(split);
+  await field.press("ControlOrMeta+z");
+  await expect(field).toHaveValue(before);
+});
+
 // SLOW(>=2s): Opens the real decline dialog and presses Tab in plain text, outside any list.
 // Outside a list, Tab moves from the note to Cancel.
 test("decline note: Tab from plain text reaches Cancel", async ({ page }) => {
