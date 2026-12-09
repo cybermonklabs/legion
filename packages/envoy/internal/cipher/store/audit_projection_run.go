@@ -125,10 +125,9 @@ var (
 // nothing of the row is output. A run is not safe for concurrent use; Close logs one line of its
 // safe counts.
 type AuditProjectionRun struct {
-	store    *Store
-	version  uint32
-	redactor audit.Redactor
-	ids      []audit.ProjectionIdentity
+	store   *Store
+	version uint32
+	ids     []audit.ProjectionIdentity
 	// fetchRows, pureWindow, maxRows and maxTime are 0 in production: auditProjectionRunFetchRows,
 	// the rest of dst, auditProjectionRunRows and auditProjectionRunTime. A test lowers them.
 	fetchRows, pureWindow, maxRows int
@@ -200,11 +199,11 @@ type runRow struct {
 }
 
 // NewAuditProjectionRun returns a run, under the recorded codec version, over the audit rows
-// identities names, in export order, redacted by redactor and read through st's work pool. It
-// reads nothing yet: the first row's first Window call opens the run. It selects at most the
-// first auditProjectionRunRows identities. Each identity's At must be the row's at to the
-// microsecond, and identities must not change while the run is open.
-func NewAuditProjectionRun(st *Store, version uint32, identities []audit.ProjectionIdentity, redactor audit.Redactor) (*AuditProjectionRun, error) {
+// identities names, in export order, read through st's work pool. It reads nothing yet: the first
+// row's first Window call opens the run. It selects at most the first auditProjectionRunRows
+// identities. Each identity's At must be the row's at to the microsecond, and identities must not
+// change while the run is open.
+func NewAuditProjectionRun(st *Store, version uint32, identities []audit.ProjectionIdentity) (*AuditProjectionRun, error) {
 	if len(identities) == 0 {
 		return nil, errors.New("store: an audit projection run needs a row")
 	}
@@ -214,10 +213,10 @@ func NewAuditProjectionRun(st *Store, version uint32, identities []audit.Project
 		}
 	}
 	// The codec refuses a version it has not, before the run reads anything.
-	if _, err := audit.NewProjection(version, identities[0], &runSource{}, redactor); err != nil {
+	if _, err := audit.NewProjection(version, identities[0], &runSource{}); err != nil {
 		return nil, err
 	}
-	return &AuditProjectionRun{store: st, version: version, redactor: redactor, ids: identities}, nil
+	return &AuditProjectionRun{store: st, version: version, ids: identities}, nil
 }
 
 // Row hands out identity's row, which must be the run's next: its Window serves the row's
@@ -688,7 +687,7 @@ func (w *AuditProjectionRunRow) Window(ctx context.Context, dst []byte) (n int, 
 			return w.fail(dst, ErrAuditProjectionRunEnded)
 		}
 		w.source.row = w.row
-		projection, err := audit.NewProjection(r.version, w.row.identity, &w.source, r.redactor)
+		projection, err := audit.NewProjection(r.version, w.row.identity, &w.source)
 		if err != nil {
 			return w.fail(dst, err)
 		}

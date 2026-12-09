@@ -491,7 +491,7 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 		if err != nil {
 			e.unknown("backend-resource-observations", "isolated-inputs-for-staging", "per-operation peaks, temp costs, settings and headroom", err.Error())
 		} else {
-			e.judge("backend-resource-observations", "isolated-inputs-for-staging", true, "measurements only; aggregate production verdict belongs to INFRA-8223", report)
+			e.judge("backend-resource-observations", "isolated-inputs-for-staging", true, "measurements only; the staging headroom check decides the aggregate production verdict", report)
 		}
 	}
 	for j, p := range published {

@@ -13,6 +13,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"time"
 
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
@@ -21,6 +22,9 @@ import (
 
 // MaxObjectSize is the byte limit for each physical archive object.
 const MaxObjectSize = 8 << 20
+
+// gcsRequestTimeout bounds one request, including an opened object's streamed body.
+const gcsRequestTimeout = 60 * time.Second
 
 var (
 	// ErrCollision means a conditional create found an existing key. It does not
@@ -52,10 +56,13 @@ type Object struct {
 }
 
 // GCS creates and opens objects in one Cloud Storage bucket through the JSON API.
-// It has no overwrite, list or delete operation. Its caller owns request deadlines.
+// It has no overwrite, list or delete operation. It gives each upload, metadata read
+// and media request 60 seconds, or the caller's earlier deadline. A media request's
+// deadline includes reading Body; the caller must close Body to release it.
 type GCS struct {
-	objects *storage.ObjectsService
-	bucket  string
+	objects        *storage.ObjectsService
+	bucket         string
+	requestTimeout time.Duration
 }
 
 // NewGCS opens a client using Application Default Credentials and the standard
@@ -72,7 +79,7 @@ func NewGCS(ctx context.Context, bucket string, opts ...option.ClientOption) (*G
 	if err != nil {
 		return nil, fmt.Errorf("open audit archive GCS client: %w", err)
 	}
-	return &GCS{objects: service.Objects, bucket: bucket}, nil
+	return &GCS{objects: service.Objects, bucket: bucket, requestTimeout: gcsRequestTimeout}, nil
 }
 
 // Create writes one already-bounded body only if key does not exist. The SDK sends
@@ -99,10 +106,12 @@ func (s *GCS) Create(ctx context.Context, key, contentType string, metadata map[
 		Crc32c:      base64.StdEncoding.EncodeToString(crc[:]),
 		Md5Hash:     base64.StdEncoding.EncodeToString(sum[:]),
 	}
+	requestCtx, cancel := context.WithTimeout(ctx, s.requestTimeout)
+	defer cancel()
 	created, err := s.objects.Insert(s.bucket, request).
 		Media(bytes.NewReader(body), googleapi.ChunkSize(0)).
 		IfGenerationMatch(0).
-		Context(ctx).
+		Context(requestCtx).
 		Do()
 	if err != nil {
 		if gcsStatus(err) == http.StatusPreconditionFailed {
@@ -123,22 +132,54 @@ func (s *GCS) Create(ctx context.Context, key, contentType string, metadata map[
 // no object body. Errors retain googleapi.Error and its Code, including 404 and 403;
 // a missing bucket and a missing object both return 404, with no message parsing.
 func (s *GCS) Open(ctx context.Context, key string) (*Object, error) {
-	resource, err := s.objects.Get(s.bucket, key).Context(ctx).Do()
+	metadataCtx, cancelMetadata := context.WithTimeout(ctx, s.requestTimeout)
+	resource, err := s.objects.Get(s.bucket, key).Context(metadataCtx).Do()
+	cancelMetadata()
 	if err != nil {
 		return nil, fmt.Errorf("read archive object %q metadata: %w", key, err)
 	}
 	if resource.Name != key || resource.Generation <= 0 || resource.Size > math.MaxInt64 {
 		return nil, fmt.Errorf("read archive object %q: invalid identity, generation or size", key)
 	}
-	response, err := s.objects.Get(s.bucket, key).Generation(resource.Generation).Context(ctx).Download()
+	mediaCtx, cancelMedia := context.WithTimeout(ctx, s.requestTimeout)
+	response, err := s.objects.Get(s.bucket, key).Generation(resource.Generation).Context(mediaCtx).Download()
 	if err != nil {
+		cancelMedia()
 		return nil, fmt.Errorf("open archive object %q generation %d: %w", key, resource.Generation, err)
 	}
 	if response.ContentLength >= 0 && response.ContentLength != int64(resource.Size) {
+		cancelMedia()
 		_ = response.Body.Close()
 		return nil, fmt.Errorf("open archive object %q: media length %d differs from metadata size %d", key, response.ContentLength, resource.Size)
 	}
-	return &Object{ObjectInfo: objectInfo(resource), Body: response.Body}, nil
+	return &Object{
+		ObjectInfo: objectInfo(resource),
+		Body:       &gcsBody{ReadCloser: response.Body, ctx: mediaCtx, cancel: cancelMedia},
+	}, nil
+}
+
+// gcsBody keeps the media request's deadline through streaming and releases it on Close.
+// A body already buffered or read to EOF must not hide a deadline that has passed.
+type gcsBody struct {
+	io.ReadCloser
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func (b *gcsBody) Read(p []byte) (int, error) {
+	if err := b.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := b.ReadCloser.Read(p)
+	if ended := b.ctx.Err(); ended != nil {
+		return n, ended
+	}
+	return n, err
+}
+
+func (b *gcsBody) Close() error {
+	b.cancel()
+	return b.ReadCloser.Close()
 }
 
 func objectInfo(object *storage.Object) ObjectInfo {

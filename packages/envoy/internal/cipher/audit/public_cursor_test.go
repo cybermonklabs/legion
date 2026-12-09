@@ -206,7 +206,7 @@ func TestPublicPositionIsIndependentOfWindowChunking(t *testing.T) {
 			}
 		}
 	}
-	archive, _ := NewProjection(ProjectionVersion1, identity, memoryFixture(t, publicFullFixture(), 3, 2), Redactor{})
+	archive, _ := NewProjection(ProjectionVersion1, identity, memoryFixture(t, publicFullFixture(), 3, 2))
 	if _, err := archive.PublicPosition(); err == nil {
 		t.Fatal("archive numeric version 1 was accepted as the public recipe")
 	}

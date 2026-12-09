@@ -29,9 +29,9 @@ const pageWait = api.GrantLogPageWait
 
 const (
 	// pageInterval is the gap between two pages one reader account sends one broker: the admitted
-	// page rate, 5 a second per account in each broker process (spec R5). The few pages the probe,
-	// the burst and the held pages send beside it stay inside an account's burst of 20. The page
-	// rate's own bucket is the contract sibling's; each reader holds to it here.
+	// page rate, 5 a second per account in each broker process. The few pages the probe, the burst
+	// and the held pages send beside it stay inside an account's burst of 20. The page rate's own
+	// bucket is the contract sibling's; each reader holds to it here.
 	pageInterval = time.Second / 5
 	// gaugeInterval is the period of each broker's cipher_grant_log_pages_building samples, and
 	// gaugeGapLimit the longest gap between two of a broker's answered samples, or between a judged

@@ -39,6 +39,7 @@ const (
 	auditDriverEnv         = "AUDIT_DRIVER"
 	auditControlsEnv       = "AUDIT_CONTROLS"
 	auditEvidenceEnv       = "AUDIT_EVIDENCE"
+	auditReaderPartEnv     = "AUDIT_READER_PART"
 )
 
 func auditChild() bool { return os.Getenv(auditChildEnv) == "1" }
@@ -165,9 +166,12 @@ func runAuditScenario(t *testing.T, mode string) {
 	scripts := auditScriptsDir(t)
 	script := filepath.Join(scripts, "audit-check.sh")
 	binaries, driver, controls, previous := os.Getenv(auditBinariesEnv), os.Getenv(auditDriverEnv), os.Getenv(auditControlsEnv), os.Getenv(auditPreviousEnv)
+	// AUDIT_READER_PART names one reader-resources part, which the build and the scenario take as
+	// --part (audit-check.sh's reader_parts); unset, the run is the full one of every part.
+	part := os.Getenv(auditReaderPartEnv)
 	switch {
 	case binaries == "" && driver == "":
-		built := runAuditBuild(t, script, filepath.Dir(filepath.Dir(filepath.Dir(scripts))), mode)
+		built := runAuditBuild(t, script, filepath.Dir(filepath.Dir(filepath.Dir(scripts))), mode, part)
 		binaries, driver, controls, previous = built[auditBinariesEnv], built[auditDriverEnv], built[auditControlsEnv], built[auditPreviousEnv]
 	case binaries == "" || driver == "":
 		t.Fatalf("%s and %s must be given together", auditBinariesEnv, auditDriverEnv)
@@ -182,6 +186,10 @@ func runAuditScenario(t *testing.T, mode string) {
 		t.Logf("%s evidence retained at %s", mode, evidence)
 	}
 	args := []string{script, mode, "--binaries", binaries, "--driver", driver, "--out", filepath.Join(evidence, mode)}
+	// The script refuses a part for any mode but reader-resources.
+	if part != "" {
+		args = append(args, "--part", part)
+	}
 	if controls != "" {
 		args = append(args, "--control-manifest", controls)
 	}
@@ -216,22 +224,26 @@ type auditBuild struct {
 	inputs map[string]string
 }
 
-// runAuditBuild builds the inputs of mode once per source root and baseline. writer and backfill
-// capture the real producers of the integration base, so their build also builds that base, and
-// the two share it.
-func runAuditBuild(t *testing.T, script, root, mode string) map[string]string {
+// runAuditBuild builds the inputs of mode once per source root, baseline and reader-resources
+// part. writer and backfill capture the real producers of the integration base, so their build
+// also builds that base, and the two share it. A part's build makes that part's
+// c-reader-resources controls alone (audit-check.sh build --part).
+func runAuditBuild(t *testing.T, script, root, mode, part string) map[string]string {
 	t.Helper()
 	baseline := ""
 	if mode == "writer" || mode == "backfill" {
 		baseline = testbaseline.Commit(t)
 	}
-	entry, _ := auditBuilds.LoadOrStore(root+":"+baseline, &auditBuild{})
+	entry, _ := auditBuilds.LoadOrStore(root+":"+baseline+":"+part, &auditBuild{})
 	build := entry.(*auditBuild)
 	build.Do(func() {
 		head := releaseGit(t, root, "rev-parse", "HEAD")
 		args := []string{script, "build", "--source-root", root, "--head", head, "--out", cmdtest.TempDir(t, "audit-build-")}
 		if baseline != "" {
 			args = append(args, "--integration-base", baseline)
+		}
+		if part != "" {
+			args = append(args, "--checks", "c-reader-resources", "--part", part)
 		}
 		text, code := runAuditScript(t, args)
 		if code != 0 {

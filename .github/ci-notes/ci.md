@@ -222,7 +222,7 @@ The first job, `changes`, runs `bazel/affected.sh <base> <head>` (bazel-diff, ha
 `lint` and `priority-conflicts` run on every change.
 `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks` also run when `changes` fails.
 A pull request runs the fast jobs Bazel reaches, and the merge queue runs each reached job against the queue's base.
-The jobs only a pull request runs (`dispatch-browser-pr` and `changelog-fragments`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and `worker-image` runs there alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
+The jobs only a pull request runs (`dispatch-browser-pr`, `changelog-fragments` and `bazel-disk-superseded`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and `worker-image` runs there alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 `ci-ok` fails when `changes` failed or reported `selector_failed=true`, or when a job `changes` selected did not succeed.
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
@@ -291,7 +291,9 @@ A job split off another keeps its steps in that job's file instead: its caller p
 `job: <its id>` and its steps' job carries `if: inputs.job == '<its id>'`
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 
-Caches: no pull request or merge queue job saves an Actions cache entry.
+Caches: no merge queue job saves an Actions cache entry, and a pull request's job saves only
+setup-bazel's per-job Bazel disk cache, on a pull request from this repository, into that pull
+request's scope (.github/ci-notes/ci-caches.md#the-bazel-caches).
 On dispatch or on a scheduled run, setup-bun, architecture-check and spec-check can save one.
 The formal-models deep fuzz legs can save one on main. dispatch-two-builds restores the two
 earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
@@ -545,6 +547,12 @@ Every job's log is read too: some tests are in no artifact, only in a step's log
 without `-json`, a harness a step runs by its path, a Bun file with no test case, a Lake library).
 The reader takes a log a line at a time, so no log is held whole in memory.
 `--from-graph` also requires the Go toolchain and an installed Bun workspace with Playwright for native fallback inventories.
+The native reader follows local workflow calls with typed literal inputs and `workflow_call` defaults, preserving known values through nested calls.
+The unit and cache inventories use the same typed workflow-input reader; composite-action inputs remain text.
+A condition proved false from those inputs excludes the called job; an unknown expression stays unknown and cannot exclude it.
+Jobs with modelled Bazel units remain separate from native steps, and a recursive local call is not followed twice.
+Scalar flags use their last assignment, in both `flag value` and `flag=value` form, preserving an empty value.
+In particular, repeated `database-skips.sh --skip` options describe only the last skip pattern, as the script runs it.
 
 ```bash
 # The scheduled run to read, by its id:
@@ -569,7 +577,7 @@ job that runs in every merge group), `deleted` (the head has no such file, packa
 the reason) or `MISSING` (with the reason), and exits 1 on any `MISSING`: a test no target of a
 unit holds is a test the merge groups stopped running. `--from-graph` also lists, as `target` lines
 under `no-unit`, each test target no job's unit names, which therefore runs in no job. A scheduled
-run uploads `bazel-bep-<job>-<unit>-<leg>`: `gh run download "$run" -p
+run uploads `bazel-bep-<job>-<unit>-<leg>`: `gh run download "$run" -R cybermonklabs/legion -D "$dir" -p
 'bazel-bep-*'` and `bazel/coverage-list.py --from-bep "$dir"` list the tests its legs ran in the
 head list's form, so `--compare` of an earlier run's list against it says which of those tests that
 scheduled run ran.
@@ -678,6 +686,22 @@ It also holds the refusals, the two jobs' starts, the base step's sole event-onl
 It joins multiple expressions with literal text.
 A single whole expression keeps its native value, so a matrix array remains an array.
 Quoted strings can contain `}}` and doubled single quotes without ending the expression.
+Literal booleans and numbers keep their types too.
+
+The unit and cache readers share the matrix resolver in `.github/scripts/ci_router_outputs.py`.
+It expands the product, removes matching exclusions, then applies includes without replacing original axis values.
+Later includes may replace keys added by earlier includes; includes that match no remaining product row become separate rows.
+Each include or exclude compares its leaves, including leaves of nested mappings and arrays, with GitHub's loose expression equality.
+Strings compare without regard to case; mismatched primitive types convert to numbers, with null, false and the empty string becoming zero, true becoming one, and invalid numeric strings becoming NaN.
+An expression compares arrays and objects only by identity, rather than comparing their contents.
+The leaf matching follows [`MatrixFilter` in the runner](https://github.com/actions/runner/blob/b5b7986cd65e33d3e15cc8c36ea1a72b0638ef0e/src/Sdk/WorkflowParser/Conversion/MatrixBuilder.cs).
+
+A runtime-only matrix dimension remains unknown, not an empty axis.
+An exclusion that depends on it cannot prove that a potential cache user disappears.
+Other finite axes and known exclusions still apply, so an unrelated dynamic dimension cannot prevent checking a known cache family's paths.
+An unknown runner, cache input or build configuration that the reader needs is refused by name; a malformed relevant matrix is refused too.
+A restore whose family is wholly runtime-selected remains unread when no literal family or known matrix value identifies it.
+The cache rules use expanded restores and saves for the family census, key comparison and path comparison alike, without evaluating event gates or changed-target selection.
 
 
 ## A dispatch that names a previous build runs the two-build job alone
@@ -954,6 +978,7 @@ Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` fi
 The checker finds deployment project prefixes in the repository's `legion/<KEY>-<number>` branches.
 In other fields and the body, it warns only for keys with one of those prefixes, apart from `LEGION` and the placeholder `ACME`.
 The step log lists every finding, including findings past GitHub's annotation limit.
+`bazel-disk-superseded` needs `ci-ok`, so no verdict can wait for it: it deletes the pull request's Bazel disk entries that this run's saves superseded, holds `actions: write` for it, and runs no dependency code (.github/ci-notes/ci-caches.md#what-bazel-disk-superseded-deletes).
 `private-names` runs on a merge group's first attempt, for the check of that name: its result is
 the group's `private-names` check run, so it carries no report step, and the verdict waits for
 nothing of it (the next section says why the job exists). On the daily run it runs as
@@ -1119,8 +1144,10 @@ suite (dispatch://INFRA-1413, A4).
 ## Why the step-models chain is a job of its own
 
 The chain drives both real harnesses behind the real shim and the real daemon, in a job of its
-own. It is the one job of ci.yaml that runs the daemon's `e2e` build tag. Its two tests need Oh My
-Pi, Claude Code, a Postgres service and a NATS image, which no other daemon lane needs together.
+own. The same job runs the late-completion proof on real Claude Code panes
+(TestLateCompletionsThroughTheRealClaudeLegionToolLive). It is the one job of ci.yaml that runs
+the daemon's `e2e` build tag. Its tests need Oh My Pi, Claude Code, a Postgres service and a NATS
+image, which no other daemon lane needs together.
 It is a slow suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request): the
 merge queue runs it on the tree the change lands as. Its steps are in
 .github/workflows/ci-job-plugin-pack.yaml, which it shares with plugin-pack. ci.yaml may call no
@@ -1128,10 +1155,12 @@ more reusable workflows, and that file is the nearest one. Both jobs run named t
 internal/daemon on the real Oh My Pi, off the go-daemon cache family
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 
-Its step joins `-tags e2e` with `-run`, so it runs those two tests and none of internal/daemon's
-untagged tests. Its untagged companion is `daemon-go-race-legs`. The one run of the package untagged
-is that matrix's step "Test internal/daemon under the race detector", whose legs ci-ok reads
-through ci.yaml's daemon-go ([below](#a-job-split-into-legs-is-judged-through-its-caller)).
+Its step joins `-tags e2e` with `-run`, so it runs the tests that
+packages/daemon/internal/daemon/test_groups.bzl's STEP_MODELS_CHAIN names and none of
+internal/daemon's untagged tests. Its untagged companion is `daemon-go-race-legs`. The one run of
+the package untagged is that matrix's step "Test internal/daemon under the race detector", whose
+legs ci-ok reads through ci.yaml's daemon-go
+([below](#a-job-split-into-legs-is-judged-through-its-caller)).
 Both `step-models-chain` and `daemon-go` run Bazel targets on `//packages/daemon/internal/daemon`,
 so Bazel selects each when its inputs change; `ci.yaml`'s own label terms turn each output on. So a
 pull
@@ -1220,8 +1249,9 @@ What that gives, with each job's 90th percentile in minutes:
   envoy-go-claim-model 21.1, dispatch-multiprocess 18.7, envoy-go-checks (24.0 as the one job
   it was; its script tests 17.4), pi-legion (14.8 as one job), envoy-infra-go (14.0 as one
   job), test (12.3 as one job), dispatch-browser (the full lane), dispatch-two-builds 13.7,
-  envoy-smoke 11.4 and step-models-chain (unmeasured when it joined; its step's own -timeout is
-  40 minutes);
+  envoy-smoke 11.4, step-models-chain (unmeasured when it joined; its step's own -timeout is
+  40 minutes) and broker-multiprocess 84.5 (three later measured pull-request heads: 76, 83
+  and 84.5 minutes, before the reader-resources split described below);
 - on the pull request: envoy-go-build 6.8 and the halves split off the jobs above -
   tooling-checks 1.0, pi-legion-build 0.8 and envoy-infra-build 3.0 - dispatch-browser-pr 14.2,
   and every other job, each at 9.8 or less.
@@ -1380,9 +1410,9 @@ version the root package.json and bun.lock give.
 ## A lane label turns on one slow suite on a pull request
 
 A pull request label `lane:<output>` turns on that one slow suite. `<output>` is one of the
-sixteen outputs the lane terms gate.
+seventeen outputs the lane terms gate.
 A modelled output also requires the selector to reach its job; native fallback outputs do not.
-The sixteen are `daemon_go_tests`, `dispatch_browser`,
+The seventeen are `broker_multiprocess`, `daemon_go_tests`, `dispatch_browser`,
 `dispatch_memory`, `dispatch_multiprocess`, `dispatch_two_builds`, `envoy_go`,
 `envoy_go_checks`, `envoy_go_claim_model`, `envoy_go_race`, `envoy_go_race_api`,
 `envoy_go_race_docs`, `envoy_infra_go`, `envoy_smoke`, `pi_legion`, `step_models_chain` and
@@ -1399,11 +1429,11 @@ the changes job's log says the run held back
 (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite), and the merge queue
 runs every other reached suite on the tree that lands. Do not start `ci.yaml` by hand on a branch
 to run held-back suites.
-On 2026-11-30 the sixteen suites took 82,746 of the 172,422 pull-request runner-minutes, 31,803
+On 2026-11-30 the sixteen suites held back then took 82,746 of the 172,422 pull-request runner-minutes, 31,803
 of them under `full-ci` on heads a later push replaced, and 57 open pull requests carried the
 label (dispatch://INFRA-6366).
-A label that names no such output - a misspelling, a job id such as `lane:envoy-go` where the
-output is `lane:envoy_go`, or an output that is not held back - turns on nothing and fails
+A label that names no such output - a misspelling, a job id such as `lane:envoy-go` instead of
+`lane:envoy_go`, or an output that is not held back - turns on nothing and fails
 nothing. The label decides only what runs, never the verdict, and ci-ok's report names each job
 a pull request held back with the label that would run it, so a misspelt label shows as its
 job not run. Failing the run on such a label would fail every check of it for a typo and need a
@@ -1577,8 +1607,9 @@ came within 10 s of theirs, both enqueued by the coordinator.
 
 Why a run that tests nothing leaves no passing ci-ok. A skipped job's check run is a passing
 required check, so a skipped job named ci-ok on a head whose own ci-ok is red would read as
-green to any reader that takes one check run per name. Both jobs here are skipped on every
-review but a large pull request's approval, and GitHub evaluates a skipped job's name not at
+green to any reader that takes one check run per name. The `ci-ok` and `lead` jobs skip every
+review but a trusted approval of a non-draft `large-pr`; `approval` also skips when `lead`
+follows an existing run. GitHub evaluates a skipped job's name not at
 all (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own): the
 check run carries the expression's text. The name repeats the job's whole condition besides, so
 it reads `ci-ok` only where the job runs even if it were evaluated.
@@ -1708,9 +1739,9 @@ sets that path's value, so each path has exactly one. tools/quality/internal/cen
 holds the table of classes: for each, the tools of the quality report that read its files, or the
 reason no tool reads them.
 
-Three fallback lines class a file by its directory: a file in a `bin/` directory or under
-packages/daemon/docker/ is `shell`, and a file under packages/dispatch/e2e/ is `text`. Every line
-of a file kind comes after them, so a file whose kind a line names takes that kind's class. A
+Four fallback lines class a file by its directory: a file in a `bin/` directory or under
+packages/daemon/docker/ is `shell`, a file under packages/dispatch/e2e/ is `text`, and one under
+bazel/ is `config`. Every line of a file kind comes after them, so a file whose kind a line names takes that kind's class. A
 file of a kind no line names, under one of those directories, keeps the fallback's class: under
 packages/daemon/docker/ that is `shell`, which ShellCheck then reads. So a new kind of file there
 needs its own line.
@@ -1833,8 +1864,16 @@ quality-report", so a role sees a tool that could not read the change as it sees
 check. It is neutral when a row is PARTIAL and none is FAILED: the tool ran, and the change holds
 files it did not read (a TypeScript or JavaScript file in no tsc program, a Go file that the
 default build tags leave out); the row keeps the counts of what it read, and the summary names
-each file it did not, so the row is neither clean nor failed. GitHub and the daemon count neutral
-as passed. Otherwise it is success. A new finding never fails it. The report writes the
+each file it did not, so the row is neither clean nor failed. golangci-lint loads packages under
+the default build tags, so the report first asks go list which packages of the change those tags
+load (`tools/quality/internal/tools/golangci.go#golangciInventory`), and runs go list and the
+linter alike with the caller's `GOFLAGS` cleared. The linter exits 7 on a package whose every Go
+file a build constraint leaves out, so the report leaves such a package out of the linter's
+packages and names its changed files with the rest, also where a changed go.mod, go.sum, go.work
+or go.work.sum selects the whole module. A side left with no package to lint while it holds
+changed files is FAILED, and so is one with a package or a dependency that go list cannot load, or
+one the linter cannot type-check. GitHub and the daemon count neutral as passed. Otherwise it is
+success. A new finding never fails it. The report writes the
 conclusion into `conclusion` beside summary.md, and the post step (after the quality pool's wait)
 posts failure when the file is missing, as it is when the 15-minute bound ended the report. A
 fork's read-only token cannot post a check run, so the post step skips a fork's pull request; its
@@ -1877,7 +1916,8 @@ While `run.tests` is false, the `path` scope rule matches no finding (and `path-
 
 The step reads golangci-lint's version from `tools/quality/internal/tools/golangci.go#GolangciVersion`, the pin the quality report installs, so the repository keeps one pin, and fails with an `::error` on that file when it finds no such line.
 `go install` of a package at a version builds it with the Go `setup-go` installed, in module mode outside the workspace, so it reads no file of this repository.
-It installs into `$RUNNER_TEMP/quality-cache/golangci-lint-<version>`, the directory the quality report later in the same job runs that version from, under its cache (`tools/quality/internal/run/env.go#DefaultCache`), and the report installs it only where no binary is there (`tools/quality/internal/tools/golangci.go#golangciInstall`), so a pull-request run builds golangci-lint once.
+It installs into `$RUNNER_TEMP/quality-cache/golangci-lint-<version>-<goversion>`, where `<goversion>` is `go env GOVERSION` read outside the repository with `GOWORK=off` and an empty `GOFLAGS`, the same context used for the install and the quality report (`tools/quality/internal/tools/golangci.go#golangciInstall`).
+The quality report later runs that binary from the directory under its cache (`tools/quality/internal/run/env.go#DefaultCache`) and installs it only where no binary is there, so a pull-request run builds golangci-lint once.
 
 Next, the step runs `../../.github/scripts/dispatch-modules-mode.sh`, which prints the check it chooses and why, and then three commands from `packages/envoy`: `go run ./cmd/dispatch-modules check` or `check --exact`, `go run ./cmd/dispatch-modules prove --golangci-lint "$golangci"`, and the installed `golangci-lint` with `-c .golangci-boundaries.yml` over the patterns that `go run ./cmd/dispatch-modules patterns` prints.
 It records each of those commands' statuses and fails at its end when any failed, so one run shows every failure; where `patterns` fails or prints nothing, the step prints an `::error` and does not run the lint.
@@ -2034,8 +2074,8 @@ and checks: write are the ci-ok-report step's.
 ## The tool fallback proof: what it drives, what it only reasons about, and how to read it when it is red
 
 The live proof of the second source every tool install of this repository now has: it faults
-the host the first source is on, installs all ten tools through the source
-.github/ci-tools.yaml names for each, and then serves twenty corrupted payloads and reads
+the host the first source is on, installs the tools its workflow names through the sources
+.github/ci-tools.yaml gives them, and then serves twenty corrupted payloads and reads
 the refusal of every one of them.
 It is permanent rather than a scaffold. A second source nothing exercises rots — a copy
 nothing fills, a seam a refactor dropped, a digest nobody reads — and the hour of 504s this
@@ -2087,17 +2127,18 @@ second source takes ~/.bun/bin/bun and the bunx beside it away before its instal
 it reads is not the bun an earlier case left.
 
 READING THIS JOB WHEN IT IS RED AND HAS NO LOG AT ALL.
-A job whose log GitHub answers `HTTP 404` with `<Code>BlobNotFound</Code>` for did not hang
-and was not cancelled: it lost its runner. The log is written when the runner finalises it,
-and a runner the service stops hearing from never finalises, while a job that was cancelled
-keeps its log. What outlives the log is the check run's annotation, which the service
-writes:
-  gh api `repos/<owner>/<repo>/check-runs/<job id>/annotations`
+A log request that answers `HTTP 404` with `<Code>BlobNotFound</Code>` does not by itself
+identify the cause or rule out a hang or cancellation.
+A runner the service stops hearing from may leave no finalised log.
+Read the service-written check run annotation to see whether GitHub reported a lost runner:
+```bash
+gh api "repos/<owner>/<repo>/check-runs/<job id>/annotations"
+```
 On 2026-11-10 that answered, for this job: "The hosted runner lost communication with the
 server. Anything in your workflow that terminates the runner process, starves it for
 CPU/Memory, or blocks its network access can cause this error."
-Read the job record beside it: a lost runner leaves one step `in_progress` and every step
-after it `pending`, and the job ends before its own `timeout-minutes` would have fired.
+Read the job record beside the annotation: a lost runner can leave one step `in_progress` and
+every step after it `pending`, with the job ending before its own `timeout-minutes`.
 Three wrong causes were offered for that one job before anyone ran that command
 (dispatch://INFRA-2605). `docs/testing/a-ci-job-that-failed-with-no-log-at-all.md` says the same for any job of this repository.
 
@@ -2582,10 +2623,11 @@ the merge queue's full lane holds these rows already, and a pull request that se
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane), whose `chromium` project
 holds every one of them.
 
-Budget. The shard job's 56 minutes hold both lanes: the full lane's browser step carries 34, and
+Budget. Both lanes share the shard job's 56-minute ceiling: the full lane's browser step carries 34, and
 the pull-request lane's carries 14 in its own step, since the lane's own rows took 155 s at most
 over the 18 legs named above, with 3 more for the reference rows' step, the 92 s step's hang guard
 (.github/ci-notes/dispatch-browser.md#bazel-budgets has the sum).
+The full lane's documented sum is 56 minutes 9 seconds, 9 seconds above that ceiling; the pull-request lane's sum is 39 minutes 26 seconds.
 `merge-references` carries `timeout-minutes: 5`.
 
 Permissions. dispatch-browser-pr's own block holds them: `contents: read` is every job's checkout,
@@ -2941,7 +2983,7 @@ It then starts one sampler per service, with a round trip on each path every 200
 The job uploads the measurements in `pg/roundtrips-<service>.tsv` in its go-test-events artifact.
 `pg/services.tsv` maps invocations that use another server to its service name; the other invocations use `postgres`.
 The `race-impossible` job is the only one with a second Postgres, `pg-stat-statements`.
-The reader, `.github/scripts/go_cpu_record.py roundtrips`, matches each CPU row to an invocation: a Bazel unit's events file (`.github/actions/bazel-test` writes one per target) holds the CPU rows its window was taken from, and any other events file holds a row of its package whose start is in its time window.
+The reader, `.github/scripts/go_cpu_record.py roundtrips`, matches each CPU row to an invocation: a Bazel unit's events file (`.github/actions/bazel-test` writes one per executed result of a target, `-<run>-<shard>-<attempt>` at the end of its name) holds the CPU rows its window was taken from, and any other events file holds a row of its package whose start is in its time window.
 Where two such windows of one package overlap, the row goes to the file whose events ran at least one of the tests the row's `-test.run` names and no other top-level test.
 A row still ambiguous or unmatched makes the reader exit 1.
 `pg/mode.txt` records the mode because the run API does not return dispatch inputs.
@@ -2955,13 +2997,13 @@ The `alone` job normally takes only the idle measurements so the sampler does no
 
 ## The CPU time of each envoy-go test binary
 
-Each Go job of `.github/workflows/ci-job-envoy-go.yaml` records, for each test binary its go tests
-run, the package, the wall seconds and the user and system CPU seconds, so that a job's time can be
+Each Go job of `.github/workflows/ci-job-envoy-go.yaml` records, for each test binary it
+runs, the package, the wall seconds and the user and system CPU seconds, so that a job's time can be
 split by package and compared across the runners of one label, whose CPUs differ.
 
-Under Bazel each job's tests run under `bazel test`, not `go test`, so `GOFLAGS=-exec=...` reaches
-no test binary of theirs.
-Each `.github/actions/bazel-test` step of the five jobs names `.github/scripts/go-cpu-exec.py` in
+The unit legs run native `go test`, whose `GOFLAGS=-exec=...` sends each test binary through the wrapper.
+The other four jobs run their tests under `bazel test`, so `GOFLAGS=-exec=...` reaches no test binary of those steps.
+Each `.github/actions/bazel-test` step names `.github/scripts/go-cpu-exec.py` in
 its `go-cpu-exec` input, and Bazel runs every test of that step under it
 (`--run_under=<wrapper> --bazel`).
 In that form the wrapper writes a row for each `rules_go` test executable alone, naming the
@@ -2971,8 +3013,12 @@ no row.
 The rows go to `$RUNNER_TEMP/go-test-events/cpu/` through `GO_CPU_DIR`, which a
 sandboxed test may write (`--sandbox_writable_path`), and "Upload the go test events" carries
 them.
-The same action reads each Go test target's `test.log`, written under `-test.v=test2json`, with `go tool test2json`.
-It writes one `*.jsonl` per target under `$RUNNER_TEMP/go-test-events/`, whether or not `go-cpu-exec` is set.
+The same action reads the `test.log` of each Go test result Bazel executed, written under `-test.v=test2json`, with `go tool test2json -t`.
+It writes one `*.jsonl` per executed result under `$RUNNER_TEMP/go-test-events/`, whether or not `go-cpu-exec` is set, and none for a result it reused.
+Each test's `Elapsed` comes from its own result line.
+The package's terminal `Elapsed` is the BEP result's `testAttemptDurationMillis` divided by 1000.
+The events carry no `Time`, so `go_cpu_record.py` still takes each Bazel invocation's window from the binary's CPU rows (`bazel_window`).
+For that invocation, `InvocationRow.wall_s` is the BEP test time, not the converter's wall time.
 These events feed "Upload the go test events", `go_cpu_record.py coverage` when CPU records are present, and any `.github/actions/dispatch-results` step whose `report:` names them.
 Go-test callers install the pinned Go before bazel-test.
 Non-Go callers need no Go toolchain.
@@ -3028,9 +3074,10 @@ packages/daemon, packages/envoy and tools, so every go command of ci-job-envoy-i
 at the one resolution of the repository, as Bazel does
 (.github/ci-notes/ci.md#the-gorillawebsocket-hold). Two jobs call that file
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
-envoy-infra-build checks the module's format, vets it, the files behind the live-test tags
-(pulumilive, natslive) included, as linux and as darwin compile them, and runs its unit tests
-under the race detector: builds, vets and fast tests, which a pull request runs (3.0 minutes).
+envoy-infra-build checks the module's format and runs its unit tests under the race detector.
+It vets the module, including the files behind the live-test tags (pulumilive, natslive), as linux and as darwin compile them.
+Its quoted-path proof runs one head sample under each TMPDIR forcing (a space, a single quote and a question mark).
+These builds, vets and fast tests run on a pull request (3.0 minutes).
 The unit tests start no container. envoy-infra-go runs the natslive files against real
 nats-server and Postgres, on testnats.Image, testnats.HubImage and testpg.Image, pulled first
 for the reason .github/actions/pull-test-images gives: a slow suite (14.0 minutes at the 90th
@@ -3081,8 +3128,8 @@ same time (TestCodeFlowGrantsUseTheDiscoveredConfigWithoutARace checks that use 
 race), the Dispatch API and the document service - all under the race detector. A read
 that walks a live document without its lock races the room's peers, which no ordinary run
 shows: envoy-go's unit-test step runs without -race (LEGION-499). The lane sits beside
-envoy-go because -race runs these packages several times slower, and each job carries a
-package deadline of its own, since go test's ten-minute default is a whole package's.
+envoy-go because -race runs these packages several times slower, and each job bounds its test
+binaries explicitly: `--test_timeout` for Bazel targets, `-timeout` for the native document-service legs.
 `envoy-go` runs none of these packages plain except the NATS auth service,
 whose skips its unit legs count, and the test NATS servers: its native package lists omit
 every other package of the race lane, and `envoy-go-race-impossible` / `envoy-go-alone` run the
@@ -3119,14 +3166,14 @@ browser editor run in envoy-go-build. The delivery, bus, natscred and auth servi
 in the test process (internal/testnats), so no job here needs a container runtime of its own.
 
 Delivery, the Dispatch store, the bus, the listener, the registry store, the session cache,
-kvwatch, natscred, the NATS auth service, the sign-in code flow and the test NATS servers share
-this runner. The
-Dispatch store's tests take their databases from
+kvwatch, natscred, the NATS auth service, the sign-in code flow and the test NATS servers run
+across envoy-go-race's listener, packages and store legs.
+The Dispatch store's tests take their databases from
 `packages/envoy/internal/dispatch/store/store_test.go#testDatabaseURL` and delivery's from storetest.Open
 (`packages/envoy/internal/dispatch/store/storetest/storetest.go#Open`), each of which reads
 DISPATCH_TEST_DATABASE_URL and skips without it, and
 `packages/envoy/cmd/listener/dispatch_resolution_test.go#migratedDispatchDatabase` gets its database through internal/testpg, so the
-job carries the lane's Postgres service; the registry store itself is the NATS KV view, and
+legs carry the lane's Postgres service; the registry store itself is the NATS KV view, and
 natscred's, the auth service's, the code flow's and the test NATS servers' tests open no store,
 so they need none.
 
@@ -3147,9 +3194,9 @@ The document service alone, under the race detector, with a deadline of its own.
 the slowest package of the race lane - 1773 s of the 1842 s the first step of envoy-go-race
 spent on main at 14d907b6 (job 123461966609) - and sharing a 30-minute step with the other
 five groups left it no headroom: that step died on go test's own deadline at job 123503246603.
-Its own filter is the closure of this one package, not packages/envoy/**, so a change
-elsewhere in the module does not start this job. No Bun: no test file here runs it. It runs
-under -race because a read that walks a live document without its lock races the room's
+The suite runs whole on every admitted call, in three native `go test -json -race` legs.
+The event and lane-label policy decides admission, not a source-path filter.
+No Bun: no test file here runs it. It runs under -race because a read that walks a live document without its lock races the room's
 peers, which no ordinary run shows
 (`packages/envoy/internal/dispatch/docs/live_read_race_test.go#TestReadsOfALiveDocumentRunBesideItsPeers`,
 LEGION-499).
@@ -3170,8 +3217,8 @@ build cannot run or runs shrunk runs plain, under the cleanup detector too: the 
 the upload past the decode cap, the settlement that stamps more blocks than ygo's default queue
 and the full-size render-reuse storms in envoy-go-race-impossible's step "Test what the race build
 cannot run at all or at full size", and the xid window tests, whose gap bound only a plain build
-judges, in envoy-go-alone's step "Test the xid window rows, the API's issue-list
-bound and the auth service's storm, alone", on a runner nothing else loads.
+judges, in envoy-go-alone's step "Test the timing-sensitive and xid-window rows, alone",
+on a runner nothing else loads.
 
 ## The real-process memory tests, and why they are a job of their own
 
@@ -3265,9 +3312,10 @@ needs no container runtime of its own. Then the browser half
 (packages/dispatch/e2e/cross-build.multiprocess.e2e.ts), which runs twice: the browser suite's
 two-process mode with Dispatch B run from the previous build's envoy-dispatch and web dist, and
 from the first-rollout build's, and each direction's page served by one build against the other
-build's server. The two runs are two targets the browser unit runs at once, so each writes under
-a directory of its own beneath e2e/test-results, which a run empties when it starts
-(packages/dispatch/BUILD.bazel). Playwright installs as it does for dispatch-browser-multiprocess,
+build's server. The browser unit runs its two targets sequentially with `--local_test_jobs=1`.
+Each writes under a directory of its own beneath e2e/test-results: Playwright empties its output
+directory when it starts, so a shared directory would let the second run delete the first run's
+artifacts (packages/dispatch/BUILD.bazel). Playwright installs as it does for dispatch-browser-multiprocess,
 and the rows get a database of their own, since they truncate it. The called file's
 dispatch-two-builds-same job also runs the Go suite with this tree's own build as the previous
 build, beside this job and not after it, on the runs its own `if:` admits (that job's comment
@@ -3347,9 +3395,11 @@ enforced by the other through the reread fan-out, and signal a process to watch 
 readiness while it serves a request out past the old shutdown budget.
 
 They build only under the `multiprocess` tag, so envoy-go's unit run leaves them out.
-The five Bazel units `broker-multiprocess/core`, `broker-multiprocess/backfill`,
-`broker-multiprocess/export`, `broker-multiprocess/export-large` and
-`broker-multiprocess/reader-resources` each run
+The eight Bazel units are `broker-multiprocess/core`, `broker-multiprocess/backfill`,
+`broker-multiprocess/export`, `broker-multiprocess/export-large`,
+`broker-multiprocess/reader-resources-fixtures-a`, `broker-multiprocess/reader-resources-fixtures-b`,
+`broker-multiprocess/reader-resources-fixtures-c` and `broker-multiprocess/reader-resources-lifecycle`.
+Each unit has one independent runner and runs both
 `//packages/envoy/cmd/cipherd:cipherd_test` and `//.github/ci/jobs:broker-multiprocess_steps`.
 The latter holds the job's actions and scripts, plus the native audit build's source inputs.
 The native build declares `//packages/envoy:tree`, not only production Go dependencies.
@@ -3389,16 +3439,40 @@ These are CI-only runtime proofs, not results of the short local database tests.
 The merge-base identity proves lock/schema compatibility; it does not replace the audit
 harness's separately pinned previous-serving image.
 
-The workflow has five independent sub-jobs, each with one literal Bazel unit and one leg,
-so they run beside each other without cancelling another on failure: `core` runs the shared
-tagged tests under the bounds given below, and
-`backfill`, `export`, `export-large` and `reader-resources` each run one audit mode, its head and
-its controls.
+The workflow has eight independent sub-jobs, each with one literal Bazel unit and one leg,
+so they run beside each other without cancelling another on failure.
+There are still five semantic audit modes: `core`, `backfill`, `export`, `export-large` and
+`reader-resources`; only `reader-resources` is split across runners.
+`core` runs the shared tagged tests under the bounds given below.
+`backfill`, `export` and `export-large` each run their mode's head and controls.
+The four reader-resource jobs run their mode with `--part fixtures-a`, `--part fixtures-b`,
+`--part fixtures-c` and `--part lifecycle`, respectively.
+The first three each run the entire `fixtures` head group, and lifecycle runs the entire
+`source-failures`, `orphans`, `connections` and `judged` head groups.
+Each part then runs its own controls, allocated in `packages/envoy/scripts/audit-check.sh#reader_parts`.
+`packages/envoy/scripts/README.md` lists every part's controls and the measured serial durations
+used to allocate them; those estimates are not measurements of the split jobs.
+Both target labels run in every part: these are scenario parts, not target-label shards.
+All measurements within each runner remain serial, with normal 60-second exporter rounds.
+The suite is held back on pull requests without `lane:broker_multiprocess`, by the same output
+expression as dispatch-multiprocess uses with its own lane label.
+Its three measured pull-request heads all exceeded the ten-minute lane threshold.
+Merge groups still use the standard selector, scheduled every-job runs execute the whole suite,
+and an authorized lane-label run executes every selected unit without dropping any part.
 `backfill` has a 60-minute child guard, a 120-minute job bound and `--test_timeout=6600`
 (110 minutes) for its tagged target.
 Before its tagged run, each leg calls `audit-check.sh build` once with `--checks`, which builds and
-declares only the controls whose `# check:` header that leg's modes judge; `core` alone also
-checks the shared parser, and `core` and `backfill` pass `--integration-base` set to the same
+declares only the controls whose `# check:` header that leg's modes judge.
+Each reader-resource build adds its matching `--part` to `--checks c-reader-resources`,
+using the same builder to make only that part's controls.
+The build refuses an unassigned or multiply assigned reader control, a missing assigned control,
+an uncovered head group, or a must-fail/must-pass property its part's head groups do not list,
+except for the control-only `seed-fault-observed`.
+The head manifest records the build's part, and the runner also checks that its control manifest
+has exactly that part's reader controls before starting a head group.
+A full run requires the full control set and no part marker, so a partial build cannot stand for
+the full run or another part.
+`core` alone also checks the shared parser, and `core` and `backfill` pass `--integration-base` set to the same
 `BASELINE_SHA`.
 That build makes the ordinary head broker, client and driver, and an ordinary broker for each code
 mutant of the leg's checks under `testdata/audit-mutants`.
@@ -3419,39 +3493,66 @@ when the runner's container runtime can pull that image; `backfill`'s build make
 its copied corpus reads the integration-base producers and the previous-serving broker.
 The `export`, `export-large` and `reader-resources` modes read none of those, so their builds make
 none of them.
-In `core` the normal tagged discovery still chooses the tests, with the four parents the other
-legs run removed from its `--test_filter`, and the step then requires a pass event from each of the ten audit entry
-points; each other leg runs its one parent (`TestAuditRuntimeBackfill`, `TestAuditRuntimeExport`,
-`TestAuditRuntimeExportLarge` or `TestAuditRuntimeReaderResources`) and requires its pass event.
+In `core` the normal tagged discovery still chooses the tests, with the four parents the seven
+other jobs run removed from its `--test_filter`, and the step requires a pass event from each of
+the ten audit entry points.
+Each other job requires its one parent (`TestAuditRuntimeBackfill`, `TestAuditRuntimeExport`,
+`TestAuditRuntimeExportLarge` or `TestAuditRuntimeReaderResources`) to pass.
+The four reader-resource parts use the same parent name but require its pass in their own
+unit's execution events; another part's pass proves nothing about this part.
 `writer`, `judged`, `redaction`, `facts`, `backfill`, `generation-lock`, `partitions`,
 `architecture`, `maintenance`, `locks`, `schema`, `export`, `export-large` and `reader-resources`
 use the same event/property/control runner and retain each mutant's own source and binary
 identity through `AUDIT_SOURCE_ROOT`.
-`reader-resources` runs its head as five groups, one driver run each, and judges a property that
-several groups list across all of them.
+Without `--part`, `reader-resources` still runs all five head groups, one driver run each,
+and all 18 controls; the union of the groups lists all 26 required head properties.
+The parts together require all 26 properties, and every one of the 18 controls runs in exactly one part.
+Each run derives its required properties with `group_properties` from its entire selected groups,
+and judges a property that several of those groups list across all of them.
+Controls run only after all of that run's head properties pass, with the unchanged strict control verdict.
 The result-writer target observes uncertain-unlock backend disposal before the command's
 deferred `Store.Close`; the relay suppresses rows without closing its transport.
 The same result writer holds two-command runner A after its acknowledged unlock, so the row reads
 A's builder backend still alive without the runner class before its connection closes.
 An always-run upload keeps each leg's safe evidence, `core`'s under
 `broker-maintenance-evidence-<attempt>` and each other leg's with its leg name appended.
-Each job's named terminal-event check reads `.github/actions/bazel-test`'s converted
-test2json events and requires its parents to pass in `github.com/sjawhar/envoy/cmd/cipherd`.
-A missing or skipped runtime entry point fails that check.
+Each job's named terminal-event check reads `test-results.jsonl` from its own
+`$RUNNER_TEMP/bazel-test/broker-multiprocess-<unit>-1/` directory and joins each executed
+`cipherd_test` result's full BEP id, including configuration, run, shard and attempt, to
+`$RUNNER_TEMP/go-test-events/bazel/broker-multiprocess-<unit>-1/executed.jsonl`.
+That ledger supplies the actual event filename; the check never guesses a filename or reads
+another result's top-level log.
+Each executed result must have exactly one ledger entry and a nonempty event file.
+The check requires an event with `Package` equal to `github.com/sjawhar/envoy/cmd/cipherd`,
+`Test` equal to each required parent and `Action` equal to `pass`.
+A package pass, a missing or skipped parent, an artifact alone or an ambiguous ledger entry
+does not prove a parent passed.
+The check prints each result's run, shard, attempt, status and cache provenance.
+`cipherd_test`'s `no-sandbox` and `requires-network` tags pass through `bazel/go/defs.bzl#go_test`
+to `bazel/sh/defs.bzl#test_tags`, which adds `external`, so the target always executes under the
+existing policy.
+Cached raw logs never count as this job's execution events.
 Distinct unit names give each job its own `bazel-bep-broker-multiprocess-<unit>-1` artifact
-and `go-test-events/bazel-<unit>-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl` file.
+and `go-test-events/bazel-<unit>-1-packages-envoy-cmd-cipherd-cipherd_test-<run>-<shard>-<attempt>.jsonl`
+files, named by the ledger.
 The test steps forward `BASELINE_SHA`, `AUDIT_BINARIES`, `AUDIT_DRIVER`,
 `AUDIT_PREVIOUS_BROKER`, `AUDIT_CONTROLS`, `AUDIT_EVIDENCE` and
-`AUDIT_PG_SERVICE_CONTAINER` through `--test_env`;
-exporting workflow variables alone does not make them Bazel test inputs.
+`AUDIT_PG_SERVICE_CONTAINER` through `--test_env`.
+Each reader-resource test step also sets its literal `AUDIT_READER_PART` and explicitly forwards it
+with `--test_env=AUDIT_READER_PART`; `runAuditScenario` passes it to the script as `--part`.
+Exporting workflow variables alone does not make them Bazel test inputs.
 `core`'s bound is 60 minutes and its tagged step uses `--test_timeout=2700` (45 minutes):
 the maintenance scenario alone waits on concurrent builds of more than 300 seconds, once for the head and
 once for the old-boot control, and runs the scenario again for each of its controls.
-The bounds of the `export`, `export-large` and `reader-resources` legs are measurement guards, not
-budgets: each child of those modes has a 30-minute guard
-(`export`, and each `reader-resources` head group and control) or a 60-minute one
-(`export-large`), and their sums (14, 14 and 21 children) pass GitHub's 360-minute job limit, so
-each leg's job takes that limit and its tagged step uses `--test_timeout=20400` (340 minutes).
+The `export`, `export-large` and four `reader-resources` jobs retain their 360-minute job
+guards and `--test_timeout=20400` (340 minutes); these are safety guards, not expected durations.
+Each child has a 30-minute guard (`export`, and each reader head group and control) or a
+60-minute one (`export-large`).
+The reader parts have 5, 7, 5 and 8 children, respectively.
+The unsplit reader job in CI run 48299351415 took 84.5 minutes: 800 seconds building and
+4219 seconds testing.
+The part allocation uses that run's serial head-group and control measurements; the split jobs
+have not yet been measured.
 Any leg whose measured time passes the 45-minute bar is split, or the cause of its time fixed.
 The ordinary and tagged head brokers, client, each mutant's ordinary and applicable own tagged
 broker, integration-base broker and client, architecture checker and its test binary, copied
@@ -3730,8 +3831,8 @@ comments and reviews are public on its page, so this job checks them, and that t
 conventional commit subject, at every push to a pull request that is not a draft, when a
 draft is marked ready, and on the merge queue's group. It holds no secret, so it checks the
 rules check-private-names.sh spells; .github/workflows/private-names.yaml checks the same text
-and the head's files with the deployment's own list, and reports `private-names` on each pull
-request's head (.github/ci-notes/private-names.md).
+and the head's files with the deployment's own list, and reports `private-names` on each
+same-repository pull request to main (.github/ci-notes/private-names.md).
 
 It posts nothing: pr-title is this job's own check run, which GitHub puts in this run's own
 check suite, where a check run created with POST /repos/.../check-runs under GITHUB_TOKEN
@@ -3805,7 +3906,7 @@ On a merge group, `pr-title-check.sh` checks the entries ahead of the group's ow
 The step maps no secret: a merge group and a pull request's own events run that pull request's
 workflow files, which could print one. PRIVATE_NAME_PUBLIC_ONLY=yes runs check-private-names.sh's
 rules that the script spells, on every event, and refuses a term list it is handed (that script's
-header). The deployment's own list is checked on each pull request's head and text by
+header). The head and text of each same-repository pull request to main are checked with the deployment's own list by
 .github/workflows/private-names.yaml, from main's copy of both scripts, under the check name
 `private-names` (.github/ci-notes/private-names.md). The step runs pr-title-check.sh by the
 checkout's own path, which runs the other two from its own directory, and check-pr-text.sh runs
@@ -3970,9 +4071,9 @@ cannot be queued.
 
 A merge group is tested once: the queue builds a new group rather than re-running one, so
 an attempt above the first judges a tree the queue is no longer waiting on, and the
-verdict over it is failure whatever the jobs of the run did. Every other job of the file
-is held back on such an attempt by a term of its own `if:`, so what this job would read
-there is a run of skips; this step refuses it before the verdict step reads them.
+verdict over it is failure whatever the jobs of the run did. Every other job but pr-title
+is held back on such an attempt by a term of its own `if:`; pr-title refuses the attempt in
+a step of its own too. This step refuses it before the verdict step reads the jobs' results.
 
 The refusal is a step and not a term of this job's `if:` because a job an `if:` holds
 back is skipped, and a skipped job's check run is a passing required check: the group
@@ -4112,8 +4213,9 @@ shell form reads only exactly refs/heads/main as main.
 The dispatched run still reaches its verdict and shows it on the head under its own name, so a
 reader by name finds one ci-ok and one pr-title on a pull request's head, and they are the pull
 request's own. A pull request's run, a merge group's run and the daily run or the bypass check's
-dispatch on main report ci-ok. Only the first two report pr-title: they are the runs the ruleset
-and queue read. Runs on main post their verdict on main's tip, which is no pull request's head.
+dispatch on main report ci-ok. Pull-request and merge-group runs report pr-title, as do the
+approval-time calls from large-pr-lanes.yaml (under `approval / pr-title`).
+Runs on main post their verdict on main's tip, which is no pull request's head.
 No job reads whether another run exists to decide these names. Rule 16 of check-workflow-files.sh
 holds the jobs to their names (`.github/scripts/ci_workflow_rules.py#dispatch_name`) and the
 reconcile step to its condition (`.github/scripts/ci_workflow_rules.py#reconcile_condition`). It
@@ -4138,7 +4240,7 @@ and that file runs `go build ./natsversion/cmd/natsfloor` when it loads.
 Each restore step carries a `# why:` line naming this section: those of ci.yaml's job workflows,
 ci-caches.yaml, codeql.yaml, dispatch-browser.yaml, docs-site.yaml, dispatch-browser-nightly.yaml
 and release.yaml, and those of the architecture-note and spec-file actions. The restores of
-release-envoy-infra.yaml and release-envoy-listener.yaml (one restore step and three setup-go
+release-envoy-infra.yaml and release-envoy-listener.yaml (one restore step and four setup-go
 caches) follow the rule and carry no line, since each of those files names itself in its
 `on.push.paths`, so an edit of either starts that release workflow on main.
 
@@ -4169,9 +4271,10 @@ before every restore of every workflow file, and of the scripts, actions and tes
 run, found one other step that writes a path its restore names, in the envoy fill below. Two
 earlier go commands write elsewhere: envoy-go-build runs the architecture-note and spec-file
 actions before its restore of the module cache, and their builds keep module and build caches of
-their own under `$RUNNER_TEMP` (.github/scripts/build-envoy-command.sh). No job restores
-`~/.bun/install/cache` or `node_modules`, and no manifest of the workspace has an install script,
-so a `bun install` writes no restored path.
+their own under `$RUNNER_TEMP` (.github/scripts/build-envoy-command.sh).
+No job restores `~/.bun/install/cache` or `node_modules`.
+The root `postinstall` runs `packages/contracts/scripts/gen-api.ts`, which assembles the two OpenAPI JSON documents under `packages/contracts/schemas/` and writes the two Dispatch API type modules under `packages/contracts/src/`, starting no Go command.
+Those outputs are not restored cache paths, so this `bun install` writes no restored path.
 
 No check of the workflow text holds this rule. The go command lint's restore met was inside a test
 file a `bun test` step loads, which no reading of the step's `run:` sees. A rule that refuses a

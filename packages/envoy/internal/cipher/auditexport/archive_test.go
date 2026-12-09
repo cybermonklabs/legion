@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -101,6 +102,57 @@ func TestEveryArchiveObjectFormIsBoundedAndVerified(t *testing.T) {
 		}
 		_, err = archive.VerifyIndex(t.Context(), indexKey(start), auditexport.RowID(10), nil)
 		requireKind(t, err, auditexport.ErrIncomplete)
+	})
+
+	t.Run("command projections", func(t *testing.T) {
+		t.Parallel()
+		cut := strings.Repeat("a", 246) + strings.Join([]string{"gh", "p_", "AAAAAA"}, "")
+		command := array{cut, nil, strings.Repeat("a", 254) + "雪tail", "nul\x00", "xoxb-a " + strings.Repeat("b", 244) + "雪"}
+		args := []string{cut, "", strings.Repeat("a", 254) + "雪tail", "nul\x00", "xoxb-a " + strings.Repeat("b", 244) + "雪"}
+		for len(command) < 35 {
+			command = append(command, "arg")
+			args = append(args, "arg")
+		}
+		// The expected command uses the semantic redactor, never Projection or
+		// fixture.projected. Incompatible legacy arrays keep their nulls and length.
+		recorded := (audit.Redactor{}).Command(args).Args()
+		if len(recorded) != 32 || recorded[0] != strings.Repeat("a", 246)+"[redacted]" || recorded[1] != "" {
+			t.Fatal("fixture does not exercise the command cut, null and argument limit")
+		}
+		for _, test := range []struct {
+			name  string
+			input any
+			want  any
+		}{
+			{"command", command, recorded},
+			{"legacy mixed", array{cut, nil, false, object{{"key", "xoxb-a!"}}}, []any{cut, nil, false, map[string]any{"key": "[redacted]!"}}},
+			{"empty command", array{}, []string{}},
+			{"null command", nil, nil},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				archive, bucket := newArchive(t)
+				row := small(xactRow(42, 13))
+				row.detail = object{{"command", test.input}}
+				row.facts = object{{"raw", row.detail}}
+				value, err := json.Marshal(test.want)
+				if err != nil {
+					t.Fatal(err)
+				}
+				detail := `{"command":` + string(value) + `}`
+				want := []byte(fmt.Sprintf(`{"source_generation":"%s","audit_id":13,"at":"2026-03-04T05:06:07.000008Z","xact_id":"42","kind":"grant.used","enrollment_id":null,"request_id":null,"grant_id":null,"actor":"broker:test","detail":%s,"facts":{"raw":%s}}`, testGenerationText, detail, detail))
+				batch := newBatch(t, archive, start)
+				mustAdd(t, batch, row)
+				mustPublish(t, batch)
+				stored, held := bucket.Inspect(indexKey(start))
+				if !held || !bytes.Equal(stored.Body, []byte(inlineRecord(row.cursor, want))) {
+					t.Fatal("archive command bytes differ from the independent semantic reconstruction")
+				}
+				witnesses, err := verifyAll(t, archive, indexKey(start))
+				if err != nil || len(witnesses) != 1 || witnesses[0].Bytes != int64(len(want)) || witnesses[0].SHA256 != sha256.Sum256(want) {
+					t.Fatalf("command archive witness differs from the independent reconstruction: %v", err)
+				}
+			})
+		}
 	})
 
 	t.Run("inline boundary", func(t *testing.T) {
@@ -388,11 +440,13 @@ func TestAnExistingPositionalPartMustMatchItsContent(t *testing.T) {
 			t.Fatal("a conflicting positional object was accepted")
 		}
 		requireKind(t, err, kind)
-		if _, held := bucket.Inspect(indexKey(start)); held || batch.Rows() != 0 {
+		if _, held := bucket.Inspect(indexKey(start)); held {
 			t.Fatal("a refused row reached an index")
 		}
-		if _, err := batch.Publish(t.Context(), nil); err == nil {
-			t.Fatal("an empty batch published")
+		// Publish refuses a batch that holds no row, so this answer shows the refused row is not in
+		// the batch.
+		if _, err := batch.Publish(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "nothing to publish") {
+			t.Fatalf("publishing the batch after its refused row answered %v; want nothing to publish, the batch empty", err)
 		}
 	}
 
@@ -859,7 +913,7 @@ func (w fillingWindow) Window(ctx context.Context, dst []byte) (int, bool, error
 func counted(f fixture, count *fillCount) auditexport.Row {
 	return auditexport.Row{Cursor: f.cursor, Open: func(version uint32) (auditexport.Window, error) {
 		count.opens++
-		p, err := audit.NewProjection(version, f.identity(), f.source(), audit.Redactor{})
+		p, err := audit.NewProjection(version, f.identity(), f.source())
 		if err != nil {
 			return nil, err
 		}

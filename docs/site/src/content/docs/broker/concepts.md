@@ -1623,9 +1623,10 @@ Three things take nothing.
 A session name another principal holds is refused, unless that principal is a service account
 paired with the enrolling pod's (below): the enrollment is refused `SESSION_HELD`, naming the
 session and no holder, and writes nothing (`enroll.go`, `bindSessionName`).
-A token exchange under that name is refused the same way, on the same row, so the name stays its
-principal's for 90 days past the last lease or token under it
-(`packages/envoy/internal/cipher/oauthstore/exchange.go`, `ErrSessionHeld` and `SessionRetention`).
+A token exchange under that name is also refused, unless its entry fixes the name or an account
+pair or declared handover admits it (below).
+Without such a take, the name stays its principal's for 90 days past the last lease or token under it
+(`packages/envoy/internal/cipher/oauthstore/session_bindings.go`, `ErrSessionHeld` and `SessionRetention`).
 A pod's name is held under its service account alone, though, so a pod another daemon enrolled
 under the name, running as the same account, is not refused it: its grants follow another pair,
 so it is admitted under the name and takes none of what the session holds (`enroll.go`, `adopt`).
@@ -1641,7 +1642,7 @@ account to the other ([Operate](/legion/broker/operate/#what-to-run)).
 A pod's principal is the account its projected token proves, so without the pair a role's next
 pod, on the new account, is refused its own session name, and what the name carries stays behind.
 With the pair, the claim takes the name, whether an enrollment or a token exchange makes it
-(`oauthstore/exchange.go`, `BindSession`).
+(`oauthstore/session_bindings.go`, `BindSession`).
 An enrollment under the name then takes what the other account's enrollments of it still hold, by
 the rule above for a successor under the same principal: the grants, the pending requests and the
 withheld names (`enroll.go`, `adopt`).
@@ -1661,6 +1662,18 @@ The broker logs each take at WARN once it has committed:
 session, the principal it took the name from (`from`), the one that took it (`to`) and the
 enrollment, or `broker: the token exchange took a session name from the account paired with its
 own`, naming the session, `from` and `to`.
+
+`BROKER_SESSION_HANDOVERS` declares a narrower, one-way transfer of one retained name from an
+exact holder to a pod account's principal, through one registrar
+([Operate](/legion/broker/operate/#what-to-run)).
+The exchange first proves the pod's existing registration and key, then matches the destination,
+registrar and exact holder read under the name's row lock.
+It takes no fixed or reserved name and changes the name claim alone, not grants, requests, logins
+or withheld names.
+The declaration gives no enrollment consent and does not widen the grant adoption rules above.
+A later pod of the same account trades normally after its own registration, and removing the
+declaration after a swap does not return the name.
+A refused handover's mismatched holder is logged for operators alone, not returned in `invalid_grant`.
 
 A grant that moves still ends, three ways.
 It ends when its own lifetime runs out, whichever box holds it by then.

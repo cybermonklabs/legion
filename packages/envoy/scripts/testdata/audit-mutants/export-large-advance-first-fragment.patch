@@ -2,7 +2,7 @@
 # must fail: no-partial-progress
 --- a/packages/envoy/internal/cipher/auditexport/batch.go
 +++ b/packages/envoy/internal/cipher/auditexport/batch.go
-@@ -38,6 +38,7 @@
+@@ -42,6 +42,7 @@
  type Archive struct {
  	gcs       *GCS
  	oversized chan struct{}
@@ -10,7 +10,7 @@
  }
  
  // NewArchive returns the archive in gcs's bucket.
-@@ -216,6 +217,7 @@
+@@ -222,6 +223,7 @@
  				return err
  			}
  			part++
@@ -20,8 +20,8 @@
  		if done {
 --- a/packages/envoy/internal/cipher/auditexport/export.go
 +++ b/packages/envoy/internal/cipher/auditexport/export.go
-@@ -119,6 +119,9 @@
- 		return nil, errors.New("audit exporter: a pool, an archive and a row source are required")
+@@ -151,6 +151,9 @@
+ 		return nil, errors.New("audit exporter: a pool, an archive, a row source and a run source are required")
  	}
  	log := cfg.Log
 +	cfg.Archive.afterPart = func(c audit.Cursor) {

@@ -21,16 +21,6 @@ func (e *JSONStreamError) Error() string {
 	return fmt.Sprintf("audit JSON: %s at byte %d", e.Code, e.Offset)
 }
 
-// validateProjectionJSON validates one complete root object without materializing
-// values, keys, strings or numbers. Its input buffer is 4096 bytes, its rune buffer
-// is four bytes. Its grammar stack retains one state byte per nesting level,
-// O(depth) metadata with no input-depth cap and no retained scalar/key bytes.
-// Escaped unpaired surrogates, which encoding/json accepts, are accepted;
-// raw invalid UTF-8 is not. A source error is never successful end of input.
-func validateProjectionJSON(input io.Reader) error {
-	return scanProjectionJSON(input, nil)
-}
-
 // ProjectionRoot is the identity a projection states in its own root object: what an archive
 // verifier compares with an index's or a manifest's claims and reports as a row's witness.
 type ProjectionRoot struct {
@@ -52,7 +42,7 @@ func (r ProjectionRoot) Cursor() Cursor {
 }
 
 // InspectProjectionJSON validates one complete projection of the recorded version as
-// validateProjectionJSON does and reads its root identity on the way. It refuses an unknown
+// scanProjectionJSON does and reads its root identity on the way. It refuses an unknown
 // version before reading. v1's root object holds exactly Projection's fields, in its order,
 // with keys written unescaped, so a missing, repeated, reordered, escaped or extra field fails;
 // a duplicate identity field cannot pass. v1 writes no insignificant whitespace and neither may
@@ -60,7 +50,7 @@ func (r ProjectionRoot) Cursor() Cursor {
 // lowercase UUID, a canonical decimal int64, RFC3339Nano UTC with the shortest fraction, and a
 // canonical decimal xid8 string or null. Only those four values and the root keys pass through
 // a 64-byte token buffer, bounded by that schema; a longer one fails. Every other key and value
-// is validated with validateProjectionJSON's buffers and stack, its size unbounded and nothing
+// is validated with scanProjectionJSON's buffers and stack, its size unbounded and nothing
 // of it retained. Errors are a ProjectionError for the version, else a JSONStreamError.
 func InspectProjectionJSON(version uint32, input io.Reader) (ProjectionRoot, error) {
 	if version != ProjectionVersion1 {
@@ -73,6 +63,14 @@ func InspectProjectionJSON(version uint32, input io.Reader) (ProjectionRoot, err
 	return root.root, nil
 }
 
+// scanProjectionJSON validates one complete root object. With a nil root it does
+// not materialize values, keys, strings or numbers. Its input buffer is 4096 bytes
+// and its rune buffer is four bytes. Its grammar stack retains one state byte per nesting level,
+// O(depth) metadata with no input-depth cap and no retained scalar/key bytes.
+// Escaped unpaired surrogates, which encoding/json accepts, are accepted;
+// raw invalid UTF-8 is not. A source error is never successful end of input.
+// With a non-nil root it also refuses insignificant whitespace and reads the root
+// identity into root, as InspectProjectionJSON describes.
 func scanProjectionJSON(input io.Reader, root *rootInspector) error {
 	var initialStates [64]uint8
 	s := jsonStreamScanner{input: bufio.NewReaderSize(input, 4096), stack: initialStates[:1], strict: root != nil}

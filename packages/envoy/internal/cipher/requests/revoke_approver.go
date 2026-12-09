@@ -358,10 +358,13 @@ var withholdReadQuery = `select
 			array(select distinct a.name from grants g cross join lateral (select s.name from request_secrets s where s.request_id=g.request_id and s.decision=$3 offset 0) a
 				where g.enrollment_id=$1 and g.revoked_at is null and ` + grantUnexpiredIndexed("g") + `)`
 
-// withholdWriteQuery is withhold's write: it withholds names $4 from enrollment $1, revokes as $2
-// each live grant of $1 (grantUnexpiredIndexed) whose request got one of $5 by decision $3, reading
-// each grant's names by request_secrets' primary key, and answers each grant it revoked with the
-// detail of the grant.revoked row withhold then appends for it: those of $5 its request got by $3.
+// withholdWriteQuery is withhold's write: it withholds names $4 from enrollment $1 and revokes as
+// $2 each live grant of $1 (grantUnexpiredIndexed) whose request got one of $5 by decision $3,
+// reading each grant's names by request_secrets' primary key. It answers one row for each grant it
+// revoked, in grant id order: the names it newly withheld, sorted, then the grant, its request,
+// and those of $5 its request got by $3, sorted, which withhold's grant.revoked row for it names.
+// Where it revoked no grant it answers one row of the names and nulls, so the names come back
+// either way.
 //
 // The exists over request_secrets ends in `offset 0`, which keeps the planner from pulling it up
 // into a semi-join of the update, as withholdReadQuery's lateral does for the same reason: pulled
@@ -377,10 +380,10 @@ var withholdWriteQuery = `with withheld as (
 			and exists (select 1 from request_secrets a where a.request_id=g.request_id and a.decision=$3 and a.name=any($5::text[]) offset 0)
 			returning g.id, g.request_id
 		)
-		select coalesce((select jsonb_agg(name order by name) from withheld), '[]'::jsonb),
-			coalesce((select jsonb_agg(jsonb_build_object('grant', e.id, 'request', e.request_id, 'detail', jsonb_build_object('withheld',
-				(select jsonb_agg(a.name order by a.name) from request_secrets a where a.request_id=e.request_id and a.decision=$3 and a.name=any($5::text[]))))
-				order by e.id) from ended e), '[]'::jsonb)`
+		select array(select name from withheld order by name), e.id, e.request_id,
+			array(select a.name from request_secrets a where a.request_id=e.request_id and a.decision=$3 and a.name=any($5::text[]) order by a.name)
+		from (select) answer left join ended e on true
+		order by e.id`
 
 // withhold withholds from enrollmentID every name request requestID, whose grant its operator just
 // revoked, got automatically and set did not already withhold from that enrollment, and ends every
@@ -429,9 +432,19 @@ func withhold(ctx context.Context, tx pgx.Tx, set *policy.Set, enrollmentID, req
 			covered = append(covered, name)
 		}
 	}
-	var names []string
+	rows, err := tx.Query(ctx, withholdWriteQuery, enrollmentID, actor, policy.Automatic, fresh, covered)
+	if err != nil {
+		return nil, nil, err
+	}
+	var names, withheld []string
+	var grant, request *string
 	var ended []endedGrant
-	if err := tx.QueryRow(ctx, withholdWriteQuery, enrollmentID, actor, policy.Automatic, fresh, covered).Scan(&names, &ended); err != nil {
+	if _, err := pgx.ForEachRow(rows, []any{&names, &grant, &request, &withheld}, func() error {
+		if grant != nil {
+			ended = append(ended, endedGrant{GrantID: *grant, RequestID: *request, Detail: audit.GrantEndDetail{Withheld: withheld}})
+		}
+		return nil
+	}); err != nil {
 		return nil, nil, err
 	}
 	events := make([]audit.Event, len(ended))

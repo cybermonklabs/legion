@@ -82,7 +82,7 @@ func (f fixture) identity() audit.ProjectionIdentity {
 
 func (f fixture) row() auditexport.Row {
 	return auditexport.Row{Cursor: f.cursor, Open: func(version uint32) (auditexport.Window, error) {
-		p, err := audit.NewProjection(version, f.identity(), f.source(), audit.Redactor{})
+		p, err := audit.NewProjection(version, f.identity(), f.source())
 		if err != nil {
 			return nil, err
 		}
@@ -94,7 +94,7 @@ func (f fixture) row() auditexport.Row {
 // must hold, byte for byte.
 func (f fixture) projected(t *testing.T) []byte {
 	t.Helper()
-	p, err := audit.NewProjection(audit.ProjectionVersion1, f.identity(), f.source(), audit.Redactor{})
+	p, err := audit.NewProjection(audit.ProjectionVersion1, f.identity(), f.source())
 	if err != nil {
 		t.Fatal(err)
 	}

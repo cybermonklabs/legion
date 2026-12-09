@@ -3381,9 +3381,9 @@ func endedRequestLogEvent(end store.RequestEnd, enrollmentID, requestID string) 
 // answers it, with the detail of the grant.revoked row withhold appends for it, so
 // RevokeByApprover logs that row without reading the table again.
 type endedGrant struct {
-	GrantID   string               `json:"grant"`
-	RequestID string               `json:"request"`
-	Detail    audit.GrantEndDetail `json:"detail"`
+	GrantID   string
+	RequestID string
+	Detail    audit.GrantEndDetail
 }
 
 // rawJSON is an audit row's detail as the row holds it, for a grant-log line's Raw. Every detail

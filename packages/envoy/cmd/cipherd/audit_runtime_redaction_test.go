@@ -71,12 +71,21 @@ func (f auditFieldsRun) redaction(t *testing.T) bool {
 	by := r.login(writerService, writerLoginAccount, "")
 	p := r.enroll(by, "redaction-legacy-pod", "", "", "", false)
 	legacyRequest := fieldsSignedAsk(r, p, "WRITER_HUMAN", "legacy reason "+text)
+	// This stored legacy command ends an argument inside a token, contains a null
+	// item encoding/json reads as "", and exceeds the recorded argument limit.
+	legacyCommand := make([]any, record.MaxCommandArguments+3)
+	for i := range legacyCommand {
+		legacyCommand[i] = "legacy-arg"
+	}
+	legacyCommand[0], legacyCommand[1] = "curl", text
+	legacyCommand[2] = strings.Repeat("a", 248) + known[0][:8]
+	legacyCommand[3] = nil
 	legacy := map[int64][]byte{}
 	for _, fixture := range []struct {
 		kind   string
 		detail any
 	}{
-		{"grant.used", map[string]any{"names": []string{"WRITER_HUMAN"}, "reason": text, "call_reason": text, "command": []string{"curl", text}, "unknown": map[string]any{"leaves": []any{text, 7.5, true, nil}}}},
+		{"grant.used", map[string]any{"names": []string{"WRITER_HUMAN"}, "reason": text, "call_reason": text, "command": legacyCommand, "unknown": map[string]any{"leaves": []any{text, 7.5, true, nil}}}},
 		{"request.denied", map[string]any{"detail": text, "record_id": "legacy-fixture", "unknown": []string{text}}},
 		{"request.judged", map[string]any{"reason": text, "error": text, "raw_answer": text, "model": "fixture-model", "calls": []any{map[string]any{"key": "WRITER_HUMAN", "reason": text, "error": text, "raw_answer": text, "verdict": "failed"}}, "unknown": map[string]any{"text": text}}},
 		{"legacy.unknown", map[string]any{"nested": []any{map[string]string{"leaf": text}, nil, false, 42}}},

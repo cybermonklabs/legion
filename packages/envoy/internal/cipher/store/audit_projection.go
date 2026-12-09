@@ -130,15 +130,14 @@ type AuditProjection struct {
 }
 
 // NewAuditProjection returns the projection, under the recorded codec version, of the audit row
-// identity names, redacted by redactor, read through st's work pool. It reads nothing yet: each
-// Window call selects the row once. identity.At must be the row's at to the microsecond, which is
-// what PostgreSQL keeps.
-func NewAuditProjection(st *Store, version uint32, identity audit.ProjectionIdentity, redactor audit.Redactor) (*AuditProjection, error) {
+// identity names, read through st's work pool. It reads nothing yet: each Window call selects the
+// row once. identity.At must be the row's at to the microsecond, which is what PostgreSQL keeps.
+func NewAuditProjection(st *Store, version uint32, identity audit.ProjectionIdentity) (*AuditProjection, error) {
 	if identity.At.Nanosecond()%1000 != 0 {
 		return nil, errors.New("store: an audit projection's time is a PostgreSQL timestamptz, whole microseconds")
 	}
 	p := &AuditProjection{store: st, source: projectionSource{identity: identity}}
-	projection, err := audit.NewProjection(version, identity, &p.source, redactor)
+	projection, err := audit.NewProjection(version, identity, &p.source)
 	if err != nil {
 		return nil, err
 	}

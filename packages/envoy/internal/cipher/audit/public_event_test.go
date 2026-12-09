@@ -208,7 +208,7 @@ func TestPublicEventWritesEveryMemberInItsOrder(t *testing.T) {
 	}
 	// The same version number and source under the archive's constructor write the archive's
 	// recipe: the entry point, not the number, selects it.
-	archive := streamFixture(t, memoryFixture(t, publicFullFixture(), 5, 3), Redactor{}, 4096, 0)
+	archive := streamFixture(t, memoryFixture(t, publicFullFixture(), 5, 3), 4096, 0)
 	if !bytes.HasPrefix(archive, []byte(`{"source_generation":"00000000-0000-0000-0000-000000000000","audit_id":9007199254740993,`)) ||
 		!bytes.Contains(archive, []byte(`"xact_id":"18446744073709551615"`)) || ProjectionVersion1 != PublicEventVersion1 {
 		t.Fatalf("archive version 1 no longer writes its own recipe: %s", archive)
@@ -282,7 +282,7 @@ func TestPublicEventRefusesAVersionOrInstantItCannotWrite(t *testing.T) {
 			t.Errorf("%s: answered %v, %v; want the refusal %q", refused.name, p, err, refused.code)
 		}
 	}
-	if _, err := NewProjection(PublicEventVersion1+1, at, source, Redactor{}); err == nil {
+	if _, err := NewProjection(PublicEventVersion1+1, at, source); err == nil {
 		t.Fatal("the archive's constructor accepted a version it does not know")
 	}
 }
@@ -641,7 +641,7 @@ func TestPublicEventContinuationHoldsNoCallerBytes(t *testing.T) {
 		}
 	}
 	check("publicState", reflect.TypeFor[publicState]())
-	archive, err := NewProjection(ProjectionVersion1, fixtureIdentity(), memoryFixture(t, publicFullFixture(), 3, 2), Redactor{})
+	archive, err := NewProjection(ProjectionVersion1, fixtureIdentity(), memoryFixture(t, publicFullFixture(), 3, 2))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,16 +2,16 @@
 # must fail: one-selection-per-row
 --- a/packages/envoy/internal/cipher/store/audit_projection_run.go
 +++ b/packages/envoy/internal/cipher/store/audit_projection_run.go
-@@ -687,7 +687,7 @@
+@@ -686,7 +686,7 @@
  		case rowDropped, rowPending, rowFetching:
  			return w.fail(dst, ErrAuditProjectionRunEnded)
  		}
 -		w.source.row = w.row
 +		w.source.row, w.source.run = w.row, r
- 		projection, err := audit.NewProjection(r.version, w.row.identity, &w.source, r.redactor)
+ 		projection, err := audit.NewProjection(r.version, w.row.identity, &w.source)
  		if err != nil {
  			return w.fail(dst, err)
-@@ -757,6 +757,9 @@
+@@ -756,6 +756,9 @@
  	row *runRow
  	// err is the first error a read met, which the pure projection reports only by a code.
  	err error
@@ -21,7 +21,7 @@
  }
  
  // ReadSpans answers at most len(dst) spans of at's segment from at, and (0, io.EOF) only past
-@@ -784,8 +787,18 @@
+@@ -783,8 +786,18 @@
  	if at.Ordinal >= count {
  		return 0, io.EOF
  	}

@@ -190,32 +190,9 @@ type matchBounds struct {
 	ready, eof bool
 }
 type scalarMatches struct {
-	known, exact matchBounds
-	start, end   int64
-	ready        bool
-}
-
-type exactPattern struct {
-	value   string
-	failure []int
-}
-
-func exactPatterns(redactor Redactor) []exactPattern {
-	patterns := make([]exactPattern, len(redactor.values))
-	for i, value := range redactor.values {
-		failure := make([]int, len(value))
-		for j, k := 1, 0; j < len(value); j++ {
-			for k > 0 && value[j] != value[k] {
-				k = failure[k-1]
-			}
-			if value[j] == value[k] {
-				k++
-			}
-			failure[j] = k
-		}
-		patterns[i] = exactPattern{value, failure}
-	}
-	return patterns
+	known      matchBounds
+	start, end int64
+	ready      bool
 }
 
 // findKnown caches the next known-credential interval. Each bounded search counts
@@ -247,60 +224,8 @@ func (p *Projection) findKnown(ctx context.Context, scalar *projectionScalar) er
 	return nil
 }
 
-// KMP retains offsets and prefix tables of GIVEN release values, never an input
-// scalar. Each value stream includes overlapping matches, unlike the regexp's
-// deliberately leftmost-first, non-overlapping stream. Their interval union is
-// exactly redactRuns, including adjacent intervals and a longer value with the
-// same start. NewRedactor has already dropped release values shorter than eight bytes.
-func (p *Projection) findExact(ctx context.Context, descriptor scalarDescriptor, cache *matchBounds) error {
-	if cache.ready {
-		return nil
-	}
-	cache.ready = true
-	cache.eof = true
-	cache.start, cache.end = descriptor.length, descriptor.length
-	if len(p.exact) == 0 || cache.from == descriptor.length {
-		return nil
-	}
-	clear(p.exactState)
-	p.lookahead.reset(cache.from)
-	p.matchReader.reset(ctx, &p.source, descriptor, cache.from, &p.lookahead)
-	var longest int
-	for _, pattern := range p.exact {
-		longest = max(longest, len(pattern.value))
-	}
-	for p.matchReader.position < descriptor.length {
-		b, err := p.matchReader.readByte()
-		if err != nil {
-			return p.fail("source")
-		}
-		for i, pattern := range p.exact {
-			k := p.exactState[i]
-			for k > 0 && b != pattern.value[k] {
-				k = pattern.failure[k-1]
-			}
-			if b == pattern.value[k] {
-				k++
-			}
-			if k == len(pattern.value) {
-				end := p.matchReader.position
-				start := end - int64(k)
-				if cache.eof || start < cache.start {
-					cache.start, cache.end, cache.eof = start, end, false
-				} else if start == cache.start {
-					cache.end = max(cache.end, end)
-				}
-				k = pattern.failure[k-1]
-			}
-			p.exactState[i] = k
-		}
-		if !cache.eof && p.matchReader.position-cache.start >= int64(longest) {
-			break
-		}
-	}
-	return nil
-}
-
+// nextRedaction caches the scalar's next redaction interval: the next known-credential match,
+// joined with each match that starts where the interval ends.
 func (p *Projection) nextRedaction(ctx context.Context, scalar *projectionScalar) error {
 	m := &scalar.matches
 	if m.ready {
@@ -309,37 +234,19 @@ func (p *Projection) nextRedaction(ctx context.Context, scalar *projectionScalar
 	if err := p.findKnown(ctx, scalar); err != nil {
 		return err
 	}
-	if err := p.findExact(ctx, scalar.descriptor, &m.exact); err != nil {
-		return err
-	}
-	m.start = min(m.known.start, m.exact.start)
+	m.start = m.known.start
 	m.end = m.start
 	m.ready = true
 	if m.start == scalar.descriptor.length {
 		return nil
 	}
-	for {
-		merged := false
-		if !m.known.eof && m.known.start <= m.end {
-			m.end = max(m.end, m.known.end)
-			m.known.from = m.known.end
-			m.known.ready = false
-			if err := p.findKnown(ctx, scalar); err != nil {
-				return err
-			}
-			merged = true
-		}
-		if !m.exact.eof && m.exact.start <= m.end {
-			m.end = max(m.end, m.exact.end)
-			m.exact.from = m.exact.start + 1
-			m.exact.ready = false
-			if err := p.findExact(ctx, scalar.descriptor, &m.exact); err != nil {
-				return err
-			}
-			merged = true
-		}
-		if !merged {
-			return nil
+	for !m.known.eof && m.known.start <= m.end {
+		m.end = max(m.end, m.known.end)
+		m.known.from = m.known.end
+		m.known.ready = false
+		if err := p.findKnown(ctx, scalar); err != nil {
+			return err
 		}
 	}
+	return nil
 }

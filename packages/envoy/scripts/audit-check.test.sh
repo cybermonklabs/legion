@@ -2,16 +2,17 @@
 # No broker, database or builds: run the shared parsers against real test2json captures, and the
 # release-inventory, image-label and capture-slot helpers against git repositories and an image
 # label of the test's own.
-# Captured in audit-fixture on 2026-12-06 with go test -json -count=1
+# Captured in audit-fixture with go test -json -count=1
 # -run '^TestPasses$|^TestSkips$|^TestFails$' . (exit 1), and
 # -run '^TestMissingName$' . (exit 0). Tests log/pass, skip, and fail respectively.
 set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/audit-check-test.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-for name in test_verdict property_status head_property_status aggregate_status declaration_valid control_verdict patch_headers failure_sites \
+for name in test_verdict property_status head_property_status aggregate_status group_properties declaration_valid control_verdict patch_headers failure_sites \
 	image_revision inventory_unknown inventory_file inventory_entry main_history release_inventory fill_capture_slot capture_exit \
-	binary_matches capacity_required capacity_broker control_capacity_broker; do
+	binary_matches capacity_required capacity_broker control_capacity_broker \
+	reader_groups reader_parts reader_part_groups reader_part_controls reader_declarations reader_parts_refusal reader_build_refusal; do
 	definition="$(sed -n "/^$name() {/,/^}/p" "$script_dir/audit-check.sh")"
 	[[ -n "$definition" ]] || { printf 'FAIL: missing function %s\n' "$name"; exit 1; }
 	eval "$definition"
@@ -97,6 +98,21 @@ EOF
 refused() { ! "$@"; }
 check 'a handled-fault seed header with no must-fail line is a valid declaration' declaration_valid "$(patch_headers "$work/handled.seed" | jq -c '. + {kind:"seed"}')"
 check 'a seed header without its injection observation is refused' refused declaration_valid "$(patch_headers "$work/control.seed" | jq -c '. + {kind:"seed"}')"
+# The writer controls that must fail writer-compatibility, as their own headers declare them, are
+# caught beside passing comparator controls. A failed comparator control is judged under
+# writer-comparison-controls, which none declares, so it leaves each such control UNKNOWN.
+cat >"$work/writer-control.jsonl" <<'EOF'
+{"label":"control:writer","property":"writer-compatibility","case":"request-created/granted","status":"FAIL"}
+{"label":"control:writer","property":"writer-comparison-controls","case":"exception-control/head-writes-exempt-row","status":"PASS","expected":{"writer-compatibility":{"status":"FAIL","head_guard_original_rows":[2]}},"observed":{"writer-compatibility":{"status":"FAIL","head_guard_original_rows":[2]}}}
+{"label":"control:writer","property":"seed-fault-observed","case":"base-copy-lacks-held-case","status":"PASS"}
+{"label":"control:writer","property":"","case":"scenario-complete","status":"PASS"}
+EOF
+jq -c 'if .property == "writer-comparison-controls" then .status="FAIL" | .observed["writer-compatibility"] = {status:"PASS",head_guard_original_rows:[]} else . end' "$work/writer-control.jsonl" >"$work/writer-control-broken.jsonl"
+for row in audit-mutants/writer-variant-extra-key.patch:patch audit-seeds/writer-missing-held-case.seed:seed; do
+	writer_declaration="$(patch_headers "$script_dir/testdata/${row%:*}" | jq -c --arg kind "${row##*:}" '. + {kind:$kind}')"
+	check "${row%:*} is caught beside passing comparator controls" test "$(control_verdict "$work/writer-control.jsonl" control:writer fail "$writer_declaration")" = PASS
+	check "${row%:*} is not caught beside a failed comparator control" test "$(control_verdict "$work/writer-control-broken.jsonl" control:writer fail "$writer_declaration")" = UNKNOWN
+done
 # reader-resources judges a property several head groups list across all of them.
 cat >"$work/group-pass.jsonl" <<'EOF'
 {"label":"head","property":"shared","case":"a","status":"PASS"}
@@ -114,12 +130,92 @@ check 'FAIL in any listing group wins over UNKNOWN' test "$(aggregate_status UNK
 check 'a missing listing group leaves the property UNKNOWN' test "$(aggregate_status PASS "$(head_property_status "$work/group-missing.jsonl" unknown shared)")" = UNKNOWN
 check 'a listing group pass without its scenario-complete leaves the property UNKNOWN' test "$(aggregate_status PASS "$(head_property_status "$work/group-unfinished.jsonl" pass shared)")" = UNKNOWN
 check 'a property no group judged is UNKNOWN' test "$(aggregate_status)" = UNKNOWN
-# reader-resources' head properties are the union of its groups' (scenario_mode), so a renamed
-# property is renamed in both.
-mode_block() { sed -n "/^\t$1) check=/,/;;\$/p" "$script_dir/audit-check.sh"; }
-listed="$(mode_block reader-resources | sed -n 's/^\t\tproperties=\([a-z0-9,-]*\) ;;$/\1/p' | tr ',' '\n' | sort)"
-grouped="$(mode_block reader-resources | sed -n 's/^\t\t\t[a-z-]*=\([a-z0-9,-]*\)$/\1/p' | tr ',' '\n' | sort -u)"
-check "reader-resources' properties are the union of its groups'" test "${listed:-none listed}" = "$grouped"
+# A mode's head properties are the union of its groups' lists: each property once, in the order it
+# first appears, so a property several groups list is judged once, across all of them.
+check 'group_properties lists each property once, in first-appearance order' \
+	test "$(group_properties a=one,two b=two,three c=one,four)" = one,two,three,four
+
+# reader-resources runs in parts (reader_parts), each on a runner of its own: a part runs whole head
+# groups of the full run, the parts together judge every property and run every control the full
+# run does, each control in one part, and a run with no part runs every group and control.
+mapfile -t reader_part_names < <(reader_parts | cut -d' ' -f1)
+check 'reader-resources has more than one part' test "${#reader_part_names[@]}" -gt 1
+check 'with no part, the run runs every head group' test "$(reader_part_groups)" = "$(reader_groups)"
+mapfile -t every_group < <(reader_groups)
+parts_properties="" parts_controls=""
+for part in "${reader_part_names[@]}"; do
+	part_groups="$(reader_part_groups "$part")"
+	check "part $part runs only whole head groups of the full run" refused grep -vxFf <(reader_groups) <<<"$part_groups"
+	mapfile -t listed_groups <<<"$part_groups"
+	parts_properties+="$(group_properties "${listed_groups[@]}"),"
+	parts_controls+="$(reader_part_controls "$part")"$'\n'
+done
+check 'the parts together judge every property the full run judges' \
+	test "$(tr , '\n' <<<"$parts_properties" | sed '/^$/d' | sort -u)" = "$(group_properties "${every_group[@]}" | tr , '\n' | sort)"
+check 'the parts together run each control the full run runs, once' \
+	test "$(sed '/^$/d' <<<"$parts_controls" | sort)" = "$(reader_part_controls | sort -u)"
+check 'a name that is no part runs no head group' refused reader_part_groups no-such-part
+check 'and no control' refused reader_part_controls no-such-part
+reader_tree="$(reader_declarations "$script_dir")"
+check 'the tree declares c-reader-resources controls' jq -e 'length > 0' <<<"$reader_tree"
+check 'each c-reader-resources control of the tree is in one part, whose head groups list what it declares' \
+	reader_parts_refusal "$reader_tree"
+# An allocation of two fixture head groups shows each refusal a build makes before it builds.
+fixture_refusal() { # <parts lines> <declarations JSON>: reader_parts_refusal over head groups g=p,q and h=r
+	local parts="$1"
+	(
+		reader_groups() { printf '%s\n' g=p,q h=r; }
+		reader_parts() { printf '%s\n' "$parts"; }
+		reader_parts_refusal "$2"
+	)
+}
+fixture_declarations='[{"label":"x","check":"c-reader-resources","must_fail":["p"],"must_pass":[]},
+	{"label":"y","check":"c-reader-resources","must_fail":[],"must_pass":["r","seed-fault-observed"]},
+	{"label":"z","check":"c-export-fence","must_fail":["p"],"must_pass":[]}]'
+fixture_parts=$'one g x\ntwo h y'
+check 'parts that run every group and every control, each in a part whose groups list what it declares, are held' \
+	fixture_refusal "$fixture_parts" "$fixture_declarations"
+check 'a c-reader-resources control that no part runs is refused' \
+	test "$(fixture_refusal "$fixture_parts" "$(jq -c '. + [{label:"w",check:"c-reader-resources",must_fail:["p"],must_pass:[]}]' <<<"$fixture_declarations")"; echo "status=$?")" = $'no part runs control w\nstatus=1'
+check 'a control whose part'"'"'s head groups do not list a property it declares is refused' \
+	test "$(fixture_refusal "$fixture_parts" "$(jq -c '.[0].must_fail = ["r"]' <<<"$fixture_declarations")"; echo "status=$?")" = $'control x declares r, which no head group of part one lists\nstatus=1'
+check 'a control in two parts is refused' \
+	test "$(fixture_refusal $'one g x\ntwo h x,y' "$fixture_declarations"; echo "status=$?")" = $'control x is in part one and in part two\nstatus=1'
+check 'a head group that no part runs is refused, and so is the control that needs it' \
+	test "$(fixture_refusal 'one g x,y' "$fixture_declarations"; echo "status=$?")" = $'no part runs head group h\ncontrol y declares r, which no head group of part one lists\nstatus=1'
+check 'a part that runs a control of another check is refused' \
+	test "$(fixture_refusal $'one g x,z\ntwo h y' "$fixture_declarations"; echo "status=$?")" = $'part one runs control z, which no c-reader-resources control declares\nstatus=1'
+check 'a part that names a head group the mode does not have is refused' \
+	test "$(fixture_refusal $'one g,k x\ntwo h y' "$fixture_declarations"; echo "status=$?")" = $'part one runs k, which is no head group\nstatus=1'
+check 'a part named twice is refused' \
+	test "$(fixture_refusal $'one g x\none h y' "$fixture_declarations"; echo "status=$?")" = $'part one is named twice\ncontrol x declares p, which no head group of part one lists\nstatus=1'
+# A part's build stands only for that part's run, and a full build only for a run of no part: the
+# head manifest names the build's part, and the control manifest holds that part's controls.
+controls_of() { # [part]: a control manifest of that part's c-reader-resources controls and one of another check
+	reader_part_controls "${1:-}" | jq -Rn '[inputs | {label: ., check: "c-reader-resources"}] + [{label: "other", check: "c-export-fence"}]'
+}
+first_part="${reader_part_names[0]}" second_part="${reader_part_names[1]}"
+controls_of "$first_part" >"$work/first-part-controls.json"
+controls_of "$second_part" >"$work/second-part-controls.json"
+controls_of >"$work/full-controls.json"
+jq -c '.[1:]' "$work/full-controls.json" >"$work/full-but-one-controls.json"
+part_head="$(jq -cn --arg part "$first_part" '{head:"fixture",reader_part:$part}')"
+full_head='{"head":"fixture"}'
+check 'a full build stands for a run of no part' reader_build_refusal "$full_head" "$work/full-controls.json"
+check 'a part'"'"'s build stands for its own part' reader_build_refusal "$part_head" "$work/first-part-controls.json" "$first_part"
+check 'a full run given no control manifest is left to the scenario, as before' reader_build_refusal "$full_head" ""
+check 'a part'"'"'s build cannot stand for a run of no part' \
+	test "$(reader_build_refusal "$part_head" "$work/first-part-controls.json"; echo "status=$?")" = "its head manifest is of $first_part, and the run is of no part"$'\nstatus=1'
+check 'nor for another part' \
+	test "$(reader_build_refusal "$part_head" "$work/first-part-controls.json" "$second_part"; echo "status=$?")" = "its head manifest is of $first_part, and the run is of $second_part"$'\nstatus=1'
+check 'a full build cannot stand for a part' \
+	test "$(reader_build_refusal "$full_head" "$work/full-controls.json" "$first_part"; echo "status=$?")" = "its head manifest is of no part, and the run is of $first_part"$'\nstatus=1'
+check 'a part'"'"'s control manifest cannot stand for a run of no part' \
+	test "$(reader_build_refusal "$full_head" "$work/first-part-controls.json"; echo "status=$?")" = $'its control manifest does not hold exactly the c-reader-resources controls of every part\nstatus=1'
+check 'nor another part'"'"'s for a part' \
+	test "$(reader_build_refusal "$part_head" "$work/second-part-controls.json" "$first_part"; echo "status=$?")" = "its control manifest does not hold exactly the c-reader-resources controls of $first_part"$'\nstatus=1'
+check 'a full control manifest that lacks one control cannot stand for a run of no part' refused reader_build_refusal "$full_head" "$work/full-but-one-controls.json"
+check 'a part run with no control manifest is refused' refused reader_build_refusal "$part_head" "" "$first_part"
 # A failed test's failure sites keep its own output lines' file:line and none of their text.
 cat >"$work/failed-setup.jsonl" <<'EOF'
 {"Action":"run","Test":"TestParent/setup"}
@@ -145,6 +241,38 @@ status=0
 bash "$script_dir/audit-check.sh" build --source-root "$work" --head fixture --out "$work/build" --broker-only --checks c-export-fence >"$work/usage" 2>&1 || status=$?
 check 'a broker-only build takes no --checks' test "$status" = 2
 check 'the broker-only argument check, not a later one, refused that build' grep -q '^usage: audit-check.sh build' "$work/usage"
+# --part names one reader-resources part, and a build takes it with --checks c-reader-resources alone.
+for row in 'no --checks|--part fixtures-a' 'another check|--checks c-export-fence --part fixtures-a' \
+	'a second check|--checks c-reader-resources,c-export-fence --part fixtures-a' 'no such part|--checks c-reader-resources --part no-such-part'; do
+	read -r -a arguments <<<"${row#*|}"
+	status=0
+	bash "$script_dir/audit-check.sh" build --source-root "$work" --head fixture --out "$work/build" "${arguments[@]}" >"$work/usage" 2>&1 || status=$?
+	check "a build's --part with ${row%%|*} is a usage error" test "$status" = 2
+	check '  refused by the argument check' grep -q '^usage: audit-check.sh build' "$work/usage"
+done
+status=0
+bash "$script_dir/audit-check.sh" build --source-root "$work" --head fixture --out "$work/build" --checks c-reader-resources --part fixtures-a >"$work/usage" 2>&1 || status=$?
+check 'a build of one part of c-reader-resources passes the argument checks' refused grep -q '^usage:' "$work/usage"
+for row in 'a mode but reader-resources|export --part fixtures-a' 'no such part|reader-resources --part no-such-part'; do
+	read -r -a arguments <<<"${row#*|}"
+	status=0
+	bash "$script_dir/audit-check.sh" "${arguments[@]}" --binaries "$work/none" --driver "$work/none/cipherd.test" --out "$work/scenario" >"$work/usage" 2>&1 || status=$?
+	check "a scenario's --part with ${row%%|*} is a usage error" test "$status" = 2
+	check '  refused by the argument check' grep -q '^usage: audit-check.sh build' "$work/usage"
+done
+status=0
+bash "$script_dir/audit-check.sh" reader-resources --part fixtures-a --binaries "$work/none" --driver "$work/none/cipherd.test" --out "$work/scenario" >"$work/usage" 2>&1 || status=$?
+check 'a reader-resources run of one part passes the argument checks' refused grep -q '^usage:' "$work/usage"
+for mode in build reader-resources; do
+	status=0
+	if [[ "$mode" == build ]]; then
+		bash "$script_dir/audit-check.sh" build --source-root "$work" --head fixture --out "$work/build" --checks c-reader-resources --part '' >"$work/usage" 2>&1 || status=$?
+	else
+		bash "$script_dir/audit-check.sh" reader-resources --part '' >"$work/usage" 2>&1 || status=$?
+	fi
+	check "$mode refuses an explicitly empty part" test "$status" = 2
+	check '  refused by the argument check' grep -q '^usage: audit-check.sh build' "$work/usage"
+done
 check 'a capture that failed writer-compatibility fails the writer scenario' test "$(capture_exit writer 1; echo "status=$?")" = $'FAIL: head writer-compatibility (a real release capture failed it)\nstatus=1'
 check 'a capture that failed leaves backfill UNKNOWN' test "$(capture_exit backfill 1; echo "status=$?")" = 'status=3'
 check 'a capture that did not pass for another reason leaves writer UNKNOWN' test "$(capture_exit writer 3; echo "status=$?")" = 'status=3'

@@ -171,7 +171,7 @@ func TestAuditResourceRunSelectsEachRowOnce(t *testing.T) {
 func TestAuditExportDrainOperationsCountEachPath(t *testing.T) {
 	t.Parallel()
 	batch := func(rows, runs, runRows, left, perRow int) map[string]any {
-		return map[string]any{"rows": float64(rows), "source_fills": float64(rows + perRow), "window_calls": float64(2*rows + perRow), "window_calls_observed": true,
+		return map[string]any{"rows": float64(rows), "source_fills": float64(rows + perRow), "window_calls": float64(2*rows + perRow),
 			"discovery_reads": float64(2), "runs": float64(runs), "run_rows": float64(runRows), "run_rows_left": float64(left), "per_row_selections": float64(perRow)}
 	}
 	run := func(rows, left int, last int64) map[string]any {

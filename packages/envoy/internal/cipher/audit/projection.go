@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
 const (
@@ -45,9 +47,13 @@ const (
 	projectionCalls
 	projectionCall
 	projectionFacts
-	// projectionCommand is a grant.used command under the public event codec, which writes a
-	// command of strings and nulls as Redactor.Command records it (startCommand).
+	// projectionCommand is a command ProjectDetail answers with Redactor.Command: an array of
+	// strings and nulls. Its first record.MaxCommandArguments items are each a
+	// projectionArgument; every later item is projectionDropped and writes nothing. Under the
+	// public event recipe startCommand writes it instead.
 	projectionCommand
+	projectionArgument
+	projectionDropped
 )
 
 // projectionRecipe is the recipe a Projection's constructor chose. Its continuation records it,
@@ -62,8 +68,8 @@ const (
 
 // This is the field-source table for frozen facts, using the grant-log event
 // names. Kept fields are broker/operator data; all unrecognized fields default
-// to caller/model text. Detail rules are NEVER copied here: raw dispatches to
-// the same detailShapes/judgedCallShape used by ProjectDetail.
+// to caller/model text. Detail rules are NEVER copied here: raw is answered by
+// its kind's detailShapes table, each rule as ProjectDetail answers it.
 var projectionFactsShape = map[string]fieldRule{
 	"session": ruleKeep, "person": ruleKeep, "service": ruleKeep, "claimed_service": ruleKeep,
 	"secrets": ruleKeep, "state": ruleKeep, "approver": ruleKeep, "decided_by": ruleKeep,
@@ -93,6 +99,9 @@ type projectionScalar struct {
 	redact     bool
 	number     numberLex
 	matches    scalarMatches
+	// argument uses offset in the regenerated, JSON-escaped command argument,
+	// not in the source scalar. No argument bytes enter the continuation.
+	argument bool
 	// anchorPiece is the native piece index plus one. Zero means no cached piece.
 	// anchorNext holds logical offsets, with -2 unknown and -1 absent, for this scalar.
 	anchorPiece int64
@@ -140,25 +149,31 @@ type projectionContinuation struct {
 //   - object keys use source JSONB length-then-byte order; array order is unchanged;
 //   - encoding/json-compatible escaping: short control escapes, lowercase hex,
 //     HTML escapes for <>&, U+2028/U+2029 escapes, other valid UTF-8 unchanged;
-//   - keys are never redacted; broker/operator headers are kept; detail and calls
-//     use ProjectDetail's per-kind tables; facts use the source table above; unknown
-//     fields' strings are redacted; transport cuts NEVER invoke CutText/Command;
-//   - knownCredential's actual regexp priority/nonoverlap, exact release values
-//     of at least eight bytes, union of overlapping/adjacent intervals, one mark;
+//   - keys are never redacted; broker/operator headers are kept; detail and facts.raw
+//     answer each key as ProjectDetail does, by the kind's table; facts use the source
+//     table above; unknown fields' strings are redacted;
+//   - a command that is an array of strings and nulls is its first
+//     record.MaxCommandArguments items, each clipped by record.ClipArgument, redacted
+//     by Redactor.Command including its rule at the cut, NUL replaced by U+FFFD, and
+//     clipped again; a null item is an empty argument; any other command has each
+//     string inside it redacted without command clipping;
+//   - a native piece or output window boundary is no cut: it never invokes CutText or
+//     the rule at a command argument's cut;
+//   - knownCredential's actual regexp priority/nonoverlap, union of adjacent
+//     intervals, one mark;
 //   - ProjectionFragmentBytes consecutive bytes per nonfinal archive fragment.
 //
 // The source is immutable and replayable for this object's entire lifetime.
 // Projection is not safe for concurrent use. It retains O(structural depth) small
-// frames, three 16-span native batches, an 8-KiB lookahead workspace and KMP
-// tables for given release values, not a scalar, row, or payload history.
+// frames, three 16-span native batches and an 8-KiB lookahead workspace, not a
+// scalar, row, or payload history. Command arguments use fixed local input and
+// JSON-escape scratch; a window that resumes an argument computes it again.
 // Known-shape searches retain only a fixed array of anchor offsets and its native
 // piece tag in private scalar state.
 type Projection struct {
 	source       projectionSource
 	state        projectionContinuation
 	failed       error
-	exact        []exactPattern
-	exactState   []int
 	structure    spanBatch
 	outputReader scalarReader
 	matchReader  scalarReader
@@ -167,7 +182,7 @@ type Projection struct {
 
 // NewProjection dispatches on the RECORDED codec version, refusing unknown ones.
 // The returned object's private continuation is the only way to resume a window.
-func NewProjection(version uint32, identity ProjectionIdentity, source ProjectionSpanSource, redactor Redactor) (*Projection, error) {
+func NewProjection(version uint32, identity ProjectionIdentity, source ProjectionSpanSource) (*Projection, error) {
 	if version != ProjectionVersion1 {
 		return nil, &ProjectionError{Code: "version"}
 	}
@@ -177,10 +192,7 @@ func NewProjection(version uint32, identity ProjectionIdentity, source Projectio
 	if year := identity.At.UTC().Year(); year < 0 || year > 9999 {
 		return nil, &ProjectionError{Code: "timestamp"}
 	}
-	p := &Projection{source: projectionSource{ProjectionSpanSource: source}, exact: exactPatterns(redactor)}
-	if len(p.exact) > 0 {
-		p.exactState = make([]int, len(p.exact))
-	}
+	p := &Projection{source: projectionSource{ProjectionSpanSource: source}}
 	var header [192]byte
 	buf := append(header[:0], `{"source_generation":"`...)
 	buf = SourceGeneration(identity.SourceGeneration).appendTo(buf)
@@ -382,9 +394,14 @@ func (p *Projection) descriptor(ctx context.Context, span ProjectionSpan, ordina
 	if err != nil {
 		return err
 	}
+	// The prepass found each item of a command a string or a null; a source that answers
+	// otherwise now is refused.
+	if (policy == projectionArgument || policy == projectionDropped) && span.Kind != SpanString && span.Kind != SpanNull {
+		return p.fail("structure")
+	}
 	switch span.Kind {
 	case SpanObjectOpen, SpanArrayOpen:
-		if policy == projectionCommand {
+		if policy == projectionCommand && s.recipe == recipePublicEvent1 {
 			if span.Kind == SpanArrayOpen {
 				taken, err := p.startCommand(ctx, span, ordinal, comma)
 				if err != nil || taken {
@@ -396,11 +413,15 @@ func (p *Projection) descriptor(ctx context.Context, span ProjectionSpan, ordina
 		if policy == projectionDetail && span.Kind != SpanObjectOpen || policy == projectionCall && span.Kind != SpanObjectOpen || policy == projectionFacts && span.Kind != SpanObjectOpen {
 			policy = projectionText
 		}
-		if policy == projectionCalls {
+		if policy == projectionCalls || policy == projectionCommand {
 			if span.Kind != SpanArrayOpen {
 				policy = projectionText
 			} else {
-				compatible, err := p.callsCompatible(ctx, span, ordinal)
+				item := SpanObjectOpen
+				if policy == projectionCommand {
+					item = SpanString
+				}
+				compatible, err := p.itemsCompatible(ctx, span, ordinal, item)
 				if err != nil {
 					return err
 				}
@@ -431,10 +452,15 @@ func (p *Projection) descriptor(ctx context.Context, span ProjectionSpan, ordina
 				}
 			}
 		}
-		p.lookahead.active = false
-		s.scalar = projectionScalar{active: true, descriptor: descriptor, redact: span.Kind == SpanString && policy != projectionKeep}
+		if policy != projectionDropped {
+			p.lookahead.active = false
+			s.scalar = projectionScalar{active: true, descriptor: descriptor, redact: span.Kind == SpanString && policy != projectionKeep && policy != projectionArgument, argument: policy == projectionArgument}
+		}
 		if !advanceSpanOrdinal(&s.ordinal, span.Length, span.PieceBytes) {
 			return p.fail("position")
+		}
+		if policy == projectionDropped {
+			return nil
 		}
 		if span.Kind == SpanString {
 			s.literal = separated(`,"`, comma)
@@ -448,7 +474,14 @@ func (p *Projection) descriptor(ctx context.Context, span ProjectionSpan, ordina
 			s.literal = separated(",false", comma)
 		}
 	case SpanNull, SpanAbsent:
-		s.literal = separated(",null", comma)
+		switch policy {
+		case projectionArgument:
+			// encoding/json reads a null item of a []string as "", which Command records.
+			s.literal = separated(`,""`, comma)
+		case projectionDropped:
+		default:
+			s.literal = separated(",null", comma)
+		}
 	default:
 		return p.fail("structure")
 	}
@@ -518,6 +551,12 @@ func (p *Projection) beforeValue(kind SpanKind) (projectionPolicy, bool, error) 
 	if frame.policy == projectionCalls {
 		return projectionCall, comma, nil
 	}
+	if frame.policy == projectionCommand {
+		if frame.count > record.MaxCommandArguments {
+			return projectionDropped, false, nil
+		}
+		return projectionArgument, comma, nil
+	}
 	if frame.policy == projectionKeep {
 		return projectionKeep, comma, nil
 	}
@@ -566,19 +605,17 @@ func (p *Projection) keyPolicy(ctx context.Context, descriptor scalarDescriptor,
 	case ruleCalls:
 		return projectionCalls, nil
 	case ruleCommand:
-		if p.state.recipe == recipePublicEvent1 {
-			return projectionCommand, nil
-		}
-		return projectionText, nil
+		return projectionCommand, nil
 	default:
 		return projectionText, nil
 	}
 }
 
-// ProjectDetail applies judged-call rules only to an array of objects or nulls.
-// This descriptor-only prepass preserves that fallback for mixed legacy arrays;
-// payloads themselves are checked when streamed, never collected by the prepass.
-func (p *Projection) callsCompatible(ctx context.Context, open ProjectionSpan, ordinal int64) (bool, error) {
+// ProjectDetail applies a list's rule only to an array whose items are each of one
+// kind or null: judged calls are objects, and a command's arguments are strings, of
+// which encoding/json reads a null as "". This descriptor-only prepass preserves its
+// fallback for other legacy values without collecting payloads in the prepass.
+func (p *Projection) itemsCompatible(ctx context.Context, open ProjectionSpan, ordinal int64, item SpanKind) (bool, error) {
 	var batch spanBatch
 	batch.reset(ctx, &p.source, open.Segment, ordinal+1)
 	depth := 1
@@ -595,7 +632,7 @@ func (p *Projection) callsCompatible(ctx context.Context, open ProjectionSpan, o
 		}
 		sequence++
 		at++
-		if depth == 1 && span.Kind != SpanObjectOpen && span.Kind != SpanNull && span.Kind != SpanArrayClose {
+		if depth == 1 && span.Kind != item && span.Kind != SpanNull && span.Kind != SpanArrayClose {
 			compatible = false
 		}
 		switch span.Kind {
@@ -616,6 +653,9 @@ func (p *Projection) callsCompatible(ctx context.Context, open ProjectionSpan, o
 
 func (p *Projection) writeScalar(ctx context.Context, dst []byte, n int) (int, bool, error) {
 	s := &p.state.scalar
+	if s.argument {
+		return p.writeArgument(ctx, dst, n)
+	}
 	if s.redact {
 		if err := p.nextRedaction(ctx, s); err != nil {
 			return 0, false, err
@@ -677,6 +717,37 @@ func (p *Projection) writeScalar(ctx context.Context, dst []byte, n int) (int, b
 		s.offset += int64(width)
 	}
 	return n, false, nil
+}
+
+// writeArgument recomputes only the prefix ClipArgument can keep, plus the byte
+// at its cut, then uses the same command rule as ProjectDetail. Redactor.Command
+// bounds its result to MaxCommandArgumentBytes; each byte needs at most six JSON
+// escape bytes. Only the encoded output offset survives a window, not this input,
+// the recorded argument or its encoded bytes.
+func (p *Projection) writeArgument(ctx context.Context, dst []byte, n int) (int, bool, error) {
+	s := &p.state.scalar
+	var head [record.MaxCommandArgumentBytes + 1]byte
+	read := head[:min(s.descriptor.length, int64(len(head)))]
+	if err := p.smallScalar(ctx, s.descriptor, read); err != nil {
+		return 0, false, err
+	}
+	arg := record.ClipArgument(string(read))
+	if !utf8.ValidString(arg) {
+		return 0, false, p.fail("utf8")
+	}
+	text := Redactor{}.Command([]string{arg}).Args()[0]
+	var escaped [6 * record.MaxCommandArgumentBytes]byte
+	encoded := escaped[:0]
+	for _, rn := range text {
+		encoded = escapeProjectionRune(encoded, rn)
+	}
+	wrote := copy(dst[n:], encoded[s.offset:])
+	s.offset += int64(wrote)
+	if s.offset == int64(len(encoded)) {
+		s.active = false
+		p.state.literal = `"`
+	}
+	return n + wrote, false, nil
 }
 
 func (p *Projection) scalarByte(ctx context.Context, descriptor scalarDescriptor, offset int64, progressed bool) (byte, bool, error) {

@@ -5,12 +5,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"strings"
 	"sync"
 	"testing"
-
-	"google.golang.org/api/option"
 
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/auditexport"
@@ -21,8 +18,8 @@ import (
 
 // storeRows is the store's per-row source, as the broker wires it: one AuditProjection a row.
 func storeRows(st *store.Store) auditexport.RowSource {
-	return func(identity audit.ProjectionIdentity, version uint32) (auditexport.Window, error) {
-		projection, err := store.NewAuditProjection(st, version, identity, audit.Redactor{})
+	return func(identity audit.ProjectionIdentity, version uint32) (auditexport.CountedWindow, error) {
+		projection, err := store.NewAuditProjection(st, version, identity)
 		if err != nil {
 			return nil, err
 		}
@@ -33,8 +30,17 @@ func storeRows(st *store.Store) auditexport.RowSource {
 // storeRuns is the store's run source, as the broker wires it.
 func storeRuns(st *store.Store) auditexport.RunSource {
 	return func(identities []audit.ProjectionIdentity, version uint32) (*store.AuditProjectionRun, error) {
-		return store.NewAuditProjectionRun(st, version, identities, audit.Redactor{})
+		return store.NewAuditProjectionRun(st, version, identities)
 	}
+}
+
+// storeRow is candidate's row as a batch takes it, its projection filled through the store's
+// per-row source.
+func storeRow(st *store.Store, candidate store.AuditExportCandidate) auditexport.Row {
+	identity := audit.ProjectionIdentity{SourceGeneration: candidate.Cursor.Generation, AuditID: candidate.Cursor.AuditID, At: candidate.At}
+	return auditexport.Row{Cursor: candidate.Cursor, Open: func(version uint32) (auditexport.Window, error) {
+		return storeRows(st)(identity, version)
+	}}
 }
 
 // batchLines is a slog.Handler that keeps the attributes of each "audit export batch confirmed"
@@ -65,13 +71,13 @@ func (b *batchLines) WithAttrs([]slog.Attr) slog.Handler { return b }
 func (b *batchLines) WithGroup(string) slog.Handler      { return b }
 
 // TestARunServedBatchPublishesThePerRowBytes exports one generation's rows twice from the same
-// cursor, through the store's real sources: once by an exporter whose rows are each the per-row
-// fill's, stopped after its index is stored so the cursor stays, and once by an exporter that
-// serves them through runs. The rows are 30 ordinary ones, one whose subject alone is above the
-// run bound and five more. The run-served index holds the same bytes as the per-row one. While its
-// upload is held, no transaction of the database is open: its runs were closed before Publish.
-// Its batch line counts two runs, the 35 rows they served, the row that left them and its one
-// per-row fill, and 36 caller fills; the archive then holds each row once, at the cursor's end.
+// start, through the store's real sources: once as a batch whose rows are each filled through the
+// per-row source, published to a bucket of its own, and once by an exporter that serves them
+// through runs. The rows are 30 ordinary ones, one whose subject alone is above the run bound and
+// five more. The run-served index holds the same bytes as the per-row one. While its upload is
+// held, no transaction of the database is open: its runs were closed before Publish. Its batch
+// line counts two runs, the 35 rows they served, the row that left them and its one per-row fill,
+// and 36 caller fills; the archive then holds each row once, at the cursor's end.
 func TestARunServedBatchPublishesThePerRowBytes(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -96,35 +102,26 @@ func TestARunServedBatchPublishesThePerRowBytes(t *testing.T) {
 		names = append(names, fmt.Sprintf("tail-%02d", i))
 		release(t, st, names[len(names)-1])
 	}
+	var candidates []store.AuditExportCandidate
 	testwait.Eventually(t, "every row below the snapshot's xmin", func() bool {
 		found, err := store.DiscoverAuditExport(ctx, pool, generation, 100, nil)
+		candidates = found.Candidates
 		return err == nil && len(found.Candidates) == len(names)
 	})
 	key := keyOf(audit.GenerationStart(generation))
 
 	perRowBucket := gcstest.ServeGCS(t, testBucket)
 	perRowBucket.Grant("storage.objects.create", "storage.objects.get")
-	stopped, stop := context.WithCancel(ctx)
-	defer stop()
-	base := &http.Transport{}
-	t.Cleanup(base.CloseIdleConnections)
-	client, err := auditexport.NewGCS(ctx, testBucket, append(perRowBucket.ClientOptions(), option.WithHTTPClient(&http.Client{Transport: &stopAfterUpload{base: base, stop: stop}}))...)
-	if err != nil {
-		t.Fatal(err)
+	perRow := newBatch(t, auditexport.NewArchive(mustGCS(t, perRowBucket)), audit.GenerationStart(generation))
+	for _, candidate := range candidates {
+		if added, err := perRow.Add(ctx, storeRow(st, candidate)); err != nil || !added {
+			t.Fatalf("add %s to the per-row batch: added=%v, error=%v", position(candidate.Cursor), added, err)
+		}
 	}
-	perRow, err := auditexport.NewExporter(auditexport.ExporterConfig{Pool: pool, Archive: auditexport.NewArchive(client), Rows: storeRows(st)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := perRow.Drain(stopped); err == nil {
-		t.Fatal("the per-row exporter that stopped after its write answered no failure")
-	}
+	mustPublish(t, perRow)
 	perRowIndex, held := perRowBucket.Inspect(key)
 	if !held {
-		t.Fatal("the per-row exporter stored no index")
-	}
-	if c, _ := committed(t, st, generation); c != audit.GenerationStart(generation) {
-		t.Fatalf("the stopped per-row exporter moved the cursor to %s", position(c))
+		t.Fatal("the per-row batch stored no index")
 	}
 
 	archive, bucket := newArchive(t)

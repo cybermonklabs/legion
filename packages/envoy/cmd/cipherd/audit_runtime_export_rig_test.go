@@ -38,13 +38,13 @@ const (
 )
 
 // exportReaderAccounts are the grant-log readers BROKER_API_ACCOUNTS lists as access-review, each
-// a page bucket of its own in each broker (spec R5): the page load reads every broker with each of
-// them at the admitted rate, five pages a second. A page of the period that holds the 8-MiB row
-// took 87 to 102 ms in a pod at aaf6e00b and holds its place through its encoding and writing too,
-// so the bound's places finish some ten to thirty pages a second. Six accounts offer each broker
-// thirty, more than that, so a page always waits at the bound, its places stay full for the whole
-// case, and the pages past it wait or are refused. A waiting page takes a freed place in the same
-// channel step that frees it, so the building gauge does not drop while one waits.
+// a page bucket of its own in each broker: the page load reads every broker with each of them at
+// the admitted rate, five pages a second. A page of the period that holds the 8-MiB row took 87
+// to 102 ms in a pod and holds its place through its encoding and writing too, so the bound's
+// places finish some ten to thirty pages a second. Six accounts offer each broker thirty, more
+// than that, so a page always waits at the bound, its places stay full for the whole case, and the
+// pages past it wait or are refused. A waiting page takes a freed place in the same channel step
+// that frees it, so the building gauge does not drop while one waits.
 var exportReaderAccounts = []string{
 	exportReaderAccount,
 	"system:serviceaccount:example:audit-export-reader-2",
