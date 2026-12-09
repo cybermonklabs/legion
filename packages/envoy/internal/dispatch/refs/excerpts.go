@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -418,6 +419,13 @@ func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 // one, since its owed version is its latest and above its freshness; until that pass, that build
 // serves the rows' stamped excerpts, of the version before.
 //
+// Each excerpt carries the grammar its text is written in (model.GraphExcerpt.TextMath):
+// pmdoc.StampReadsMath of the renderer stamp of the version its excerpt_version names, read in the
+// same row through artifact_versions' (artifact_id, number) key. Every recorder stores a cut in
+// that version's grammar - a version write cuts the markdown it stores as that version, and the
+// reconciliation records no excerpt whose live text reads otherwise in it (docs'
+// reconcileReferenceExcerpts) - so a reader draws the cut as that version's text reads.
+//
 // It answers for who: a citing document who may not see stores no excerpt here, and nor does a
 // mention whose excerpt is a block who may not see, so its text is never answered and the route
 // shows the document's name as it does for a mention with no excerpt. The citing document is
@@ -433,8 +441,9 @@ func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 // that missed that list by the luck of the sample (check c-read-cost).
 func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
 	rows, err := q.Query(ctx, `
-		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
+		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text, v.renderer_version from refs r
 		join artifacts a on a.id = r.from_id::uuid
+		left join artifact_versions v on v.artifact_id = a.id and v.number = r.excerpt_version
 		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
 		  and r.excerpt_text is not null and r.excerpt_version is not null
 		  and `+citingDocumentNotOwedWhole+`
@@ -449,9 +458,11 @@ func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKin
 	for rows.Next() {
 		var fromID string
 		var excerpt model.GraphExcerpt
-		if err := rows.Scan(&fromID, &excerpt.BlockID, &excerpt.Text); err != nil {
+		var stamp *int
+		if err := rows.Scan(&fromID, &excerpt.BlockID, &excerpt.Text, &stamp); err != nil {
 			return nil, fmt.Errorf("scan reference excerpt: %w", err)
 		}
+		excerpt.TextMath = pmdoc.StampReadsMath(stamp)
 		excerpts[fromID] = excerpt
 	}
 	if err := rows.Err(); err != nil {

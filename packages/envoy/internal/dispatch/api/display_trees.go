@@ -537,30 +537,48 @@ type graphNodeRead struct {
 // shape rebuilds the shadowing pin from the node and registers both texts with the request's
 // reader, each with the footnotes it calls that its document defines outside it where the node is
 // a document's block (graphFootnotes, registerBlockTree). Such a node's text and its pin's are the
-// block's stored texts, whose lines after the first carry the prefix of the block's containers, a
-// list item's indentation or a quote's `>`: each is registered with its prefix in prefixes taken
-// off (withoutPrefix), which its read learned from the blocks holding the block
-// (readGraphPrefixes), the node's from those the block stands in now and the pin's from those it
-// stood in at the pinned version, so the tree is the one the block's document draws for it, or,
-// where the read does not learn those blocks, from a typed block's closing fence, as the coverage
-// and the results reads learn it (documentBlockPrefix). A block whose bytes stand at two or more
-// starts that container syntax allows in its outermost container's text, where two of those starts
-// write different prefixes, a block whose placement in that text passed what the request had left
-// of placementWorkMax (containerIndex.place), and a pin at a version older than the graph store's
-// parent tuples, which state none of the blocks that held it then, have their prefix from their
-// document's parse instead, where the request reads that document (readGraphFootnotes). The
-// footnotes are read from the texts as stored, which call the same labels. Every other node's
-// prefixes are empty (readGraphPrefixes), and withoutPrefix answers a text with no prefix as it
-// stands, so its texts are registered as they stand. Both texts are read in the node's mode
-// (graphTextMode).
+// block's stored texts, each read in the grammar of the version its bytes were cut from
+// (graphTextSource, model.GraphNode.TextMath and model.BlockPin.TextMath), whatever this build's
+// input grammar is, and whether or not the text calls a note. Their lines after the first carry
+// the prefix of the block's containers, a list item's indentation or a quote's `>`: each is
+// registered with its prefix in prefixes taken off (withoutPrefix), which its read learned from
+// the blocks holding the block (readGraphPrefixes), the node's from those the block stands in now
+// and the pin's from those it stood in at the pinned version, so the tree is the one the block's
+// document draws for it, or, where the read does not learn those blocks, from a typed block's
+// closing fence, as the coverage and the results reads learn it (documentBlockPrefix). A block
+// whose bytes stand at two or more starts that container syntax allows in its outermost
+// container's text, where two of those starts write different prefixes, a block whose placement in
+// that text passed what the request had left of placementWorkMax (containerIndex.place), and a pin
+// at a version older than the graph store's parent tuples, which state none of the blocks that
+// held it then, have their prefix from their document's parse instead, where the request reads
+// that document (readGraphFootnotes). The footnotes are read from the texts as stored, which call
+// the same labels. Every other node's prefixes are empty (readGraphPrefixes), and withoutPrefix
+// answers a text with no prefix as it stands, so its texts are registered as they stand, in the
+// input grammar. Both texts are read in the node's mode (graphTextMode).
 func (n *graphNodeRead) shape(reader *displayTreeReader, footnotes graphFootnotes, prefixes graphPrefixes) {
 	mode := graphTextMode(n.GraphNode)
+	_, document := graphDocumentBlock(n.GraphNode, "")
 	n.Pin = nil
 	if pin := n.GraphNode.Pin; pin != nil {
 		n.Pin = &blockPinRead{BlockPin: *pin}
-		registerBlockTree(reader, mode, &n.Pin.TextTree, withoutPrefix(pin.Text, prefixes.pin), footnotes.pin)
+		registerBlockTree(reader, mode, &n.Pin.TextTree, withoutPrefix(pin.Text, prefixes.pin), graphTextSource(footnotes.pin, document, pin.TextMath))
 	}
-	registerBlockTree(reader, mode, &n.TextTree, withoutPrefix(n.GraphNode.Text, prefixes.node), footnotes.node)
+	registerBlockTree(reader, mode, &n.TextTree, withoutPrefix(n.GraphNode.Text, prefixes.node), graphTextSource(footnotes.node, document, n.GraphNode.TextMath))
+}
+
+// graphTextSource is source, what readGraphFootnotes found for one text a read of the reference
+// graph draws (its labels, none for a text that calls no note or whose document is not read), with
+// the read that text's origin gives. A text of a document's block (document; graphDocumentBlock),
+// the block's stored text or a cut of it, is a rendering read in the grammar of the version its
+// bytes were cut from, math (the text's TextMath, read with it from that version's renderer
+// stamp), as the batched reference read reads a block's stored text (blockTrees); every other text
+// - an item block's, a run's words, an excerpt that is an item's head or a name - is authored and
+// keeps the zero read, this build's input grammar.
+func graphTextSource(source blockTreeSource, document, math bool) blockTreeSource {
+	if document {
+		source.read = renderingRead{rendered: true, math: math}
+	}
+	return source
 }
 
 // graphTextMode is the display mode the texts of node that a read of the reference graph draws are
@@ -608,13 +626,15 @@ type graphEdgeRead struct {
 // excerpt is a cut - the head of a block's or a node's text (refs.BlockExcerpt, refs.Edges) - or
 // a name, which no writer stores a tree of: registered with the request's reader it would be
 // asked of the table and stored there, one row for every distinct excerpt that no reader of a
-// stored text ever takes. An excerpt of a document's block is read with the footnotes it calls
-// that its document defines outside the block, its source in excerpts under the edge's index
-// (graphFootnotes, registerBlockTree). Being a cut, such an excerpt can stop inside a block whose
-// end the cut leaves out, a fenced code block among them, which then holds the stand-in
-// definitions read after it: that excerpt keeps the tree of its text alone (registerBlockTree),
-// so every excerpt with a text carries a tree (graphExcerptRead). Each excerpt is read in the mode
-// of the node it was cut from, the edge's node (graphTextMode).
+// stored text ever takes. An excerpt of a document's block, a block node's stored excerpt or the
+// one stored on a document's mention, is read in the grammar of the version it was cut from
+// (graphTextSource, model.GraphExcerpt.TextMath), with the footnotes it calls that its document
+// defines outside the block, its source in excerpts under the edge's index (graphFootnotes,
+// registerBlockTree); every other excerpt is read in the input grammar. Being a cut, such an
+// excerpt can stop inside a block whose end the cut leaves out, a fenced code block among them,
+// which then holds the stand-in definitions read after it: that excerpt keeps the tree of its text
+// alone (registerBlockTree), so every excerpt with a text carries a tree (graphExcerptRead). Each
+// excerpt is read in the mode of the node it was cut from, the edge's node (graphTextMode).
 func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockTreeSource) []graphEdgeRead {
 	if edges == nil {
 		return nil
@@ -629,7 +649,9 @@ func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockT
 			}
 			if edge.Excerpt != nil {
 				read.Excerpt = &graphExcerptRead{GraphExcerpt: *edge.Excerpt}
-				registerBlockTree(reader, graphTextMode(edge.Node), &read.Excerpt.TextTree, edge.Excerpt.Text, excerpts[index])
+				_, document := graphDocumentBlock(edge.Node, edge.Excerpt.BlockID)
+				source := graphTextSource(excerpts[index], document, edge.Excerpt.TextMath)
+				registerBlockTree(reader, graphTextMode(edge.Node), &read.Excerpt.TextTree, edge.Excerpt.Text, source)
 			}
 		}
 	})

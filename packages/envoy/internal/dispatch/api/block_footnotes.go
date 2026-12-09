@@ -25,9 +25,11 @@ import (
 // document defines outside it: the ones the block's node calls (pmdoc.CalledFootnoteLabels), or,
 // for a text no node of the document's parse holds, the ones it writes as a call
 // (footnotesCalledIn). read is how markdown is read back, which gives the grammar its tree is read
-// in (renderingRead.grammar): the content typedBlocksIn hands over and the one the reference
-// targets read cuts from a document's block are renderings, each read in its own grammar, and
-// every other markdown is read as request input.
+// in (renderingRead.grammar): the content typedBlocksIn hands over, the one the reference targets
+// read cuts from a document's block, and the texts of documents' blocks the reference graph's read
+// draws (a block's stored text, its pin's, and an edge's excerpt cut from one; graphTextSource)
+// are renderings, each read in its own grammar, the render's that wrote it or the stamp's of the
+// version it was cut from, and every other markdown is read as request input.
 type blockTreeSource struct {
 	labels []string
 	read   renderingRead

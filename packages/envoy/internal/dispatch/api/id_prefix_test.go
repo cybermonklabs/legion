@@ -432,6 +432,57 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 	}
 }
 
+// A block candidate's first line is cut from the block's stored text, so an ambiguous block prefix
+// draws its tree in the grammar of the version that text was cut from: at the latest version, the
+// block's stored excerpt at its changed version (GET .../blocks/{block_id}), and at a pinned one,
+// the latest text at or below the pin (a reference read of `#b-<prefix>@v1`). The bytes `$x$` are a
+// formula where a math renderer stamped version 1 and the text `$x$` where this release's base
+// renderer did, on a build that creates math and on one that does not; the other candidate's first
+// line holds no `$` and is drawn in either.
+func TestAnAmbiguousBlockPrefixDrawsEachFirstLineInTheGrammarOfItsVersion(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	fixture := newIDPrefixFixture(t)
+	document := chosenID("f0000001", 1)
+	const dollars, plain = "ab12cd34ef", "ab12cd34ff"
+	for _, block := range []struct{ id, text string }{{dollars, "Costs $x$ here."}, {plain, "Plain words."}} {
+		seedExec(t, fixture.database, "an indexed block", `
+			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+			values ($1::uuid, $2, $1::text || '#' || $2, 'paragraph', '', $3, 1, now())
+		`, document, block.id, block.text)
+		seedExec(t, fixture.database, "a block's text at version 1", `
+			insert into document_block_texts (artifact_id, block_id, version, text) values ($1::uuid, $2, 1, $3)
+		`, document, block.id, block.text)
+	}
+	seedExec(t, fixture.database, "the block index of version 1", `
+		insert into document_indexed_versions (artifact_id, version) values ($1::uuid, 1)
+	`, document)
+	routes := map[string]string{
+		"the latest version": "/api/v1/artifacts/f0000001/blocks/ab12cd34",
+		"a pinned version": "/api/v1/references?" + url.Values{
+			"to": {"dispatch://" + fixture.issue + "/artifact/notes-0-md#b-ab12cd34@v1"},
+		}.Encode(),
+	}
+	for _, name := range slices.Sorted(maps.Keys(routes)) {
+		t.Run(name, func(t *testing.T) {
+			eachBuildAndStamp(t, fixture.database, document, 1, func(t *testing.T, formula bool) {
+				candidates := ambiguousCandidates(t, fixture.handler, routes[name], false, true)
+				for _, candidate := range candidates {
+					switch {
+					case candidate.Kind != "block":
+						t.Fatalf("candidate %+v, want a block", candidate)
+					case candidate.ID == dollars:
+						requireDollarTree(t, json.RawMessage(candidate.FirstLineTree), formula)
+					case candidate.ID == plain:
+						requireFirstLineTree(t, candidate)
+					default:
+						t.Fatalf("candidate %+v, want %s or %s", candidate, dollars, plain)
+					}
+				}
+			})
+		})
+	}
+}
+
 // TestAnAskIsAnsweredByAnIDPrefix: a write route resolves its prefix and writes the item it
 // named, so the ask the prefix shortens is the ask that ends up answered.
 func TestAnAskIsAnsweredByAnIDPrefix(t *testing.T) {

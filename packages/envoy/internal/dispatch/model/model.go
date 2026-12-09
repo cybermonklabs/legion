@@ -5005,7 +5005,14 @@ type GraphNode struct {
 	State          string      `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
 	Visibility     string      `json:"visibility,omitempty" enum:"project,author"`
 	Text           string      `json:"text,omitempty"`
-	Pin            *BlockPin   `json:"pin,omitempty"`
+	// TextMath is the grammar Text is written in: true where Text is a document block's stored
+	// text written in the math grammar, pmdoc.StampReadsMath of the renderer stamp of the version
+	// its bytes were cut from, read in the statement that reads the text; false for a
+	// base-grammar stamp and for every authored text (an ask's, a comment's, a message's, an item
+	// block's, a run's words), which a reader draws in the input grammar. No wire shape carries
+	// it: the reference graph's read draws Text's tree by it.
+	TextMath bool      `json:"-"`
+	Pin      *BlockPin `json:"pin,omitempty"`
 	// Frames is an interaction's frames, each one `frame` value of its node, in sequence, on the
 	// read of the run's own address (refs.Node), and absent for a run that holds none, for a run
 	// at an edge's far end and for every other kind. A run whose answer is withdrawn - a comment
@@ -5036,14 +5043,24 @@ type NodeParent struct {
 
 // BlockPin is a block reference pinned to a version of its document (`#b-<id>@v<N>`): the
 // pinned reference, the block's whole text at that version, and how the block stands now. State
-// is "unchanged" when its current text equals Text, "changed" when it differs, and "removed"
-// when no current version holds the block; RemovedVersion is then the version that deleted it.
+// is "unchanged" when its current text is Text, "changed" when it differs, and "removed" when no
+// current version holds the block; RemovedVersion is then the version that deleted it. A
+// document block's current text is Text where both hold the same bytes and those bytes do not
+// read as two texts in the grammars of the two versions they were cut from (TextMath and the
+// node's own; pmdoc.ReadsApart).
 type BlockPin struct {
 	Version        int    `json:"version"`
 	Ref            string `json:"ref"`
 	Text           string `json:"text"`
 	State          string `json:"state"`
 	RemovedVersion int    `json:"removed_version,omitempty"`
+	// TextMath is the grammar Text is written in: true where Text is a document block's stored
+	// text written in the math grammar, pmdoc.StampReadsMath of the renderer stamp of the version
+	// its bytes were cut from (the latest text row at or below the pinned version, not the pinned
+	// version itself), read in the statement that reads the text; false for a base-grammar stamp
+	// and for an item block's text, which is authored and drawn in the input grammar. No wire
+	// shape carries it.
+	TextMath bool `json:"-"`
 }
 
 // GraphExcerpt is the text shown for an edge: the block containing a document mention (with its
@@ -5051,6 +5068,14 @@ type BlockPin struct {
 type GraphExcerpt struct {
 	BlockID string `json:"block_id,omitempty"`
 	Text    string `json:"text"`
+	// TextMath is the grammar Text is written in: true where Text is a cut of a document block's
+	// stored text written in the math grammar, pmdoc.StampReadsMath of the renderer stamp of the
+	// version its bytes were cut from (a block node's changed version, a document mention's
+	// excerpt version), read in the statement that reads the excerpt; false for a base-grammar
+	// stamp and for every other excerpt (the head of an ask's, a comment's, a message's or an item
+	// block's authored text, or a name), which a reader draws in the input grammar. No wire shape
+	// carries it.
+	TextMath bool `json:"-"`
 }
 
 // GraphEdgeKinds is every structural edge kind graph_edges emits: the kinds its arms over the

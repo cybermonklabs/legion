@@ -429,7 +429,8 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 	}
 	documentBlock := func(blockID, want string) blockRead {
 		return blockRead{Target{Kind: "block", ID: document + "#" + blockID}, want, func() (string, error) {
-			return CurrentBlockText(ctx, tx, artifact, blockID)
+			whole, _, err := CurrentBlockText(ctx, tx, artifact, blockID)
+			return whole, err
 		}}
 	}
 	itemBlock := func(kind ItemKind, itemID, blockID, want string) blockRead {

@@ -93,7 +93,7 @@ func treeAt(t *testing.T, handler http.Handler, target, path string) json.RawMes
 // /api/v1/reference-targets reads the block's tree from (refs.BlockTexts).
 func storedBlockText(t *testing.T, database *store.Store, artifactID, id string) string {
 	t.Helper()
-	stored, err := refs.CurrentBlockText(context.Background(), database.Pool, artifactID, id)
+	stored, _, err := refs.CurrentBlockText(context.Background(), database.Pool, artifactID, id)
 	if err != nil {
 		t.Fatalf("read the stored text of %s of document %s: %v", id, artifactID, err)
 	}

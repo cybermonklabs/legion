@@ -1550,3 +1550,180 @@ func TestAPinsFootnoteParseCacheSeparatesStoredGrammars(t *testing.T) {
 		}()
 	}
 }
+
+// stampVersion stamps version number of artifactID as written by the renderer whose version is
+// stamp (renderer_version, nil for none), leaving its markdown and the block index's rows as they
+// are, as a build of that renderer could have stamped the same bytes.
+func stampVersion(t *testing.T, database *store.Store, artifactID string, number int, stamp *int) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(),
+		`update artifact_versions set renderer_version = $3 where artifact_id = $1 and number = $2`,
+		artifactID, number, stamp); err != nil {
+		t.Fatalf("stamp version %d of %s: %v", number, artifactID, err)
+	}
+}
+
+// eachBuildAndStamp runs read once for each build, one that creates no math and one that creates
+// it (pmdoc.CreateStagedForTest), and for each stamp of version number of artifactID, this
+// release's base renderer's and the math renderer's, with that stamp written on the version
+// (stampVersion). formula is whether a reader of that stamp reads `$x$` as a formula.
+func eachBuildAndStamp(t *testing.T, database *store.Store, artifactID string, number int, read func(t *testing.T, formula bool)) {
+	t.Helper()
+	for _, creating := range []bool{false, true} {
+		for _, stamp := range []*int{new(pmdoc.RendererVersion), new(pmdoc.MathRendererVersion)} {
+			t.Run("creating "+strconv.FormatBool(creating)+", stamp "+strconv.Itoa(*stamp), func(t *testing.T) {
+				if creating {
+					defer pmdoc.CreateStagedForTest()()
+				}
+				stampVersion(t, database, artifactID, number, stamp)
+				read(t, pmdoc.StampReadsMath(stamp))
+			})
+		}
+	}
+}
+
+// graphTreesRead is the reference graph's read of ?to=target as alice, with `Dispatch-Trees: 1`.
+func graphTreesRead(t *testing.T, handler http.Handler, target string) graphReferencesRead {
+	t.Helper()
+	return decodeBody[graphReferencesRead](t, treesRequest(t, handler, "/api/v1/references?"+url.Values{"to": {target}}.Encode(), true))
+}
+
+// A document block's text and the text a pin to version 1 recorded are the block's stored text,
+// cut from version 1's markdown, so the reference graph's read draws each in the grammar of that
+// version's renderer stamp, not in this build's input grammar: the bytes `$x$` are a formula where
+// a math renderer stamped the version and the text `$x$` where this release's base renderer did,
+// on a build that creates math and on one that does not.
+func TestAGraphReadDrawsADocumentBlocksTextAndPinInTheGrammarOfTheirVersion(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	_, handler, database, served := browserDocumentServer(t)
+	issue := createArtifactIssue(t, handler)
+	document := createIssueDocument(t, handler, issue.Key, "graph-grammar.md", ":::requirement{#r1}\nCosts $x$ here.\n:::\n")
+	settleServed(t, served)
+	var stored string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select text from document_block_texts where artifact_id = $1 and block_id = 'r1' and version = 1
+	`, document.ID).Scan(&stored); err != nil || !strings.Contains(stored, "Costs $x$ here.") {
+		t.Fatalf("r1's text at version 1 = %q (%v), want the bytes `$x$` a build that creates no math writes", stored, err)
+	}
+	block := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+document.Slug, "r1")
+	eachBuildAndStamp(t, database, document.ID, 1, func(t *testing.T, formula bool) {
+		requireDollarTree(t, json.RawMessage(graphTreesRead(t, handler, block).Node.TextTree), formula)
+		pinned := graphTreesRead(t, handler, block+"@v1").Node
+		if pinned.Pin == nil || pinned.Pin.State != "unchanged" {
+			t.Fatalf("the read of %s@v1 carries the pin %+v, want version 1's text, unchanged", block, pinned.Pin)
+		}
+		requireDollarTree(t, json.RawMessage(pinned.Pin.TextTree), formula)
+		requireDollarTree(t, json.RawMessage(pinned.TextTree), formula)
+	})
+}
+
+// A document's paragraph that mentions another issue gives that issue's inbound read two
+// excerpts, each a cut of the paragraph's text at version 1: the block's own stored excerpt, on
+// the edge from the block, and the excerpt version 1's write stored on the document's mention,
+// on the edge from the document, which the read lists where the document's blocks are not
+// indexed. The reference graph's read draws both in the grammar of version 1's renderer stamp:
+// the bytes `$x$` are a formula where a math renderer stamped it and the text `$x$` where this
+// release's base renderer did, on a build that creates math and on one that does not.
+func TestAGraphReadDrawsADocumentBlocksExcerptsInTheGrammarOfTheirVersion(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	_, handler, database, served := browserDocumentServer(t)
+	issue := createArtifactIssue(t, handler)
+	reference := "dispatch://" + createReferenceAPIIssue(t, handler, "TEST").Key
+	document := createIssueDocument(t, handler, issue.Key, "excerpt-grammar.md", "Costs $x$ here, see "+reference+" first.\n")
+	settleServed(t, served)
+	// mentionExcerpt is the tree of the excerpt shown on the mention of reference that document
+	// writes, listed from the document's block where fromBlock and from the document otherwise.
+	mentionExcerpt := func(t *testing.T, fromBlock bool) json.RawMessage {
+		t.Helper()
+		for _, edge := range graphTreesRead(t, handler, reference).Edges {
+			listed := edge.Node.Kind == "artifact" && edge.Node.ID == document.ID
+			if fromBlock {
+				listed = edge.Node.Kind == "block" && strings.HasPrefix(edge.Node.ID, document.RefKey+"#")
+			}
+			if edge.Kind != "mentions" || !listed {
+				continue
+			}
+			if edge.Excerpt == nil || edge.Excerpt.BlockID == "" || edge.Excerpt.TextTree == nil {
+				t.Fatalf("the mention from %s shows the excerpt %+v, want the paragraph's stored excerpt with its tree", edge.Node.ID, edge.Excerpt)
+			}
+			return json.RawMessage(edge.Excerpt.TextTree)
+		}
+		t.Fatalf("no mention of %s from document %s (listed from its block: %t)", reference, document.ID, fromBlock)
+		return nil
+	}
+	t.Run("a block node's excerpt", func(t *testing.T) {
+		eachBuildAndStamp(t, database, document.ID, 1, func(t *testing.T, formula bool) {
+			requireDollarTree(t, mentionExcerpt(t, true), formula)
+		})
+	})
+	if _, err := database.Pool.Exec(context.Background(), `delete from block_refs where artifact_id = $1`, document.ID); err != nil {
+		t.Fatalf("leave the document's blocks unindexed, so its own mention is listed: %v", err)
+	}
+	t.Run("a document mention's excerpt", func(t *testing.T) {
+		eachBuildAndStamp(t, database, document.ID, 1, func(t *testing.T, formula bool) {
+			requireDollarTree(t, mentionExcerpt(t, false), formula)
+		})
+	})
+}
+
+// Version 1, written on a build that creates no math, holds `$x$` as text, and version 2, written
+// on a build that creates it, holds the same bytes as a formula, so the block index records a new
+// text of the block at version 2 with version 1's bytes. Those are two texts: a reference pinned to
+// version 1 reads "changed", on a build that creates math and on one that does not, and the read
+// draws the pin's text as version 1 held it and the node's as the formula.
+func TestAPinWhoseBytesALaterVersionHoldsInTheOtherGrammarIsChanged(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	_, handler, database, served := browserDocumentServer(t)
+	issue := createArtifactIssue(t, handler)
+	owner := "/api/v1/issues/" + issue.Key
+	const markdown = ":::requirement{#r1}\nCosts $x$ here.\n:::\n"
+	if first := uploadDocument(t, handler, owner, "pin-grammar.md", markdown); first.Version.Number != 1 {
+		t.Fatalf("the first upload wrote version %d, want 1", first.Version.Number)
+	}
+	settleServed(t, served)
+	var document model.Artifact
+	func() {
+		defer pmdoc.CreateStagedForTest()()
+		second := uploadDocument(t, handler, owner, "pin-grammar.md", markdown)
+		if second.Version.Number != 2 {
+			t.Fatalf("the upload on a build that creates math wrote version %d, want 2, holding `$x$` as a formula", second.Version.Number)
+		}
+		document = second.Artifact
+	}()
+	settleServed(t, served)
+	var firstStamp, secondStamp *int
+	var held int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select (select renderer_version from artifact_versions where artifact_id = $1 and number = 1),
+		       (select renderer_version from artifact_versions where artifact_id = $1 and number = 2),
+		       (select count(*) from document_block_texts t
+		        where t.artifact_id = $1 and t.block_id = 'r1' and t.version in (1, 2)
+		          and t.text = (select o.text from document_block_texts o where o.artifact_id = $1 and o.block_id = 'r1' and o.version = 1))
+	`, document.ID).Scan(&firstStamp, &secondStamp, &held); err != nil {
+		t.Fatalf("read the two versions' stamps and r1's texts: %v", err)
+	}
+	if pmdoc.StampReadsMath(firstStamp) || !pmdoc.StampReadsMath(secondStamp) || held != 2 {
+		stampOf := func(stamp *int) string {
+			if stamp == nil {
+				return "none"
+			}
+			return strconv.Itoa(*stamp)
+		}
+		t.Fatalf("version 1 is stamped %s, version 2 %s, and %d texts of r1 hold version 1's bytes; want a base stamp, the math stamp and a text at each version",
+			stampOf(firstStamp), stampOf(secondStamp), held)
+	}
+	block := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+document.Slug, "r1")
+	for _, creating := range []bool{false, true} {
+		t.Run("creating "+strconv.FormatBool(creating), func(t *testing.T) {
+			if creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			node := graphTreesRead(t, handler, block+"@v1").Node
+			if node.Pin == nil || node.Pin.State != "changed" {
+				t.Fatalf("the read of %s@v1 carries the pin %+v, want state changed", block, node.Pin)
+			}
+			requireDollarTree(t, json.RawMessage(node.Pin.TextTree), false)
+			requireDollarTree(t, json.RawMessage(node.TextTree), true)
+		})
+	}
+}

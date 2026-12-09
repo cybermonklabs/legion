@@ -864,6 +864,20 @@ func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int
 // unrendered, the document stays owed whole at that version (refs.OweExcerpts), and the next batch
 // lists it again at that version.
 //
+// The excerpts are cut from the live text but stored under the version the drift named, and a
+// reader draws each by that version's renderer stamp (refs.StoredExcerpts), so a cut is stored only
+// where it reads in that grammar as it reads in the live text's. The version's grammar is the one
+// refs.ReadIndexedVersion reads from the stamp of that version's row; a row's stamp is written with
+// the row and never rewritten, so that read, made before the owner's lock, reads what the record's
+// transaction would. Where the live text is written in the other grammar, a cut that holds a `$`
+// may be a formula in one grammar and text in the other (pmdoc.ReadsApart), so no excerpt is
+// recorded for its mention (dropExcerptsReadingApart): the record rule stores the mention with
+// none, stamped at the version, and the route shows the document's name for it, as for a document
+// it cannot read, until a later version's write records that version's own cut. The other mentions
+// are recorded as they are. The document is not deferred for it: the two grammars stay apart until
+// a later version is written, so a retry would read the same text again on every pass. Each
+// recorded document that leaves out such a mention is logged once, with how many it left out.
+//
 // What this pass leaves out as not yet due (refs.DriftedExcerptsAt) is judged at the pass's start,
 // and each deferral (refs.DeferExcerptsAt) counts its wait from the moment it is made, both on the
 // database's clock, or on a test's fake (excerptMoment): a document deferred after a pass that ran
@@ -886,7 +900,8 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 	}
 	for _, document := range drifted {
 		var excerpts map[refs.Target]model.GraphExcerpt
-		markdown, blocks, _, err := s.TextWithBlocks(ctx, document.FromID)
+		apart := 0
+		markdown, blocks, liveMath, err := s.TextWithBlocks(ctx, document.FromID)
 		switch {
 		case ctx.Err() != nil:
 			return documents, false, ctx.Err()
@@ -919,6 +934,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 			}
 			reader := refs.NewReader(ctx, s.store.Pool, record.Writer, "artifact", document.FromID, s.origins)
 			excerpts = refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), s.origins)
+			apart = dropExcerptsReadingApart(excerpts, liveMath, record.Math)
 		}
 		if s.afterExcerptRead != nil {
 			s.afterExcerptRead(document.FromID)
@@ -938,6 +954,10 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 		if skipped {
 			moved++
 			continue
+		}
+		if apart > 0 {
+			s.log().Warn("dispatch: reference excerpt reconciliation recorded no excerpt for mentions whose block reads otherwise in the grammar of the version it records than in the live text; they keep the document's name until a later version records them",
+				"artifact", document.FromID, "version", document.Version, "mentions", apart)
 		}
 		documents++
 		moved++
@@ -987,4 +1007,20 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 		return false, err
 	}
 	return false, nil
+}
+
+// dropExcerptsReadingApart deletes from excerpts, cut from a live text written in the grammar
+// liveMath names, each excerpt that may read as another text in the grammar versionMath names, the
+// grammar of the version the excerpts are stored under: its text holds a `$` and the two grammars
+// differ (pmdoc.ReadsApart). It answers how many it deleted. The record rule then stores those
+// mentions with no excerpt (refs.RecordExcerpts), which the route answers with the document's name.
+func dropExcerptsReadingApart(excerpts map[refs.Target]model.GraphExcerpt, liveMath, versionMath bool) int {
+	apart := 0
+	for target, excerpt := range excerpts {
+		if pmdoc.ReadsApart(excerpt.Text, liveMath, versionMath) {
+			delete(excerpts, target)
+			apart++
+		}
+	}
+	return apart
 }
