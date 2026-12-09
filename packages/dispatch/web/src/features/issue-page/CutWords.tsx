@@ -20,6 +20,7 @@ import { FOCUSABLE, useOutOfTabOrder } from "./RowText";
 export function CutWords({
   children,
   className,
+  drawnFrom,
   tabStops = false,
   whole,
 }: {
@@ -27,13 +28,15 @@ export function CutWords({
   children: ReactNode;
   /** The words' type and colour. */
   className: string;
+  /** Value whose change means the drawn words changed and the cut must be measured again. */
+  drawnFrom?: unknown;
   /** Whether the control and the words' own controls keep their place in the tab order. */
   tabStops?: boolean;
   /** Whether the words are drawn whole whatever their length. */
   whole: boolean;
 }): ReactNode {
   const words = useRef<HTMLDivElement | null>(null);
-  const clamp = useClamp(words, true);
+  const clamp = useClamp(words, true, drawnFrom);
   useOutOfTabOrder(words, !tabStops);
   const [opened, setOpened] = useState(false);
   const clamped = clamp !== undefined && !opened && !whole;

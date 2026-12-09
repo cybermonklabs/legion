@@ -18,7 +18,7 @@ import { firstLoadRecord } from "../../../__tests__/first-load-fixtures";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { api, type IssueResultsOptions } from "../../../api/client";
 import { eventRefreshTargets } from "../../../api/event-refresh";
-import { issueCoverageQuery } from "../../../api/queries";
+import { issueCoverageWithoutWordsQuery } from "../../../api/queries";
 import { refreshQueries } from "../../../api/query-refresh";
 import type {
   Actor,
@@ -2473,11 +2473,13 @@ test("the view's own reads of the coverage and the results send no request when 
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   const answeredAt = Date.now() - 31_000;
-  client.setQueryData(issueCoverageQuery(ISSUE_KEY).queryKey, NO_COVERAGE, {
+  client.setQueryData(issueCoverageWithoutWordsQuery(ISSUE_KEY).queryKey, NO_COVERAGE as never, {
     updatedAt: answeredAt,
   });
   client.setQueryData(VERIFICATION_RESULTS, NO_RESULTS, { updatedAt: answeredAt });
-  const coverageRead = spyOn(api, "getIssueCoverage").mockResolvedValue(NO_COVERAGE);
+  const coverageRead = spyOn(api, "getIssueCoverageWithoutWords").mockResolvedValue(
+    NO_COVERAGE as never
+  );
   const resultsRead = spyOn(api, "getNarrowedIssueResults").mockResolvedValue(NO_RESULTS as never);
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -2512,7 +2514,9 @@ async function retried(
   const blocksRead = spyOn(api, "getArtifactBlocks").mockRejectedValue(
     new Error("The blocks read was asked.")
   );
-  const coverageRead = spyOn(api, "getIssueCoverage").mockResolvedValue(NO_COVERAGE);
+  const coverageRead = spyOn(api, "getIssueCoverageWithoutWords").mockResolvedValue(
+    NO_COVERAGE as never
+  );
   const resultsRead = spyOn(api, "getNarrowedIssueResults").mockResolvedValue(NO_RESULTS as never);
   if (refused === "coverage") coverageRead.mockRejectedValueOnce(new Error("Refused."));
   else resultsRead.mockRejectedValueOnce(new Error("Refused."));
@@ -2572,7 +2576,7 @@ test("the Retry of a refused results read asks the results read again and no oth
 interface RefusedCoverage {
   /** The coverage read's spy: refused once, then answering `NO_COVERAGE`, unless a case queues
    *  another answer on it, which its next request takes. */
-  readonly coverageRead: Mock<typeof api.getIssueCoverage>;
+  readonly coverageRead: Mock<typeof api.getIssueCoverageWithoutWords>;
   /** The hook mounted, of which the cases read how the reads stand. */
   readonly hook: RenderHookResult<{ readonly reads: VerificationReads }, unknown>;
   /** Unmounts the hook, restores both spies and clears the client. */
@@ -2588,7 +2592,9 @@ interface RefusedCoverage {
  */
 async function refusedCoverage(): Promise<RefusedCoverage> {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const coverageRead = spyOn(api, "getIssueCoverage").mockResolvedValue(NO_COVERAGE);
+  const coverageRead = spyOn(api, "getIssueCoverageWithoutWords").mockResolvedValue(
+    NO_COVERAGE as never
+  );
   coverageRead.mockRejectedValueOnce(new Error("Refused."));
   const resultsRead = spyOn(api, "getNarrowedIssueResults").mockResolvedValue(NO_RESULTS as never);
   const wrapper = ({ children }: { children: ReactNode }) => (
@@ -2627,7 +2633,7 @@ test("a refused read asked again reads as failed, with its Retry running, while 
     );
     // The coverage read's request after its refusal, which answers when the case says.
     const again = Promise.withResolvers<IssueCoverage>();
-    coverageRead.mockReturnValueOnce(again.promise);
+    coverageRead.mockReturnValueOnce(again.promise as never);
     act(() => (refused.state === "failed" ? refused.failed.coverage?.retry() : undefined));
     await waitFor(() => expect(coverageRead).toHaveBeenCalledTimes(2));
     await waitFor(() =>

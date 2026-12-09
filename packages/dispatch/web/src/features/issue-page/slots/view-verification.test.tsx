@@ -92,22 +92,22 @@ function answerVerificationReads(
     await until;
     return value;
   };
-  spyOn(api, "getIssueCoverage").mockImplementation(() =>
-    answer({
+  const coverage = {
+    gaps: [],
+    has_plan: false,
+    issue: KEY,
+    requirements: statements.map((id) => ({
+      block_id: id,
+      checks: id === STATEMENT ? 1 : 0,
       gaps: [],
-      has_plan: false,
-      issue: KEY,
-      requirements: statements.map((id) => ({
-        block_id: id,
-        checks: id === STATEMENT ? 1 : 0,
-        gaps: [],
-        plan_tasks: 0,
-        ref: specRef(id),
-        text: `The view lands on the statement an address names (${id}).`,
-      })),
-      spec_artifact_id: "artifact-spec",
-    })
-  );
+      plan_tasks: 0,
+      ref: specRef(id),
+      text: `The view lands on the statement an address names (${id}).`,
+    })),
+    spec_artifact_id: "artifact-spec",
+  };
+  spyOn(api, "getIssueCoverage").mockImplementation(() => answer(coverage));
+  spyOn(api, "getIssueCoverageWithoutWords").mockImplementation(() => answer(coverage as never));
   const blocks = blocksOf(statements);
   spyOn(api, "getArtifactBlocks").mockImplementation((id: string) =>
     answer([...(blocks[id] ?? [])])

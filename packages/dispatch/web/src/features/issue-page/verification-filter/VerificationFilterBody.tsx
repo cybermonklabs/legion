@@ -1253,6 +1253,7 @@ function Statement({
         </p>
         <CutWords
           className={`min-w-0 text-[15px] leading-6 ${pageWordsText}`}
+          drawnFrom={node.tree ?? node.text}
           tabStops
           whole={false}
         >

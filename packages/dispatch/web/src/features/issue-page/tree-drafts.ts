@@ -16,6 +16,7 @@ import { isDecisionEntry, personDecisionAsk, wordsHeld } from "../issue/decision
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
+import { wordsOf } from "../refs/tree-fragment";
 import { historyIds } from "./agents-only";
 import { checkFacts, resultFacts, standingResultFacts } from "./check-node-facts";
 import {
@@ -225,6 +226,23 @@ function orderConversation(drafts: Map<string, Draft>): void {
  * name. A citation of one block of a document names that block, which the text's own link opens,
  * and no chip.
  */
+function treeLinkTargets(node: DisplayTree): string {
+  const targets: string[] = [];
+  const walk = (current: DisplayTree): void => {
+    if (Array.isArray(current.marks)) {
+      for (const mark of current.marks) {
+        const href = (mark.attrs as { readonly href?: unknown } | undefined)?.href;
+        if (typeof href === "string" && href.startsWith("dispatch://")) targets.push(href);
+      }
+    }
+    if (Array.isArray(current.content)) {
+      for (const child of current.content) walk(child);
+    }
+  };
+  walk(node);
+  return targets.join(" ");
+}
+
 function addDocumentChips(
   drafts: Map<string, Draft>,
   reads: IssueTreeReads,
@@ -236,11 +254,13 @@ function addDocumentChips(
     // The words a node is drawn by can leave a citation out - the coverage read drops every
     // link's target of a requirement, a `dispatch://` reference written as one among them
     // (`api/results.go`'s `blockWords`) - so the node's own source, the excerpt the reference
-    // read names it by, is read as well.
+    // read names it by, and any link targets inside its display tree are read as well.
     const source = draft.reference === undefined ? "" : context.excerptOf(draft.reference);
+    const treeTargets = draft.tree === undefined ? "" : treeLinkTargets(draft.tree);
     for (const span of [
       ...referenceSpans(draft.text, "dispatch://"),
       ...referenceSpans(source, "dispatch://"),
+      ...referenceSpans(treeTargets, "dispatch://"),
     ]) {
       const route = parseNodeReference(span.value);
       if (route === undefined || !("key" in route) || route.key !== context.key) continue;
@@ -948,7 +968,9 @@ function addRequirements(
       held?.tree;
     if (omitted && tree === undefined) draft.wordsOmitted = true;
     draft.text = omitted
-      ? context.excerptOf(requirement.ref) || (held?.text ?? "")
+      ? tree !== undefined
+        ? wordsOf(tree)
+        : context.excerptOf(requirement.ref) || (held?.text ?? "")
       : requirement.text;
     if (tree !== undefined) {
       draft.tree = tree;

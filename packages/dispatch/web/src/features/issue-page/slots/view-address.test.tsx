@@ -100,7 +100,7 @@ const BLOCKS: Readonly<Record<string, readonly ArtifactBlock[]>> = {
  *  and the issue's two threads. Each spy is the one `stubReads` set, which `spyOn` hands back,
  *  so the `afterEach` that restores those restores it. */
 function answerVerificationReads(): void {
-  spyOn(api, "getIssueCoverage").mockResolvedValue({
+  const coverage = {
     gaps: [],
     has_plan: true,
     issue: KEY,
@@ -115,7 +115,9 @@ function answerVerificationReads(): void {
       },
     ],
     spec_artifact_id: "artifact-spec",
-  });
+  };
+  spyOn(api, "getIssueCoverage").mockResolvedValue(coverage);
+  spyOn(api, "getIssueCoverageWithoutWords").mockResolvedValue(coverage as never);
   spyOn(api, "getArtifactBlocks").mockImplementation(async (id: string) => [...(BLOCKS[id] ?? [])]);
   spyOn(api, "getIssueResults").mockResolvedValue({
     checks: [check({ block_id: CHECK })],
@@ -699,7 +701,7 @@ const APPROVAL: Ask & { readonly last_reply: null } = {
 // focus on the first. Where the Spec view's slot drew nothing, the address drew a blank stage.
 test("an approval request marked on the Spec view's address draws the view, with its statements and the focus on the first", async () => {
   answerVerificationReads();
-  spyOn(api, "getIssueCoverage").mockResolvedValue({
+  const coverage = {
     gaps: [],
     has_plan: true,
     issue: KEY,
@@ -712,7 +714,9 @@ test("an approval request marked on the Spec view's address draws the view, with
       text: `The page draws ${block}.`,
     })),
     spec_artifact_id: "artifact-spec",
-  });
+  };
+  spyOn(api, "getIssueCoverage").mockResolvedValue(coverage);
+  spyOn(api, "getIssueCoverageWithoutWords").mockResolvedValue(coverage as never);
   spyOn(api, "getArtifactBlocks").mockImplementation(async (id: string) =>
     id === "artifact-spec"
       ? [typedBlock(STATEMENT, "requirement"), typedBlock(SECOND_STATEMENT, "requirement")]

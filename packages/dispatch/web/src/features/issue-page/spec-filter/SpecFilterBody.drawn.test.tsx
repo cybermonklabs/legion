@@ -22,6 +22,7 @@ import {
   artifactBlocksQuery,
   issueAsksQuery,
   issueCoverageQuery,
+  issueCoverageWithoutWordsQuery,
   issueResultsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
@@ -154,7 +155,7 @@ const OUTLINE = issueDecisionsOutlineQuery(KEY, true).queryKey;
  *  read as the Spec view's tree reads them (`VIEW_READS`): with their standing fields alone and
  *  no check's words. */
 function TreeReads({ issue }: { issue: IssueDetails }): ReactNode {
-  useQuery(issueCoverageQuery(issue.key));
+  useQuery(issueCoverageWithoutWordsQuery(issue.key));
   useQuery(issueDecisionsOutlineQuery(issue.key, true));
   useQuery(SPEC_READS(issue.key).results);
   useQuery(issueAsksQuery(issue.key));
@@ -180,7 +181,7 @@ function answerAs<T>(state: ReadState, value: T): Promise<T> {
 interface Reads {
   readonly asks: Mock<typeof api.listIssueAsks>;
   readonly blocks: Mock<typeof api.getArtifactBlocks>;
-  readonly coverage: Mock<typeof api.getIssueCoverage>;
+  readonly coverage: Mock<typeof api.getIssueCoverageWithoutWords>;
   readonly decisions: Mock<typeof api.getIssueDecisionsOutline>;
   readonly results: Mock<typeof api.getIssueResults>;
   /** The results as the Spec view reads them (`VIEW_READS`), which the body draws its marks
@@ -286,7 +287,7 @@ function drawBody(
     asks: spyOn(api, "listIssueAsks"),
     blocks: spyOn(api, "getArtifactBlocks"),
     comments: spyOn(api, "listComments"),
-    coverage: spyOn(api, "getIssueCoverage"),
+    coverage: spyOn(api, "getIssueCoverageWithoutWords"),
     decisions: spyOn(api, "getIssueDecisionsOutline"),
     // The results as the Spec view's tree reads them (`VIEW_READS`): with their standing fields
     // alone and no check's words.
@@ -326,8 +327,8 @@ function drawBody(
     spies.narrowedResults.mockResolvedValue(resultsOf(checks) as never);
   });
   settle(coverage, spies.coverage, () => {
-    client.setQueryData(issueCoverageQuery(KEY).queryKey, coverageRead([]));
-    spies.coverage.mockResolvedValue(coverageRead([]));
+    client.setQueryData(issueCoverageWithoutWordsQuery(KEY).queryKey, coverageRead([]) as never);
+    spies.coverage.mockResolvedValue(coverageRead([]) as never);
   });
   settle(asks, spies.asks, () => {
     client.setQueryData(["asks", KEY], []);
@@ -1087,6 +1088,7 @@ test("an address naming a statement puts the focus on it", async () => {
  *  is each case's own. */
 function holdTreeReads(client: QueryClient): void {
   client.setQueryData(issueCoverageQuery(KEY).queryKey, coverageRead([]));
+  client.setQueryData(issueCoverageWithoutWordsQuery(KEY).queryKey, coverageRead([]) as never);
   client.setQueryData(issueResultsQuery(KEY).queryKey, resultsOf([]));
   client.setQueryData(OUTLINE, { entries: [] });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
@@ -1195,11 +1197,11 @@ test("a Spec address whose statements are drawn only once the reads settle keeps
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: READER });
   holdTreeReads(client);
-  client.removeQueries({ queryKey: issueCoverageQuery(KEY).queryKey });
+  client.removeQueries({ queryKey: issueCoverageWithoutWordsQuery(KEY).queryKey });
   const answered = Promise.withResolvers<void>();
-  const coverage = spyOn(api, "getIssueCoverage").mockImplementation(async () => {
+  const coverage = spyOn(api, "getIssueCoverageWithoutWords").mockImplementation(async () => {
     await answered.promise;
-    return coverageRead(["r1", "r2"]);
+    return coverageRead(["r1", "r2"]) as never;
   });
   const blocks = spyOn(api, "getArtifactBlocks").mockImplementation(async () => {
     await answered.promise;
@@ -1262,6 +1264,10 @@ test("the Spec view opened at a statement after a press on the outline gives tha
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: READER });
   holdTreeReads(client);
   client.setQueryData(issueCoverageQuery(KEY).queryKey, coverageRead(["r1", "r2"]));
+  client.setQueryData(
+    issueCoverageWithoutWordsQuery(KEY).queryKey,
+    coverageRead(["r1", "r2"]) as never
+  );
   for (const id of treeDocumentIds(issue)) {
     client.setQueryData(artifactBlocksQuery(id).queryKey, []);
   }
@@ -1323,7 +1329,10 @@ test("a names line that stands again in the Spec view for a refusal it counted i
     // them, so a statement the coverage read brings is a new set of addresses, and taking it out
     // again brings back the set whose refusal the line counted.
     await act(async () => {
-      client.setQueryData(issueCoverageQuery(KEY).queryKey, coverageRead(["r1"]));
+      client.setQueryData(
+        issueCoverageWithoutWordsQuery(KEY).queryKey,
+        coverageRead(["r1"]) as never
+      );
     });
     await waitFor(() =>
       expect(
@@ -1333,7 +1342,7 @@ test("a names line that stands again in the Spec view for a refusal it counted i
     );
     names.mockReturnValueOnce(new Promise<never>(() => {}) as never);
     await act(async () => {
-      client.setQueryData(issueCoverageQuery(KEY).queryKey, coverageRead([]));
+      client.setQueryData(issueCoverageWithoutWordsQuery(KEY).queryKey, coverageRead([]) as never);
     });
     const words = await waitFor(() => view.getByText(STATE_LINES.names_unreadable));
     expect(words, "the names' line said again a refusal it had counted").not.toHaveAttribute(
@@ -1912,7 +1921,7 @@ test("an issue says it has no statements only once they are read, and a failed r
   try {
     const alert = await waitFor(() => alertSaying(view, STATE_LINES.statements_unreadable));
     expect(view.container.querySelector("[data-spec-empty]")).toBeNull();
-    read.coverage.mockResolvedValue(coverageRead([]));
+    read.coverage.mockResolvedValue(coverageRead([]) as never);
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(view.container.querySelector("[data-spec-empty]")?.textContent).toBe(
@@ -2048,7 +2057,9 @@ test("a read that fails again over the statements and decisions the page holds k
       await empty.client.invalidateQueries();
     });
     await waitFor(() =>
-      expect(empty.client.getQueryState(issueCoverageQuery(KEY).queryKey)?.status).toBe("error")
+      expect(empty.client.getQueryState(issueCoverageWithoutWordsQuery(KEY).queryKey)?.status).toBe(
+        "error"
+      )
     );
     expect(
       empty.view.container.querySelector("[data-spec-empty]")?.textContent,
@@ -2916,7 +2927,7 @@ test("a line's alert is said again for a new refusal of one read where another o
     blocks: "failed",
     coverage: "failed",
   });
-  const coverage = issueCoverageQuery(KEY).queryKey;
+  const coverage = issueCoverageWithoutWordsQuery(KEY).queryKey;
   const blocks = artifactBlocksQuery("artifact-spec").queryKey;
   let notifications: HeldNotifications | undefined;
   try {
@@ -2930,7 +2941,7 @@ test("a line's alert is said again for a new refusal of one read where another o
     const first = within(line).getByRole("alert");
     const answer = Promise.withResolvers<IssueCoverage>();
     const refusal = Promise.withResolvers<never>();
-    read.coverage.mockReturnValue(answer.promise);
+    read.coverage.mockReturnValue(answer.promise as never);
     read.blocks.mockReturnValue(refusal.promise);
     await user.click(within(line).getByRole("button", { name: "Retry" }));
     expect(within(line).getByRole("alert"), "a Retry with no new refusal said it again").toBe(
@@ -3073,7 +3084,7 @@ test("a refused refresh of a read the statements line holds an answer for leaves
     const line = await waitFor(() => alertSaying(view, STATE_LINES.statements_unreadable));
     const alert = within(line).getByRole("alert");
     read.coverage.mockRejectedValue(new Error("offline"));
-    const coverage = issueCoverageQuery(KEY).queryKey;
+    const coverage = issueCoverageWithoutWordsQuery(KEY).queryKey;
     await act(async () => {
       await client.refetchQueries({ queryKey: coverage });
     });
@@ -3468,7 +3479,7 @@ test("with rows drawn over a refused read the first row holds the focus, and tak
     const retry = within(alert).getByRole("button", { name: "Retry" });
     await waitFor(() => expect(document.activeElement).toBe(rowOf(view, "spec#b-r1")));
     act(() => retry.focus());
-    read.coverage.mockResolvedValue(coverageRead([]));
+    read.coverage.mockResolvedValue(coverageRead([]) as never);
     await user.keyboard("{Enter}");
     await waitFor(() => expect(document.activeElement).toBe(rowOf(view, "spec#b-r1")));
   } finally {
@@ -3643,7 +3654,7 @@ test("a Retry that brings in a view with no row leaves the focus on the tree", a
     const alert = await waitFor(() => alertSaying(view, STATE_LINES.statements_unreadable));
     const retry = within(alert).getByRole("button", { name: "Retry" });
     await waitFor(() => expect(document.activeElement).toBe(retry));
-    read.coverage.mockResolvedValue(coverageRead([]));
+    read.coverage.mockResolvedValue(coverageRead([]) as never);
     await user.keyboard("{Enter}");
     await waitFor(() =>
       expect(view.container.querySelector("[data-spec-empty]")?.textContent).toBe(
@@ -3705,7 +3716,7 @@ test("a Retry hands the focus on once its own line's reads are in, while another
     const retry = within(alert).getByRole("button", { name: "Retry" });
     await waitFor(() => expect(document.activeElement).toBe(rowOf(view, "spec#b-r1")));
     act(() => retry.focus());
-    read.coverage.mockResolvedValue(coverageRead([]));
+    read.coverage.mockResolvedValue(coverageRead([]) as never);
     await user.keyboard("{Enter}");
     await waitFor(() => expect(document.activeElement).toBe(rowOf(view, "spec#b-r1")));
   } finally {
@@ -3723,7 +3734,9 @@ test("the body drawn again over a refused read asks for it no more times", async
   });
   try {
     await waitFor(() =>
-      expect(client.getQueryState(issueCoverageQuery(KEY).queryKey)?.status).toBe("error")
+      expect(client.getQueryState(issueCoverageWithoutWordsQuery(KEY).queryKey)?.status).toBe(
+        "error"
+      )
     );
     const before = read.coverage.mock.calls.length;
     redraw(false);
