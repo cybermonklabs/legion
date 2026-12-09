@@ -6,7 +6,7 @@ It writes one result for each check whose `test.job` is the job that the job's c
 Each Go test job of `ci.yaml` runs it near its end, except the two jobs below.
 `envoy-go-race-forced-order` runs harness targets that run Go tests themselves, rather than Go test targets, and has no results step.
 `step-models-chain` has no results step: its test runs with `-test.v`, under which a test can print a line that reads as its own pass.
-The model jobs (`model-fixture`, `model-airlock`, `model-merge-window` and `formal-models-deep`) in `.github/workflows/ci-job-models.yaml` run it too, with `outcomes` in place of `report`.
+The `model-fixture`, `model-airlock`, `model-merge-window` and `formal-models-deep` jobs in `.github/workflows/ci-job-models.yaml` run it too, with `outcomes` in place of `report`.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
 A blank line separates list items.
