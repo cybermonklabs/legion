@@ -517,11 +517,14 @@ func unclosedRawHTMLShapes() []countedShape {
 	return withLinearReadings(shapes, unclosedRawHTMLReadings)
 }
 
-// Unclosed raw HTML readings (Go 1.27.3).
+// Unclosed raw HTML readings (Go 1.27.3). The counted build's bytes for the `<![CDATA[` shape
+// move in 48-byte steps from run to run, so its byte ceiling is the median of 16 clean runs per
+// added repeat, 2323.05, plus five times their largest difference, 5.71: the least room
+// countedReading's rule allows. A quadratic term still fails it from c = 0.53, below its target.
 var unclosedRawHTMLReadings = map[string]linearReading{
 	"p <!--/ParseRendering+Render":                {8, countedReading{past: 920, most: 1551.25, searchedMost: 21.125, scanMost: 4.625, pastMost: 1049.6, bytesPastMost: 195.9142857142857, targetC: 2, bytesTargetC: 2}},
 	"p <!A/ParseRendering+Render":                 {10, countedReading{past: 625, most: 1126.4, searchedMost: 9.5, scanMost: 3.5, pastMost: 746.4999999999999, bytesPastMost: 222.85714285714286, targetC: 1.5, bytesTargetC: 1.5}},
-	"p <![CDATA[/ParseRendering+Render":           {6, countedReading{past: 1716, most: 2552.6666666666665, searchedMost: 55.333333333333336, scanMost: 9.833333333333334, pastMost: 1934.7, bytesPastMost: 2324.876190476191, targetC: 4.5, bytesTargetC: 4.5}},
+	"p <![CDATA[/ParseRendering+Render":           {6, countedReading{past: 1716, most: 2552.6666666666665, searchedMost: 55.333333333333336, scanMost: 9.833333333333334, pastMost: 1934.7, bytesPastMost: 2351.619047619048, targetC: 4.5, bytesTargetC: 4.5}},
 	"p <!a/ParseRendering+Render":                 {10, countedReading{past: 625, most: 1126.4, searchedMost: 9.5, scanMost: 3.5, pastMost: 746.4999999999999, bytesPastMost: 222.51428571428573, targetC: 1.5, bytesTargetC: 1.5}},
 	"p <?/ParseRendering+Render":                  {8, countedReading{past: 480, most: 1111.5, searchedMost: 11.125, scanMost: 2.625, pastMost: 544.8, bytesPastMost: 125.02857142857142, targetC: 1, bytesTargetC: 1}},
 	"x <!a and a line feed/ParseRendering+Render": {64, countedReading{past: 1792, most: 1864.25, searchedMost: 17.998046875, scanMost: 6.046875, pastMost: 2082.6618080078124, bytesPastMost: 2071.872875, targetC: 0.5606902160644531, bytesTargetC: 0.55392333984375}},
