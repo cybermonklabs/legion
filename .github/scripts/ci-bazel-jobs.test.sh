@@ -849,6 +849,11 @@ def step_directories_declared():
 
 STEP_TRANSITIVE_READS = [
     (
+        "//.github/ci/jobs:broker-multiprocess_steps",
+        "packages/envoy/",
+        "audit-check.sh copies the whole module into native control trees, and the writer invariant scans every Cipher Go file including sibling tests",
+    ),
+    (
         "//.github/ci/jobs:tool-fallback_steps",
         ".github/actions/",
         "the grep of tool-fallback-row-call-sites.sh reads every file under .github/actions for each row's readers",
