@@ -17,7 +17,7 @@
 # how large. Go reads a module from the tree it extracted it to; the zip is read only to extract
 # that tree again when it is missing, and by `go mod download` and `go mod verify`. No job that
 # restores these entries runs `go mod verify`, and the one script that ran `go mod download` on a
-# module they hold, packages/envoy/scripts/forced-order.sh (daemon-go's leg 2, envoy-go-race),
+# module they hold, packages/envoy/scripts/forced-order.sh (envoy-go-race),
 # reads that module's tree through `go list -m` instead. The .ziphash, .mod
 # and .info files beside each zip stay: a build checks the .ziphash
 # (cmd/go/internal/modfetch/fetch.go, DownloadDir). A zip does not

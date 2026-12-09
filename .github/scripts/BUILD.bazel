@@ -151,6 +151,18 @@ harness_test(
     ],
 )
 
+# Job test: BuildKit instruction syntax and GitHub's case-insensitive comparisons.
+harness_test(
+    name = "check_image_trigger_paths_test",
+    src = "check-image-trigger-paths.test.sh",
+    data = [
+        "check-image-trigger-paths.sh",
+        "test-lib.sh",
+        "workflow_paths.py",
+        "//bazel:bazel_patterns.py",
+    ],
+)
+
 # Job test: the image build input check.
 harness_test(
     name = "check_image_build_inputs_test",
@@ -170,6 +182,17 @@ harness_test(
     data = [
         "check-ci-images.sh",
         "ci_images.py",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: the CI image mirror's registry-copy behavior.
+harness_test(
+    name = "mirror_ci_images_test",
+    src = "mirror-ci-images.test.sh",
+    data = [
+        "ci_images.py",
+        "mirror-ci-images.sh",
         "test-lib.sh",
     ],
 )
@@ -231,14 +254,25 @@ harness_test(
     ],
 )
 
-# Job test: the workflow file check. A case holds the guide that names the check to exist.
+# Job test: the Azure CLI lock check's PEP 503 distribution-name normalization.
+harness_test(
+    name = "check_azure_cli_lock_test",
+    src = "check-azure-cli-lock.test.sh",
+    data = [
+        "check-azure-cli-lock.sh",
+        "test-lib.sh",
+        "//packages/daemon:docker/azure-cli/requirements.in",
+        "//packages/daemon:docker/azure-cli/requirements.txt",
+    ],
+)
+
+# Job test: the workflow file check's GitHub-conformance and private-name guards.
 harness_test(
     name = "check_workflow_files_test",
     src = "check-workflow-files.test.sh",
     data = _WORKFLOW_CHECK_MODULES + [
         "check-workflow-files.sh",
         "test-lib.sh",
-        "//:.github/ci-notes/README.md",
     ],
 )
 
@@ -348,6 +382,20 @@ harness_test(
         "fetch-depth-if-shallow.sh",
         "test-lib.sh",
     ],
+)
+
+# Job test: GitHub workflow-command file properties emitted by the whole-tree Biome check.
+# The fixture links this repository's installed Biome, so it runs in the checkout.
+harness_test(
+    name = "check_biome_tree_test",
+    src = "check-biome-tree.test.sh",
+    checkout = True,
+    data = [
+        "check-biome-tree.sh",
+        "test-lib.sh",
+        "//:bun_install_inputs",
+    ],
+    tags = ["no-sandbox"],
 )
 
 # Job test: the daemon API contract number check.
@@ -504,6 +552,16 @@ harness_test(
     ],
 )
 
+# Job test: GitHub's skip markers and skip-checks trailer syntax.
+harness_test(
+    name = "main_bypass_check_test",
+    src = "main-bypass-check.test.sh",
+    data = [
+        "main-bypass-check.sh",
+        "test-lib.sh",
+    ],
+)
+
 # Job test: the edited-migrations check's choice of base (fixture git remotes; no GitHub).
 harness_test(
     name = "edited_migrations_base_test",
@@ -630,6 +688,16 @@ harness_test(
         "test-lib.sh",
     ],
     tags = ["no-sandbox"],
+)
+
+# Job test: GitHub expression interpolation and format() semantics.
+harness_test(
+    name = "ci_router_outputs_test",
+    src = "ci-router-outputs.test.sh",
+    data = [
+        "ci_router_outputs.py",
+        "test-lib.sh",
+    ],
 )
 
 # Job lint: "Test the citation check". Its last case scans this repository's own .github, whose
@@ -892,6 +960,7 @@ exports_files(
 exports_files(
     ["test-lib.sh"],
     visibility = [
+        "//.github/actions/architecture-check:__pkg__",
         "//.github/ci/jobs:__pkg__",
     ],
 )

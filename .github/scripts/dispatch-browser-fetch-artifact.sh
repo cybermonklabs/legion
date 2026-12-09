@@ -42,10 +42,10 @@
 # read are the bytes uploaded; each of the 56 artifacts of run 46566060205, its binaries and its
 # dashboard among them, carries one.
 #
-# The step's `timeout-minutes` bounds the whole read; DISPATCH_BROWSER_FETCH_ATTEMPTS (8) attempts
-# of at most DISPATCH_BROWSER_FETCH_SPEED_TIME (10) seconds of a slow connection fit in it. The
-# three names are read for .github/scripts/dispatch-browser-fetch-binaries.test.sh, which runs
-# them at a stand-in server's scale; the workflow sets none of them.
+# The step's `timeout-minutes` bounds the whole read; eight attempts of at most
+# DISPATCH_BROWSER_FETCH_SPEED_TIME (10) seconds of a slow connection fit in it. The two speed
+# controls are read for .github/scripts/dispatch-browser-fetch-binaries.test.sh, which runs
+# them at a stand-in server's scale; the workflow sets neither.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-fetch-artifact.sh <out-dir> <artifact-name>
 # CI runs it in dispatch-browser.yaml at the step "Download the binaries again, after a first
@@ -75,7 +75,7 @@ run=${GITHUB_RUN_ID:?GITHUB_RUN_ID must name this run}
 : "${GH_TOKEN:?GH_TOKEN must hold the token of this run, which reads its artifacts}"
 speed_limit=${DISPATCH_BROWSER_FETCH_SPEED_LIMIT:-1048576}
 speed_time=${DISPATCH_BROWSER_FETCH_SPEED_TIME:-10}
-attempts=${DISPATCH_BROWSER_FETCH_ATTEMPTS:-8}
+attempts=8
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

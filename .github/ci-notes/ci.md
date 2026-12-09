@@ -2166,11 +2166,16 @@ The two clock-sensitive harnesses and the pool's own harness run first on the st
 Every other native shell harness is queued through `harness-pool.sh`; the final wait judges all of them.
 The cancellation harnesses retain their full current commands and case tables.
 The native Bun and Python commands, report uploads, toolchains and user-namespace setup remain.
-The replacement selector's own harnesses also run whole.
-Tests of the retired selector are removed only with their deleted implementation.
-Shared workflow, input-coverage, label and verdict behavior remains proved by the replacement checks.
 The plugin build, changelog check, guides' layout, lints and typechecks remain in the modelled
 `tooling-checks` job in the same file.
+
+The conformance harnesses under `.github/scripts/` check the outside systems' rules, not the repository's policy tables.
+`check-azure-cli-lock.test.sh` checks PEP 503 distribution-name normalization.
+`check-biome-tree.test.sh` checks GitHub workflow-command file-property escaping for commas and colons.
+`check-image-trigger-paths.test.sh` checks BuildKit instruction whitespace and continuations and GitHub's case-insensitive input and result comparisons.
+`main-bypass-check.test.sh` checks GitHub's skip markers and trailer syntax.
+`ci-router-outputs.test.sh` checks typed and embedded expression interpolation and `format()` braces and substitutions through the shared evaluator.
+Each has a target in `.github/scripts/BUILD.bazel` and a step in `.github/workflows/ci-job-test.yaml`.
 
 ## Shared source packages
 

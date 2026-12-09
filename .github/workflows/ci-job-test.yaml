@@ -104,14 +104,20 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/check-bun-version.test.sh .github/scripts/check-bun-version.test.sh
       - name: Test the frozen Bun workspace manifest check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-bun-workspace-manifests.test.sh .github/scripts/check-bun-workspace-manifests.test.sh
+      - name: Test the Azure CLI lock check
+        run: .github/scripts/harness-pool.sh start .github/scripts/check-azure-cli-lock.test.sh .github/scripts/check-azure-cli-lock.test.sh
       - name: Test the gitleaks version check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-gitleaks-version.test.sh .github/scripts/check-gitleaks-version.test.sh
       - name: Test the workflow path model the path checks import
         run: .github/scripts/harness-pool.sh start .github/scripts/workflow_paths.test.sh .github/scripts/workflow_paths.test.sh
+      - name: Test the image trigger path check
+        run: .github/scripts/harness-pool.sh start .github/scripts/check-image-trigger-paths.test.sh .github/scripts/check-image-trigger-paths.test.sh
       - name: Test the image build input check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-image-build-inputs.test.sh .github/scripts/check-image-build-inputs.test.sh
       - name: Test the CI image check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-ci-images.test.sh .github/scripts/check-ci-images.test.sh
+      - name: Test the CI image mirror
+        run: .github/scripts/harness-pool.sh start .github/scripts/mirror-ci-images.test.sh .github/scripts/mirror-ci-images.test.sh
       - name: Test the tool fetch helper
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-tools.test.sh .github/scripts/ci-tools.test.sh
       - name: Test the tool copy filler
@@ -134,6 +140,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/check-private-names-keys.test.sh .github/scripts/check-private-names-keys.test.sh
       - name: Test changelog fragment warnings
         run: .github/scripts/harness-pool.sh start .github/scripts/check-changelog-fragments.test.sh .github/scripts/check-changelog-fragments.test.sh
+      - name: Test the whole-tree Biome check
+        run: .github/scripts/harness-pool.sh start .github/scripts/check-biome-tree.test.sh .github/scripts/check-biome-tree.test.sh
       - name: Test the daemon API contract number check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-daemon-api-contract.test.sh .github/scripts/check-daemon-api-contract.test.sh
       - name: Test the release credential check
@@ -158,6 +166,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/cancel-started-act.test.sh .github/scripts/cancel-started-act.test.sh
       - name: Test the check and the masks of the CI results secret (placeholder values)
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-results-private-forms.test.sh .github/scripts/ci-results-private-forms.test.sh
+      - name: Test the main bypass check's decision
+        run: .github/scripts/harness-pool.sh start .github/scripts/main-bypass-check.test.sh .github/scripts/main-bypass-check.test.sh
       - name: Test the edited-migrations check's choice of base (fixture git remotes; no GitHub)
         run: .github/scripts/harness-pool.sh start .github/scripts/edited-migrations-base.test.sh .github/scripts/edited-migrations-base.test.sh
       - name: Test the fetch that gives a depth to a shallow checkout alone (fixture git remotes; no GitHub)
@@ -179,6 +189,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start scripts/daemon-contract-order.test.sh bash scripts/daemon-contract-order.test.sh
       - name: Test the worker image's contract order step (a scratch repository)
         run: .github/scripts/harness-pool.sh start .github/scripts/worker-image-contract-order.test.sh bash .github/scripts/worker-image-contract-order.test.sh
+      - name: Test the architecture-check action's go-path mode
+        run: .github/scripts/harness-pool.sh start .github/actions/architecture-check/check.test.sh .github/actions/architecture-check/check.test.sh
       - name: Test the Dispatch census script
         run: .github/scripts/bun_test_run.py scripts-dispatch bun test scripts/dispatch
       - name: Test the approval-eval statistics
@@ -202,6 +214,8 @@ jobs:
       - name: Test the legion release build
         run: |
           .github/scripts/harness-pool.sh start .github/scripts/release-build-legion.test.sh .github/scripts/release-build-legion.test.sh
+      - name: Test GitHub expression interpolation and formatting
+        run: .github/scripts/harness-pool.sh start .github/scripts/ci-router-outputs.test.sh .github/scripts/ci-router-outputs.test.sh
       - name: Check that every checksum a download in the root or the envoy workspace needs is committed
         run: .github/scripts/check-go-work-sum.sh
 

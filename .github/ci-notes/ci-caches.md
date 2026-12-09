@@ -118,7 +118,7 @@ the browser lane, the two-build jobs and the release builds on the second);
 and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where
 envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
 runner's readers build and no more: go-daemon's arm64 reader is typecheck alone, so its arm64 leg
-runs typecheck's vet and leaves the test and race builds to the x86_64 leg; go-envoy-test's
+runs typecheck's vet and leaves the test builds to the x86_64 leg; go-envoy-test's
 x86_64 leg leaves agent-secrets' builds to the arm64 leg, where the envoy-go jobs that make them
 run (#why-the-go-envoy-test-fill-builds-agent-secrets).
 
@@ -177,7 +177,7 @@ go-daemon keys on packages/daemon/go.mod's Go: ci.yaml's typecheck, daemon-go, p
 step-models-chain and pi-legion set Go up from it. One leg per runner, because typecheck runs on
 ubuntu-24.04-arm and the other four on ubuntu-24.04, and the key carries the runner's
 architecture. Each leg builds what its runner's readers build: typecheck's vet on both, and the
-test and race builds on the x86_64 leg alone, since no job that reads the arm64 entry runs them.
+plain test builds on the x86_64 leg alone, since no job that reads the arm64 entry runs them.
 Each push fills it again from its newest
 entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
 
@@ -187,49 +187,12 @@ one build left out: its darwin objects, about 1.65 GB of build cache on a devbox
 entry every job that restores go-daemon downloads, and the step builds them in about two minutes
 (run 43990864191).
 
-The fill's x86_64 leg builds the test binary of every package (`go test -c -o /dev/null ./...`)
-and the race build of five packages, whose objects are cache entries of their own. Those five are
-the packages of the `daemon-go/race` unit (internal/intake, internal/launcher,
-internal/sessionproxy and internal/shimwire) and of the
-`daemon-go/race-daemon` unit (internal/daemon). Those units are Bazel runs under `--config=race`,
-whose objects Bazel's own caches hold. The host-go race cache was read by daemon-go's
-forced-order targets (`forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in its
-`legs` unit), which no longer run. They ran `go test -tags odatrace -race ./internal/testnats/` in the
-daemon module, in a copy of go.work with absolute `use` paths and nats-server replaced by a hooked
-copy in a new temporary directory. Go keys a compile on the package's directory
-(cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
-one cannot share an entry with a build of the checkout: they compile in each run, whatever the
-fill built (and in the checkout internal/testnats/hooks.go does not compile under `-tags
-odatrace` at all, since it calls the hooks the patch adds). Of the 58 packages outside the
-standard library that `go list -race -tags odatrace -deps -test ./internal/testnats/` named, test
-variant and test main included, 37 neither belonged to nats-server nor imported it: they and the race
-standard library, with their vet facts, were what the reader took from this fill, and all of them
-were in the five packages' race build (`go list -race -deps -test` of both). That
-race build compiled 1,474 packages outside the standard library, so most of it was read by no host
-go. The test binaries are compiled and never run (`go test -c -o /dev/null` links each one and
-writes nothing): running them would want tmux, jj, Oh My Pi, uv, container images and a Postgres
-service, and the build cache this entry holds is what a compile leaves. The x86_64 leg alone:
-daemon-go, plugin-pack, step-models-chain and pi-legion run on ubuntu-24.04; their tests are
-Bazel runs, and the host go they run (the Bazel tests that call it through setup-bazel's
-`export-go-env`, and Stage 1's `go build ./cmd/legion`) reads these objects.
-
-Earlier measurements of a narrower race fill. A fill of only what those former targets shared, `go build -race -tags
-odatrace -o /dev/null` of the 268 packages (231 of the standard library and 37 outside it) that
-list named, less nats-server's and its importers, was run in a 2-CPU pod from an empty cache as a
-trial, and is not what the fill runs: it took 40 s and left 147 MiB of build cache. `go build`
-writes no vet facts, which a `go test` leaves for the packages it compiles and their dependencies.
-The former reader's run on that cache (`go test -list` of ./internal/testnats/, as forced-order.sh built
-it) found 267 build actions cached and ran 20 (nats-server's 16 packages, and the four above
-them: the envoy module's internal/testnats, testnatsinprocess, the daemon's internal/testnats and
-its test main), then ran 277 vet actions, 258 of them on packages the trial had compiled, 9.1 s
-of command CPU. Not measured: the same run on a cache the fill left, whose vet facts this text
-reads from go's build and from one run (after a `go test -c` in the checkout that compiled these
-dependencies and failed at internal/testnats itself, 259 of the next run's 278 vet actions were
-cached), and the download the smaller entry would save on a runner. A change to what an entry
-holds waits for a measurement on a runner, so the fill stays the five packages' race build. For
-the former `v2.15.3` target, which raised four modules to the releases nats-server v2.15.3's go.mod
-required, 11 of the 37 packages (those in or importing the raised modules) compiled again in that
-run whichever fill.
+The fill's x86_64 leg builds the test binary of every package (`go test -c -o /dev/null ./...`).
+The test binaries are compiled and never run: `go test -c -o /dev/null` links each one and writes nothing.
+Running them would want tmux, jj, Oh My Pi, uv, container images and a Postgres service, and the build cache this entry holds is what a compile leaves.
+The x86_64 leg alone: daemon-go, plugin-pack, step-models-chain and pi-legion run on ubuntu-24.04.
+Their tests are Bazel runs, and the host go they run (the Bazel tests that call it through setup-bazel's `export-go-env`, and Stage 1's `go build ./cmd/legion`) reads these plain objects.
+The `daemon-go/race` and `daemon-go/race-daemon` units use Bazel under `--config=race`, whose objects Bazel's own caches hold; no job reads native race objects from go-daemon.
 
 ## What the go-notices fill builds
 
@@ -304,8 +267,8 @@ The `forced-order` unit of `envoy-go-race`
 race build, and their vet facts: forced-order.sh runs `go test -tags odatrace -race` on
 `./internal/testnats/hooktest/`, `./internal/testnats/hooktest/skiponly/` (in `forced_order_test`),
 `./cmd/listener/` and `./internal/dispatch/legion/`, against a hooked copy of nats-server in a new temporary directory.
-That `go test` is the one host-go race reader of this family, as it is of go-daemon's race build
-(#what-the-go-daemon-fill-builds-on-each-leg). Go keys a compile on the package's directory
+That `go test` reads the native race objects of go-envoy-race.
+Go keys a compile on the package's directory
 (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
 one cannot share an entry with a build of the checkout: they compile in each run, whatever the
 fill built.
@@ -518,8 +481,7 @@ again when it is missing, and by `go mod download` and `go mod verify`: a build 
 tree and its .ziphash exist (cmd/go/internal/modfetch/fetch.go, DownloadDir), and the .info, .mod
 and .ziphash files beside the zip stay. No job that restores these entries runs `go mod verify`.
 One script ran `go mod download` on a module they hold: packages/envoy/scripts/forced-order.sh,
-in daemon-go's leg 2, which restores go-daemon, and in envoy-go-race's two forced-order steps,
-which restore go-envoy-race. The script took nats-server's tree from
+whose envoy-go-race targets restore go-envoy-race. The script took nats-server's tree from
 `go mod download -json`, which fetches the zip whenever the cache holds none
 (cmd/go/internal/modcmd/download.go calls DownloadZip), so on an entry without zips it would have
 fetched that zip on every run. The script now reads the tree's directory from `go list -m -json`,

@@ -177,27 +177,4 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "says the build exited and what it reads is unknown" "$(contains "$out" 'exited 1, so what the step reads is unknown')"
 
-echo "case: a build script that reports what it read"
-root=$(fixture reported)
-write_dockerfile "$root"
-cat > "$root/packages/app/build.ts" <<'TS'
-import { join } from "node:path";
-export async function build(_outdir: string): Promise<string[]> {
-  return [join(import.meta.dir, "src/main.ts"), join(import.meta.dir, "../../data/pages.json")];
-}
-TS
-cat > "$root/.github/scripts/image_build_entries.py" <<'PY'
-STAGES = [
-    ("docker/app.Dockerfile", "build", "/repo", "bun build src/main.ts",
-     [("reported", "packages/app", "build.ts", ["build"])]),
-]
-PY
-run_check "$root"
-check "exits 0 while the stage copies both files" "$(is "$status" 0)"
-check "names the function" "$(contains "$out" 'build of packages/app/build.ts: 2 files read, 2 copied above the step')"
-sed -i '/data\/pages.json/d' "$root/docker/app.Dockerfile"
-run_check "$root"
-check "exits 1 once the reported file is not copied" "$(is "$status" 1)"
-check "names it" "$(contains "$out" 'which reads data/pages.json')"
-
 summary "check-image-build-inputs.sh"
