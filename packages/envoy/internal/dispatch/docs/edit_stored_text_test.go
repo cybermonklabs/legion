@@ -14,40 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// misreadBefore is a paragraph of an emphasised `(` and then a `y` both emphasised and strong,
-// which reads back as written. misreadSpelled is the paragraph that writes a strong `x` between
-// the two, in the spelling the writer gives it (its `x` a reference, so the run of three asterisks
-// after the `(` both closes and opens: pmdoc's finalResorts), and misreadWritten the same tree
-// with the `x` written as a letter, where that run cannot close the emphasis, so the text reads
-// back otherwise and an upload of it is refused.
-const misreadBefore = "*(**y***\n"
-const misreadSpelled, misreadWritten = "*(***&#120;*y***", "*(***x*y***"
+// misreadSpelled writes a strong x between an emphasised opening bracket and a y under both
+// emphasis and strong. Its character reference lets the fused delimiter run close and open.
+const misreadSpelled = "*(***&#120;*y***"
 
-// misreadReplace writes misreadSpelled's tree over plain text, so no span of the text it replaces
-// is carried onto what it writes.
 var misreadReplace = model.EditOp{Op: "replace", Find: "Before.", With: misreadSpelled}
-
-// judgeAsUnreadable has the stored-text check judge every text holding misreadSpelled with
-// misreadWritten in its place (judgedTexts): a spelling of the same tree that reads back otherwise,
-// which no tree a test builds renders to. It fails the test where no text the check judged held
-// misreadSpelled, since the check was then handed nothing that reads back otherwise.
-func judgeAsUnreadable(t *testing.T) {
-	t.Helper()
-	var rewritten atomic.Int64
-	rewrite := func(markdown string) string {
-		if strings.Contains(markdown, misreadSpelled) {
-			rewritten.Add(1)
-		}
-		return strings.ReplaceAll(markdown, misreadSpelled, misreadWritten)
-	}
-	judgedTexts.Store(&rewrite)
-	testcleanup.Add(t, func() {
-		judgedTexts.Store(nil)
-		if rewritten.Load() == 0 {
-			t.Errorf("the stored-text gate judged no text holding %q", misreadSpelled)
-		}
-	})
-}
 
 // The edit misreadReplace makes is stored with a text an upload of it is stored with: the writer
 // spells the run it leaves so it reads back.
@@ -68,92 +39,132 @@ func TestAnEditOfARunTheWriterOnceMisspelledIsStoredAsAnUploadOfItIs(t *testing.
 	}
 }
 
-// The text an edit batch stores is judged as an upload of that text is: a replace's own checks
-// read back only the shape of the block it changed, so an edit could store a text an upload of it
-// is refused for. An edit whose text would read back otherwise is refused with an upload's words,
-// on the operation that wrote there, and leaves the document as it was, with a document
-// precondition and without one. The check is handed a spelling of the edit's text that reads back
-// otherwise (judgeAsUnreadable).
+// The exact stored text is judged on both edit paths. Deleting the lead before inline HTML
+// leaves refused block HTML, and emptying a task item loses its checkbox on read-back. Neither
+// refusal changes the live document or its stored version.
 func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testing.T) {
-	// Not parallel: it writes the process-wide judgedTexts hook.
-	for _, conditional := range []bool{false, true} {
-		t.Run(fmt.Sprintf("conditional=%v", conditional), func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, "Before.\n")
-			before := documentText(t, service, artifactID)
-			if _, err := pmdoc.ParseForWrite(before, nil); err != nil {
-				t.Fatalf("the initial text %q is refused as an upload: %v", before, err)
-			}
-			var precondition *model.EditPrecondition
-			if conditional {
-				token, err := nodeToken(liveTree(t, service, artifactID))
-				if err != nil {
-					t.Fatal(err)
+	t.Parallel()
+	for _, test := range []struct {
+		name, markdown, field, reason string
+		op                            model.EditOp
+	}{
+		{"block HTML", "Intro.\n\nfoo <div>x</div> bar\n", "find", "cannot be read back", model.EditOp{Op: "delete", Find: "foo "}},
+		{"emptied task", "- [ ] Done\n\nBody.\n", "with", "a task item reads back as a plain list item", model.EditOp{Op: "replace", Find: "Done", With: ""}},
+	} {
+		for _, conditional := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/conditional=%v", test.name, conditional), func(t *testing.T) {
+				service, artifactID := newTestService(t)
+				service.settle = time.Hour
+				seedServiceText(t, service, artifactID, test.markdown)
+				before := documentText(t, service, artifactID)
+				if _, err := pmdoc.ParseForWrite(before, nil); err != nil {
+					t.Fatalf("the initial text %q is refused as an upload: %v", before, err)
 				}
-				precondition = &model.EditPrecondition{Document: token}
+				storedBefore := latestVersionMarkdown(t, service, artifactID)
+				var precondition *model.EditPrecondition
+				if conditional {
+					precondition = liveDocumentToken(t, service, artifactID)
+				}
+				_, err := joinedApplyOps(service, artifactID, []model.EditOp{test.op}, editingSession, precondition)
+				var invalid *ErrInvalidOp
+				if !errors.As(err, &invalid) || invalid.Field != test.field || !strings.HasPrefix(err.Error(), "operation 0: ") || !strings.Contains(err.Error(), test.reason) {
+					t.Fatalf("the edit returned %v, want operation 0's %s refused with %q", err, test.field, test.reason)
+				}
+				if after := documentText(t, service, artifactID); after != before {
+					t.Fatalf("the refused edit left %q, want %q", after, before)
+				}
+				if stored := latestVersionMarkdown(t, service, artifactID); stored != storedBefore {
+					t.Fatalf("the refused edit stored a version %q, want the version before it, %q", stored, storedBefore)
+				}
+			})
+		}
+	}
+}
+
+const excusedBlockMessage = "dispatch: the stored-text check excused a block that already read back otherwise before the write"
+
+// A browser-set spread on an untouched item is excused, without logging the item's text.
+func TestAnEditBesideABlockThatAlreadyReadsBackOtherwiseIsStoredAndLogsTheBlock(t *testing.T) {
+	t.Parallel()
+	logs, logger := testLogger(slog.LevelWarn)
+	service, artifactID := newTestServiceTo(t, logger)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "- Body.\n- two\n")
+	misread := browserSpreadsSecondItem(t, service, artifactID)
+	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Body.", With: "Changed."}}, editingSession, nil); err != nil {
+		t.Fatalf("the edit beside the old misread was refused: %v", err)
+	}
+	lines := logs.Lines(excusedBlockMessage)
+	want := fmt.Sprintf("room=%s block=%s difference=\"list_item spread\"", artifactID, misread)
+	if strings.Count(lines, excusedBlockMessage) != 1 || !strings.Contains(lines, want) || strings.Contains(lines, "Body.") || strings.Contains(lines, "Changed.") || strings.Contains(lines, "two") {
+		t.Fatalf("the stale block's warning = %q, want one text-free warning with %s", lines, want)
+	}
+	if got := documentText(t, service, artifactID); got != "- Changed.\n- two\n" {
+		t.Fatalf("the stored edit = %q, want the changed first item and unchanged second item", got)
+	}
+}
+
+// A verdict can excuse an old spread and refuse a new mismatch in the same batch. None of
+// its excused blocks is logged when the stored-text check refuses that batch.
+func TestARefusedEditLogsNoBlockItsCheckExcused(t *testing.T) {
+	t.Parallel()
+	logs, logger := testLogger(slog.LevelWarn)
+	service, artifactID := newTestServiceTo(t, logger)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "- Body.\n- two\n\nBetween.\n\n- [ ] Done\n")
+	browserSpreadsSecondItem(t, service, artifactID)
+	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Body.", With: "Changed."}}, editingSession, nil); err != nil {
+		t.Fatal(err)
+	}
+	before := logs.Lines(excusedBlockMessage)
+	if strings.Count(before, excusedBlockMessage) != 1 {
+		t.Fatalf("the accepted edit's excused-block log = %q, want one line", before)
+	}
+	_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Done", With: ""}}, editingSession, nil)
+	var invalid *ErrInvalidOp
+	if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "a task item reads back as a plain list item") {
+		t.Fatalf("the emptied task returned %v, want its stored-text refusal", err)
+	}
+	if after := logs.Lines(excusedBlockMessage); after != before {
+		t.Fatalf("a refused batch logged an excused block: before %q, after %q", before, after)
+	}
+}
+
+func TestExcusedBlockWarningsStayWithinEightLines(t *testing.T) {
+	t.Parallel()
+	for _, count := range []int{0, 1, 8, 9, 32} {
+		t.Run(fmt.Sprintf("blocks=%d", count), func(t *testing.T) {
+			logs, logger := testLogger(slog.LevelWarn)
+			service := &Service{logger: logger}
+			excused := make([]pmdoc.StoredMisread, count)
+			for index := range excused {
+				excused[index] = pmdoc.StoredMisread{Block: fmt.Sprintf("block-%d", index), Kind: "list_item spread"}
 			}
-			judgeAsUnreadable(t)
-			_, err := joinedApplyOps(service, artifactID, []model.EditOp{misreadReplace}, editingSession, precondition)
-			var invalid *ErrInvalidOp
-			if !errors.As(err, &invalid) || invalid.Field != "with" || !strings.HasPrefix(err.Error(), "operation 0: ") || !strings.Contains(err.Error(), "reads back otherwise") {
-				t.Fatalf("the edit returned %v, want operation 0's with refused as reading back otherwise", err)
+			service.logExcusedBlocks("room-for-log-test", excused)
+			output := logs.String()
+			if got, want := strings.Count(output, "\n"), min(count, 8); got != want {
+				t.Fatalf("%d excused blocks logged %d lines, want %d: %s", count, got, want, output)
 			}
-			if after := documentText(t, service, artifactID); after != before {
-				t.Fatalf("the refused edit left %q, want %q", after, before)
+			if count > 8 && !strings.Contains(output, fmt.Sprintf("room=room-for-log-test excused=%d logged=7", count)) {
+				t.Fatalf("the bounded warning lacks the total and logged counts: %s", output)
 			}
 		})
 	}
 }
 
-// A document whose text already reads back otherwise in one block - a browser edit can leave one -
-// still takes an edit elsewhere: the difference the text held before the edit, in the same block
-// and the same characters, is not the edit's. It is stored all the same, so it is logged, by block
-// id and the kind of difference alone, since a log line carries no document text. A browser writes
-// the second block into the tree misreadSpelled spells, and the check is handed that block in a
-// spelling that reads back otherwise (judgeAsUnreadable), in the text before the edit and in the
-// text the edit stores alike.
-func TestAnEditBesideABlockThatAlreadyReadsBackOtherwiseIsStoredAndLogsTheBlock(t *testing.T) {
-	// Not parallel: it writes the process-wide judgedTexts hook.
-	logs, logger := testLogger(slog.LevelWarn)
-	service, artifactID := newTestServiceTo(t, logger)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "Plain words.\n\n"+misreadBefore)
-	settleCurrentGeneration(t, service, artifactID)
+// browserSpreadsSecondItem writes a derived spread the tight list's markdown cannot carry.
+func browserSpreadsSecondItem(t *testing.T, service *Service, artifactID string) string {
+	t.Helper()
+	var id string
 	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-		paragraph := tree.Children[1]
-		if len(paragraph.Children) != 2 || pmdoc.TextContent(paragraph) != "(y" {
-			t.Fatalf("the second block does not hold misreadBefore")
-		}
-		var strong pmdoc.Mark
-		for _, mark := range paragraph.Children[1].Marks {
-			if mark.Type == "strong" {
-				strong = mark
-			}
-		}
-		x := &pmdoc.Node{Type: "text", Text: "x", Marks: []pmdoc.Mark{strong}}
-		paragraph.Children = []*pmdoc.Node{paragraph.Children[0], x, paragraph.Children[1]}
+		item := tree.Children[0].Children[1]
+		id = item.ID()
+		attrs := item.Attrs.Core.(pmdoc.ListItemAttrs)
+		attrs.Spread = pmdoc.Some(true)
+		item.Attrs.Core = attrs
 		return tree
 	})
-	tree := liveTree(t, service, artifactID)
-	misread := tree.Children[1].ID()
-	stored := documentText(t, service, artifactID)
-	if !strings.Contains(stored, misreadSpelled) {
-		t.Fatalf("the browser's text %q lacks %q: the edit would prove nothing", stored, misreadSpelled)
-	}
-	if verdict, err := pmdoc.RefuseMisreadStored(nil, "", tree, strings.ReplaceAll(stored, misreadSpelled, misreadWritten)); err != nil || !errors.Is(verdict.Refusal, pmdoc.ErrMisreadRendering) {
-		t.Fatalf("the unreadable spelling is not a misread (%v, %v): the edit would prove nothing", verdict.Refusal, err)
-	}
-	judgeAsUnreadable(t)
-	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Plain words.", With: "Plain words, edited."}}, editingSession, nil); err != nil {
-		t.Fatalf("the edit beside the old misread was refused: %v", err)
-	}
-	const message = "dispatch: a write stores a block that reads back otherwise, as the text it replaces already did"
-	lines := logs.Lines(message)
-	want := fmt.Sprintf("room=%s block=%s difference=\"paragraph text\"", artifactID, misread)
-	if strings.Count(lines, message) != 1 || !strings.Contains(lines, want) || strings.Contains(lines, misreadWritten) || strings.Contains(lines, "Plain words") {
-		t.Fatalf("the stale block's warning = %q, want one text-free warning with %s", lines, want)
-	}
+	return id
 }
 
 // An edit settles the spread of only the lists and list items it changed (pmdoc.SettleDerived): an

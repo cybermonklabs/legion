@@ -148,8 +148,8 @@ type segmentKey struct {
 
 // segmentSeeds are the seeds of the two 64-bit digests a segmentKey holds. A search digests every
 // group of every writing it makes, and a run no spelling reads back is written in dozens: a
-// cryptographic digest of each costs more than reading the changed groups back, and nothing here
-// is adversarial, so two independent seeded hashes stand for one 128-bit digest.
+// cryptographic digest of each costs more than reading the changed groups back, so two
+// independently seeded hashes stand for one 128-bit digest.
 var segmentSeeds = [2]maphash.Seed{maphash.MakeSeed(), maphash.MakeSeed()}
 
 // segmentReading is a group's markdown read back: how many readers, from the first, it reads back

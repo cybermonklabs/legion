@@ -80,13 +80,12 @@ import (
 // reads each later writing back a group of its segments at a time first: a writing one of whose
 // groups does not read back under a reader does not read back under it whole either, so the run
 // is read whole only where every group reads back under inlineMarkdown, and a group whose bytes an
-// earlier writing wrote is not read again. The search keeps the writing it kept before; it reads
-// less of the run to find it.
+// earlier writing wrote is not read again.
 //
 // Last, where no writing reads back under inlineMarkdown, the run is written in a spelling for each
 // of its segments, each chosen as the search would choose it for that segment alone
 // (spellBySegment), and kept where that reads back under inlineMarkdown. Where it does not, or the
-// run holds no space it can be cut at, the first writing is kept, as before.
+// run holds no space it can be cut at, the first writing is kept.
 func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) {
 	from := r.b.Len()
 	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})

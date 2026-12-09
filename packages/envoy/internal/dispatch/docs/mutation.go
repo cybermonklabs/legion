@@ -329,11 +329,6 @@ func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.
 	return s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{}, mutate)
 }
 
-// storedTextRefusal answers the refusal of the text a write stores (pmdoc.RefuseMisreadStored) in
-// its caller's words: an edit batch names the operation whose write lies in the refused block
-// (editBatch.storedRefusal).
-type storedTextRefusal func(pmdoc.StoredVerdict) error
-
 // liveWriteOptions is what an operation of applyLiveOperation takes beyond its mutate. Its zero
 // value is applyLive's.
 type liveWriteOptions struct {
@@ -357,7 +352,7 @@ type liveWriteOptions struct {
 	// compare fresh renderings of the trees on either side of it (pmdoc.NewMisread), so none of
 	// them reads the text the batch stores. An upload judged its rendering as it parsed it, and
 	// sets none.
-	refuse storedTextRefusal
+	refuse *batchWrite
 }
 
 // applyLiveOperation is applyLive's body, run by every write applyLive runs, by an upload
@@ -486,17 +481,26 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	// The text the write stores, judged as an upload of it would be: markdown exactly as the
 	// version and the room will hold it, against the tree the fork holds, excusing only a block
 	// that read back otherwise the same way in beforeMarkdown, the text the fork was stored as
-	// before the write (weighedFrom is nil where that tree was outside the schema, and then no text
-	// of it excuses anything). A write that leaves the text as it was stores nothing to judge.
+	// before the write. The blocks of that text are matched by id with the tree the write started
+	// from (batchWrite.judgedFrom), not weighedFrom: a block a browser added has no id until
+	// settlement stamps it, and an edit stamps it first, so only the edit's tree names it with the
+	// id the fork now holds. Where the fork before the write was outside the schema (weighedFrom is
+	// nil), no text of it excuses anything. A write that leaves the text as it was stores nothing
+	// to judge. The blocks the check excused are logged only once it has refused nothing, so a
+	// batch it refuses logs none of them.
 	if opts.refuse != nil && !unchanged {
-		verdict, err := pmdoc.RefuseMisreadStored(weighedFrom, judgedText(beforeMarkdown), tree.Node(), judgedText(markdown))
+		from := weighedFrom
+		if from != nil {
+			from = opts.refuse.judgedFrom()
+		}
+		verdict, err := pmdoc.RefuseMisreadStored(from, beforeMarkdown, tree.Node(), markdown)
 		if err != nil {
 			return err
 		}
-		s.logExcusedBlocks(artifactID, verdict.Excused)
 		if verdict.Refusal != nil {
-			return opts.refuse(verdict)
+			return opts.refuse.refusal(verdict)
 		}
+		s.logExcusedBlocks(artifactID, verdict.Excused)
 	}
 	// An agent's or API write is refused when a check block it introduces breaks a rule of a check
 	// CI proves or of `ci_repo`, a block pointer it introduces names a block of a type its
@@ -548,23 +552,29 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	return nil
 }
 
-// excusedBlocksLogged is how many lines one write logs for the blocks its stored text reads back
-// otherwise in as the text it replaces already did (logExcusedBlocks).
+// excusedBlocksLogged is how many lines one write logs for the blocks its stored-text check
+// excused (logExcusedBlocks).
 const excusedBlocksLogged = 8
 
-// logExcusedBlocks logs excused, the blocks a write into room stores reading back otherwise as the
-// text it replaces already did (pmdoc.StoredVerdict.Excused), each by its block id and the kind of
-// difference alone, never the document's text: the first excusedBlocksLogged of them, and where
-// there are more, one line more with how many there are, so an edit of a document a browser left
-// holding many such blocks logs a bounded number of lines.
+// logExcusedBlocks logs excused, the blocks of a write into room that the stored-text check found
+// reading back otherwise as they already did in the text before the write, and so did not refuse
+// the write for (pmdoc.StoredVerdict.Excused). Each line says what the check did, which is true
+// when it is written: the write's later checks or its commit can still fail, so no line says the
+// block was stored. A block is named by its id and the kind of difference alone, never the
+// document's text. At most excusedBlocksLogged lines are written; if there are more blocks,
+// the last line reports the total and how many blocks were individually logged.
 func (s *Service) logExcusedBlocks(room string, excused []pmdoc.StoredMisread) {
-	for _, block := range excused[:min(len(excused), excusedBlocksLogged)] {
-		s.log().Warn("dispatch: a write stores a block that reads back otherwise, as the text it replaces already did",
+	limit := min(len(excused), excusedBlocksLogged)
+	if len(excused) > excusedBlocksLogged {
+		limit--
+	}
+	for _, block := range excused[:limit] {
+		s.log().Warn("dispatch: the stored-text check excused a block that already read back otherwise before the write",
 			"room", room, "block", block.Block, "difference", block.Kind)
 	}
 	if len(excused) > excusedBlocksLogged {
-		s.log().Warn("dispatch: a write stores more blocks that read back otherwise, as the text it replaces already did, than it logs",
-			"room", room, "excused", len(excused), "logged", excusedBlocksLogged)
+		s.log().Warn("dispatch: the stored-text check excused more blocks that already read back otherwise than it logs",
+			"room", room, "excused", len(excused), "logged", limit)
 	}
 }
 
@@ -2312,7 +2322,6 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 		err       error
 		outcome   EditOutcome
 		snapshots []tableAnchorSnapshot
-		write     batchWrite
 	)
 	if hasTableAnchorMutation(ops) {
 		snapshots, err = s.prevalidateLiveOperations(ctx, artifactID, ops)
@@ -2323,7 +2332,8 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	if err := checkTableAnchorRows(ctx, tx, artifactID, snapshots); err != nil {
 		return EditOutcome{}, err
 	}
-	err = s.applyLiveOperation(ctx, artifactID, actor, write.options(ops), func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	write := batchWrite{ops: ops}
+	err = s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		// Read before the Yjs transaction opens: the state vector takes the document lock.
 		since := authoredClock(ctx, artifactID, doc)
@@ -2395,21 +2405,29 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 }
 
 // batchWrite is what an edit route's mutate leaves for the operation that records it
-// (applyLiveOperation): the batch, the tree it wrote and that tree's rendering, which the
+// (applyLiveOperation): the batch of ops, the tree it wrote and that tree's rendering, which the
 // operation stores rather than rendering the fork again, and whose text is judged as an upload's
-// would be, its refusal named by the operation that wrote the refused block
-// (editBatch.storedRefusal).
+// would be, against the tree the batch started from (batchWrite.judgedFrom), its refusal named by the
+// operation that wrote the refused block (editBatch.storedRefusal).
 type batchWrite struct {
+	ops     []model.EditOp
 	batch   editBatch
 	valid   pmdoc.ValidDocument
 	written renderedTree
 }
 
-// options is the operation's options for a write of ops that leaves w as its mutate fills it in.
-func (w *batchWrite) options(ops []model.EditOp) liveWriteOptions {
-	return liveWriteOptions{rendered: &w.written, refuse: func(verdict pmdoc.StoredVerdict) error {
-		return w.batch.storedRefusal(ops, w.valid, verdict)
-	}}
+// options is the operation's options for the write w's mutate fills in.
+func (w *batchWrite) options() liveWriteOptions {
+	return liveWriteOptions{rendered: &w.written, refuse: w}
+}
+
+// judgedFrom is the tree the batch started from (editBatch.beforeTree), which holds the block ids
+// the edit stamped on the blocks a browser added without one (stampAskBlockIDs), the ids the fork
+// holds them under after the write.
+func (w *batchWrite) judgedFrom() *pmdoc.Node { return w.batch.beforeTree }
+
+func (w *batchWrite) refusal(verdict pmdoc.StoredVerdict) error {
+	return w.batch.storedRefusal(w.ops, w.valid, verdict)
 }
 
 // finishBatch is the tail both edit routes run once their batch has applied (ApplyOps,
@@ -2463,11 +2481,9 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		}
 		return EditOutcome{Token: token}, nil
 	}
-	var (
-		outcome EditOutcome
-		write   batchWrite
-	)
-	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(ops), func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	var outcome EditOutcome
+	write := batchWrite{ops: ops}
+	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
 		start, err := editTree(current, func() (*pmdoc.Node, error) { return treeOf(doc) })

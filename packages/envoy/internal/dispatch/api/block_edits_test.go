@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -76,9 +77,9 @@ func TestDocumentEditsAddressBlocksByID(t *testing.T) {
 	}
 }
 
-// A replace is refused only when it makes the block it lands in unreadable. A document that
-// already holds a block the parser refuses, as a browser edit can leave one, still takes replaces
-// elsewhere and inside that block. An edit cannot introduce another unreadable block.
+// A document that already holds a block the parser refuses, as a browser edit can leave one,
+// still takes replaces elsewhere and inside that block. An edit cannot introduce another
+// unreadable block.
 func TestDocumentEditsReplaceBesideAnUnreadableBlockIsAccepted(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
@@ -108,6 +109,100 @@ func TestDocumentEditsReplaceBesideAnUnreadableBlockIsAccepted(t *testing.T) {
 		}
 	}
 	refusedAsBlockHTML("delete leaving a second unreadable block", edit(map[string]any{"op": "delete", "find": "qux "}))
+}
+
+// A peer can add a block with no id whose rendering is already unreadable or misread.
+// Editing elsewhere before settlement stamps it must compare against the same minted ids.
+func TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"block HTML", "stale spread"} {
+		for _, conditional := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/conditional=%v", kind, conditional), func(t *testing.T) {
+				documentService, handler, _ := browserDocumentService(t)
+				issue := createInteractionIssue(t, handler, "TEST", "Unstamped browser block", "Intro.\n\nOther text.\n")
+				markdown := "foo <div>x</div> bar\n"
+				if kind == "stale spread" {
+					markdown = "- one\n- two\n"
+				}
+				added, err := pmdoc.Parse(markdown)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if kind == "block HTML" {
+					if !replaceInTextRun(added, "foo ", "") {
+						t.Fatal("the browser's paragraph has no lead to remove")
+					}
+				} else {
+					item := added.Children[0].Children[1]
+					attrs := item.Attrs.Core.(pmdoc.ListItemAttrs)
+					attrs.Spread = pmdoc.Some(true)
+					item.Attrs.Core = attrs
+				}
+				pmdoc.Walk(added, func(node *pmdoc.Node) bool {
+					node.Attrs.BlockID = pmdoc.Attr[string]{}
+					return true
+				})
+				peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
+				t.Cleanup(peer.close)
+				peer.edit(t, func(tree *pmdoc.Node) error {
+					tree.Children = append(tree.Children, added.Children...)
+					return nil
+				})
+				peer.barrier(t)
+				browserTree, err := pmdoc.Read(peer.doc.GetXmlFragment("prosemirror"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if block := browserTree.Children[len(browserTree.Children)-1]; block.ID() != "" {
+					t.Fatalf("the browser-added block already has id %q; the test must run before settlement", block.ID())
+				}
+				before, token, err := documentService.TextWithToken(context.Background(), issue.PrimaryArtifactID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if verdict, err := pmdoc.RefuseMisreadStored(nil, "", browserTree, before); err != nil || verdict.Refusal == nil {
+					t.Fatalf("the browser block has no stored-text mismatch to excuse: verdict=%+v error=%v", verdict, err)
+				}
+				body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": "Other text.", "with": "Changed."}}}
+				if conditional {
+					body["precondition"] = map[string]any{"document": token}
+				}
+				replaced := editDocument(t, handler, issue.PrimaryArtifactID, body)
+				if replaced.Code != http.StatusOK {
+					t.Fatalf("edit beside the id-less browser block: status=%d body=%s, want 200 before settlement", replaced.Code, replaced.Body.String())
+				}
+				if stored := documentMarkdown(t, handler, issue.PrimaryArtifactID); stored != strings.Replace(before, "Other text.", "Changed.", 1) {
+					t.Fatalf("the edit stored %q, want only the other block changed in %q", stored, before)
+				}
+			})
+		}
+	}
+}
+
+// An old block-HTML refusal excuses that block, not a new mismatch in a separate task item.
+func TestDocumentEditsBesideOldBlockHTMLStillRefuseANewMisread(t *testing.T) {
+	t.Parallel()
+	for _, conditional := range []bool{false, true} {
+		t.Run(fmt.Sprintf("conditional=%v", conditional), func(t *testing.T) {
+			documentService, handler, _ := browserDocumentService(t)
+			issue := createInteractionIssue(t, handler, "TEST", "Old refusal and new mismatch", "Intro.\n\nfoo <div>x</div> bar\n\n- [ ] Done\n")
+			replaceTextAsABrowserDoes(t, documentService, issue.PrimaryArtifactID, "foo ", "")
+			before, token, err := documentService.TextWithToken(context.Background(), issue.PrimaryArtifactID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": "Done", "with": ""}}}
+			if conditional {
+				body["precondition"] = map[string]any{"document": token}
+			}
+			emptied := editDocument(t, handler, issue.PrimaryArtifactID, body)
+			requireRefusal(t, "emptying a task beside old block HTML", emptied, "INVALID_OP",
+				"the markdown the document would be stored as reads back otherwise (a task item reads back as a plain list item)")
+			if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
+				t.Fatalf("the refused edit left %q, want %q", after, before)
+			}
+		})
+	}
 }
 
 // A replace that leaves its block unreadable is refused with advice for its cause: HTML that

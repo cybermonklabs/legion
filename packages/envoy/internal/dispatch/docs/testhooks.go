@@ -23,29 +23,11 @@ import (
 // nothing else. One test at a time holds it, and clears it in a cleanup.
 var blockReadBacksCounted atomic.Pointer[atomic.Int64]
 
-// judgedTexts is the rewrite a test installs over the two texts a write's stored-text check judges
-// (applyLiveOperation: the text the document was stored as before the write, and the text the
-// write stores). The trees a test builds render in spellings that read back, so a test makes a
-// text that reads back otherwise reach the check only through this, and the check refuses the
-// write, or excuses a block, as it would any such text. Only the texts judged are rewritten: what
-// the write stores is its own rendering. Outside a test it is nil and the texts are judged as they
-// are. One test at a time holds it, and clears it in a cleanup.
-var judgedTexts atomic.Pointer[func(string) string]
-
 // countBlockReadBack counts one read-back of a document-level block on the count a test installed.
 func countBlockReadBack() {
 	if count := blockReadBacksCounted.Load(); count != nil {
 		count.Add(1)
 	}
-}
-
-// judgedText is markdown as a write's stored-text check judges it: rewritten by the rewrite a test
-// installed (judgedTexts), or as it is.
-func judgedText(markdown string) string {
-	if rewrite := judgedTexts.Load(); rewrite != nil {
-		return (*rewrite)(markdown)
-	}
-	return markdown
 }
 
 // InjectSchemaInvalidForTest writes the malformed element a crafted client can persist. It is
