@@ -8536,7 +8536,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   - `CALL_NOT_MAINS`: a push run's referenced workflows name no call of its own repository's `ci-results.yaml` at `refs/heads/main` at a commit, the commit Dispatch reads the run's jobs at.
 
-  - `CALLER_SHAPE_REFUSED`: a push run's `ci-results-push.yaml` at its commit is not the shape Dispatch takes (`callerShape`): one job of exactly `permissions: {contents: read}`, a `uses:` of main's `ci-results.yaml` and, optionally, `with: {depth: ci | deep}`; rule 27 (p) of `check-ci-filters.sh` holds main's own caller to that shape with no `with:`.
+  - `CALLER_SHAPE_REFUSED`: a push run's `ci-results-push.yaml` at its commit is not the shape Dispatch takes (`callerShape`): one job of exactly `permissions: {contents: read}`, a `uses:` of main's `ci-results.yaml` and, optionally, `with: {depth: ci | deep}`; rule 19 (p) of `check-workflow-files.sh` holds main's own caller to that shape with no `with:`.
 
   - `SPEC_FILES_REFUSED`: the graph logic refuses the spec files at the run's commit.
 
