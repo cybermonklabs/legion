@@ -757,8 +757,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       rememberBounded(answered, key, ANSWERED_DELIVERIES_MAX)
     }
     await posted(delivery, reply(delivery, { ...result, followUp }, acceptingSessionId))
-    // Dispatch has the command's reply before this owned action lets any recovery run.
+    // Dispatch has the attempt's outcome before this owned action lets a Stop or recovery read it.
     if (state.command(key) === "started") await state.confirmCommand(key)
+    else await state.confirmReceipt(key)
   }
 
   /** Waits for `posting`, a reply to `delivery`: one Dispatch made and gave no copy of its answer
@@ -1036,6 +1037,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         for (;;) {
           recoverAgain = false
           const began = state.now()
+          const owed = new Set(
+            state
+              .receiptAttempts()
+              .filter((key) => stopAnswerOwed(state.stopAnswerDue(key), began)),
+          )
           const actorId = options.sessionId()
           await recoverCommandReplies(options, undefined, actorId)
           await recoverReservations({
@@ -1052,10 +1058,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           if (!recoverAgain) break
           const now = state.now()
           if (
-            !state.receiptAttempts().some((key) => {
-              const due = state.stopAnswerDue(key)
-              return !stopAnswerOwed(due, began) && stopAnswerOwed(due, now)
-            })
+            !state
+              .receiptAttempts()
+              .some((key) => !owed.has(key) && stopAnswerOwed(state.stopAnswerDue(key), now))
           ) {
             break
           }

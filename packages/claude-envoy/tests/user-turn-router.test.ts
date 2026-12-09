@@ -823,6 +823,77 @@ for (const [name, body] of [
   })
 }
 
+for (const failure of ["composer refusal", "dropped prompt"] as const) {
+  for (const repliesLand of [false, true]) {
+    test(`a Stop does not withdraw a plain Send after its ${failure} reply posts${repliesLand ? " without an answer copy" : ""}`, async () => {
+      const key = `${MESSAGE}#1`
+      const posting = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const mod = fakeMod({
+        "session.message": () => ({
+          as: "prompt",
+          deny:
+            failure === "composer refusal" ? HOST_STOPPED : "a UserPromptSubmit hook blocked it",
+        }),
+      })
+      const session = await harness({
+        directory: receiptDirectories(),
+        link: mod.link,
+        accept: () => ({ ...accepted("ship it"), write_receipt: "pending" }),
+        ...(failure === "composer refusal"
+          ? {
+              pane: {
+                verify: async () => {
+                  throw new Error("the pane went into copy mode")
+                },
+                key: async () => {
+                  throw new Error("no key may be sent")
+                },
+              },
+            }
+          : {}),
+        repliesLand,
+        replying: async () => {
+          posting.resolve()
+          await release.promise
+        },
+      })
+      const delivery = session.router.route(frame(personSends("ship it")))
+      await posting.promise
+      const nextOwner = actOnAttempt(key, () => session.state.receiptConfirmed(key))
+      try {
+        expect(session.state.receiptConfirmed(key)).toBe(false)
+      } finally {
+        release.resolve()
+      }
+      expect(await delivery).toBe(failure === "composer refusal" ? "refused" : true)
+      const confirmedBeforeOwnerReleased = await nextOwner
+      const stop = paneChannel(session, [], []).markWaitingPersonMessages()
+      try {
+        expect(await stop.ids?.()).toEqual([])
+      } finally {
+        await stop.finish([])
+      }
+      expect(confirmedBeforeOwnerReleased).toBe(true)
+      expect(session.state.withdrawal(key)).toBeUndefined()
+      expect(session.state.receiptAttempts()).toEqual([])
+      expect((await readUserTurnState(session.stateFile)).receipt_states).toEqual([
+        [key, "confirmed"],
+      ])
+      expect(session.replies).toHaveLength(1)
+      expect(session.replies[0]).toMatchObject(
+        failure === "composer refusal"
+          ? { error: "the pane went into copy mode", followUp: false }
+          : {
+              body: "This message was not run: the session dropped the prompt: a UserPromptSubmit hook blocked it",
+              followUp: false,
+            },
+      )
+      expect(mod.calls.map(({ call }) => call)).toEqual(["session.message"])
+    })
+  }
+}
+
 test("a dropped prompt's error reply waits for the attempt owner, and a concurrent returned frame neither retries the prompt nor posts a second reply", async () => {
   const key = `${MESSAGE}#1`
   const release = Promise.withResolvers<void>()
@@ -876,7 +947,7 @@ test("a dropped prompt's error reply waits for the attempt owner, and a concurre
     },
   ])
   expect(session.replySessions).toEqual([undefined])
-  expect(requests).toEqual(["accept", "recover"])
+  expect(requests).toEqual(["accept"])
   expect(mod.calls.map(({ call }) => call)).toEqual(["session.message"])
   const saved = await readUserTurnState(session.stateFile)
   expect(saved.rows).toEqual([])
@@ -3605,6 +3676,60 @@ test("a Send a Stop withdrew whose answer never reached Dispatch gets the Stop's
   expect(lines.map((line) => line.messageId)).toEqual([EARLIER_SEND])
   expect(cards).toEqual(["the queue has drained"])
 })
+
+for (const change of [
+  "unnamed withdrawal",
+  "elapsed answer window",
+  "ordinary heartbeat",
+] as const) {
+  test(`an overlapping recovery reruns only for a newly owed Stop answer: ${change}`, async () => {
+    let clock = 1_000_000
+    const key = `${MESSAGE}#1`
+    const requests: string[] = []
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const session = await harness({
+      directory: receiptDirectories(),
+      link: fakeMod().link,
+      now: () => clock,
+      dispatch: async () =>
+        ({
+          recoverMessageDelivery: async (id: string) => {
+            requests.push(id)
+            if (id === EARLIER_SEND) {
+              entered.resolve()
+              await release.promise
+            }
+            return { ...accepted("stored words"), message_id: id, write_receipt: "pending" }
+          },
+        }) as unknown as DispatchClient,
+    })
+    await session.state.handle(key)
+    await session.state.withdraw(key, "")
+    await session.state.handle(`${EARLIER_SEND}#1`)
+    const recovering = session.recover()
+    await entered.promise
+    let overlapping: Promise<void> | undefined
+    try {
+      expect(requests).toEqual([MESSAGE, EARLIER_SEND])
+      expect(session.replies).toEqual([])
+      if (change === "unnamed withdrawal") session.state.withdrawalUnnamed(key)
+      if (change === "elapsed answer window") clock += STOP_ANSWER_WINDOW_MS
+      overlapping = session.recover()
+    } finally {
+      release.resolve()
+      await recovering
+      await overlapping
+    }
+    const owed = change !== "ordinary heartbeat"
+    expect(session.replies.map(({ error }) => error)).toEqual(owed ? [STOP_WITHDREW_SEND] : [])
+    expect(requests).toEqual(
+      owed ? [MESSAGE, EARLIER_SEND, MESSAGE, EARLIER_SEND] : [MESSAGE, EARLIER_SEND],
+    )
+    expect(session.state.receiptConfirmed(key)).toBe(owed)
+    expect(session.warnings).toEqual([])
+  })
+}
 
 // After a restart, a command the process before it accepted and never ran has no reply on
 // Dispatch, and two paths answer it: the recovery of command replies (`recoverCommandReplies`) and a

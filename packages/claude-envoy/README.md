@@ -890,6 +890,9 @@ A withdrawn attempt reaches neither host nor card, and its accepted answer finis
 A final refusal retires its reservation without a card.
 After that accept settles, this process asks the recovery route about that attempt no more, and confirms its native write directly.
 Another accepted attempt of the message (`ACCEPT_ALREADY_ACCEPTED`) retires the reservation.
+After a fresh accept, a fallback card waits until its reservation is durably retired.
+If that retirement fails, Claude Code and Codex retain the reservation and return the frame to the listener without a card.
+After a final recovery refusal, they keep the card even when retirement fails: Dispatch's refusal is final, so a later recovery cannot deliver the Send.
 If recovery cannot answer within the existing client call, the current ordered slot ends so later Sends to the same session can arrive.
 A definite first token-check refusal keeps its handled-card boundary; legacy successful accepts without receipt metadata keep their existing behavior.
 Dispatch first reconciles an unresolved reservation one hour after acceptance, using the listener's existing gone horizon.
@@ -906,6 +909,8 @@ This evidence survives the bounded handled-attempt and row histories until Dispa
 Delivery and append observation share one pending confirmation and never repeat a successful confirmation.
 Before a handoff, the attempt's owner reads its saved withdrawal, native write, confirmed outcome and the prompt the session still holds unwritten.
 A second frame hands the host nothing when any of those stands, even when Dispatch computed its recovery answer before the saved outcome.
+After posting a composer refusal or dropped-prompt reply, Claude Code records the attempt's confirmed outcome before releasing its owner.
+A later Stop does not name or withdraw that answered Send, even before the next heartbeat.
 If the bridge's inbox rejects a handoff, the router drops its expected row.
 A redelivered frame of that attempt can then hand the unwritten Send to the inbox again.
 Codex reads its saved write and confirmed outcome again after its asynchronous admission check, before any refusal or queue.
@@ -932,6 +937,8 @@ The first frame or recovery pass whose request starts after that posts the error
 If recovery finds no acceptance, it makes the ordinary accept and reads that answer by the same rule.
 This also finishes an attempt an earlier process never accepted, or whose accept commits late.
 A request that started before the answer was owed posts nothing.
+Overlapping Claude Code recovery calls share one pass unless a withdrawal becomes owed during it.
+The pass records which attempts were owed at its start and reruns for a newly owed answer, including a withdrawal a Stop leaves unnamed.
 An attempt Dispatch already settled gets no reply, and a final acceptance refusal retires the reservation without a card.
 A command a Stop withdrew gets no command reply.
 Where the Stop's answer never reached Dispatch, it gets the error reply by the same rule.
