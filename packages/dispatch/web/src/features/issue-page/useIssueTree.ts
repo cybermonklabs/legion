@@ -1,12 +1,13 @@
-import { hashKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import { hashKey, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
 
-import { api } from "../../api/client";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
+  issueCommentsQuery,
   issueCoverageQuery,
+  issueMessagesQuery,
   issueResultsQuery,
   referenceTargetsQuery,
   whoAmIQuery,
@@ -212,33 +213,6 @@ function useLastAnswered(refs: readonly string[], answered: boolean): readonly s
   if (answered) last.current = refs;
   return last.current;
 }
-
-/** The issue's asks (`issueAsksQuery`, in `api/queries.ts`), each carrying its thread (`listIssueAskThreads`), which is what a card drawn
- *  on a row needs to draw whole without a read of its own (`AskRowCard.tsx`). Its key sits
- *  beneath the asks read's, as today's Conversation tab reads it (`ConversationTab.tsx`), so
- *  every `invalidateQueries({ queryKey: ["asks", key] })` already written reaches it too and
- *  an answer written anywhere refreshes it. Only a page that draws those cards asks for it. */
-export const issueAskThreadsQuery = (key: string) =>
-  queryOptions({
-    queryKey: ["asks", key, "thread"],
-    queryFn: () => api.listIssueAskThreads(key, "all"),
-  });
-
-/** The issue's comments as the tree reads them (`listComments`), under the key the feed's rules
- *  refresh (`["comments", key]`); a view of the same read takes its key from here. */
-export const issueCommentsQuery = (key: string) =>
-  queryOptions({
-    queryKey: ["comments", key],
-    queryFn: () => api.listComments(key),
-  });
-
-/** The issue's messages as the tree reads them (`listIssueMessages`), under the key the feed's
- *  rules refresh (`["issue-messages", key]`); a view of the same read takes its key from here. */
-export const issueMessagesQuery = (key: string) =>
-  queryOptions({
-    queryKey: ["issue-messages", key],
-    queryFn: () => api.listIssueMessages(key),
-  });
 
 /**
  * The issue's tree, from the page's reads. This hook is where the reads are; `buildIssueTree` is

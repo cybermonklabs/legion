@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import type { LegionIssueResponse } from "../../api/types";
 import { pageHairBorder, pageInkBorder, pageRowHoverBg, pageStateText } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { authorText, pageChrome } from "../issue-page/page-structure";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { DASHBOARD_WORDS, PHASE_WORDS } from "../issue-page/page-words";
 import { buildIssuePath } from "../refs/page-routes";
 import { DashboardPartHeading } from "./DashboardPartHeading";

@@ -8,10 +8,10 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
+import { authorText, pageChrome } from "../../issue/text-marks";
 import { Timestamp } from "../../refs/Timestamp";
 import { textSourceOf } from "../../refs/text-references";
 import { useNodeLine } from "../node-line";
-import { authorText, pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 import type { ThreadRecord } from "./thread-records";
 import type { RowText } from "./thread-row";

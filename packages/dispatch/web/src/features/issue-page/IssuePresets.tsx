@@ -16,11 +16,11 @@ import {
   pageQuietText,
 } from "../../theme/shell-classes";
 import { keepFocusOnPress } from "../conversation/MentionComposer";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { buildIssuePath } from "../refs/page-routes";
 import { useMediaQuery } from "../shell/useDialog";
 import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
 import { presetPath } from "./issue-address";
-import { authorText, pageChrome } from "./page-structure";
 import {
   CONTROL_LABELS,
   FILTER_SIGNAL_WORDS,

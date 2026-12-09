@@ -2,12 +2,16 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
 import { api, issueStateRequest } from "../../api/client";
-import { issueAsksQuery, userStateQuery } from "../../api/queries";
+import {
+  issueAsksQuery,
+  issueCommentsQuery,
+  issueMessagesQuery,
+  userStateQuery,
+} from "../../api/queries";
 import type { UserState } from "../../api/types";
 import { stateForIssue } from "../issue/pins";
 import { useDwell } from "../shell/useDwell";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /**
  * The issue's read mark, and the only writer of it (`user_issue_state.last_read_seq`, which the

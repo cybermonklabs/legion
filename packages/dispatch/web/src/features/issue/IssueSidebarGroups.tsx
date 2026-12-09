@@ -29,8 +29,6 @@ import {
 } from "../issue-page/details-error";
 import { IssueCollaboratorList } from "../issue-page/IssueCollaboratorList";
 import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
-import { PROPERTY_LABELS } from "../issue-page/page-structure";
-import { PROGRESS_NOUNS } from "../issue-page/page-words";
 import { firstUsableControlIn, firstUsableIn } from "../issue-page/usable-control";
 import type { IssueHeaderWrites } from "../issue-page/useIssueHeaderWrites";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
@@ -61,6 +59,7 @@ import {
   sidebarRowSelector,
 } from "./IssueSidebar";
 import { RepoControl, type RepoControlFailure } from "./RepoControl";
+import { SHARED_PROGRESS_NOUNS, SHARED_PROPERTY_LABELS } from "./shared-page-words";
 import type { SidebarBlockedBy } from "./useIssueBlockedBy";
 import type { IssueDrafts } from "./useIssueDrafts";
 
@@ -124,7 +123,9 @@ export function CollaboratorsValue({
         aria-busy={asked && query.isPending}
         aria-controls={listId}
         aria-expanded={counted ? open : false}
-        aria-label={count === undefined ? undefined : `${PROPERTY_LABELS.collaborators} ${count}`}
+        aria-label={
+          count === undefined ? undefined : `${SHARED_PROPERTY_LABELS.collaborators} ${count}`
+        }
         className={`ds-control -ml-2 inline-flex h-7 items-center rounded-md px-2 text-sm outline-none focus-visible:ring-2 max-md:h-9 ${counted ? `${linkText} ${linkHoverText}` : `${textSecondaryOnSurface} ${dsGhostHoverOnHead}`} ${focusVisibleRing}`}
         data-sidebar-collaborators=""
         onClick={() => {
@@ -236,7 +237,7 @@ function FilesAndDocuments({
       <button
         aria-controls={panelId}
         aria-expanded={open}
-        aria-label={`${PROPERTY_LABELS.files} ${documents.length}`}
+        aria-label={`${SHARED_PROPERTY_LABELS.files} ${documents.length}`}
         // At least 32 px wide, about as wide as "(1)" was: a count of one digit drew a box of
         // 24 px, which starts 8 px left of the value's edge (`dsGhostControlStart`), and its
         // 44 px press square then reached past the window's edge at 390 px, where a press lands
@@ -349,11 +350,11 @@ const REVIEW_LOADING = "Loading…";
  *  Review group, where the chip takes the focus of the approval it answers
  *  (`doc/ApprovalChip.tsx`). */
 const ANSWERS_ITS_OWN_LOSS = [
-  sidebarRowSelector(PROPERTY_LABELS.parent),
-  sidebarRowSelector(PROPERTY_LABELS.route),
-  sidebarRowSelector(PROPERTY_LABELS.blocked_by),
-  sidebarRowSelector(PROPERTY_LABELS.repository),
-  sidebarRowSelector(PROPERTY_LABELS.due_date),
+  sidebarRowSelector(SHARED_PROPERTY_LABELS.parent),
+  sidebarRowSelector(SHARED_PROPERTY_LABELS.route),
+  sidebarRowSelector(SHARED_PROPERTY_LABELS.blocked_by),
+  sidebarRowSelector(SHARED_PROPERTY_LABELS.repository),
+  sidebarRowSelector(SHARED_PROPERTY_LABELS.due_date),
   '[data-testid="issue-review"]',
 ].join(", ");
 
@@ -613,7 +614,7 @@ export function IssueSidebarGroups({
     fieldFailure !== null &&
     fieldFailure.variables?.input.route !== undefined &&
     drafts.route !== (issue.route ?? "");
-  const routeRetry = useRetryHandOff(rowControl(PROPERTY_LABELS.route));
+  const routeRetry = useRetryHandOff(rowControl(SHARED_PROPERTY_LABELS.route));
   // The box an editor of a row holds the focus in goes with the editor, so leaving it - by a
   // save, by Cancel or by Escape - gives the focus back to the row's own control, not to the
   // page; only where the focus fell to the document, the one focus the page takes back for the
@@ -631,7 +632,9 @@ export function IssueSidebarGroups({
     leftEditor.current = null;
     if (!focusOnDocument()) return;
     const row = document.querySelector(
-      sidebarRowSelector(left === "parent" ? PROPERTY_LABELS.parent : PROPERTY_LABELS.route)
+      sidebarRowSelector(
+        left === "parent" ? SHARED_PROPERTY_LABELS.parent : SHARED_PROPERTY_LABELS.route
+      )
     );
     (firstUsableControlIn(row) ?? firstUsableIn(row))?.focus();
   }, [parentEditing, routeEditing]);
@@ -645,8 +648,8 @@ export function IssueSidebarGroups({
   // Dispatch's words, with the control's Retry. On a closed issue there is no Retry - Dispatch
   // saves no repository and no due date of a closed issue (`ISSUE_CLOSED`) - and a pick the
   // reader stopped says the issue is closed instead.
-  const repoRetry = useRetryHandOff(rowControl(PROPERTY_LABELS.repository));
-  const dueDateRetry = useRetryHandOff(rowControl(PROPERTY_LABELS.due_date));
+  const repoRetry = useRetryHandOff(rowControl(SHARED_PROPERTY_LABELS.repository));
+  const dueDateRetry = useRetryHandOff(rowControl(SHARED_PROPERTY_LABELS.due_date));
   const sayFieldFailure =
     (field: string, retry: RetryHandOff) =>
     (failure: DueDateControlFailure | RepoControlFailure): ReactNode => (
@@ -765,7 +768,7 @@ export function IssueSidebarGroups({
       ref={sidebarBox}
     >
       <SidebarGroup title="People">
-        <SidebarRow label={PROPERTY_LABELS.assignee}>
+        <SidebarRow label={SHARED_PROPERTY_LABELS.assignee}>
           {/* The person as the design draws one - a round avatar with their initial, then their
               name - rather than a filled chip with neither (the design's Part 3, 15.2, Person,
               and Part 5, 21.2 rules 5 and 7; the triage's item 31). */}
@@ -776,7 +779,7 @@ export function IssueSidebarGroups({
             variant="header"
           />
         </SidebarRow>
-        <SidebarRow label={PROPERTY_LABELS.claim}>
+        <SidebarRow label={SHARED_PROPERTY_LABELS.claim}>
           {issue.claim === null ? (
             <EmptyValue>No one</EmptyValue>
           ) : (
@@ -810,7 +813,7 @@ export function IssueSidebarGroups({
             </>
           )}
         </SidebarRow>
-        <SidebarRow label={PROPERTY_LABELS.route}>
+        <SidebarRow label={SHARED_PROPERTY_LABELS.route}>
           <IssueRouteDetails
             drafts={drafts}
             editing={routeEditing}
@@ -864,7 +867,7 @@ export function IssueSidebarGroups({
             />
           ) : null}
         </SidebarRow>
-        <SidebarRow label={PROPERTY_LABELS.collaborators}>
+        <SidebarRow label={SHARED_PROPERTY_LABELS.collaborators}>
           <CollaboratorsValue issueKey={issue.key} openAtAddress={collaboratorsAtAddress} />
         </SidebarRow>
       </SidebarGroup>
@@ -888,13 +891,13 @@ export function IssueSidebarGroups({
         </div>
       </SidebarGroup>
       <SidebarGroup title="Where it sits">
-        <SidebarRow label={PROPERTY_LABELS.advances}>
+        <SidebarRow label={SHARED_PROPERTY_LABELS.advances}>
           {/* The row draws the label, so the line draws none of its own, wraps rather than
               cutting a title, and says "Add a priority" on its trigger while the issue advances
               none: the sidebar raises no tooltip that could say what a bare "+" does. */}
           <IssuePriorityLine disabled={isClosed} inRow issue={issue} />
         </SidebarRow>
-        <SidebarRow label={PROPERTY_LABELS.parent}>
+        <SidebarRow label={SHARED_PROPERTY_LABELS.parent}>
           <IssueParentDetails
             drafts={drafts}
             editing={parentEditing}
@@ -950,7 +953,7 @@ export function IssueSidebarGroups({
         {/* The day the issue is due, beside the children's progress: the row draws the day, or
             None, as text whose press opens the date box, and on a closed issue the text alone
             (the design's 11.2; `main`'s row of Details, which this sidebar stands in place of). */}
-        <SidebarRow label={PROPERTY_LABELS.due_date}>
+        <SidebarRow label={SHARED_PROPERTY_LABELS.due_date}>
           <DueDateControl
             disabled={isClosed}
             dueDate={issue.due_date}
@@ -960,14 +963,14 @@ export function IssueSidebarGroups({
           />
         </SidebarRow>
         {/* The checklist of the issue's spec, its Markdown task list, where it has one. */}
-        <SidebarRow label={PROPERTY_LABELS.tasks}>
+        <SidebarRow label={SHARED_PROPERTY_LABELS.tasks}>
           {tasks === null ? (
             <EmptyValue>None</EmptyValue>
           ) : (
-            <span data-sidebar-tasks="">{`${tasks.done} of ${tasks.total} ${PROGRESS_NOUNS.tasks}`}</span>
+            <span data-sidebar-tasks="">{`${tasks.done} of ${tasks.total} ${SHARED_PROGRESS_NOUNS.tasks}`}</span>
           )}
         </SidebarRow>
-        <SidebarRow label={PROPERTY_LABELS.blocked_by}>
+        <SidebarRow label={SHARED_PROPERTY_LABELS.blocked_by}>
           {blockedBy === undefined ? (
             keyList(blockers, "blocked-by", "blockers")
           ) : (
@@ -982,7 +985,7 @@ export function IssueSidebarGroups({
             />
           )}
         </SidebarRow>
-        <SidebarRow label={PROPERTY_LABELS.blocks}>
+        <SidebarRow label={SHARED_PROPERTY_LABELS.blocks}>
           {keyList(blocked, "blocks", "blocked issues")}
         </SidebarRow>
       </SidebarGroup>
@@ -1051,10 +1054,10 @@ export function IssueSidebarGroups({
             {linkList("pull-requests", "pull requests", pullRequests)}
           </SidebarRow>
         )}
-        <SidebarRow label={PROPERTY_LABELS.external_links}>
+        <SidebarRow label={SHARED_PROPERTY_LABELS.external_links}>
           {linkList("links", "links", otherLinks)}
         </SidebarRow>
-        <SidebarRow label={PROPERTY_LABELS.repository}>
+        <SidebarRow label={SHARED_PROPERTY_LABELS.repository}>
           {/* The row draws the label, so each of these draws its value alone (`inRow`): the
               repository as a control that says what it holds, and the components as chips. */}
           <RepoControl
@@ -1069,14 +1072,14 @@ export function IssueSidebarGroups({
             sayFailure={fieldSave === undefined ? undefined : sayRepoFailure}
           />
         </SidebarRow>
-        <SidebarRow label={PROPERTY_LABELS.components}>
+        <SidebarRow label={SHARED_PROPERTY_LABELS.components}>
           <IssueComponentsLine inRow issue={issue} max={listMax} />
         </SidebarRow>
         {/* The count, as the control that opens the issue's documents and files (the design's
             11.2, Code; step 9's review, fix 29): the row drew a capped list with a "+676" after
             it, which filled the sidebar with names nobody asked for. Every document stays one
             press from the count. */}
-        <SidebarRow label={PROPERTY_LABELS.files}>
+        <SidebarRow label={SHARED_PROPERTY_LABELS.files}>
           {documents.length === 0 ? (
             <EmptyValue>None</EmptyValue>
           ) : (
@@ -1087,7 +1090,7 @@ export function IssueSidebarGroups({
       <SidebarGroup title="About">
         {/* Who opened the issue and when, both (the design's 11.2, About; step 9's review, fix
             19): the row said who alone, and the reader had to read the history for the day. */}
-        <SidebarRow label={PROPERTY_LABELS.opened_by}>
+        <SidebarRow label={SHARED_PROPERTY_LABELS.opened_by}>
           {issue.created_by == null ? (
             <EmptyValue>Unknown</EmptyValue>
           ) : tooltips ? (

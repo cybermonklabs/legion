@@ -4,13 +4,13 @@ import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } f
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { bgTransparent, borderStrongHover, focusBorder } from "../../theme/classes";
 import { borderTransparent, focusVisibleRing, pageInkText } from "../../theme/shell-classes";
+import { SHARED_CONTROL_LABELS } from "../issue/shared-page-words";
+import { authorText } from "../issue/text-marks";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
-import { authorText } from "./page-structure";
-import { CONTROL_LABELS } from "./page-words";
 
 /** Edit title, the button laid over the title's heading (`IssueTitleRow`), as the header finds
  *  it: the control its keeper falls back on and the one its `e` key clicks. */
-export const EDIT_TITLE_BUTTON = `button[aria-label="${CONTROL_LABELS.edit_title}"]`;
+export const EDIT_TITLE_BUTTON = `button[aria-label="${SHARED_CONTROL_LABELS.edit_title}"]`;
 
 /** Edit title's look, the same on both issue pages (`IssueTitleRow`, today's `IssueHeader`): the
  *  design language's one control height, laid at the start of the heading's box, drawn only
@@ -232,7 +232,7 @@ export function IssueTitleRow({
         // all the same, since an absolutely placed box is a containing block too.
         <button
           aria-describedby={headingId}
-          aria-label={CONTROL_LABELS.edit_title}
+          aria-label={SHARED_CONTROL_LABELS.edit_title}
           className={EDIT_TITLE_CONTROL}
           data-edit-title=""
           onClick={openEdit}

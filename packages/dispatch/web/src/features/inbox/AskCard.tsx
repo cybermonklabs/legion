@@ -230,7 +230,7 @@ export function AskCard({
   const palette = useTooltips() ? "main" : "page";
   // Inside `NoTooltips` the card stands on the issue page, whose reader of words takes each
   // text by its mark - the page's own words, or a value somebody wrote (R21,
-  // `issue-page/page-structure.ts`). The body marks what it draws with that page's two marks,
+  // `issue/text-marks.ts`). The body marks what it draws with that page's two marks,
   // as Dashboard's other parts do, and with none on every other surface. The card reads them
   // from the surface, as it reads the palette: no host hands them.
   const marks = usePageWords() ?? undefined;

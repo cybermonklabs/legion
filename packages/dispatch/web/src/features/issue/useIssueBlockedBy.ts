@@ -5,12 +5,12 @@ import { useState } from "react";
 import { ApiError, issuePatchRequest } from "../../api/client";
 import { landIssueWrite } from "../../api/issue-cache";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import type { BlockedByRefusalWords } from "../issue-page/page-words";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import type { BlockedByRefusalWords } from "./blocked-by-words";
 
-/** A refusal of a blocked-by list the page has a sentence for (`BLOCKED_BY_REFUSALS`), with the
- *  issue it is about where the refusal names one. */
+/** A refusal of a blocked-by list the page has a sentence for (`BLOCKED_BY_REFUSAL_WORDS`), with
+ *  the issue it is about where the refusal names one. */
 export interface BlockedByRefusal {
   readonly key?: string;
   readonly words: BlockedByRefusalWords;

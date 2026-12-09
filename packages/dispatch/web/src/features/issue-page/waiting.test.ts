@@ -14,8 +14,9 @@ import type {
 import { waitingItems } from "../dashboard/useWaitingItems";
 import { anchorQuote, changeAnchor } from "../decision-card/change-anchor";
 import { wordsOf } from "../refs/tree-fragment";
-import { changeDocumentIds, decisionChangeComments, decisionChanges } from "./decision-review";
+import { decisionChangeComments } from "./decision-review";
 import { buildIssueTree, type DocumentBlocks, isStatement, type TreeNode } from "./issue-tree";
+import { changeDocumentIds, decisionChanges } from "./review-rules";
 import { nodesInOrder } from "./tree-keys";
 
 /**
@@ -611,7 +612,7 @@ test("a person's comment on a decision block a person decided asks no change of 
 // hold it. A block no decision's block holds - the spec's own paragraph - belongs to no decision,
 // and a Change written there is none. The header's count reads no blocks
 // (dispatch://INFRA-5702/spec#b-r-header-count: a Change is matched by its anchor as
-// `decision-review.ts` matches it with no blocks read), so it counts the second as waiting, as the
+// `review-rules.ts` matches it with no blocks read), so it counts the second as waiting, as the
 // tree does with no blocks read.
 test("a Change goes under the decision whose block holds its anchor, and the count, which reads no blocks, places it by its quote", () => {
   const worded = (blockId: string, shaped: readonly string[], own: string): Decision => ({

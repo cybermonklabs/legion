@@ -30,9 +30,10 @@ import { storedReading } from "./stored-reading";
  * with, counted over that document's own reading, so it lands on the decision's first block that
  * is no heading though another decision, or the document's text around it, holds the same words.
  *
- * The decision card's callers read these functions, and the new issue page's
- * `issue-page/decision-review.ts` reads `decisionDocumentId`, `decisionBlockId`, `decisionWords`
- * and `flat` to find the Changes a person asked. Keep and Change are written by the same rules on
+ * The decision card's callers read these functions, and the new issue page's review rules read
+ * them to find the Changes a person asked: `issue-page/review-rules.ts` reads
+ * `decisionDocumentId`, `decisionWords` and `flat`, and `issue-page/decision-review.ts` reads
+ * `decisionBlockId`. Keep and Change are written by the same rules on
  * both pages (`useDecisionWrites.ts`, `issue-page/DecisionActions.tsx`): the entry a Keep settles
  * (`keptDecisions`), the comment a Change is (`changeCommentInput`) and the anchor it is sent with
  * (`readChangeAnchor`). This module, as every file under `features/decision-card/`, imports no

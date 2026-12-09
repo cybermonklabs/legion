@@ -11,7 +11,7 @@ import {
   pageQuietText,
   pageSegmentDoneBg,
 } from "../../theme/shell-classes";
-import { authorText, pageChrome } from "../issue-page/page-structure";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
 import { citesPost } from "../refs/post-citation";
 import { useKnownReferences } from "../refs/reference-names";

@@ -123,7 +123,7 @@ import {
   writeField,
 } from "../issue-page/composer-fixture";
 import type { TreeNode } from "../issue-page/issue-tree";
-import type { OutlineWriter } from "../issue-page/outline-writer";
+import type { OutlineWriter } from "../issue-page/outline-writer-context";
 import { COMPOSER_ANSWER_WORDS, CONTROL_LABELS } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { ReplyTarget } from "./composer-model";

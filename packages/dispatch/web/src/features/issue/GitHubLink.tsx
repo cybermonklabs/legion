@@ -16,7 +16,7 @@ import {
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-import { PULL_REQUEST_STATE_WORDS } from "../issue-page/page-words-n";
+import { SHARED_PULL_REQUEST_STATE_WORDS } from "./shared-page-words";
 
 interface GitHubReference {
   head?: { sha?: string };
@@ -134,8 +134,8 @@ export function primaryPullRequest(
  *  which reads as GitHub gives it - a state named as a property every object inherits
  *  (`toString`, `constructor`) among them, which the table's own words alone answer. */
 function pullRequestStateWord(state: string): string {
-  return Object.hasOwn(PULL_REQUEST_STATE_WORDS, state)
-    ? PULL_REQUEST_STATE_WORDS[state as keyof typeof PULL_REQUEST_STATE_WORDS]
+  return Object.hasOwn(SHARED_PULL_REQUEST_STATE_WORDS, state)
+    ? SHARED_PULL_REQUEST_STATE_WORDS[state as keyof typeof SHARED_PULL_REQUEST_STATE_WORDS]
     : state;
 }
 

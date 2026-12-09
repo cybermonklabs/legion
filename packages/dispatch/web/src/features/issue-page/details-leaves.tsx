@@ -2,8 +2,8 @@ import { type ReactNode, type RefObject, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { pageMutedText } from "../../theme/shell-classes";
-import { authorText, pageChrome } from "./page-structure";
-import { CONTROL_LABELS } from "./page-words";
+import { SHARED_CONTROL_LABELS } from "../issue/shared-page-words";
+import { authorText, pageChrome } from "../issue/text-marks";
 
 /** How many entries a list of unbounded length in Details draws at first, and how many more each
  *  press of the Show more under it draws (`useListPages`). */
@@ -132,9 +132,9 @@ function ShowMore({
 export function ShowMoreWords({ count }: { count: ReactNode }): ReactNode {
   return (
     <span>
-      {CONTROL_LABELS.show_more}
+      {SHARED_CONTROL_LABELS.show_more}
       {" ("}
-      {count} {CONTROL_LABELS.show_more_left})
+      {count} {SHARED_CONTROL_LABELS.show_more_left})
     </span>
   );
 }

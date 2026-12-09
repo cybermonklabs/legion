@@ -282,7 +282,7 @@ export function filterSignals(
   // checks as failed.
   const failing = countOf(verification.root, "check", (node) => node.state === "failed");
   // The decisions of the review list (R35): an agent's decision that waits and that a link ties
-  // to a statement of this issue, which is what the tree marks `waiting` (`decision-review.ts`'s
+  // to a statement of this issue, which is what the tree marks `waiting` (`review-rules.ts`'s
   // `inReviewList`), so the signal, the list and the header's count cannot disagree.
   const toReview = countOf(decisions.root, "decision", (node) => node.waiting);
   // Each ask and each decision is one entry of the count: a person's decision is the answered

@@ -13,7 +13,7 @@ import { type PageWords, usePageWords, withoutEllipsis } from "../../components/
 import { pageFailedText, pageRowHoverBg } from "../../theme/classes";
 import { dangerText, pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { useSidebarRefusal } from "../issue/IssueSidebar";
-import { CONTROL_LABELS } from "../issue-page/page-words";
+import { SHARED_CONTROL_LABELS } from "../issue/shared-page-words";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 import { PriorityChip } from "./PriorityChip";
@@ -251,7 +251,7 @@ export function IssuePriorityLine({
   // is named "Edit labels". While the write and the reads after it hold the trigger, it says
   // "Saving priorities…" in place of either, as the labels' says "Saving labels…", and is named
   // by those words (`savingPriorityTriggerName`); `priorityTriggerName` gives every other name.
-  const addWords = inRow && advances.length === 0 ? CONTROL_LABELS.add_priority : null;
+  const addWords = inRow && advances.length === 0 ? SHARED_CONTROL_LABELS.add_priority : null;
   const savingWords = page !== null && saving ? page : null;
   const triggerName =
     savingWords === null

@@ -20,6 +20,7 @@ import type {
 import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
 import { pageInkText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
+import { PAGE_CHROME_ATTRIBUTE } from "../../issue/text-marks";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import type { PublishedReferences } from "../../refs/reference-names";
@@ -30,7 +31,7 @@ import type { TreeNode } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
 import { NO_FAILED_READS } from "../outline-reads";
 import { OutlineRequestProvider } from "../outline-request";
-import { KEY_REPORTS, PAGE_CHROME_ATTRIBUTE } from "../page-structure";
+import { KEY_REPORTS } from "../page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,

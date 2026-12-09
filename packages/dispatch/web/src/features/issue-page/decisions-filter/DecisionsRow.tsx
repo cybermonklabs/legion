@@ -9,6 +9,7 @@ import {
   pageWordsText,
 } from "../../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
+import { authorText, pageChrome } from "../../issue/text-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";
@@ -33,8 +34,8 @@ import {
 import { DeletedLine, lineOrKindWord, NodeParentLine, useNodeLine } from "../node-line";
 import { shortDay } from "../node-time";
 import { type ThreadMark, ThreadReadMark } from "../outline-thread-read";
-import { answerOf, conversationItem, useOutlineWriter } from "../outline-writer";
-import { authorText, pageChrome } from "../page-structure";
+import { answerOf, conversationItem } from "../outline-writer";
+import { useOutlineWriter } from "../outline-writer-context";
 import {
   type AuthorKind,
   authorKind,

@@ -1,16 +1,19 @@
 /**
  * The issue page's structural vocabulary: what it calls each property of an issue, what it calls
- * each section of its panel, the sentences it draws where a tooltip used to hold the meaning,
- * and the two marks it divides its own words from an author's with (dispatch://INFRA-1196 R11,
- * R21).
+ * each section of its panel, and the sentences it draws where a tooltip used to hold the meaning.
+ * The two marks it divides its own words from an author's with are `../issue/text-marks.ts`'s.
  *
  * It sits beside `page-words.ts`, which names the things the page draws - a node's type, its
  * state, a preset, a control - and derives `DECLARED_WORDS` from both modules, so a label added
  * here joins the page's declared vocabulary by itself. Nothing here imports that module, which
  * is why the derivation can run one way.
  *
- * This module is data. It holds no React, touches no DOM and imports nothing.
+ * This module is data. It holds no React and touches no DOM. It imports only
+ * `../issue/shared-page-words`, the property names and the help line that today's pages say too,
+ * which `PROPERTY_LABELS` and `HELP_LINES` take in without changing their declaration order.
  */
+
+import { SHARED_HELP_LINES, SHARED_PROPERTY_LABELS } from "../issue/shared-page-words";
 
 /**
  * Freezes `value` and everything it holds. Each declaration in this module and in `page-words.ts`
@@ -26,78 +29,40 @@ export function freeze<T>(value: T): T {
   return Object.freeze(value);
 }
 
-/** The attribute every element carries whose visible text is the page's own vocabulary. */
-export const PAGE_CHROME_ATTRIBUTE = "data-page-chrome";
-
-/**
- * The attribute every element carries whose visible text is not the page's own vocabulary: what
- * a person or an agent wrote - a title, a name, a node's own text, a value - and what another
- * surface the page hosts draws in its own words, such as a document's rendered body on its
- * stage (`document-stage.tsx`) or the margin's own cards inside the panel (`IssueMargin.tsx`).
- * The page declares the words it says itself, and marks the rest as text it did not author.
- */
-export const AUTHOR_TEXT_ATTRIBUTE = "data-author-text";
-
-/** The mark an element wears whose text is the page's own vocabulary: `<span {...pageChrome}>`,
- *  so the attribute is spelled once. */
-export const pageChrome: Readonly<Record<string, string>> = freeze({
-  [PAGE_CHROME_ATTRIBUTE]: "",
-});
-
-/** The same, for text the page did not author (`AUTHOR_TEXT_ATTRIBUTE`). */
-export const authorText: Readonly<Record<string, string>> = freeze({
-  [AUTHOR_TEXT_ATTRIBUTE]: "",
-});
-
 /**
  * The name of every property the page draws beside its value, in the identity block and in the
  * panel's sections: the fewest plain words that read on their own, because the value beside it
  * is the author's and carries `AUTHOR_TEXT_ATTRIBUTE`.
  */
 export const PROPERTY_LABELS = freeze({
-  /** The priorities the issue advances, its own and those an issue above it states
-   *  (dispatch://INFRA-2947 R4, R16), which the panel's Development section draws with the
-   *  control that adds and removes one (dispatch://INFRA-1196 R13). */
-  advances: "Advances",
+  advances: SHARED_PROPERTY_LABELS.advances,
   /** The documents of the issue a reviewer approves, each with how it stands and why a
    *  reviewer sent it back (R13, R31): Details' row of the approval steps and their reasons. */
   approval: "Approval",
-  assignee: "Assignee",
-  /** The issues this one waits on (`blocked_by`). */
-  blocked_by: "Blocked by",
-  /** The issues that wait on this one: the other direction of `blocked_by`, which Dispatch
-   *  reads as the references of kind `blocked_by` that point at the issue. */
-  blocks: "Blocks",
-  /** Who is working the issue, which is not where its messages go. */
-  claim: "Claimed by",
-  /** Everyone who worked the issue, running or not, which the panel opens on request. */
-  collaborators: "Collaborators",
-  components: "Components",
-  /** The day the issue is due, a day of the calendar (`due_date`), which a row of Details draws
-   *  beside Blocked by (`DueDateControl`). */
-  due_date: "Due date",
-  /** The issue's links out of Dispatch other than a pull request. */
-  external_links: "Links",
-  /** Every document and file of the issue, each opening its own address (R13). */
-  files: "Files and documents",
+  assignee: SHARED_PROPERTY_LABELS.assignee,
+  blocked_by: SHARED_PROPERTY_LABELS.blocked_by,
+  blocks: SHARED_PROPERTY_LABELS.blocks,
+  claim: SHARED_PROPERTY_LABELS.claim,
+  collaborators: SHARED_PROPERTY_LABELS.collaborators,
+  components: SHARED_PROPERTY_LABELS.components,
+  due_date: SHARED_PROPERTY_LABELS.due_date,
+  external_links: SHARED_PROPERTY_LABELS.external_links,
+  files: SHARED_PROPERTY_LABELS.files,
   /** The heading of the panel's facts of the node the reader's focus is on (R12). A node is a
    *  row to the reader, the word the tree's own keys use (`useTreeKeymap.ts`). */
   focused_node: "The row you are on",
   labels: "Labels",
-  opened_by: "Opened by",
-  parent: "Parent",
+  opened_by: SHARED_PROPERTY_LABELS.opened_by,
+  parent: SHARED_PROPERTY_LABELS.parent,
   priority: "Priority",
   /** The issue's pull requests, each with its state (R13). */
   pull_request: "Pull request",
-  referenced_by: "Referenced by",
-  repository: "Repository",
-  /** Where a message on this issue goes, said rather than named (R11). */
-  route: "Messages go to",
+  referenced_by: SHARED_PROPERTY_LABELS.referenced_by,
+  repository: SHARED_PROPERTY_LABELS.repository,
+  route: SHARED_PROPERTY_LABELS.route,
   status: "Status",
   subscribers: "Subscribers",
-  /** The checklist of the issue's spec, its Markdown task list: how many of its items are
-   *  checked, which the header drew as a chip before Details held it (R13). */
-  tasks: "Checklist",
+  tasks: SHARED_PROPERTY_LABELS.tasks,
   /** The issue's own title, which the identity block draws as itself; the name is what the
    *  shell's indicator calls a write of it. */
   title: "Title",
@@ -128,10 +93,8 @@ export const MARGIN_SECTION_NAMES = freeze({
  * page's answers to the reader's own act (`ANSWER_SOURCES`, `page-words.ts`).
  */
 export const HELP_LINES = freeze({
-  /** What the blocked-by editor takes, as the box's description (`BlockedByControl.tsx`):
-   *  issues with a space or a comma between them, which is what `issueKeysIn` splits on. */
-  blocked_by:
-    "Type the issues this one waits on, with a space or a comma between them, or save an empty box to remove them all.",
+  // The line today's pages say too (`../issue/shared-page-words.ts`).
+  ...SHARED_HELP_LINES,
   /** What the route box takes, beside it: drawn as a refusal while the box holds a route
    *  Dispatch would not take, and read as the box's description otherwise. It says in words
    *  what `useIssueDrafts.ts`'s `routePattern` accepts - `role:` and a name of lowercase

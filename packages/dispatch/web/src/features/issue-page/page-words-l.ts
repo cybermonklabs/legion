@@ -11,8 +11,9 @@
  *   `./page-words-parts`, values from `./page-structure`, and the shared words the box at the
  *   foot of the outline draws, from the modules of words that write them for every composer
  *   (`conversation/composer-words.ts`, `conversation/send-words.ts`, `conversation/delivery.ts`,
- *   `writes/write-words.ts`, `artifacts/upload-words.ts`). Each of those imports only other
- *   modules of words, types and constants of `@legion/contracts`, so this file still loads where
+ *   `writes/write-words.ts`, `artifacts/upload-words.ts`), and the shared title label from
+ *   `../issue/shared-page-words`. Each imports only other word modules, types and contract
+ *   constants, or imports nothing, so this file still loads where
  *   no component can: a browser spec's Node loader reads `page-words.ts`, and cannot read a module
  *   that imports a JSON file as the components do. A value import from `page-words.ts` or
  *   `./page-words-parts` makes an import cycle.
@@ -20,6 +21,7 @@
 import { COMPOSER_WORDS, DISCARD_DRAFT_LABEL, OFFER_LABELS } from "../conversation/composer-words";
 import { MODE_LABELS, TITLES_JOINER } from "../conversation/delivery";
 import { ADDRESS_WORDS, DELIVERY_COMMANDS } from "../conversation/send-words";
+import { SHARED_CONTROL_LABELS } from "../issue/shared-page-words";
 import { STOP_TRYING_LABEL, STOPPING_LABEL, STOPPING_REASON } from "../writes/write-words";
 import { freeze } from "./page-structure";
 import type { PartWords } from "./page-words-parts";
@@ -367,10 +369,7 @@ export default {
         "The statement you wrote on has changed or is gone, so what you wrote is kept here to use in this field once it is empty:",
     },
     CONTROL_LABELS: {
-      /** Opens the editor of the issue's title: the button laid over the title's heading in the
-       *  header's second row (`IssueTitleRow.tsx`), which draws no words of its own and has the
-       *  title as its description. */
-      edit_title: "Edit title",
+      edit_title: SHARED_CONTROL_LABELS.edit_title,
       /** The marks drawn before the words of the box's two kinds, on their chips. */
       composer_comment_mark: "“",
       composer_question_mark: "?",

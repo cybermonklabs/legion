@@ -1,12 +1,11 @@
 /**
  * The names of Details' controls that a test or another control finds them by, in a module that
- * imports only the page's words: the browser tests import these, and `IssueMargin.tsx`, which
- * draws Referenced by's count, reaches the document schema's JSON (through `ReferencedBy`),
- * which Playwright's Node does not load.
+ * imports only the words both issue pages say (`../issue/shared-page-words.ts`): the browser
+ * tests import these, and `IssueMargin.tsx`, which draws Referenced by's count, reaches the
+ * document schema's JSON (through `ReferencedBy`), which Playwright's Node does not load.
  */
 
-import { PROPERTY_LABELS } from "./page-structure";
-import { CONTROL_LABELS } from "./page-words";
+import { SHARED_CONTROL_LABELS, SHARED_PROPERTY_LABELS } from "../issue/shared-page-words";
 
 /**
  * The name the blocked-by control answers to: the word it shows and what it opens, in the words
@@ -17,7 +16,7 @@ import { CONTROL_LABELS } from "./page-words";
  * `e2e/header-ask-card.e2e.ts`).
  */
 export function blockedByControlName(issueKey: string, blockerCount: number): string {
-  const verb = blockerCount === 0 ? CONTROL_LABELS.add : CONTROL_LABELS.edit;
+  const verb = blockerCount === 0 ? SHARED_CONTROL_LABELS.add : SHARED_CONTROL_LABELS.edit;
   return `${verb} issues ${issueKey} waits on`;
 }
 
@@ -26,6 +25,6 @@ export function blockedByControlName(issueKey: string, blockerCount: number): st
  *  reads its label alone. A count of zero is the fact Details draws in place of a control. */
 export function referencedByControlName(count: number | undefined): string {
   return count === undefined
-    ? PROPERTY_LABELS.referenced_by
-    : `${PROPERTY_LABELS.referenced_by} (${count})`;
+    ? SHARED_PROPERTY_LABELS.referenced_by
+    : `${SHARED_PROPERTY_LABELS.referenced_by} (${count})`;
 }

@@ -3,8 +3,8 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
+import { PAGE_CHROME_ATTRIBUTE } from "../features/issue/text-marks";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
-import { PAGE_CHROME_ATTRIBUTE } from "../features/issue-page/page-structure";
 import { SplitButton as SharedSplitButton, type SplitButtonItem } from "./SplitButton";
 
 function SplitButton({

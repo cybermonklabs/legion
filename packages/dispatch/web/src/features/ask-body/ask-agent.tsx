@@ -42,7 +42,7 @@ export function AskAvatar({
 }): ReactNode {
   const text = useAgentText();
   // Inside `NoTooltips` the initials are the author's name in short, so they carry the page's
-  // mark of a value, as the name beside them does (`page-structure.ts`'s `authorText`, R21).
+  // mark of a value, as the name beside them does (`issue/text-marks.ts`'s `authorText`, R21).
   const page = usePageWords();
   return (
     <span

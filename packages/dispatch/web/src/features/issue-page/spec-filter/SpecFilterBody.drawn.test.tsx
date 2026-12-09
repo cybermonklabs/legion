@@ -21,7 +21,9 @@ import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
+  issueCommentsQuery,
   issueCoverageQuery,
+  issueMessagesQuery,
   issueResultsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
@@ -38,6 +40,7 @@ import type {
 import { pageFocusedRow } from "../../../theme/classes";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
+import { AUTHOR_TEXT_ATTRIBUTE } from "../../issue/text-marks";
 import { MarginProvider } from "../../margin/margin-context";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
@@ -60,7 +63,7 @@ import { shortDay } from "../node-time";
 import { TWO_THREADS } from "../outline-fixtures";
 import { NO_FAILED_READS } from "../outline-reads";
 import { OutlineRequestProvider } from "../outline-request";
-import { AUTHOR_TEXT_ATTRIBUTE, KEY_REPORTS } from "../page-structure";
+import { KEY_REPORTS } from "../page-structure";
 import {
   CONTROL_LABELS,
   EMPTY_STATE_LINES,
@@ -76,7 +79,7 @@ import { ViewStage } from "../slots/stage";
 import { drawStage } from "../slots/stage-fixtures";
 import { nodeRowSelectorOf } from "../tree-focus";
 import { decisionBehind } from "../tree-keys";
-import { issueCommentsQuery, issueMessagesQuery, treeDocumentIds } from "../useIssueTree";
+import { treeDocumentIds } from "../useIssueTree";
 import type { OnEditing } from "../useNodeEditing";
 import { check, checkNode, result } from "../verification-filter/verification-fixtures";
 import { SpecFilterBody } from "./SpecFilterBody";

@@ -4,12 +4,12 @@ import { Link } from "react-router-dom";
 import { pageHeaderControl, pageRowHoverBg } from "../../theme/classes";
 import { linkHoverText, pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { foldAncestors, foldedAncestorsLabel, useHeaderAncestors } from "../issue/header-ancestors";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
 import { ShellNavigationButton } from "../shell/shell-navigation";
 import { ISSUE_ACTION_ROW, type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
 import { chipWords } from "./node-row-chip";
-import { authorText, pageChrome } from "./page-structure";
 
 /** How many characters of the parent's title the breadcrumb draws, the ellipsis included: about
  *  the 288 px the crumb's title had at 12 px, which is what the row has room for at 1024 px

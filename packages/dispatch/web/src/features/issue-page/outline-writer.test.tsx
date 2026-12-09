@@ -8,13 +8,8 @@ import { api } from "../../api/client";
 import type { Actor, Comment, IssueAskRow, IssueDetails, MessageRead } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
-import {
-  type Landing,
-  newOwnNode,
-  type OutlineWriter,
-  OutlineWriterProvider,
-  useOutlineWriter,
-} from "./outline-writer";
+import { newOwnNode, OutlineWriterProvider } from "./outline-writer";
+import { type Landing, type OutlineWriter, useOutlineWriter } from "./outline-writer-context";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.

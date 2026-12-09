@@ -15,6 +15,7 @@ import type { Artifact, DisplayTree } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { thePageLeftItThere, whereTheReaderIs } from "../doc/readers-place";
 import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
@@ -43,10 +44,9 @@ import {
   type LandingSight,
   newOwnNode,
   readerWrote,
-  useOutlineWriter,
 } from "./outline-writer";
+import { useOutlineWriter } from "./outline-writer-context";
 import { editNote, NoteOwnAct, noteAfterDraw, type OwnAct } from "./own-act";
-import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
 import { abortOnReaderAct } from "./reader-acts";

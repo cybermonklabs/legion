@@ -20,7 +20,10 @@ import type {
   MyRepliesResponse,
 } from "../../api/types";
 import { anchorQuote, decisionBlockId } from "../decision-card/change-anchor";
+import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { decisionHeading } from "../issue/decision-heading";
+import { mockHeaderReads } from "../issue/header-fixture";
+import { HeaderWithSidebar } from "../issue/header-host-fixture";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -580,6 +583,78 @@ test("H1: the header's count is the list's length on every render through the ev
     }
     await expectCount(0);
     expect(mismatches).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+/** The captured reads with a question that waits on the reader, a question that waits on another
+ *  person and the reader's unread threads, each in the issue read's open asks as in its asks read
+ *  where it is an ask, and nothing else: no decision and no approval. */
+function turnSeed(): Store {
+  const store = fixtures();
+  const question = (reader: boolean) =>
+    store.asks.find(
+      (ask) =>
+        ask.kind === "question" &&
+        ask.state === "open" &&
+        ask.waiting_on === "human" &&
+        (ask.waiting_on_person === READER) === reader
+    );
+  const mine = question(true);
+  const theirs = question(false);
+  if (mine === undefined || theirs === undefined) {
+    throw new Error("the asks fixture holds no question for the reader and one for another person");
+  }
+  const kept = new Set([mine.id, theirs.id]);
+  store.asks = [mine, theirs];
+  store.decisions = { ...store.decisions, entries: [] };
+  store.issue = {
+    ...store.issue,
+    artifacts: (store.issue.artifacts ?? []).map((artifact) => ({
+      ...artifact,
+      approval: undefined,
+    })),
+    open_asks: (store.issue.open_asks ?? []).filter((ask) => kept.has(ask.id)),
+  };
+  return store;
+}
+
+// Today's header counts what waits on the reader by Dashboard's rule over Dashboard's reads
+// (`issue/useWhoseTurn.ts`), so on one issue the two draw one number, each from the reads it
+// makes itself. The seed tells that count from the count of the issue read's open asks a
+// person's turn holds (`waitingOnHuman`), which today's header drew before it read Dashboard's
+// items: the question for the reader counts in both, the question for another person only in
+// the open asks, and the two unread threads not daemon-written only in Dashboard's items.
+test("H2: today's header and Dashboard draw one count of what waits on the reader", async () => {
+  const store = turnSeed();
+  const openAsks = (store.issue.open_asks ?? []).filter((ask) => ask.state === "open");
+  expect(waitingOnHuman(openAsks), "the open asks a person's turn holds").toHaveLength(2);
+  expect(expected(store), "Dashboard's items").toHaveLength(3);
+  serve(store);
+  spies.push(
+    { mockRestore: mockHeaderReads() },
+    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+    spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
+    spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never)
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const inPlanning: LegionIssueResponse = planningBody;
+  client.setQueryData(legionIssueQuery(KEY).queryKey, inPlanning);
+  const view = render(
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <HeaderWithSidebar issue={store.issue} />
+        <DashboardTab issueKey={KEY} page="today" />
+      </AppProviders>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() => {
+      expect(screen.getByTestId("dashboard-waiting-count").textContent).toBe("3");
+      expect(screen.getByTestId("issue-whose-turn").textContent).toBe("Waiting on you · 3");
+    });
   } finally {
     view.unmount();
   }

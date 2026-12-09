@@ -38,6 +38,7 @@ import type { UploadResult } from "../artifacts/ArtifactUpload";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
+import { AUTHOR_TEXT_ATTRIBUTE } from "../issue/text-marks";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
@@ -84,8 +85,7 @@ import {
 } from "./composer-fixture";
 import { FOOT_HEIGHT_PROPERTY } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
-import type { OutlineWriter } from "./outline-writer";
-import { AUTHOR_TEXT_ATTRIBUTE } from "./page-structure";
+import type { OutlineWriter } from "./outline-writer-context";
 import {
   ANSWER_LINES,
   ANSWER_PHRASES,

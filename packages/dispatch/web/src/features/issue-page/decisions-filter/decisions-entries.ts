@@ -1,16 +1,17 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
-import { artifactBlocksQuery, issueAsksQuery } from "../../../api/queries";
+import { artifactBlocksQuery, issueAsksQuery, issueCommentsQuery } from "../../../api/queries";
 import type { IssueDetails } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
-import { changeDocumentIds, decisionChanges } from "../decision-review";
+import { decisionChangeComments } from "../decision-review";
 import type { DocumentBlocks, TreeNode } from "../issue-tree";
+import { changeDocumentIds, decisionChanges } from "../review-rules";
 import { treeContext } from "../target-naming";
 import { nodesInOrder } from "../tree-keys";
-import { issueCommentsQuery, treeDocumentIds } from "../useIssueTree";
+import { treeDocumentIds } from "../useIssueTree";
 import {
   askIdOf,
   type DecisionsEntry,
@@ -199,10 +200,10 @@ export function useDecisionsEntries({
     },
     [refetchAsks, refetchDecisions]
   );
-  const changes = useMemo(
-    () => decisionChanges(decisions, comments, issue, documents),
-    [decisions, comments, issue, documents]
-  );
+  const changes = useMemo(() => {
+    const placed = decisionChangeComments(decisions, comments, issue, documents);
+    return decisionChanges(decisions, comments, issue, placed);
+  }, [decisions, comments, issue, documents]);
   // How this issue addresses a node, which is the one rule the tree was built with, so a
   // `shaped` tie resolves to the node it names (`tree-drafts.ts`).
   const nodeIdOf = useMemo(() => treeContext({ issue }).nodeIdOf, [issue]);

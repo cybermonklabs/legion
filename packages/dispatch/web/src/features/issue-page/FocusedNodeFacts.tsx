@@ -10,7 +10,7 @@ import {
 import { flushSync } from "react-dom";
 
 import { api, type WriteBounds } from "../../api/client";
-import { askThreadQuery, whoAmIQuery } from "../../api/queries";
+import { askThreadQuery, issueAskThreadsQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { pageHeaderControl, pageRowAct } from "../../theme/classes";
@@ -33,6 +33,7 @@ import {
 import { AskRecipients } from "../inbox/AskRecipients";
 import { writePin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { type PressWatch, watchPresses } from "../margin/details-focus-keeper";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
@@ -43,8 +44,8 @@ import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import type { FocusedNode } from "./focused-node";
 import { recipient } from "./history-model";
 import { NodeReferences } from "./node-references/NodeReferences";
-import { useOutlineWriter } from "./outline-writer";
-import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { useOutlineWriter } from "./outline-writer-context";
+import { PROPERTY_LABELS } from "./page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -54,7 +55,6 @@ import {
   sentenceCase,
 } from "./page-words";
 import { useThreadsOpen } from "./threads-open";
-import { issueAskThreadsQuery } from "./useIssueTree";
 
 /**
  * The facts of whatever the reader's focus is on, in the panel: what it is, how it stands and
