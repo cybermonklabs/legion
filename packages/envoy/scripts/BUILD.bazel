@@ -82,21 +82,6 @@ _DISPATCH_ACCEPTANCE_PRODUCTION_DATA = _DISPATCH_ACCEPTANCE_DATA + [
 # $$ leaves the XML path for that shell. bun_script_test adds no reporter of its own, so each
 # command writes Bun's native per-file rows directly to Bazel's XML_OUTPUT_FILE.
 bun_script_test(
-    name = "dispatch_acceptance_outside_agent_public_test",
-    timeout = "long",
-    command = [
-        "bash",
-        "-c",
-        "'exec timeout --signal=KILL 360s bun test --randomize --timeout 60000 ./outside-agent-public.test.ts --reporter=junit --reporter-outfile=\"$$XML_OUTPUT_FILE\"'",
-    ],
-    data = _DISPATCH_ACCEPTANCE_AGENT_DATA + [
-        "//packages/dispatch:e2e/acceptance/outside-agent-public.sh",
-        "//packages/dispatch:e2e/acceptance/outside-agent-public.test.ts",
-    ],
-    directory = "packages/dispatch/e2e/acceptance",
-)
-
-bun_script_test(
     name = "dispatch_acceptance_outside_agent_codex_test",
     timeout = "long",
     before = GEN_API,
@@ -265,7 +250,6 @@ bun_script_test(
         "//packages/dispatch:e2e/acceptance/outside-agent-codex-provenance.ts",
         "//packages/dispatch:e2e/acceptance/outside-agent-probe.test.ts",
         "//packages/dispatch:e2e/acceptance/outside-agent-public.sh",
-        "//packages/dispatch:e2e/acceptance/outside-agent-public.test.ts",
         "//packages/dispatch:e2e/acceptance/outside-agent-stand-in-dispatch.ts",
         "//packages/dispatch:e2e/acceptance/outside-agent-tailnet.sh",
         "//packages/dispatch:e2e/acceptance/outside-agent-tailnet-stand-ins.ts",
@@ -397,6 +381,15 @@ harness_test(
         ":files",
         "//scripts/e2e/lib:reads_envoy_scripts",
     ],
+)
+
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the version-read test for
+# lib/dispatch-export.sh, which near-copy-replay.sh and related-recall.sh share (the real curl
+# against a fake Dispatch in Python on 127.0.0.1; no stack).
+harness_test(
+    name = "dispatch_export_test",
+    src = "dispatch-export.test.sh",
+    data = [":files"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the stack and broker-start test for

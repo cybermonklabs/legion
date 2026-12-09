@@ -391,16 +391,6 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
 reaches through it; any value other than `oidc` or unset is refused.
 
-`e2e/tools/forced-bounded-diagnostic.sh` forces two timeout diagnostics: a bounded child of `@legion/test-fixtures/bounded-run` that reaches its bound, and a T5 relay hold of the public leg that never closes.
-Each row names its own forced timeout, so its result does not rely on machine load.
-Run it from the repository root: `bash packages/dispatch/e2e/tools/forced-bounded-diagnostic.sh`.
-It runs one row of each: the row of `packages/test-fixtures/src/bounded-run.test.ts` with that package's `bun run test`, and the row of the public leg's test, `packages/dispatch/e2e/acceptance/outside-agent-public.test.ts`, with `bun test`.
-To run them in another checkout, set `BASE_DIR` to the directory you run it from and `FORCED_HEAD_DIR` to the root of a checkout of the head.
-Before it runs the tests, the script copies three files from the head: those two test files and `packages/dispatch/e2e/acceptance/outside-agent-fixture.ts`, which the public test imports.
-That checkout must already have the moved acceptance tree and the `@legion/test-fixtures/bounded-run` route.
-The script copies no bounded runner, so the rows use the receiving checkout's own runner.
-It exits 0 when both rows pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
-
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,

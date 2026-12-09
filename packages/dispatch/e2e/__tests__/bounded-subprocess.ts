@@ -17,9 +17,9 @@
  * that `ps`.
  *
  * `bun test` collects only a file whose name carries a `test` or `spec` token, `*.test.ts` and
- * its kin (`collectedTestFile` of `e2e/row-limits.ts` holds the measured set), so a plain `.ts`
- * module under `__tests__/` runs nowhere by itself, and `e2e/tools/row-map.ts` can import it, as
- * it already imports `e2e/__tests__/playwright-listing.ts`.
+ * its kin, so a plain `.ts` module under `__tests__/` runs nowhere by itself, and
+ * `e2e/tools/row-map.ts` can import it, as it already imports
+ * `e2e/__tests__/playwright-listing.ts`.
  *
  * What a bound is. A bound stops a child that is stuck. It is no budget for a slow one. The
  * end-line and late-open rows of `delivery-live-probe.test.ts` read the probe's own `open` and
