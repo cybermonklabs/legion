@@ -95,12 +95,16 @@ if [ -n "$prebuilt" ]; then
   cp "$prebuilt/$name" "$kit/driver" && chmod 0755 "$kit/driver" || die "could not take the prebuilt $name"
   driver=$kit/driver
 elif [ "$arm" != check ]; then
-  # The copy is what the driver's build reads, the Go workspace and its two modules, as
-  # role-profile-tmux.sh's control copies them.
+  # Keep the canonical workspace, checksums and every module go.work uses at the same relative
+  # paths, so the control's build uses the checkout's dependency versions.
   copy=$kit/copy
   # shellcheck source-path=SCRIPTDIR source=lib/controller-rig.sh
   . "$root/scripts/e2e/lib/controller-rig.sh"
-  controller_rig_scratch_copy "$copy" go.work go.work.sum packages/daemon packages/envoy || die "could not make the scratch copy"
+  go -C "$root" work edit -json "$root/go.work" >"$kit/workspace.json" || die "could not read the Go workspace"
+  jq -j '.Use[].DiskPath + "\u0000"' "$kit/workspace.json" >"$kit/workspace-paths" ||
+    die "could not read the Go workspace's module paths"
+  mapfile -d '' -t workspace_paths <"$kit/workspace-paths"
+  controller_rig_scratch_copy "$copy" go.work go.work.sum "${workspace_paths[@]}" || die "could not make the scratch copy"
   bun "$root/scripts/e2e/scratch-world/mutate.mjs" "$copy" "$arm" | tee -a "$log" || die "the $arm mutation did not apply"
   diff -ru "$root/packages/daemon/internal" "$copy/packages/daemon/internal" >"$evidence/mutation.diff" || true
   say "the scratch copy carries the $arm mutation ($(grep -c '^[-+][^-+]' "$evidence/mutation.diff") changed lines; $evidence/mutation.diff)"
