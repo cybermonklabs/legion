@@ -188,13 +188,18 @@ func useRigSession(t *testing.T, rig *ciphertest.Rig) {
 // released one.
 const formsBinaryVariable = "CIPHER_E2E_AGENT_SECRETS_BIN"
 
-// formsBinary is the file formsBinaryVariable names, or "" where it is unset. A path that is no
-// executable regular file fails t.
+// formsBinary is the file formsBinaryVariable names, or "" where it is unset. A value that is no
+// absolute path fails t: the test runs in its package's directory, and the child process looks a
+// bare name up on PATH, so a relative value could name one file to hash and another to run. A path
+// that is no executable regular file fails t too.
 func formsBinary(t *testing.T) string {
 	t.Helper()
 	path := os.Getenv(formsBinaryVariable)
 	if path == "" {
 		return ""
+	}
+	if !filepath.IsAbs(path) {
+		t.Fatalf("%s=%s is no absolute path: the test runs in its package's directory and a child process looks a bare name up on PATH, so the file it hashed might not be the file it ran; give the binary's absolute path", formsBinaryVariable, path)
 	}
 	info, err := os.Stat(path)
 	if err != nil {
