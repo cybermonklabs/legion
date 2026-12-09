@@ -295,6 +295,7 @@ GROUPS = [
         "TestAnUnreadableInterestRecordIsAnsweredAsUnreadable",
         "TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed",
         "TestAnUnsubscribeNamesEveryFormItRemoved",
+        "TestAnUnsubscribePreservesTheLossOfItsInterruptedFilterRead",
         "TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt",
         "TestAwaitDurableBoundEndsAtTheGrantsRefusal",
         "TestBindListenerDurableGivesUpAtTheDeadline",
