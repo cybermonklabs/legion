@@ -305,3 +305,11 @@ filegroup(
         "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
 )
+
+# envoy-client's dispatch-job-result.test.ts holds its copy of Dispatch's proof-spend wait to
+# proofSpendTimeout in this source.
+# keep
+exports_files(
+    ["dpop_proofs.go"],
+    visibility = ["//packages/envoy-client:__pkg__"],
+)

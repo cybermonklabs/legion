@@ -1,8 +1,5 @@
 package identity
 
-//ci:reads packages/envoy/internal/dispatch/**/*.go !**/*_test.go !packages/envoy/**/testdata/** TestEveryStatementThatWritesACredentialIsListedWithItsClass calls credentialCensusFindings on ../../../internal/dispatch, whose walk (credentialWrites) passes over testdata and parses each .go file but the test files
-//ci:reads packages/envoy/cmd/dispatch/**/*.go !**/*_test.go !packages/envoy/**/testdata/** TestEveryStatementThatWritesACredentialIsListedWithItsClass calls credentialCensusFindings on ../../../cmd/dispatch, the same walk
-
 import (
 	"fmt"
 	"go/ast"
