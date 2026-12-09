@@ -60,6 +60,9 @@ func (e reconnectingSend) Unwrap() []error { return []error{ErrReconnecting, e.r
 //     call started (streamRead.wait);
 //   - a session consumer's pull request (SessionPull.pull) and each answer to a message it pulled
 //     (sessionAck);
+//   - the census's sends through nats.go's jetstream package: the open of its durable
+//     (SessionConsumers.OpenCensus), each of its fetches and the batch's own end
+//     (CensusPull.Fetch), and each acknowledgement of a message it fetched (CensusMessage.Ack);
 //   - a publish, JetStream or core, and a core request (Client.refused, window.unsent,
 //     SessionConsumers.Publish);
 //   - a call through a KV bucket's handles (kvAnswer, KeyValue.Status, KeyValue.ReadStreamState,

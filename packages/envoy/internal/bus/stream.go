@@ -437,9 +437,10 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // KeptTopicPrefix begins the listener's kept lane: the role messages it kept because it could not
 // deliver them and the drain cursors over them (cmd/listener/role_keep.go). The listener alone
 // publishes under it and reads it, no session may register a topic under it
-// (ReachesPrivateStreamSubject), and no consumer of the notification stream delivers one: the
-// stream carries the prefix (streamCarriedSubjects) where no consumer filter does
-// (StreamSubjects).
+// (ReachesPrivateStreamSubject), and no consumer of the notification stream delivers one to a
+// session: the stream carries the prefix (streamCarriedSubjects) where no consumer filter does
+// (StreamSubjects), and the census durable, which has no filter, only counts what it is handed
+// (CensusDurable).
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
 // KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
@@ -570,8 +571,12 @@ var streamSubjects = []string{
 // copy still carries its role topic in the envelope, so a consumer handed one would deliver it as
 // a role message and re-trigger role delivery on every listener, and a drain cursor, a resume
 // record and a takeover record are no envelope at all. The listener reads the lanes itself instead
-// (cmd/listener/role_keep.go, cmd/listener/role_takeover.go, SessionConsumers). A lane added here
-// is carried by the stream and kept out of every consumer's filter by that one list.
+// (cmd/listener/role_keep.go, cmd/listener/role_takeover.go, SessionConsumers). The census durable
+// (CensusDurable) is the one consumer that carries them: it has no filter at all and is made
+// outside consumerFilterSubjects (SessionConsumers.MakeCensusConsumer), so it is handed every
+// stored message to count it, and it delivers none to a session, so a kept copy it is handed
+// starts no role delivery. A lane added here is carried by the stream and by the census, and kept
+// out of every other consumer's filter by that one list.
 var listenerOwnStreamLanes = []string{KeptTopicPrefix + ">", SessionResumeSubjectPrefix + ">", TakeoverSubjectPrefix + ">"}
 
 // ListenerOwnLanes reports the lanes the stream carries for the listener itself
@@ -1044,7 +1049,11 @@ func purgeLegacyRoleMessages(js nats.JetStreamContext) error {
 
 // consumerFilterSubjects is subjects without the listener's own lanes
 // (listenerOwnStreamLanes), the list a consumer's filter may carry: the stream's own list holds
-// both prefixes (streamCarriedSubjects) and no consumer filter ever does.
+// those lanes (streamCarriedSubjects) and no consumer filter ever does. The census durable
+// (CensusDurable) is the one consumer that carries them: it is made outside this list, with no
+// filter at all (SessionConsumers.MakeCensusConsumer), and the migration of legacy filters
+// (migrateLegacyConsumerFilters) leaves it as it is, since it rewrites only a consumer whose one
+// filter is notifications.>.
 func consumerFilterSubjects(subjects []string) []string {
 	return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {
 		return slices.ContainsFunc(listenerOwnStreamLanes, func(lane string) bool {

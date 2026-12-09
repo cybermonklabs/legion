@@ -801,7 +801,8 @@ A message that the floor counting cannot count is counted in `envoy_service_dura
 - `other`: a reason outside the list.
 
 A durable with no earlier checkpoint entry takes its current floor as its starting point.
-A durable that the consumer list answers as `missing` or `offline` keeps its last known state until a complete list proves it deleted.
+A durable keeps its last known state, a durable the list answers as `missing` or `offline` among them, until a read of the consumer list leaves it out and `ConsumerGone` (`internal/bus`) answers that the server holds no such consumer.
+The list is paged by offset in name order, so a consumer made or deleted during a read can move another's name past a page boundary, and an absence from the list proves no deletion: only the server's own answer to the consumer's info, that it holds none, does.
 A listener that takes over the count counts each floor advance it did not see from the stream itself, or as `uncounted`.
 
 Both totals are committed cumulative totals of the stream, not increments of one process ("The census bucket", below).
@@ -818,7 +819,10 @@ Only the census holder serves it, and the other listeners serve no sample.
 
 Exactly one listener counts each message that the notification stream `ENVOY_NOTIFICATIONS` stores, from the stored stream and not from the publish request, so each stored message counts once, whichever route or producer stored it.
 It reads the stream through one durable pull consumer, `envoy-stream-census`, which has no filter subject.
-So it also reads a subject the deployed stream carries beyond this build's list, a newer build's subject during a roll, and the listener's own lanes `notifications.envoy.kept.>`, `notifications.envoy.resume.>` and `notifications.envoy.takeover.>`, which every other consumer's filter leaves out (`consumerFilterSubjects`).
+So it also reads a subject the deployed stream carries beyond this build's list, a newer build's subject during a roll, and the listener's own lanes `notifications.envoy.kept.>`, `notifications.envoy.resume.>` and `notifications.envoy.takeover.>`, which every other consumer leaves out.
+The listener's machine durable filters on `bus.StreamSubjects` (`startListenerSubscription`, `cmd/listener/durable.go`), which names none of them.
+A session's consumer filters on its topics, and the registration route refuses a topic that reaches a private stream subject (`bus.ReachesPrivateStreamSubject`), as each of the lanes is.
+A consumer whose one filter is `notifications.>` has its filters rewritten without them by `migrateLegacyConsumerFilters` (`consumerFilterSubjects`).
 The census sends no frame to a session and runs no delivery handler: it reads, counts and acknowledges, so a kept copy it reads starts no role delivery.
 Its own `bus` helper makes the census durable, not `consumerFilterSubjects`.
 `migrateLegacyConsumerFilters` rewrites only a consumer whose one filter is `notifications.>`, and the session sweep reads only `s-` consumers, so neither changes the census durable.
@@ -845,7 +849,8 @@ For each message it counts, the census observes the message's family ("Subject f
   A session's consumer, a passed-over counter, an operator's ephemeral consumer and the census itself are never service durable recipients.
 
 The census reads the consumer list with `CONSUMER.LIST`, 256 consumers a page, every `ENVOY_STREAM_CENSUS_LIST_INTERVAL` (5 minutes by default, `deploy/README.md`), and counts each read in `envoy_stream_census_list_reads_total`.
-It keeps a durable that the answer lists as `missing` or `offline` as it was at its last read, and the same read feeds the floor counting ("Service durables", above).
+It keeps a durable as it was at its last read, a durable that the answer lists as `missing` or `offline` among them, until a read leaves the durable out and `ConsumerGone` answers that the server holds no such consumer.
+The same read feeds the floor counting ("Service durables", above).
 
 Unknown eligibility is not zero recipients.
 Before it observes a batch, the census requires the known-session copy to be opened and the interest copy to be servable, as `recipientCounts` does.
@@ -862,13 +867,15 @@ It starts the census only once `sessionDelivery.holdsConsumerGrant` answers yes,
 A listener that connects as a Host or Dispatch user holds none of those calls, so it never creates or pulls the census.
 The census also needs its store in the private bucket `envoy_census` ("The census bucket", below): every start reads or writes its record before it counts, so without the store the census counts nothing, and delivery goes on as before.
 
-The census durable uses JetStream's pinned-client priority policy: `PriorityPolicy: pinned_client`, one priority group, and a `PinnedTTL` of 30 s (a test build sets `-X main.censusPinnedTTLBuild=<d>`, at least 3 s).
+The census durable uses JetStream's pinned-client priority policy: `PriorityPolicy: pinned_client`, one priority group, `census`, and a `PinnedTTL` of 30 s (a test build sets `-X main.censusPinnedTTLBuild=<d>`, at least 3 s).
 The server gives every message to the one pinned listener, and pins another when that one stops pulling or when the consumer's leader moves.
 That listener is the one that counts, with no lease of its own: `natsgrant.Listener` already holds the consumer calls the census makes.
-A listener knows it holds the count when the pin id of its census messages (`Nats-Pin-Id`) equals the `priority_groups[].pinned_client_id` of the census's own entry in the consumer list, and only then does it count the floors of "Service durables".
+A listener knows it holds the count when the pin id of its census messages (`Nats-Pin-Id`) equals the pinned client id that a read of the census durable's info gives (`priority_groups[].pinned_client_id`, `SessionConsumers.CensusInfo`), and only then does it count the floors of "Service durables".
+It reads the durable's info, not its entry in the consumer list, which a hub whose servers for the census are all down answers as `missing`.
 
 The census holds at most 256 unacknowledged messages (`MaxAckPending`), and its `AckWait` equals its `PinnedTTL`, since a change of pin delivers nothing again: a batch its holder did not acknowledge comes back to the next holder at about the time the pin moves.
-The holder fetches at most 256 messages at a time with `Fetch`, and waits at most a third of `PinnedTTL` (`FetchMaxWait`).
+The holder fetches at most 256 messages at a time with `Fetch`, and asks the server to wait at most a third of `PinnedTTL` (`FetchMaxWait`).
+nats.go ends a fetch at most one second past that wait, so a fetch returns within a third of `PinnedTTL` and a second.
 It uses no `Consume` and no prefetch, so no message waits in a client buffer, and each fetch has at most one commit.
 A holder with nothing to read pulls again before its pin can lapse, since the server keeps a pin only while the pinned client pulls.
 The server pins a listener only when it delivers a message, so after a pin lapses on a quiet stream no listener holds the count until the next message is stored.

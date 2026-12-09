@@ -127,12 +127,13 @@ func TestLoadRefusesAllowedHostsWithAPortSchemeOrPath(t *testing.T) {
 }
 
 // loadWith runs Load with ENVOY_NATS_REPLICAS, ENVOY_STREAM_MAX_BYTES, ENVOY_SESSION_MAX_AGE,
-// ENVOY_PROFILE_PORT and ENVOY_LISTEN_HOST as values says: a variable values lacks is unset.
+// ENVOY_PROFILE_PORT, ENVOY_STREAM_CENSUS_LIST_INTERVAL and ENVOY_LISTEN_HOST as values says: a
+// variable values lacks is unset.
 func loadWith(t *testing.T, values map[string]string) (Service, error) {
 	t.Helper()
 	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
 	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_SESSION_MAX_AGE", ProfilePortEnvVar, "ENVOY_LISTEN_HOST"} {
+	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_SESSION_MAX_AGE", ProfilePortEnvVar, StreamCensusListIntervalEnvVar, "ENVOY_LISTEN_HOST"} {
 		if value, ok := values[name]; ok {
 			t.Setenv(name, value)
 		} else {
@@ -204,8 +205,32 @@ func TestLoadReadsTheProfilePortOnTheListenHost(t *testing.T) {
 	}
 }
 
-// Load refuses a replica count, a byte limit, a session maximum age or a profile port its parser
-// refuses, naming the variable and the value.
+// ENVOY_STREAM_CENSUS_LIST_INTERVAL is how often the stream census reads the stream's consumer
+// list: 5 minutes when it is unset or empty, and the Go duration it holds otherwise.
+func TestLoadReadsTheStreamCensusListInterval(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		values map[string]string
+		want   time.Duration
+	}{
+		{"unset", nil, 5 * time.Minute},
+		{"empty", map[string]string{StreamCensusListIntervalEnvVar: " "}, 5 * time.Minute},
+		{"a minute and a half", map[string]string{StreamCensusListIntervalEnvVar: " 90s "}, 90 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service, err := loadWith(t, tc.values)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if service.StreamCensusListInterval != tc.want {
+				t.Fatalf("StreamCensusListInterval = %s, want %s", service.StreamCensusListInterval, tc.want)
+			}
+		})
+	}
+}
+
+// Load refuses a replica count, a byte limit, a session maximum age, a profile port or a census
+// list interval its parser refuses, naming the variable and the value.
 func TestLoadRefusesASettingItsParserRefuses(t *testing.T) {
 	for _, tc := range []struct{ name, value string }{
 		{"ENVOY_NATS_REPLICAS", "6"},
@@ -215,6 +240,10 @@ func TestLoadRefusesASettingItsParserRefuses(t *testing.T) {
 		{ProfilePortEnvVar, "-1"},
 		{ProfilePortEnvVar, "not-a-port"},
 		{ProfilePortEnvVar, "127.0.0.1:6060"},
+		{StreamCensusListIntervalEnvVar, "0s"},
+		{StreamCensusListIntervalEnvVar, "-5m"},
+		{StreamCensusListIntervalEnvVar, "5"},
+		{StreamCensusListIntervalEnvVar, "five minutes"},
 	} {
 		t.Run(tc.name+"="+tc.value, func(t *testing.T) {
 			_, err := loadWith(t, map[string]string{tc.name: tc.value})

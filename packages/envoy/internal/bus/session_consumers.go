@@ -149,6 +149,9 @@ func sessionConsumerNameOf(sessionID string) (string, error) {
 
 // SessionConsumers manages the stream's session consumers, one durable pull consumer per session
 // (SessionConsumerName), and pulls their messages, on a connection of its own (ConnectSessionConsumers).
+// It also makes the stream census's calls, which the same grant holds (census.go): the census
+// durable's create, info and pull (MakeCensusConsumer, CensusInfo, OpenCensus), the whole consumer
+// list (ListConsumers) and the read of whether a consumer is gone (ConsumerGone).
 //
 // Each consumer's info, create and delete are requests the bus confirms as a role forward's
 // publish is confirmed (requestConfirmed), so a call the NATS user may not make returns
@@ -157,12 +160,15 @@ func sessionConsumerNameOf(sessionID string) (string, error) {
 // the answers are the jetstream package's types. A pull (SessionPull) sends its own pull
 // requests, so starting one costs no API call.
 //
-// Every request it sends goes through requestConfirmed: a consumer's info, create, update and
-// delete, the consumer list, the stream read and each stored-message read. So a call made while
-// nats.go reconnects the connection waits for the connection within its ctx, and fails as
-// ErrReconnecting, `bus: NATS is reconnecting`, when ctx ends first or when a request fails while
-// the connection is still not connected. The listener answers that error as a bus that did not
-// answer (cmd/listener sessionDelivery.refused), not as a consumer it could not make.
+// Every request it sends goes through requestConfirmed but the census's pull: a consumer's info,
+// create, update and delete, the consumer list, the stream read and each stored-message read. So a
+// call made while nats.go reconnects the connection waits for the connection within its ctx, and
+// fails as ErrReconnecting, `bus: NATS is reconnecting`, when ctx ends first or when a request
+// fails while the connection is still not connected. The listener answers that error as a bus that
+// did not answer (cmd/listener sessionDelivery.refused), not as a consumer it could not make. The
+// census's open of its durable (OpenCensus, nats.go's own CONSUMER.INFO) and each of its fetches
+// (CensusPull.Fetch, a CONSUMER.MSG.NEXT) go through nats.go's jetstream package instead, the one
+// way nats.go gives a pinned pull, and name a refusal while nats.go reconnects with Reconnecting.
 type SessionConsumers struct {
 	client *Client
 	// ackWait is SessionConsumerAckWait. The tests' helpers set it past the test binary's deadline,
@@ -1025,9 +1031,15 @@ func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
 	return err
 }
 
+// consumerListPage is one page of the stream's consumer list as the server answers it (nats-server
+// v2.15.1 server/jetstream_api.go, JSApiConsumerListResponse): the consumers it read, the names of
+// those it holds and could not read (Missing), and among them the ones it does not run, with the
+// reason it gives (Offline).
 type consumerListPage struct {
 	Total     int                       `json:"total"`
 	Consumers []*jetstream.ConsumerInfo `json:"consumers"`
+	Missing   []string                  `json:"missing"`
+	Offline   map[string]string         `json:"offline"`
 	Error     *jetstream.APIError       `json:"error"`
 }
 
@@ -1044,27 +1056,70 @@ func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (co
 	return page, nil
 }
 
-// ListSessionConsumers reads every session consumer the stream holds, by session id, with the
-// paged consumer list ($JS.API.CONSUMER.LIST; nats-server v2.10.29 answers 256 consumers a page),
-// so a listener that starts relaying every session at once reads them in a few requests rather
-// than one info each (KeepListed). A list the NATS user may not make is ErrConsumerNotGranted.
-func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string]*jetstream.ConsumerInfo, error) {
-	listed := map[string]*jetstream.ConsumerInfo{}
+// listConsumers reads every page of the stream's consumer list ($JS.API.CONSUMER.LIST;
+// nats-server v2.15.1 answers 256 consumers a page) and hands read each consumer the server read,
+// once. It returns the names the server named missing, each once, and the offline ones with their
+// reasons. The server counts a page's consumers from the read's offset in name order, and a page
+// holds each of them read or missing, or both where a hub whose servers for one are all down
+// places an entry for it with its configuration and none of its position: such an entry is
+// missing and is not read. So each page starts past every name the page before held, read or
+// missing, and the read ends once that passes the server's count, or at a page that held no name:
+// a page whose consumers are all missing ends nothing. A page the server refuses, or that does not
+// come, fails the whole read, so no list a page left out of is returned. It is the one paging of
+// the list, for ListSessionConsumers and ListConsumers alike.
+func (s *SessionConsumers) listConsumers(ctx context.Context, read func(*jetstream.ConsumerInfo)) (missing []string, offline map[string]string, err error) {
+	seen := map[string]bool{}
 	for offset := 0; ; {
 		page, err := s.listConsumerPage(ctx, offset)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		for _, info := range page.Consumers {
-			if sessionID, ok := strings.CutPrefix(info.Name, sessionConsumerPrefix); ok {
-				listed[sessionID] = info
+		held := len(page.Missing)
+		for _, name := range page.Missing {
+			if !seen[name] {
+				seen[name] = true
+				missing = append(missing, name)
 			}
 		}
-		offset += len(page.Consumers)
-		if len(page.Consumers) == 0 || offset >= page.Total {
-			return listed, nil
+		for _, info := range page.Consumers {
+			if slices.Contains(page.Missing, info.Name) {
+				continue
+			}
+			held++
+			if !seen[info.Name] {
+				seen[info.Name] = true
+				read(info)
+			}
+		}
+		for name, reason := range page.Offline {
+			if offline == nil {
+				offline = map[string]string{}
+			}
+			offline[name] = reason
+		}
+		offset += held
+		if held == 0 || offset >= page.Total {
+			return missing, offline, nil
 		}
 	}
+}
+
+// ListSessionConsumers reads every session consumer the stream holds, by session id, with the
+// paged consumer list (listConsumers), so a listener that starts relaying every session at once
+// reads them in a few requests rather than one info each (KeepListed). A session consumer the
+// server names missing is not in the map, since the server read no position of it: its relay reads
+// its own consumer, and the sweep reaches it at a later pass. A list the NATS user may not make is
+// ErrConsumerNotGranted.
+func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string]*jetstream.ConsumerInfo, error) {
+	listed := map[string]*jetstream.ConsumerInfo{}
+	if _, _, err := s.listConsumers(ctx, func(info *jetstream.ConsumerInfo) {
+		if sessionID, ok := strings.CutPrefix(info.Name, sessionConsumerPrefix); ok {
+			listed[sessionID] = info
+		}
+	}); err != nil {
+		return nil, err
+	}
+	return listed, nil
 }
 
 // KeepListed is RestartAtFloor of sessionID's consumer, as info (ListSessionConsumers) listed it,
