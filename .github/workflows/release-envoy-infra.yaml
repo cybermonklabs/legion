@@ -210,7 +210,7 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          GOWORK=off CGO_ENABLED=0 GOOS="$(GOWORK=off go env GOHOSTOS)" GOARCH="$(GOWORK=off go env GOHOSTARCH)" GOFLAGS= \
+          GOWORK=off CGO_ENABLED=0 GOOS="$(GOWORK=off go env GOHOSTOS)" GOARCH="$(GOWORK=off go env GOHOSTARCH)" GOFLAGS='' \
             go build -trimpath -o "$RUNNER_TEMP/release-go" tools/bazelci/cmd/release-go/main.go
           mkdir -p out assets
           for target in $(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json); do
