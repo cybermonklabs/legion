@@ -162,48 +162,79 @@ type taskProgressPace struct {
 // than its header - is still counted; an issue whose spec the reader cannot read at all is logged
 // and counted as holding none, so one broken document does not hold the rest back. No wait of the
 // loop holds a transaction or an owner lock, and every wait and retry ends with ctx, which is
-// when the loop returns.
+// when the loop returns. Under the test hooks (Deps.TestHooks) the tick runs every
+// Deps.TaskProgressMaintenance where it names a period, and the loop takes no wake under
+// Deps.TaskProgressWakesOff (testhooks_task_progress.go); a deployment runs neither.
 func (s *Service) RunTaskProgressReconciliation(ctx context.Context, wake <-chan struct{}) {
-	tick := time.NewTicker(taskProgressMaintenance)
+	tick := time.NewTicker(s.hooks.taskProgressWorker().interval())
 	defer tick.Stop()
 	s.runTaskProgressReconciliation(ctx, wake, tick.C, taskProgressPace{firstRetry: taskProgressRoundRetryFirst})
 }
 
+// runTaskProgressReconciliation is the loop: a round, the boot round first, then a rest until the
+// next signal of wake or tick starts the next (awaitTaskProgressCause). Under the test hooks
+// (taskProgressWorker) it records each round it ends with what started it, takes no wake where
+// they turned its wakes off, and rests under a pause a test asks of it; without them each of
+// those seams does nothing.
 func (s *Service) runTaskProgressReconciliation(ctx context.Context, wake <-chan struct{}, tick <-chan time.Time, pace taskProgressPace) {
+	worker := s.hooks.taskProgressWorker()
+	wake = worker.wakeOf(wake)
+	cause := TaskProgressBoot
 	for ctx.Err() == nil {
-		s.reconcileTaskProgressRound(ctx, pace.firstRetry)
+		driftLeft := s.reconcileTaskProgressRound(ctx, pace.firstRetry)
 		if ctx.Err() != nil {
 			return
 		}
+		worker.roundEnded(cause, driftLeft)
 		if pace.resting != nil {
 			pace.resting()
 		}
-		select {
-		case <-ctx.Done():
+		var woken bool
+		if cause, woken = awaitTaskProgressCause(ctx, wake, tick, worker); !woken {
 			return
-		case <-wake:
-		case <-tick:
 		}
 	}
 }
 
+// awaitTaskProgressCause is the loop's rest between two rounds, which holds no transaction and no
+// owner lock: it waits for the next signal of wake or of tick and answers which of them starts the
+// next round, or false once ctx ends. Under the test hooks a pause asked of the worker holds the
+// loop here (taskProgressWorker.holdIfPaused), and the resume that ends the pause returns it to
+// this wait, never to a round.
+func awaitTaskProgressCause(ctx context.Context, wake <-chan struct{}, tick <-chan time.Time, worker *taskProgressWorker) (TaskProgressCause, bool) {
+	for worker.holdIfPaused(ctx) {
+		select {
+		case <-ctx.Done():
+			return "", false
+		case <-wake:
+			return TaskProgressWake, true
+		case <-tick:
+			return TaskProgressMaintenance, true
+		case <-worker.askedPause():
+		}
+	}
+	return "", false
+}
+
 // reconcileTaskProgressRound runs one round (RunTaskProgressReconciliation): a pass, then its
-// retries while drift remains.
-func (s *Service) reconcileTaskProgressRound(ctx context.Context, firstRetry time.Duration) {
+// retries while drift remains. It reports whether it gave up with drift left, which it logs; a
+// round ctx ended reports none.
+func (s *Service) reconcileTaskProgressRound(ctx context.Context, firstRetry time.Duration) (driftLeft bool) {
 	if !s.ReconcileTaskProgress(ctx) {
-		return
+		return false
 	}
 	wait := firstRetry
 	for range taskProgressRoundRetries {
 		if !sleepUnlessDone(ctx, wait) {
-			return
+			return false
 		}
 		if !s.ReconcileTaskProgress(ctx) {
-			return
+			return false
 		}
 		wait = min(2*wait, taskProgressRoundRetryCeiling)
 	}
 	s.log().Warn("dispatch: issue task progress reconciliation left drift it could not lock or record to the next wake or maintenance tick")
+	return true
 }
 
 // sleepUnlessDone waits d, and reports false when ctx ends first.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -427,6 +428,54 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL=%q (expected a positive Go duration)", invalid))
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{}); boot.TaskProgressMaintenance != 0 {
+			t.Errorf("DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE unset: TaskProgressMaintenance = %v, want 0 (the document service's minute)", boot.TaskProgressMaintenance)
+		}
+		const quick = 2 * time.Second
+		boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS":                     "1",
+			"DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": quick.String(),
+		})
+		if boot.TaskProgressMaintenance != quick {
+			t.Errorf("DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE: TaskProgressMaintenance = %v, want %v", boot.TaskProgressMaintenance, quick)
+		}
+		// Its reader: the document service main builds (documentDeps), which ticks its task
+		// progress reconciliation at it under the test hooks (docs' testhooks_task_progress_test.go).
+		if deps := documentDeps(boot, "", docs.Deps{}); deps.TaskProgressMaintenance != quick || !deps.TestHooks {
+			t.Errorf("DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE: the document service is built with TaskProgressMaintenance %v and TestHooks %t, want %v and true",
+				deps.TaskProgressMaintenance, deps.TestHooks, quick)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": invalid},
+				fmt.Sprintf("DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE=%q (expected a positive Go duration)", invalid))
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": "1m"}); boot.TaskProgressMaintenance != time.Minute {
+			t.Errorf("DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE=1m: got %v, want the default minute", boot.TaskProgressMaintenance)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": "61s"},
+			`DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE="61s" (expected at most 1m0s`)
+		refusedWith(t, map[string]string{"DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.TaskProgressWakesOff {
+			t.Error("DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF unset: TaskProgressWakesOff true")
+		}
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF": "1"})
+		if !boot.TaskProgressWakesOff {
+			t.Error("DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF=1: TaskProgressWakesOff false")
+		}
+		// Its reader: the document service main builds (documentDeps), whose task progress
+		// reconciliation takes no wake under the test hooks (docs' testhooks_task_progress_test.go).
+		if deps := documentDeps(boot, "", docs.Deps{}); !deps.TaskProgressWakesOff || !deps.TestHooks {
+			t.Errorf("DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF=1: the document service is built with TaskProgressWakesOff %t and TestHooks %t, want both true",
+				deps.TaskProgressWakesOff, deps.TestHooks)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF": "true"}); boot.TaskProgressWakesOff {
+			t.Error("DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF=true: TaskProgressWakesOff true, want only 1 to set it")
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF": "1"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
 	"DISPATCH_TEST_PROCESS_HEARTBEAT": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.ProcessHeartbeat != 0 {

@@ -97,8 +97,9 @@ Each item below names a variable, then its purpose.
   `POST /api/v1/artifacts/{id}/_test/outside-schema` writes the crafted malformed document e2e uses;
   `POST /api/v1/artifacts/{id}/_test/newer-content` appends an element no build knows, so the document holds newer content;
   `POST /api/v1/artifacts/{id}/_test/emptied-task` appends, with no editor, a task item whose first paragraph is empty and that holds a list, as a document already stored holds one;
-  `POST /api/v1/artifacts/{id}/_test/stored-version` `{markdown, yjs_update_v1_b64}` appends, with no event, a version whose stored markdown is `markdown` byte for byte and records the issue's task count from it, after seeding the tree of a browser's whole Yjs state, when given, into the document's empty live tree;
+  `POST /api/v1/artifacts/{id}/_test/stored-version` `{markdown, yjs_update_v1_b64, task_progress}` appends, with no event, a version whose stored markdown is `markdown` byte for byte and records the issue's task count from it, or with `task_progress` `uncounted` clears that count and leaves its stamp, after seeding the tree of a browser's whole Yjs state, when given, into the document's empty live tree;
   `POST /api/v1/artifacts/{id}/_test/block-cut` `{block_id, excerpt, text, text_gone}` sets, with no event, the cut a reference read shows for one block of the document to `excerpt` byte for byte, with `text` as the block's text and its sum, or with every text recorded of the block deleted;
+  `GET /api/v1/issues/_test/task-progress-worker` reads what this process's task progress worker has done, and `PUT` and `DELETE` of `/api/v1/issues/_test/task-progress-worker/pause` pause it once its round has ended and let it go again;
   and `POST /api/v1/writes/_test/slow` `{method, path, delay_ms}` makes every keyed run of that method and exact path wait `delay_ms` once its key is claimed.
   The first four act on every process serving the database, whichever one the call reached (Running more than one process, below), and the flag costs each process one more Postgres connection outside the shared pool, the one those hooks listen on.
   A hook answers at its `/api/v1` path and at `/api/v2/_test/` followed by that path without `/api/v1` and without its `/_test` segment (`POST /api/v2/_test/live/disconnect`, `POST /api/v2/_test/artifacts/{id}/outside-schema`), mounted only with this flag, and the `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`, above).
@@ -3113,6 +3114,7 @@ A process that finds it held tries again
   Every version write of this build records its count and the stamp in one statement of its own transaction, so the counts it drifts on are those an earlier build wrote, which stamp nothing, and those read by an earlier rule.
   It runs a round at start, on a wake of its own on `dispatch_events` (which every event commit notifies, whichever build made it, and the hub signals after each reconnect), and every minute (`docs.taskProgressMaintenance`), since the boot pass of an earlier build and the offline seed write counts no notification announces; a wake is only a hint, and the drift predicate is the work list.
   A round is a pass and, while drift it could not lock or record remains, up to six more passes, the first a second later and doubling to at most a minute; drift left after them is logged at WARN and left to the next wake or tick.
+  Under `DISPATCH_TEST_HOOKS=1` a test process can tick it more often (`DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE`), turn its wakes off (`DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF=1`), so that each round after the boot round is one its maintenance tick starts, and pause it, resume it and read what it has done through `/api/v1/issues/_test/task-progress-worker` (Routes, below); a deployment does none of these, and its loop ticks every minute and takes every wake.
   It takes no lease, since a process of an earlier build could hold a shared lease without doing this work: each batch of at most 50 issues reads them in a short transaction of its own, counts them with no transaction open, and writes the counts and stamps of the issues whose owner lock it takes without waiting (`store.TryLockOwners`) and whose version has not moved, in a second short transaction.
   Each of those transactions sets, in the one query that begins it, a `transaction_timeout` of 4 s, a `statement_timeout` of 1 s, a `lock_timeout` of 200 ms and an `idle_in_transaction_session_timeout` of 500 ms, under a client deadline of 4 s; a batch one of them ends writes nothing, and the next tries half as many issues, down to one.
   No bound ends a commit whose flush the storage holds, which holds any write transaction of the server.
@@ -8242,8 +8244,9 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/artifacts/{id}/_test/stored-version` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 
-  Take `{"markdown": "<text>", "yjs_update_v1_b64": "<base64>"}` and append, with no event, a version whose stored markdown is `markdown` byte for byte, recording the issue's task count from it in the same transaction; with `yjs_update_v1_b64`, a browser's whole Yjs state of the document, first write its tree, read inside the schema, into the document's live tree, which must hold nothing.
-  `200 {"version": {...}}`, `400 INVALID_BODY` for markdown whose task items the reader cannot count (nested past its bounds) and for a tree that does not decode, depends on state it does not carry, or is outside the schema, and `409 PRECONDITION_FAILED` for a document whose live tree holds anything; a refusal stores nothing.
+  Take `{"markdown": "<text>", "yjs_update_v1_b64": "<base64>", "task_progress": "counted" | "uncounted"}` and append, with no event, a version whose stored markdown is `markdown` byte for byte; with `yjs_update_v1_b64`, a browser's whole Yjs state of the document, first write its tree, read inside the schema, into the document's live tree, which must hold nothing.
+  With `task_progress` `counted`, the default where it is absent, it records the issue's task count from the markdown, and its stamp, in the same transaction; with `uncounted` it counts nothing, before or after the insert, and clears the issue's three count columns together, leaving its row of `issue_task_progress_rules` as it stood, so the version stands uncounted until a reconciliation, of this build or of an earlier one, counts it by its own rule (`docs.SeedUncounted`).
+  `200 {"version": {...}}`, `400 INVALID_BODY` for markdown whose task items the reader cannot count (nested past its bounds) where the hook counts them, for another `task_progress`, and for a tree that does not decode, depends on state it does not carry, or is outside the schema, and `409 PRECONDITION_FAILED` for a document whose live tree holds anything; a refusal stores nothing.
   A fixture writer: what it stores says nothing of what a writer accepts.
   Not mounted otherwise.
 
@@ -8317,6 +8320,26 @@ Each item below names a path with its method and identity, then its purpose.
   `{"queued": [{subject, dedupe_key, event_id, source, payload_summary, payload, urgency}]}`.
   A process with `DISPATCH_NATS_DISABLED=1` keeps them in its own memory, where this route reads them.
   A process with NATS publishes them to the stream, and answers `404 QUEUED_ON_BUS` here.
+  Not mounted otherwise.
+
+- `/api/v1/issues/_test/task-progress-worker` (GET; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  What this process's task progress worker (`docs.Service.RunTaskProgressReconciliation`) has done since the process started:
+  `{"boot_done": bool, "pause": "running" | "pausing" | "paused", "rounds": n, "last_round": {"number": n, "cause": "boot" | "wake" | "maintenance", "drift_left": bool} | null, "maintenance": "<Go duration>", "wakes": bool}` - whether its boot round has ended, where a pause of it stands (`pausing` while a pause is asked and its round has not ended), how many rounds it has ended, the last of them with what started it and whether it gave up with drift left, the period of its maintenance tick (`DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE`), and whether it takes its wakes (`DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF`).
+  It reads the process the call reached, not every process, and `404 TEST_HOOKS_OFF` where the document service carries no test hooks.
+  Not mounted otherwise.
+
+- `/api/v1/issues/_test/task-progress-worker/pause` (PUT; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  Pause the task progress worker of the process the call reached, and answer its state, as the GET above answers it, once the worker holds at rest under the pause: after the round it ran as the pause was asked has ended, the boot round included, with no transaction and no owner lock of its own open.
+  A held worker runs no round, whatever wakes or ticks arrive, until the pause ends; the call waits for the worker as long as the request lasts, and a request that ends first withdraws the pause.
+  `409 PAUSE_ARMED` when a pause is asked or held already, `404 PAUSE_NOT_ARMED` when a resume withdrew this pause before the worker came to rest under it.
+  Not mounted otherwise.
+
+- `/api/v1/issues/_test/task-progress-worker/pause` (DELETE; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  End the pause of the task progress worker of the process the call reached, and answer its state: a held worker goes back to its wait for its wake or its tick, and the resume runs no round and signals no wake, so its next round is the one the next wake or tick starts; a pause it had not come to rest under is withdrawn.
+  `404 PAUSE_NOT_ARMED` when no pause is asked or held.
   Not mounted otherwise.
 
 - `/ws/live` (GET; cookie, trusted header, or bearer)
@@ -11280,3 +11303,14 @@ DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD
 ```
 
 "Two builds at once", above, says what the two-build test runs and why it needs the first-rollout build.
+
+The task progress rollout rows (`cmd/dispatch/twobuild_task_progress_test.go`, tag `taskprogressroll`) run this checkout's own commit, built and stamped by `build-dispatch-build.sh`, beside the build of `main` at `f6e969538d9747d457ad3cf40e39593b7e7e07c6`, whose reader counted a box that opens a heading as a task, and no other: each fails a `DISPATCH_PREVIOUS_BUILD` of another commit and a `DISPATCH_CURRENT_BUILD` that is not of the commit `git rev-parse HEAD` names.
+They share the two-build suite's harness, `twobuild_harness_test.go`, which carries no tag so that either tag builds it, and are left out of the two-build lane by their own tag; they drive the head's task progress worker through its test hooks (Routes, `/api/v1/issues/_test/task-progress-worker`).
+
+```sh
+bash scripts/build-dispatch-build.sh --commit f6e969538d9747d457ad3cf40e39593b7e7e07c6 --out "$TMPDIR/dispatch-pinned"
+bash scripts/build-dispatch-build.sh --commit "$(git rev-parse HEAD)" --out "$TMPDIR/dispatch-head"
+DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-pinned" DISPATCH_CURRENT_BUILD="$TMPDIR/dispatch-head" \
+  go test -tags 'twobuild taskprogressroll' -count=1 -timeout 30m -v \
+  -run '^TestTaskProgress(RuleUpgradeFromCapturedMain|LateOldReconciliationDuringRollout)$' ./cmd/dispatch
+```

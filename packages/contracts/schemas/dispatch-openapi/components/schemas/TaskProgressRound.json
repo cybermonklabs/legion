@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "cause": {
+      "enum": [
+        "boot",
+        "wake",
+        "maintenance"
+      ],
+      "type": "string"
+    },
+    "drift_left": {
+      "type": "boolean"
+    },
+    "number": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "number",
+    "cause",
+    "drift_left"
+  ],
+  "type": "object"
+}

@@ -105,6 +105,44 @@ func TestTheStoredVersionHookStoresTheExactMarkdown(t *testing.T) {
 	}
 }
 
+// Under "task_progress": "uncounted" the hook stores the markdown byte for byte and counts
+// nothing: the issue reads no task count, its stored count names no version, and its stamp still
+// names the version the issue was created with. A task_progress the hook does not take is 400
+// INVALID_BODY and stores nothing.
+func TestTheStoredVersionHookLeavesAnUncountedVersionUncounted(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
+	issue := createInteractionIssue(t, handler, "TEST", "Uncounted versions", "- [ ] one\n")
+	spec := issue.PrimaryArtifactID
+	awaitSettled(t, database, spec)
+	const source = "- # [x] words\n"
+	number := seedStoredVersionThroughHook(t, handler, spec, map[string]any{"markdown": source, "task_progress": "uncounted"})
+	if number != 2 {
+		t.Fatalf("the hook answered version %d, want 2, the one after the spec's first", number)
+	}
+	if markdown := hookVersionMarkdown(t, database, spec, number); markdown != source {
+		t.Fatalf("version %d stores %q, want %q byte for byte", number, markdown, source)
+	}
+	if counted := hookTasksVersion(t, database, issue.Key); counted != -1 {
+		t.Fatalf("the issue's task count names version %d after the uncounted seed, want none", counted)
+	}
+	wantNull(t, "the uncounted version's tasks", progressOf(t, handler, issue.Key).Tasks)
+	var stamped int
+	if err := database.Pool.QueryRow(context.Background(),
+		`select counted_version from issue_task_progress_rules where issue_key = $1`, issue.Key).Scan(&stamped); err != nil || stamped != 1 {
+		t.Fatalf("the issue's stamp names version %d (%v) after the uncounted seed, want version 1, which its creation counted", stamped, err)
+	}
+
+	refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/_test/stored-version",
+		map[string]any{"markdown": source, "task_progress": "later"}, "alice")
+	if refused.Code != http.StatusBadRequest || decodeBody[refusedAnswer](t, refused).Code != "INVALID_BODY" {
+		t.Fatalf("a task_progress the hook does not take answered %d %s, want 400 INVALID_BODY", refused.Code, refused.Body.String())
+	}
+	if versions := hookVersionCount(t, database, spec); versions != 2 {
+		t.Fatalf("the spec holds %d versions after the refusal, want the 2 it held", versions)
+	}
+}
+
 // With a browser's whole Yjs state beside the markdown, the hook writes that tree into an empty
 // document's live tree before the version: the stored tree reads back as the browser's, block ids
 // included, once the hook answers and once the settlement its append left owed has run, and the

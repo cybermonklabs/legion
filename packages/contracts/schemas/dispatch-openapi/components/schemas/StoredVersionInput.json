@@ -6,6 +6,13 @@
         "string"
       ]
     },
+    "task_progress": {
+      "enum": [
+        "counted",
+        "uncounted"
+      ],
+      "type": "string"
+    },
     "yjs_update_v1_b64": {
       "format": "base64",
       "type": "string"

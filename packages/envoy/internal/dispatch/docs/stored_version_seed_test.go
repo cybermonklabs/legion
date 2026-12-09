@@ -38,7 +38,7 @@ func TestASeededVersionHoldsItsMarkdownAndTheBrowsersTree(t *testing.T) {
 	key := seedUncountedIssue(t, database, 1, "")
 	artifactID := primaryDocumentOf(t, database, key)
 
-	version, err := service.SeedStoredVersionForTest(ctx, artifactID, fixture.Markdown, fixture.Update)
+	version, err := service.SeedStoredVersionForTest(ctx, artifactID, fixture.Markdown, fixture.Update, SeedCounted)
 	if err != nil {
 		t.Fatalf("seed the version and the tree: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestASeededVersionWhoseTasksCannotBeCountedStoresNothing(t *testing.T) {
 	service := newStoredVersionSeedService(t, database)
 	key := seedUncountedIssue(t, database, 1, "")
 	artifactID := primaryDocumentOf(t, database, key)
-	if _, err := service.SeedStoredVersionForTest(ctx, artifactID, "- [x] one\n- [ ] two\n", nil); err != nil {
+	if _, err := service.SeedStoredVersionForTest(ctx, artifactID, "- [x] one\n- [ ] two\n", nil, SeedCounted); err != nil {
 		t.Fatalf("seed the counted version: %v", err)
 	}
 	if done, total, counted := taskCount(t, database, key); done != 1 || total != 2 || counted != 2 {
@@ -91,7 +91,7 @@ func TestASeededVersionWhoseTasksCannotBeCountedStoresNothing(t *testing.T) {
 		{"the markdown alone", nil},
 		{"the markdown with a browser's tree", corpusDocument(t, "task-form-checked-heading").Update},
 	} {
-		_, err := service.SeedStoredVersionForTest(ctx, artifactID, deep, seed.tree)
+		_, err := service.SeedStoredVersionForTest(ctx, artifactID, deep, seed.tree, SeedCounted)
 		if !errors.Is(err, ErrSeedMarkdownUncounted) {
 			t.Fatalf("%s: the seed answered %v, want ErrSeedMarkdownUncounted", seed.name, err)
 		}
@@ -109,6 +109,55 @@ func TestASeededVersionWhoseTasksCannotBeCountedStoresNothing(t *testing.T) {
 			t.Fatalf("%s: the document holds %d stored updates after the refusal, want none", seed.name, updates)
 		}
 	}
+}
+
+// An uncounted seed stores its version byte for byte and counts nothing: it clears the issue's
+// three count columns together, leaves the stamp naming the version the last count read, and
+// leaves the issue drift. It takes no count of the markdown at all, so a source the reader cannot
+// count is seeded as any other is. A mode the seed does not know stores nothing.
+func TestAnUncountedSeededVersionLeavesTheIssueUncounted(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	service := newStoredVersionSeedService(t, database)
+	key := seedUncountedIssue(t, database, 1, "")
+	artifactID := primaryDocumentOf(t, database, key)
+	if _, err := service.SeedStoredVersionForTest(ctx, artifactID, "- [x] one\n- [ ] two\n", nil, SeedCounted); err != nil {
+		t.Fatalf("seed the counted version: %v", err)
+	}
+	requireCounted(t, database, key, 1, 2, 2)
+
+	for _, seeded := range []struct {
+		number   int
+		markdown string
+	}{
+		{3, "- # [x] words\n"},
+		{4, strings.Repeat("> ", 200) + "- [x] deep\n"},
+	} {
+		version, err := service.SeedStoredVersionForTest(ctx, artifactID, seeded.markdown, nil, SeedUncounted)
+		if err != nil {
+			t.Fatalf("seed version %d uncounted: %v", seeded.number, err)
+		}
+		if version.Number != seeded.number {
+			t.Fatalf("the uncounted seed answered version %d, want %d", version.Number, seeded.number)
+		}
+		if stored := storedVersionMarkdown(t, database, artifactID, seeded.number); stored != seeded.markdown {
+			t.Fatalf("version %d stores %q, want %q byte for byte", seeded.number, stored, seeded.markdown)
+		}
+		requireUncounted(t, database, key)
+		if stamped, rule := taskStamp(t, database, key); stamped != 2 || rule != TaskProgressRule {
+			t.Fatalf("after version %d the stamp names version %d by %q, want version 2 by %q, as the counted seed left it",
+				seeded.number, stamped, rule, TaskProgressRule)
+		}
+	}
+
+	if _, err := service.SeedStoredVersionForTest(ctx, artifactID, "- [x] one\n", nil, SeedTaskProgress("later")); !errors.Is(err, ErrSeedTaskProgress) {
+		t.Fatalf("a seed of an unknown task progress answered %v, want ErrSeedTaskProgress", err)
+	}
+	if versions := storedVersionCount(t, database, artifactID); versions != 4 {
+		t.Fatalf("the document holds %d versions after the refused seed, want the 4 it held", versions)
+	}
+	requireUncounted(t, database, key)
 }
 
 // newStoredVersionSeedService is a document service on database that settles a document 20 ms

@@ -102,23 +102,54 @@ var (
 	// ErrSeedMarkdownUncounted refuses markdown SeedStoredVersionForTest is given whose task items
 	// the reader cannot count (RecordTaskProgressMarkdown): markdown nested past its bounds.
 	ErrSeedMarkdownUncounted = errors.New("the seeded markdown's task items cannot be counted")
+	// ErrSeedTaskProgress refuses a SeedTaskProgress SeedStoredVersionForTest does not know.
+	ErrSeedTaskProgress = errors.New(`the seed's task progress is neither "counted" nor "uncounted"`)
 )
+
+// SeedTaskProgress is what SeedStoredVersionForTest does with the task count of the issue whose
+// primary document the seeded version is of.
+type SeedTaskProgress string
+
+const (
+	// SeedCounted records this build's count of the version's markdown, and its stamp, in the
+	// version's transaction (RecordTaskProgressMarkdown), as issue creation and an upload record
+	// theirs: the mode of the form fixtures.
+	SeedCounted SeedTaskProgress = "counted"
+	// SeedUncounted counts nothing: it clears the issue's three count columns together, as the
+	// migration that added them left every row, and leaves the stamp as it stood, absent or naming
+	// the version an earlier count read (clearSeededTaskProgress). The issue is then drift
+	// (TaskProgressDrift) to this build and to every earlier one, whose reconciliation counts it by
+	// its own rule: the fixture of a row in which a process of an earlier build writes the count.
+	SeedUncounted SeedTaskProgress = "uncounted"
+)
+
+// clearSeededTaskProgress clears the count of the issue whose primary document is $1, its three
+// columns in one update as their constraint holds them (issues_task_progress_complete), and
+// writes no stamp: SeedUncounted's write, after the version's insert. A document that is no
+// issue's primary updates no row.
+const clearSeededTaskProgress = `
+	update issues set tasks_done = null, tasks_total = null, tasks_version = null
+	where key = (select issue_key from artifacts where id = $1 and is_primary)`
 
 // SeedStoredVersionForTest appends to artifactID's history one version whose stored markdown is
 // markdown byte for byte, with no event, as the offline seed (cmd/dispatch-seed) writes a
-// document's versions, and records the issue's task count from that markdown in the same
+// document's versions, and does with the issue's task count what progress says, in the same
 // transaction. No parse a write makes reads markdown, so a test stores the spelling a fixture
 // holds - a CRLF line end, a form the read-back refuses, a control no writer of this build
 // stores - and every route that reads a version reads it as stored. It is mounted only through
 // Dispatch's test-hook route, and it is fixture provenance: a version it wrote says nothing of
 // what a writer accepts.
 //
-// The count is recorded by RecordTaskProgressMarkdown, after the version's insert, as issue
-// creation and an upload record theirs. Markdown whose task items the reader cannot count at all
-// (nested past its bounds, pmdoc.ErrSchema) is refused, ErrSeedMarkdownUncounted, and the
-// transaction rolls back, so no version stands without the count its markdown gives. With a tree
-// the count is taken once before the tree is written too, since the room stores the tree apart
-// from this transaction and its rollback would not take the tree back.
+// Under SeedCounted the count is recorded by RecordTaskProgressMarkdown, after the version's
+// insert, as issue creation and an upload record theirs. Markdown whose task items the reader
+// cannot count at all (nested past its bounds, pmdoc.ErrSchema) is refused,
+// ErrSeedMarkdownUncounted, and the transaction rolls back, so no version stands without the
+// count its markdown gives. With a tree the count is taken once before the tree is written too,
+// since the room stores the tree apart from this transaction and its rollback would not take the
+// tree back. Under SeedUncounted no count is taken at all, before or after the insert: the
+// issue's count is cleared (clearSeededTaskProgress) and its stamp left as it stood, so the
+// version stands uncounted until a reconciliation counts it. Any other progress is
+// ErrSeedTaskProgress.
 //
 // The version carries no render stamp (RenderStamp), so a read of the document's text renders
 // its tree, and it records the head of the stored history it is written at: a settlement owed
@@ -139,11 +170,16 @@ var (
 // takes that lock, runs after the version and writes none. The document's lock
 // (lockDocumentRoom), which the room's append takes too, comes once the room has stored the tree,
 // and the head is read under it.
-func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, markdown string, tree []byte) (model.Version, error) {
+func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, markdown string, tree []byte, progress SeedTaskProgress) (model.Version, error) {
+	if progress != SeedCounted && progress != SeedUncounted {
+		return model.Version{}, fmt.Errorf("%w: %q", ErrSeedTaskProgress, progress)
+	}
 	var seed pmdoc.ValidDocument
 	if len(tree) > 0 {
-		if _, err := pmdoc.CountTasksMarkdown(markdown); err != nil {
-			return model.Version{}, uncountedSeed(err)
+		if progress == SeedCounted {
+			if _, err := pmdoc.CountTasksMarkdown(markdown); err != nil {
+				return model.Version{}, uncountedSeed(err)
+			}
 		}
 		var err error
 		if seed, err = seedTree(tree); err != nil {
@@ -174,8 +210,15 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	if err != nil {
 		return model.Version{}, err
 	}
-	if err := RecordTaskProgressMarkdown(ctx, tx, artifactID, markdown); err != nil {
-		return model.Version{}, uncountedSeed(err)
+	switch progress {
+	case SeedCounted:
+		if err := RecordTaskProgressMarkdown(ctx, tx, artifactID, markdown); err != nil {
+			return model.Version{}, uncountedSeed(err)
+		}
+	case SeedUncounted:
+		if err := writeExec(ctx, tx, "clear the seeded issue's task progress", clearSeededTaskProgress, artifactID); err != nil {
+			return model.Version{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.Version{}, fmt.Errorf("commit the seeded version: %w", err)

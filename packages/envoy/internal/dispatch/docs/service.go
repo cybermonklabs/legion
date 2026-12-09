@@ -106,6 +106,16 @@ type Deps struct {
 	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
 	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
 	TestHooks bool
+	// TaskProgressMaintenance is how often the task progress reconciliation runs a round with no
+	// wake (RunTaskProgressReconciliation), in place of taskProgressMaintenance's minute; zero is
+	// that minute. TaskProgressWakesOff turns off the loop's wakes on dispatch_events, so a round
+	// runs at start and at each maintenance tick alone. The service reads both only with
+	// TestHooks, as the task progress worker's test hook state (testhooks_task_progress.go), and
+	// ignores them without it; cmd/dispatch sets them only from
+	// DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE and DISPATCH_TEST_TASK_PROGRESS_WAKES_OFF, which it
+	// refuses without DISPATCH_TEST_HOOKS=1, and a deployment leaves both unset.
+	TaskProgressMaintenance time.Duration
+	TaskProgressWakesOff    bool
 	// EditNoticeQuiet is how long a document stays quiet after a person's last settled version
 	// before its edit notice goes (recordEditNotice, RunEditNotices); zero means 30 s.
 	EditNoticeQuiet time.Duration
@@ -1177,6 +1187,8 @@ func New(deps Deps) *Service {
 	}
 	if deps.TestHooks {
 		service.hooks = newTestHooks()
+		service.hooks.taskProgress.maintenance = deps.TaskProgressMaintenance
+		service.hooks.taskProgress.wakesOff = deps.TaskProgressWakesOff
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
 	// The store tells the queue of every append it commits and every load it reads; a store that
