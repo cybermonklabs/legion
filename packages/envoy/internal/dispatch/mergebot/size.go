@@ -3,6 +3,7 @@ package mergebot
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,8 +14,8 @@ import (
 type GroupSizes map[string]int
 
 // ParseGroupSizes reads comma-separated owner/name=<N> entries. Names are trimmed,
-// lowercased, in repos and unique; N is a whole number of at least 1. A blank
-// setting is allowed only when no repository is in print mode.
+// lowercased, in repos and unique; N is from 1 through PostgreSQL integer's maximum,
+// 2147483647. A blank setting is allowed only when no repository is in print mode.
 func ParseGroupSizes(raw string, repos []string, modes Modes) (GroupSizes, error) {
 	var sizes GroupSizes
 	if strings.TrimSpace(raw) != "" {
@@ -30,6 +31,8 @@ func ParseGroupSizes(raw string, repos []string, modes Modes) (GroupSizes, error
 			switch {
 			case err != nil || n < 1:
 				return nil, fmt.Errorf("entry %q: N must be a whole number of at least 1", entry)
+			case n > math.MaxInt32:
+				return nil, fmt.Errorf("entry %q: N must be at most %d", entry, math.MaxInt32)
 			case !slices.Contains(repos, repo):
 				return nil, fmt.Errorf("entry %q: %s is not one of the merge window's repositories", entry, repo)
 			}
