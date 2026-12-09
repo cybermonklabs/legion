@@ -1,6 +1,8 @@
 kind: Added
 body: |-
   Set `answers` to let the daemon answer for stopped Oh My Pi agents on their own sessions.
+  A message that the daemon does not answer for a released agent wakes the agent's own claim, also a numbered agent's such as `implementer-2`.
+  The message goes to the role topic of that claim when its woken session holds the role.
   Each question reads the asking agent's configured fallback chains and complete raw merged model roles from its launch overlays in one pinned Oh My Pi `config list --json` run, keeping both key orders and every role value, including arrays and nulls.
   The engine writes the raw roles, except its own judge assignment; the answering Oh My Pi normalizes them and gives the default chain to each assigned role without its own chain.
   Provider refusals use those chains: where two keys match the refused model equally, the first key's chain applies, and a role-keyed chain such as `vision` applies through the agent's assignment.

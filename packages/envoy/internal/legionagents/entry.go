@@ -156,7 +156,7 @@ func ValidateRoleToken(token string) error {
 		return invalid("role_token is %d bytes, past %d", len(token), limit)
 	}
 	if _, _, _, ok := legionclaim.CutClaimToken(token); !ok {
-		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role>", token)
+		return invalid("role_token %q is not legion-<legion_project>-<issue>-<agent>", token)
 	}
 	return nil
 }

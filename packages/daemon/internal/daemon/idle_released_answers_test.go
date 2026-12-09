@@ -616,6 +616,122 @@ func TestIdleReleasedAgentsWakeRowIsWrittenOnceAndThePauseHoldsIt(t *testing.T) 
 	}
 }
 
+// releaseNumberedImplementer starts `…-implementer-2`, a numbered agent of LEGION-208's implementer
+// role, beside the rig's implementer, registered and ready on session (launchedClaimAs). Then it
+// releases that agent as the rig's idle release released the implementer, so the role holds two
+// released claims, each on a session of its own. It answers the agent's claim token and machine.
+func (r *releasedRig) releaseNumberedImplementer(session string) (claim.Token, *supervise.Machine) {
+	r.t.Helper()
+	token := secondAgentToken(r.t, releasedIssue, claim.RoleImplementer)
+	machine := launchedClaimAs(r.t, r.runner.supervisor, releasedIssue, releasedIssue, claim.RoleImplementer, session, token)
+	if err := machine.Handle(r.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByReleased,
+		Reason: "the issue's idle pod is released"}); err != nil {
+		r.t.Fatalf("release %s: %v", token, err)
+	}
+	if got := machine.Claim(); !got.Released() || got.Session != session {
+		r.t.Fatalf("%s is %s by %q on %q, want released with its session %s", token, got.State, got.SuspendedBy, got.Session, session)
+	}
+	// The outbox's wake checks the claim row as well as the supervisor's published view.
+	if err := r.st.PutClaim(r.ctx, machine.Claim()); err != nil {
+		r.t.Fatalf("record the released %s: %v", token, err)
+	}
+	return token, machine
+}
+
+// A message for a released numbered agent of a role (`…-implementer-2`) reaches that agent and no
+// other claim of the role. The wake names the agent's own claim (answerloop.Wake.Token), and
+// releasedWakes queues that claim on the row unchanged (record.AgentMessage.Claim). The row's
+// delivery (agentMessage, record.ClaimOrOwn) wakes that claim alone and, once its woken session
+// holds its role, publishes the message once on that claim's role topic. The role's own claim,
+// `…-implementer`, released beside it, is neither launched nor told. A wake that names no claim
+// queues the row a daemon before that field queued, and that row is for the role's own claim: its
+// delivery wakes and tells `…-implementer` alone, and launches nothing of `…-implementer-2`.
+//
+// The test reads the queued row's claim back before the delivery and reports a wrong claim without
+// stopping. So a producer that drops the wake's claim fails the first case twice: by the claim its
+// row names, and by the role's own claim that the delivery then wakes. An executor that resolves
+// the role's own token whatever the row names fails the first case by the claim it wakes.
+func TestAReleasedNumberedAgentsWakeIsQueuedAndDeliveredToItsOwnClaim(t *testing.T) {
+	t.Parallel()
+	const numberedSession = "ses-implementer-2"
+	// roleClaim is one released claim of the implementer role and the session it records.
+	type roleClaim struct {
+		token   claim.Token
+		machine *supervise.Machine
+		session string
+	}
+	// names is whether the wake names the numbered agent's claim. A wake that names none queues the
+	// row a daemon before the claim field queued.
+	for _, tc := range []struct {
+		name  string
+		names bool
+	}{
+		{name: "a wake that names implementer-2", names: true},
+		{name: "a wake that names no claim, as a daemon before the claim field queued it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newReleasedRig(t, stopByIdleRelease)
+			numbered, numberedMachine := r.releaseNumberedImplementer(numberedSession)
+			spawns := len(r.rt.CallsOf("Spawn"))
+			own, second := roleClaim{r.token, r.machine, releasedSession}, roleClaim{numbered, numberedMachine, numberedSession}
+			// named is the claim the wake names, target the claim its row is for, and other the
+			// role's other released claim, which nothing may reach.
+			named, target, other := claim.Token(""), own, second
+			if tc.names {
+				named, target, other = numbered, second, own
+			}
+			sessionFile := target.machine.Claim().SessionFile
+			const text = "Rebase on main before the next push."
+			wakes := releasedWakes{outbox: r.runner, now: time.Now, log: quietLogger()}
+			if err := wakes.Wake(r.ctx, answerloop.Wake{Key: answerloop.QuestionID("legion", "dispatch:m-2", string(named)), Issue: releasedIssue,
+				Role: claim.RoleImplementer, Token: named, Session: target.session, Text: text}); err != nil {
+				t.Fatalf("queue the message for the released agent: %v", err)
+			}
+			messages := r.agentMessages()
+			if len(messages) != 1 {
+				t.Fatalf("agent_message rows = %+v; want the one row the wake queued", messages)
+			}
+			if messages[0].Claim != named {
+				t.Errorf("the queued row names the claim %q; want %q, the claim the wake names", messages[0].Claim, named)
+			}
+
+			if err := r.runner.RunOnce(r.ctx); err != nil {
+				t.Fatalf("the row's first attempt: %v", err)
+			}
+			if woken, passed := len(resumesOf(r.rt, target.token)), len(resumesOf(r.rt, other.token)); woken != 1 || passed != 0 ||
+				target.machine.Claim().Released() || r.rows(record.OutboxKindAgentMessage) != 1 {
+				t.Fatalf("the row's first attempt resumed %s %d times and %s %d times and left %d rows; want %s woken once, %s left alone and the row waiting for the woken session",
+					target.token, woken, other.token, passed, r.rows(record.OutboxKindAgentMessage), target.token, other.token)
+			}
+			generation := target.machine.View().Generation
+			if err := target.machine.Handle(r.ctx, supervise.RequestRegister{Claim: target.token, Generation: generation, Session: target.session,
+				SessionFile: sessionFile}); err != nil {
+				t.Fatalf("register the woken %s: %v", target.token, err)
+			}
+			if err := target.machine.Handle(r.ctx, supervise.RequestReady{Claim: target.token, Generation: generation, Session: target.session}); err != nil {
+				t.Fatalf("ready the woken %s: %v", target.token, err)
+			}
+			r.publisher.holds(string(target.token), target.session)
+			r.runner.now = func() time.Time { return time.Now().Add(time.Minute) }
+			if err := r.runner.RunOnce(r.ctx); err != nil {
+				t.Fatalf("the row's next attempt: %v", err)
+			}
+			topic := notify.RoleTopicPrefix + string(target.token)
+			if _, delivered := r.publisher.snapshot(); len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != text ||
+				r.rows(record.OutboxKindAgentMessage) != 0 {
+				t.Fatalf("delivered %+v with %d rows left; want the message on %s once and the row ended", delivered,
+					r.rows(record.OutboxKindAgentMessage), topic)
+			}
+			if resumed, spawned := len(resumesOf(r.rt, other.token)), len(r.rt.CallsOf("Spawn"))-spawns; resumed != 0 || spawned != 0 ||
+				!other.machine.Claim().Released() {
+				t.Fatalf("%s was resumed %d times beside %d new spawns and is %s by %q; want nothing launched and the claim still released",
+					other.token, resumed, spawned, other.machine.Claim().State, other.machine.Claim().SuspendedBy)
+			}
+		})
+	}
+}
+
 // queuedNotice is an outbox row of LEGION-208 that carries a notice: the row's kind, which says
 // whom the notice goes to (an architect's notice, or the controller's), and its payload.
 type queuedNotice struct {

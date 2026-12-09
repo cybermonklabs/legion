@@ -21,9 +21,11 @@ const releasedAgentSource = string(record.OutboxKindAgentMessage)
 
 // releasedWakes gives a message to an agent whose claim the daemon released (answerloop.Wakes):
 // in one transaction it marks the message given by its key and queues one agent_message row on
-// the agent's issue (record.AgentMessage), which the outbox delivers as it delivers a
-// merge-queue removal: it wakes the claim, and publishes the message to the role's topic once the
-// woken session holds the role (agentMessage). A project's pause holds the row until the resume.
+// the agent's issue (record.AgentMessage). The row names the agent's own claim, which the wake
+// names (answerloop.Wake.Token), a numbered agent's such as `…-implementer-2` included.
+// The outbox delivers the row as it delivers a merge-queue removal: it wakes that claim, and
+// publishes the message to that claim's role topic once its woken session holds the role
+// (agentMessage). A project's pause holds the row until the resume.
 // A redelivery, and a restart's, finds the mark and queues nothing more. The outbox's records
 // wake the outbox once the transaction commits (projectRecords). A decision the message carries
 // (answerloop.Wake.Decision) rides on the row (record.AgentMessage.Decision), so that it reaches
@@ -51,8 +53,8 @@ func (w releasedWakes) Wake(ctx context.Context, wake answerloop.Wake) error {
 		if err != nil || !fresh {
 			return err
 		}
-		row, err := record.NewOutboxRow(wake.Issue, record.AgentMessage{Role: wake.Role, Session: wake.Session, Text: wake.Text,
-			Decision: wake.Decision}, w.now())
+		row, err := record.NewOutboxRow(wake.Issue, record.AgentMessage{Role: wake.Role, Claim: wake.Token, Session: wake.Session,
+			Text: wake.Text, Decision: wake.Decision}, w.now())
 		if err != nil {
 			return fmt.Errorf("the message %s for the released %s: %w", wake.Key, wake.Session, err)
 		}
@@ -70,13 +72,15 @@ func (w releasedWakes) Wake(ctx context.Context, wake answerloop.Wake) error {
 
 // agentMessage publishes the message of an agent_message row (record.AgentMessage), one the
 // answer loop does not answer for an agent whose claim the daemon released (releasedWakes), to
-// the Envoy topic of that agent's role on the row's issue, and to nothing else. The row is
-// delivered as deliverHeld delivers a held message: a released claim is woken, and the row waits
-// on its backoff, or for the turn of a launch the wake pacing holds (parkedWait), until a session
-// holds the role, and then publishes once. The row and not the listener keeps the message: a kept
-// copy lives one hour from its publish, which a wake the pacing or a pause holds can outlast. A
-// project's pause holds the row (record.pauseHolds), and the row's first attempt after the resume
-// wakes the role with that pause's held wake (record.OutboxRow.HeldByPause).
+// the Envoy role topic of the claim the row names (record.AgentMessage.Claim), a numbered agent's
+// included, and to nothing else. A row that names no claim, as a daemon before that field queued
+// it, is for its role's own claim on the row's issue (record.ClaimOrOwn). The row is delivered
+// as deliverHeld delivers a held message: that claim is woken where it is released, and the row
+// waits on its backoff, or for the turn of a launch the wake pacing holds (parkedWait), until a
+// session holds the role, and then publishes once. The row and not the listener keeps the
+// message: a kept copy lives one hour from its publish, which a wake the pacing or a pause holds
+// can outlast. A project's pause holds the row (record.pauseHolds), and the row's first attempt
+// after the resume wakes the role with that pause's held wake (record.OutboxRow.HeldByPause).
 //
 // Each attempt first finishes the row undelivered, with one log line naming why, once no wake can
 // bring the claim back: the issue is not recorded, or it has left the workflow or its tree
@@ -94,8 +98,9 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, payload
 	if r.supervisor == nil {
 		return errors.New("agent message executor has no claim supervisor")
 	}
-	// The row names no claim (record.AgentMessage), so it stands for its role's own token.
-	token, err := record.ClaimOrOwn(r.project, row.Issue, payload.Role, "")
+	// The row names the agent's own claim, a numbered agent's too. A row that a daemon before the
+	// field queued names none, and stands for its role's own token.
+	token, err := record.ClaimOrOwn(r.project, row.Issue, payload.Role, payload.Claim)
 	if err != nil {
 		return fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
 	}
