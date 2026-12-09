@@ -712,7 +712,7 @@ func Node(ctx context.Context, q Queryer, who model.Actor, kind, id string, byRe
 // to side of an edge addresses them (TargetOf), so an artifact's id is its ref_key, as in
 // TargetNames.
 func Nodes(ctx context.Context, q Queryer, who model.Actor, targets []Target) (map[Target]model.GraphNode, error) {
-	resolved, err := resolveTargets(ctx, q, who, true, noScopes, targets)
+	resolved, err := resolveTargets(ctx, q, who, true, targets)
 	if err != nil {
 		return nil, err
 	}
@@ -737,7 +737,7 @@ type ExcerptedNode struct {
 // is its ref_key, as in TargetNames; origins are the server's, whose dashboard URLs each excerpt
 // is cut around as references (excerptOf).
 func ExcerptedNodes(ctx context.Context, q Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]ExcerptedNode, error) {
-	resolved, err := resolveTargets(ctx, q, who, true, noScopes, targets)
+	resolved, err := resolveTargets(ctx, q, who, true, targets)
 	if err != nil {
 		return nil, err
 	}
@@ -807,7 +807,7 @@ type TargetName struct {
 // nothing, whose post targets does not name too, costs one statement more per kind of post,
 // which reads whether its post was deleted.
 func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetName, error) {
-	nodes, err := resolveTargets(ctx, q, who, true, noScopes, targets)
+	nodes, err := resolveTargets(ctx, q, who, true, targets)
 	if err != nil {
 		return nil, err
 	}
@@ -856,7 +856,7 @@ type TargetNode struct {
 // It applies the node rule alone: whether who may see the project a node belongs to is the
 // project rule's (access), which a caller that reads across projects asks beside it.
 func TargetNodes(ctx context.Context, q Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetNode, error) {
-	nodes, err := resolveTargets(ctx, q, who, false, noScopes, targets)
+	nodes, err := resolveTargets(ctx, q, who, false, targets)
 	if err != nil {
 		return nil, err
 	}
@@ -871,15 +871,15 @@ func TargetNodes(ctx context.Context, q Queryer, who model.Actor, targets []Targ
 
 // resolveTargets resolves each of targets for who through its kind's loader, as Node resolves one
 // and as the other end of an edge resolves (resolveNodes), byRefKey saying how a target names an
-// artifact: by its ref_key, as the to side of an edge addresses it (TargetOf), or by its uuid, and
-// scopes which documents of the nodes' texts it names. It is the one read Nodes, ExcerptedNodes,
-// TargetNames and TargetNodes each make their answer from, keyed by each target's kind and id.
-func resolveTargets(ctx context.Context, q Queryer, who model.Actor, byRefKey bool, scopes nodeScopes, targets []Target) (map[[2]string]resolvedNode, error) {
+// artifact: by its ref_key, as the to side of an edge addresses it (TargetOf), or by its uuid. It
+// is the one read Nodes, ExcerptedNodes, TargetNames and TargetNodes each make their answer from,
+// keyed by each target's kind and id.
+func resolveTargets(ctx context.Context, q Queryer, who model.Actor, byRefKey bool, targets []Target) (map[[2]string]resolvedNode, error) {
 	rows := make([]edgeRow, len(targets))
 	for index, target := range targets {
 		rows[index] = edgeRow{otherKind: target.Kind, otherID: target.ID}
 	}
-	return resolveNodes(ctx, q, who, byRefKey, scopes, rows)
+	return resolveNodes(ctx, q, who, byRefKey, noScopes, rows)
 }
 
 // itemTarget reports whether kind, the kind a target is stored under (TargetOf), is an item's,
