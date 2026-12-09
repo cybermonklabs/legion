@@ -13,15 +13,18 @@ import {
 } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import {
+  exerciseRealTakeRetention,
   expectReference,
   heldRelay,
   messageItem,
+  pathPresent,
   personMessage,
   preservedItems,
   providerTexts,
   type ReferenceRoutes,
   recordedReferenceScenario,
   recordReferenceEvidence,
+  referenceNats,
   referenceRoutes,
 } from "./real-answers-harness"
 
@@ -37,6 +40,9 @@ import {
 // skip would hide the only run of the check (GITHUB_ACTIONS, not CI: agent harnesses on the devbox
 // export CI=true).
 const claude = process.env["LEGION_TEST_CLAUDE"]
+// LEGION_TEST_LEGION: verification supplies head's bridge; CI omits its Go build to fit its job bound.
+const bridgePath = process.env["LEGION_TEST_LEGION"]
+const bridgeBinary = bridgePath === undefined ? undefined : (Bun.which(bridgePath) ?? undefined)
 const onActions = process.env["GITHUB_ACTIONS"] === "true"
 const skipped = claude === undefined && !onActions
 const binary = (): string => {
@@ -48,6 +54,9 @@ const packageRoot = resolve(import.meta.dir, "..")
 const releasedPlugin = process.env["LEGION_TEST_CLAUDE_PLUGIN_DIR"]
 const plugin = temporaryDirectory("claude-reference-plugin")
 const makeRoot = temporaryDirectories("claude-reference")
+// The NATS server the real-host reference rows relay their frames over: LEGION_TEST_NATS_URL,
+// else a container of this file's own, which needs Docker (`referenceNats`).
+const natsUrl = referenceNats(skipped)
 beforeAll(() => {
   if (skipped || releasedPlugin !== undefined) return
   const build = Bun.spawnSync([process.execPath, "scripts/build.ts", "--out", plugin], {
@@ -390,11 +399,11 @@ function streamSession(
   readonly resultCount: () => number
   readonly completedAfter: (before: number) => Promise<void>
 } {
+  if (bridge && bridgeBinary === undefined)
+    throw new Error("a bridge run requires an executable LEGION_TEST_LEGION built from the head")
   const run = Bun.spawn(
     [
-      ...(bridge
-        ? [process.env["LEGION_TEST_LEGION"] ?? "/opt/legion/bin/legion", "claude-bridge", "--"]
-        : []),
+      ...(bridge ? [bridgeBinary as string, "claude-bridge", "--"] : []),
       binary(),
       ...CLAUDE_FLAGS,
       "-p",
@@ -628,7 +637,7 @@ async function realSetUp(): Promise<RealClaudeSetup> {
   const routes = referenceRoutes(() => setup.session, setup.work, cleanup)
   setup.standin.reference = routes
   setup.env["ENVOY_URL"] = setup.standin.base
-  setup.env["ENVOY_NATS_URL"] = process.env["LEGION_TEST_NATS_URL"] ?? ""
+  setup.env["ENVOY_NATS_URL"] = natsUrl()
   return { ...setup, routes }
 }
 
@@ -759,7 +768,7 @@ test.skipIf(skipped)(
     afterExcluded.delete(send.id)
     afterExcluded.delete(card.id)
     setup.routes.register(send)
-    const relay = await heldRelay(setup.session, cleanup)
+    const relay = await heldRelay(setup.session, cleanup, natsUrl())
     const sendFrame = relay.hold(send)
     const cardFrame = relay.hold(card, "steer", recorded?.cardIssue ?? true)
     const held = Promise.withResolvers<readonly Block[]>()
@@ -830,7 +839,7 @@ test.skipIf(skipped)(
     setup.routes.items = items
     setup.routes.register(send)
     const releaseAccept = setup.routes.holdAccept(send.id)
-    const relay = await heldRelay(setup.session, cleanup)
+    const relay = await heldRelay(setup.session, cleanup, natsUrl())
     await relay.hold(send).release()
     await until("the actual Dispatch accept waiting before host handoff", () =>
       setup.routes.requests.find((request) =>
@@ -876,8 +885,8 @@ test.skipIf(skipped)(
   },
 )
 
-test.skipIf(skipped)(
-  "real references: Legion bridge inbox, Aside, slash command and BTW each become eligible in a later real hook list",
+test.skipIf(skipped || bridgeBinary === undefined)(
+  `real references: Legion bridge inbox, Aside, slash command and BTW each become eligible in a later real hook list${bridgeBinary === undefined ? " [requires executable LEGION_TEST_LEGION]" : ""}`,
   async () => {
     const began = performance.now()
     const setup = await realSetUp()
@@ -902,7 +911,7 @@ test.skipIf(skipped)(
     setup.routes.register(send)
     setup.routes.register(aside, "aside")
     setup.routes.register(command)
-    const relay = await heldRelay(setup.session, cleanup)
+    const relay = await heldRelay(setup.session, cleanup, natsUrl())
     await relay.hold(send).release()
     const transcript = await transcriptOf(setup)
     await claudeUserTake(transcript, send.body)
@@ -1045,7 +1054,7 @@ test.skipIf(skipped)(
     })
     setup.standin.respond = (request) =>
       isCompaction(request) ? compact.promise : [{ type: "text", text: "Noted." }]
-    const relay = await heldRelay(setup.session, cleanup)
+    const relay = await heldRelay(setup.session, cleanup, natsUrl())
     await relay.hold(command).release()
     const summary = await until("the real slash command's compaction provider request", () =>
       setup.standin.messages.find(isCompaction),
@@ -1092,6 +1101,76 @@ test.skipIf(skipped)(
       `SessionStart ${before.index} after still-running notice but before final reply`,
       { now: Date.parse(cut), asOf: cut },
     )
+  },
+)
+
+test.skipIf(skipped)(
+  "real references: Claude real terminal take survives 74h in fresh and cached old-cut hook lists, then production cleanup after 32 untouched days removes only its reference",
+  async () => {
+    const setup = await realSetUp()
+    const keep = preservedItems(setup.session)
+    setup.routes.items = keep
+    const held = Promise.withResolvers<readonly Block[]>()
+    cleanup.push(async () => {
+      held.resolve([{ type: "text", text: "Case ended." }])
+    })
+    setup.standin.respond = (request) =>
+      carries(request, "Hold the real retention terminal turn.")
+        ? held.promise
+        : [{ type: "text", text: "Noted." }]
+    const host = streamSession(setup, ["--session-id", setup.session])
+    const turn = host.turn("Hold the real retention terminal turn.")
+    await until("the actual retention parent request", () =>
+      setup.standin.messages.find((request) =>
+        carries(request, "Hold the real retention terminal turn."),
+      ),
+    )
+    await modConnected(setup)
+    const send = personMessage("CLAUDE-RETENTION-REAL-TAKE")
+    const items = [messageItem(setup.session, send, { targeted: true }), ...keep]
+    setup.routes.items = items
+    setup.routes.register(send)
+    const relay = await heldRelay(setup.session, cleanup, natsUrl())
+    await relay.hold(send).release()
+    const written = await terminalRowTake(setup, send.id)
+    held.resolve([{ type: "text", text: "The real take can be persisted." }])
+    await turn
+    const transcript = await transcriptOf(setup)
+    const row = await claudeUserTake(transcript, send.body)
+    expect(row["uuid"]).toBe(written.row)
+    await host.end()
+    setup.standin.respond = undefined
+    await exerciseRealTakeRetention({
+      host: "claude",
+      session: setup.session,
+      pluginData: setup.pluginData,
+      env: setup.env,
+      routes: setup.routes,
+      items,
+      takenId: send.id,
+      async read(label) {
+        await print(setup, ["--resume", setup.session, label])
+        return turnOf(setup.standin.messages, label).body
+      },
+      async sweep(label, gone) {
+        const gate = Promise.withResolvers<readonly Block[]>()
+        cleanup.push(async () => {
+          gate.resolve([{ type: "text", text: "Case ended." }])
+        })
+        setup.standin.respond = () => gate.promise
+        const from = setup.standin.messages.length
+        const done = print(setup, ["--session-id", randomUUID(), label])
+        await until("the separate Claude cleanup session's provider request", () =>
+          setup.standin.messages.slice(from).find((request) => carries(request, label)),
+        )
+        await until(`production cleanup to remove ${gone}`, async () =>
+          (await pathPresent(gone)) ? undefined : true,
+        )
+        gate.resolve([{ type: "text", text: "The actual cleanup finished." }])
+        await done
+        setup.standin.respond = undefined
+      },
+    })
   },
 )
 

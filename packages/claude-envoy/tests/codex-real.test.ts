@@ -28,24 +28,30 @@ import {
   readCodexSessionRecord,
 } from "../src/codex/codex-session-record"
 import { transcriptEvents } from "../src/codex/codex-transcript"
-import { readTakenMessages } from "../src/taken-messages"
+import { readTakenMessages, takenMessagesDirectory } from "../src/taken-messages"
+import { userTurnStateFile } from "../src/user-turn-state"
 import {
   type Cleanup,
+  exerciseRealTakeRetention,
   expectReference,
   fileContaining,
+  fileTimes,
   heldRelay,
   messageItem,
+  pathPresent,
   personMessage,
   preservedItems,
   providerTexts,
   recordedReferenceScenario,
   recordReferenceEvidence,
+  referenceNats,
   referenceRoutes,
 } from "./real-answers-harness"
 
 const codex = process.env["LEGION_TEST_CODEX"]
 const packageRoot = resolve(import.meta.dir, "..")
 const root = temporaryDirectory("codex-real")
+const processLog = join(root, "take-processes.jsonl")
 const WAIT_MS = 60_000
 
 interface ModelRequest extends Record<string, unknown> {
@@ -62,6 +68,9 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
     | ((body: ModelRequest) => Promise<Record<string, unknown>[]> | Record<string, unknown>[])
     | undefined
   const cleanup: Cleanup = []
+  // The NATS server the reference rows relay their frames over: LEGION_TEST_NATS_URL, else a
+  // container of this file's own, which needs Docker (`referenceNats`).
+  const natsUrl = referenceNats(false)
   afterEach(async () => {
     respond = undefined
     for (const step of cleanup.splice(0).reverse()) await step()
@@ -181,6 +190,18 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
         { cwd: packageRoot, stderr: "pipe" },
       )
       if (build.exitCode !== 0) throw new Error(`build failed: ${build.stderr.toString()}`)
+      // Observe the actual built entries in their real host-spawned processes. The launcher
+      // logs only process ids/times, then loads the unmodified entry with its original argv.
+      const launcher = join(import.meta.dir, "real-answers-process.ts")
+      const built = join(market, "plugins", "codex-envoy")
+      const manifest = join(built, ".codex-plugin", "plugin.json")
+      const definition = JSON.parse(readFileSync(manifest, "utf8"))
+      definition.mcpServers.envoy.args.unshift(launcher, processLog)
+      writeFileSync(manifest, JSON.stringify(definition))
+      const hooks = join(built, "hooks", "hooks.json")
+      const entries = JSON.parse(readFileSync(hooks, "utf8"))
+      entries.hooks.PostToolUse[0].hooks[0].command = `bun "${launcher}" "${processLog}" "\${PLUGIN_ROOT}/dist/codex-tool-hook.js"`
+      writeFileSync(hooks, JSON.stringify(entries))
     } else {
       // Codex resolves local sources inside the marketplace. Stage the unmodified release
       // there, rather than an absolute source path its marketplace lookup does not admit.
@@ -438,7 +459,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
         envoy: {
           enabled: true,
           url: listener.url.origin,
-          natsUrls: [process.env["LEGION_TEST_NATS_URL"]],
+          natsUrls: [natsUrl()],
         },
         dispatch: { enabled: true, serverUrl: listener.url.origin, token: fixtureSecret("dsp") },
       }),
@@ -572,7 +593,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
     afterExcluded.delete(send.id)
     afterExcluded.delete(card.id)
     setup.routes.register(send)
-    const relay = await heldRelay(setup.session, cleanup)
+    const relay = await heldRelay(setup.session, cleanup, natsUrl())
     const sendFrame = relay.hold(send)
     const cardFrame = relay.hold(card, "steer", recorded?.cardIssue ?? true)
     const firstReply = Promise.withResolvers<Record<string, unknown>[]>()
@@ -668,7 +689,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
     setup.routes.items = items
     setup.routes.register(aside, "aside")
     setup.routes.register(command)
-    const relay = await heldRelay(setup.session, cleanup)
+    const relay = await heldRelay(setup.session, cleanup, natsUrl())
     const held = Promise.withResolvers<Record<string, unknown>[]>()
     cleanup.push(async () => {
       held.resolve(answer([]))
@@ -786,7 +807,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
     setup.routes.items = items
     setup.routes.register(idle)
     setup.routes.register(swept)
-    const relay = await heldRelay(setup.session, cleanup)
+    const relay = await heldRelay(setup.session, cleanup, natsUrl())
     const idleReply = Promise.withResolvers<Record<string, unknown>[]>()
     cleanup.push(async () => {
       idleReply.resolve(answer([]))
@@ -931,7 +952,7 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
     ]
     setup.routes.items = items
     setup.routes.register(send)
-    const relay = await heldRelay(setup.session, cleanup)
+    const relay = await heldRelay(setup.session, cleanup, natsUrl())
     await relay.hold(send).release()
     const name = await waitingItem(setup.session, send.id)
     const events = (await readFile(record.transcript_path as string, "utf8"))
@@ -955,6 +976,237 @@ describe.skipIf(codex === undefined)("the Codex plugin on the real Codex binary"
       new Set([send.id]),
       `Codex delivered-but-untaken SessionStart ${resumed.from + 1}`,
     )
+  })
+
+  test("real references: actual Codex PostToolUse hook and MCP writer overlap across an old-format turns rewrite; a fresh reader retains both takes", async () => {
+    const setup = await realSetUp()
+    const first = setup.start("Establish the concurrent-writer session.")
+    await first.record()
+    await first.end()
+    const hookMessage = personMessage("CONCURRENT-HOOK-TAKE")
+    const serverMessage = personMessage("CONCURRENT-MCP-TAKE", `/usage CONCURRENT-${randomUUID()}`)
+    const items = [
+      messageItem(setup.session, hookMessage, { targeted: true }),
+      // Hold this outcome fixed: only the server's own take marker can admit the command.
+      messageItem(setup.session, serverMessage, { targeted: true, command: "not_known" }),
+      ...preservedItems(setup.session),
+    ]
+    setup.routes.items = items
+    setup.routes.register(hookMessage)
+    setup.routes.register(serverMessage)
+    const modelReply = Promise.withResolvers<Record<string, unknown>[]>()
+    const afterTool = Promise.withResolvers<Record<string, unknown>[]>()
+    cleanup.push(async () => {
+      modelReply.resolve(answer([]))
+      afterTool.resolve(answer([]))
+    })
+    let step = 0
+    respond = () =>
+      ++step === 1 ? modelReply.promise : step === 2 ? afterTool.promise : answer([])
+    const running = setup.start("Hold the two real writer transactions.", true)
+    const record = await running.record()
+    const before = await until("the concurrent-writer parent request", () => requests[running.from])
+    const relay = await heldRelay(setup.session, cleanup, natsUrl())
+    await relay.hold(hookMessage).release()
+    const inboxName = await waitingItem(setup.session, hookMessage.id)
+    const releaseAccept = setup.routes.holdAccept(serverMessage.id)
+    await relay.hold(serverMessage).release()
+    await until("the MCP writer's accept after its first turns snapshot write", () =>
+      setup.routes.requests.find((request) =>
+        request.path.endsWith(`/messages/${serverMessage.id}/deliveries/1/accept`),
+      ),
+    )
+    const turns = userTurnStateFile(pluginData, setup.session)
+    const serverBegin = fileTimes(turns)
+    const original = JSON.parse(await readFile(turns, "utf8"))
+    expect(original.handled).toContain(`${serverMessage.id}#1`)
+    modelReply.resolve(tool("echo actual-concurrent-hook", "concurrent-hook"))
+    await until("the real PostToolUse hook's output in the next provider request", () =>
+      requests
+        .slice(running.from + 1)
+        .find((body) =>
+          providerTexts(body).some(
+            (text) =>
+              text.includes(hookMessage.body) &&
+              text.includes("Messages delivered to this session while it worked"),
+          ),
+        ),
+    )
+    const markers = takenMessagesDirectory(pluginData, setup.session)
+    await until("the actual PostToolUse hook's durable take", async () =>
+      (await readTakenMessages(pluginData, setup.session)).has(hookMessage.id) ? true : undefined,
+    )
+    expect(await takenBy(codexInboxDirectory(pluginData, setup.session), inboxName)).toBe("hook")
+    await fileContaining(record.transcript_path as string, hookMessage.body)
+    const hookBegin = fileTimes(
+      join(codexInboxDirectory(pluginData, setup.session), "taken", inboxName),
+    )
+    const hookEnd = fileTimes(join(markers, `${hookMessage.id}.taken`))
+    releaseAccept()
+    await until("the MCP writer's actual final command refusal", () =>
+      setup.routes.requests.find(
+        (request) =>
+          request.path.endsWith(`/messages/${serverMessage.id}/reply`) &&
+          request.body["command_outcome"] === "refused",
+      ),
+    )
+    await until("the MCP writer's durable take after its turns snapshot rewrite", async () =>
+      (await readTakenMessages(pluginData, setup.session)).has(serverMessage.id) ? true : undefined,
+    )
+    const rewrite = fileTimes(turns)
+    const serverEnd = fileTimes(join(markers, `${serverMessage.id}.taken`))
+    const oldFormat = JSON.parse(await readFile(turns, "utf8"))
+    expect(Object.keys(oldFormat).sort()).toEqual(["commands", "handled", "rows"])
+    expect(oldFormat.commands).toContainEqual([`${serverMessage.id}#1`, "started"])
+    expect(oldFormat.rows).toEqual([])
+    expect(serverBegin.mtimeNs < hookBegin.ctimeNs).toBe(true)
+    expect(hookBegin.ctimeNs <= hookEnd.mtimeNs).toBe(true)
+    expect(hookEnd.mtimeNs < rewrite.mtimeNs).toBe(true)
+    expect(rewrite.mtimeNs <= serverEnd.mtimeNs).toBe(true)
+    const processes = readFileSync(processLog, "utf8")
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            readonly event: string
+            readonly pid: number
+            readonly entry: string
+          },
+      )
+    const hookProcess = processes.findLast(
+      (event) => event.event === "started" && event.entry.endsWith("/codex-tool-hook.js"),
+    )
+    const serverProcess = processes.findLast(
+      (event) => event.event === "started" && event.entry.endsWith("/envoy-channel.js"),
+    )
+    expect(hookProcess).toBeDefined()
+    expect(serverProcess).toBeDefined()
+    expect(hookProcess?.pid).not.toBe(serverProcess?.pid)
+    expect(
+      processes.some((event) => event.pid === serverProcess?.pid && event.event === "exited"),
+    ).toBe(false)
+    afterTool.resolve(answer([]))
+    await running.end()
+    respond = undefined
+    const later = setup.start("A fresh reader after the overlapping real writes.", true)
+    await later.record()
+    await later.end()
+    expectReference(
+      requests[later.from] as ModelRequest,
+      items,
+      new Set(),
+      "fresh hook after both writes",
+    )
+    expectReference(
+      before,
+      items,
+      new Set([hookMessage.id, serverMessage.id]),
+      "before both real writes",
+    )
+    const order = [serverBegin, hookBegin, hookEnd, rewrite, serverEnd].map((stamp) => ({
+      path: stamp.path,
+      mtimeNs: String(stamp.mtimeNs),
+      ctimeNs: String(stamp.ctimeNs),
+    }))
+    recordReferenceEvidence("codex", {
+      kind: "overlapping-real-writers",
+      session: setup.session,
+      hookProcess,
+      serverProcess,
+      order,
+      oldFormat,
+    })
+    console.log(
+      `real writers ${setup.session}: hook PID ${hookProcess?.pid}, MCP PID ${serverProcess?.pid}; MCP snapshot < hook inbox reservation <= hook marker < main-format snapshot rewrite <= MCP marker; ${JSON.stringify(order)}; fresh SessionStart provider ${later.from + 1}`,
+    )
+  })
+
+  test("real references: Codex real take survives 74h in fresh and cached old-cut hook lists, then production cleanup after 32 untouched days removes only its reference", async () => {
+    const setup = await realSetUp()
+    const held = Promise.withResolvers<Record<string, unknown>[]>()
+    cleanup.push(async () => {
+      held.resolve(answer([]))
+    })
+    let firstReply = true
+    respond = () => {
+      if (firstReply) {
+        firstReply = false
+        return held.promise
+      }
+      return answer([])
+    }
+    const running = setup.start("Hold a real turn for the retention take.")
+    const record = await running.record()
+    await until("the actual retention parent request", () => requests[running.from])
+    const send = personMessage("CODEX-RETENTION-REAL-TAKE")
+    const items = [
+      messageItem(setup.session, send, { targeted: true }),
+      ...preservedItems(setup.session),
+    ]
+    setup.routes.register(send)
+    setup.routes.items = items
+    const relay = await heldRelay(setup.session, cleanup, natsUrl())
+    await relay.hold(send).release()
+    const inbox = await waitingItem(setup.session, send.id)
+    held.resolve(tool("echo real-retention-take", "retention"))
+    await running.end()
+    expect(await takenBy(codexInboxDirectory(pluginData, setup.session), inbox)).toBe("hook")
+    await fileContaining(record.transcript_path as string, send.body)
+    expect((await readTakenMessages(pluginData, setup.session)).has(send.id)).toBe(true)
+    respond = undefined
+    await exerciseRealTakeRetention({
+      host: "codex",
+      session: setup.session,
+      pluginData,
+      env: setup.env,
+      routes: setup.routes,
+      items,
+      takenId: send.id,
+      async read(label) {
+        const reader = setup.start(label, true)
+        await reader.record()
+        await reader.end()
+        return requests[reader.from] as ModelRequest
+      },
+      async sweep(label, gone) {
+        const gate = Promise.withResolvers<Record<string, unknown>[]>()
+        cleanup.push(async () => {
+          gate.resolve(answer([]))
+        })
+        respond = () => gate.promise
+        const from = requests.length
+        const process = Bun.spawn(
+          [
+            codex as string,
+            "exec",
+            "--skip-git-repo-check",
+            "--dangerously-bypass-hook-trust",
+            label,
+          ],
+          { cwd: work, env: setup.env, stdout: "pipe", stderr: "pipe" },
+        )
+        const stdout = new Response(process.stdout).text()
+        const stderr = new Response(process.stderr).text()
+        cleanup.push(async () => {
+          process.kill()
+          await process.exited
+        })
+        await until("the separate Codex cleanup session's provider request", () => {
+          if (process.exitCode !== null)
+            throw new Error(`cleanup session exited ${process.exitCode}`)
+          return requests[from]
+        })
+        await until(`production cleanup to remove ${gone}`, async () =>
+          (await pathPresent(gone)) ? undefined : true,
+        )
+        gate.resolve(answer([]))
+        const exit = await process.exited
+        if (exit !== 0)
+          throw new Error(`cleanup Codex exited ${exit}\n${await stdout}\n${await stderr}`)
+        respond = undefined
+      },
+    })
   })
 
   test.skipIf(process.env["LEGION_TEST_CODEX_PLUGIN_DIR"] === undefined)(

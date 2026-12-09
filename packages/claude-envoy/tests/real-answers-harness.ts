@@ -1,11 +1,19 @@
-import { expect } from "bun:test"
+import { afterAll, beforeAll, expect } from "bun:test"
 import { randomUUID } from "node:crypto"
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs"
-import { readFile } from "node:fs/promises"
+import { appendFileSync, mkdirSync, readFileSync, type Stats, statSync } from "node:fs"
+import { lstat, mkdir, readdir, readFile, utimes, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { SessionAnswer } from "@legion/contracts"
+import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { renderSessionAnswers, SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
+import {
+  NATS_START_HOOK_MS,
+  NATS_STOP_HOOK_MS,
+  natsHookDeadline,
+  natsServer,
+  useNatsServerDirectory,
+} from "@legion/envoy-client/test/nats-server"
 import {
   deleteRelayCapturingStreams,
   deliveryFor,
@@ -13,6 +21,11 @@ import {
 } from "@legion/pi-shared/test/omp-harness"
 import { until } from "@legion/test-fixtures/wait"
 import { connect, headers, StringCodec } from "nats"
+import { replayStateFile } from "../src/replay-state"
+import { roleStateFile } from "../src/session-identity"
+import { sessionTitleFile } from "../src/session-state"
+import { takenMessagesDirectory } from "../src/taken-messages"
+import { userTurnStateFile } from "../src/user-turn-state"
 
 export type Cleanup = (() => Promise<void>)[]
 /** One item of the answers route's response, as the head's route serves it. */
@@ -239,19 +252,26 @@ export function newestReference(body: Record<string, unknown>): string {
   )
 }
 
-/** Compare the whole ordered list, including its cap line, plus every excluded id's words. */
+/** Compare the whole ordered list, including its cap line, plus every excluded id's words. A
+ *  cached list (`cached`) is main's rendering of the same items under its "As read at" line. */
 export function expectReference(
   body: Record<string, unknown>,
   items: readonly ReferenceItem[],
   excluded: ReadonlySet<string>,
   label: string,
-  options: { readonly now?: number; readonly total?: number; readonly asOf?: string } = {},
+  options: {
+    readonly now?: number
+    readonly total?: number
+    readonly asOf?: string
+    readonly cached?: { readonly readAt: string; readonly reason: string }
+  } = {},
 ): void {
   const list = newestReference(body)
   const renderOptions = {
     now: options.now ?? Date.now(),
     total: options.total ?? items.length,
     asOf: options.asOf,
+    cached: options.cached,
   }
   const baseline = renderSessionAnswers(items, renderOptions)
   let expected = baseline.text
@@ -262,7 +282,11 @@ export function expectReference(
     if (identity.kind !== "message" || !excluded.has(identity.id)) continue
     const item = items.find((item) => item.kind === identity.kind && item.id === identity.id)
     if (item === undefined) throw new Error(`no source for shown ${identity.id}`)
-    const block = renderSessionAnswers([item], { ...renderOptions, total: 1 }).text
+    const block = renderSessionAnswers([item], {
+      ...renderOptions,
+      cached: undefined,
+      total: 1,
+    }).text
     if (block === undefined) throw new Error(`no rendered block for shown ${identity.id}`)
     const paragraph = block.slice(SESSION_ANSWERS_MARKER.length)
     if (!expected.includes(paragraph))
@@ -444,11 +468,36 @@ export function dispatchEnvelope(
   })
 }
 
-/** Frames exist before resume but none reaches real NATS until release(). */
-export async function heldRelay(session: string, cleanup: Cleanup) {
-  const url = process.env["LEGION_TEST_NATS_URL"]
-  if (url === undefined)
-    throw new Error("LEGION_TEST_NATS_URL is required for real-host reference cases")
+/**
+ * The NATS server the real-host reference rows of one scope relay their frames over, and the
+ * one the plugin under test connects to: hand the same URL to both. A URL the caller names in
+ * LEGION_TEST_NATS_URL wins (a builds Job's, or a pod's own nats-server). Without one, it is a
+ * container of this file's own (`natsServer`, `@legion/envoy-client/test/nats-server`), started
+ * in the scope's `beforeAll` and removed in its `afterAll` with the bounds the reply-grant rows
+ * give them, so a run without the variable needs Docker. Call it once where the rows' hooks
+ * run: at module scope, or in the `describe` body of the rows. Register the stop before the
+ * directory's removal hook, and the start after its creation hook. `skip` is the scope's own
+ * skip, so a scope whose rows all skip starts and removes no server.
+ */
+export function referenceNats(skip: boolean): () => string {
+  const named = process.env["LEGION_TEST_NATS_URL"]
+  if (named !== undefined && named !== "") return () => named
+  let started = false
+  afterAll(async () => {
+    if (started) await server.stop(natsHookDeadline(NATS_STOP_HOOK_MS))
+  }, NATS_STOP_HOOK_MS)
+  const server = natsServer(useNatsServerDirectory())
+  beforeAll(async () => {
+    if (skip) return
+    started = true
+    await server.start(natsHookDeadline(NATS_START_HOOK_MS))
+  }, NATS_START_HOOK_MS)
+  return () => server.url
+}
+
+/** Frames exist before resume but none reaches real NATS until release(). `url` is the server
+ *  the session's plugin connects to (`referenceNats`). */
+export async function heldRelay(session: string, cleanup: Cleanup, url: string) {
   const connection = await connect({ servers: url })
   cleanup.push(() => connection.close())
   await deleteRelayCapturingStreams(connection)
@@ -490,4 +539,207 @@ export async function fileContaining(file: string, text: string): Promise<string
       throw error
     }
   })
+}
+
+/** The same items `ms` earlier: a list served in a frame where the whole case happened `ms`
+ *  before the wall clock, which is how a row moves the clock without a clock of its own. */
+export function shiftedItems(items: readonly ReferenceItem[], ms: number): ReferenceItem[] {
+  return items.map((item) => ({ ...item, at: new Date(Date.parse(item.at) - ms).toISOString() }))
+}
+
+/**
+ * Every path the stale-session sweep (`pruneStaleSessionTurns`) reads a session's last activity
+ * from, built with the production helpers it calls: `turns/<session>.json`, `.taken/` and
+ * `.queued/` (codex-takes' attribution records), the replay, role and title records, and the
+ * session's Dispatch state directory (`answers.json` among it), each directory with all it holds.
+ * Only paths that exist are returned.
+ */
+export async function sessionStatePaths(
+  stateDirectory: string,
+  env: Readonly<Record<string, string | undefined>>,
+  sessionId: string,
+): Promise<string[]> {
+  const pending = [
+    userTurnStateFile(stateDirectory, sessionId),
+    takenMessagesDirectory(stateDirectory, sessionId),
+    join(stateDirectory, "turns", `${encodeURIComponent(sessionId)}.queued`),
+    replayStateFile(stateDirectory, sessionId),
+    roleStateFile(stateDirectory, sessionId),
+    sessionTitleFile(stateDirectory, sessionId),
+    sessionDirectory(env, sessionId),
+  ]
+  const found: string[] = []
+  for (let path = pending.shift(); path !== undefined; path = pending.shift()) {
+    let info: Stats
+    try {
+      info = await lstat(path)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue
+      throw error
+    }
+    found.push(path)
+    const directory = path
+    if (info.isDirectory())
+      pending.push(...(await readdir(directory)).map((name) => join(directory, name)))
+  }
+  return found
+}
+
+/**
+ * Sets the access and modification times of everything the sweep reads for `sessionId`
+ * (`sessionStatePaths`) to `ageMs` before now, as if no process had touched the session's state
+ * for that long. It writes no file and no take: it only ages the files the real processes wrote.
+ */
+export async function ageSessionState(
+  stateDirectory: string,
+  env: Readonly<Record<string, string | undefined>>,
+  sessionId: string,
+  ageMs: number,
+): Promise<string[]> {
+  const paths = await sessionStatePaths(stateDirectory, env, sessionId)
+  const at = new Date(Date.now() - ageMs)
+  // Deepest first, so aging a file never refreshes its directory's times after the directory.
+  for (const path of [...paths].reverse()) await utimes(path, at, at)
+  return paths
+}
+
+/** A file's times in nanoseconds, as the evidence of a write's order records them. */
+export interface FileTimes {
+  readonly path: string
+  readonly mtimeNs: bigint
+  readonly ctimeNs: bigint
+}
+
+export function fileTimes(path: string): FileTimes {
+  const info = statSync(path, { bigint: true })
+  return { path, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs }
+}
+
+/** The "As read at" line of a cached list, checked against the session's `answers.json`: the
+ *  read time must be that file's, and the reason the failed read's. */
+export async function cachedListHeader(
+  list: string,
+  env: Readonly<Record<string, string | undefined>>,
+  sessionId: string,
+  reason: RegExp,
+): Promise<{ readonly readAt: string; readonly reason: string }> {
+  const line = list.split("\n")[1] ?? ""
+  const parsed = /^As read at (\S+); this read failed: (.+)$/.exec(line)
+  if (parsed === null) throw new Error(`the list is no cached list:\n${list}`)
+  const cache = JSON.parse(
+    await readFile(join(sessionDirectory(env, sessionId), "answers.json"), "utf8"),
+  ) as { readonly read_at: string }
+  expect(parsed[1], "the cached list's read time is answers.json's").toBe(cache.read_at)
+  expect(parsed[2], "the cached list names why the read failed").toMatch(reason)
+  return { readAt: parsed[1] as string, reason: parsed[2] as string }
+}
+
+export async function pathPresent(path: string): Promise<boolean> {
+  try {
+    await lstat(path)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false
+    throw error
+  }
+}
+
+/** Both callbacks run real host processes: `read` returns the provider payload following that
+ *  process's actual SessionStart hook; `sweep` starts another session on the SAME plugin and
+ *  Dispatch state and keeps its MCP server alive until production cleanup removes `gone`.
+ *  The caller must first prove the real take and stop its writer. This scenario writes no
+ *  take evidence: its only synthetic turns file is an empty, old canary for sweep completion. */
+export async function exerciseRealTakeRetention(options: {
+  readonly host: string
+  readonly session: string
+  readonly pluginData: string
+  readonly env: Readonly<Record<string, string | undefined>>
+  readonly routes: ReferenceRoutes
+  readonly items: readonly ReferenceItem[]
+  readonly takenId: string
+  readonly read: (label: string) => Promise<Record<string, unknown>>
+  readonly sweep: (label: string, gone: string) => Promise<void>
+}): Promise<void> {
+  const { host, session, pluginData, env, routes, items, takenId, read, sweep } = options
+  const turns = userTurnStateFile(pluginData, session)
+  const markers = takenMessagesDirectory(pluginData, session)
+  const marker = join(markers, `${encodeURIComponent(takenId)}.taken`)
+  expect(await pathPresent(marker), "the actual writer left the take marker").toBe(true)
+  expect(await readFile(marker, "utf8"), "take markers are empty").toBe("")
+  const cut = Date.now()
+  // Translate the entire scenario's wall-clock frame 74h into the past, including the
+  // message timestamps and fixed cut. This is equivalent to moving now 74h forward; no
+  // take is manufactured and the marker's original identity/content is never changed.
+  const elapsed = 74 * HOUR
+  const at74 = new Date(cut - elapsed).toISOString()
+  routes.items = shiftedItems(items, elapsed)
+  routes.asOf = at74
+  const aged74 = await ageSessionState(pluginData, env, session, elapsed)
+  expect(Date.now() - statSync(marker).mtimeMs).toBeGreaterThan(73 * HOUR)
+  const canary = userTurnStateFile(pluginData, `sweep-canary-${randomUUID()}`)
+  await mkdir(join(pluginData, "turns"), { recursive: true })
+  await writeFile(canary, JSON.stringify({ handled: [], commands: [], rows: [] }))
+  const old = new Date(Date.now() - 32 * 24 * HOUR)
+  await utimes(canary, old, old)
+  await sweep("real cleanup at 74 hours", canary)
+  expect(await pathPresent(canary), "the production sweep ran").toBe(false)
+  expect(await pathPresent(turns), "74h is not session expiry").toBe(true)
+  expect(await pathPresent(marker), "no independent 73h marker expiry").toBe(true)
+  const fresh = await read("Fresh old-cut list after more than 73 hours.")
+  expectReference(fresh, routes.items, new Set(), `${host} fresh 74h old-cut list`, {
+    now: Date.parse(at74),
+    asOf: at74,
+  })
+  const cacheFile = join(sessionDirectory(env, session), "answers.json")
+  const cache = JSON.parse(await readFile(cacheFile, "utf8"))
+  expect(cache.as_of).toBe(at74)
+  expect(cache.items.map((item: ReferenceItem) => item.id)).toContain(takenId)
+  routes.unavailable = true
+  const failed = await read("Cached old-cut list after more than 73 hours.")
+  const cached = await cachedListHeader(newestReference(failed), env, session, /503/)
+  expectReference(failed, routes.items, new Set(), `${host} cached 74h old-cut list`, {
+    now: Date.parse(at74),
+    asOf: at74,
+    cached,
+  })
+  routes.unavailable = false
+  // The fresh/cache readers touched the session. Translate their last activity too, then
+  // leave all of that session's state untouched while another real MCP server sweeps it.
+  const beyond30 = 32 * 24 * HOUR
+  const aged32 = await ageSessionState(pluginData, env, session, beyond30)
+  // The route's fixed cut and all its item bytes stay the same after cleanup too.
+  expect(Date.now() - statSync(marker).mtimeMs).toBeGreaterThan(30 * 24 * HOUR)
+  await sweep("real cleanup after 32 untouched days", turns)
+  expect(await pathPresent(turns), "production cleanup removes the turns snapshot").toBe(false)
+  expect(await pathPresent(markers), "production cleanup removes the take directory").toBe(false)
+  expect(
+    await pathPresent(join(pluginData, "turns", `${encodeURIComponent(session)}.queued`)),
+  ).toBe(false)
+  // Dispatch caches are intentionally not cleanup's: a new response at the old cut must be
+  // filtered by the now-absent take, not inferred from a cached rendering or a native row.
+  const after = await read("Fresh old-cut list after untouched-session cleanup.")
+  expectReference(after, routes.items, new Set([takenId]), `${host} old cut after cleanup`, {
+    now: Date.parse(at74),
+    asOf: at74,
+  })
+  const evidence = {
+    kind: "real-take-retention",
+    host,
+    session,
+    takenId,
+    elapsedHours: 74,
+    untouchedDays: 32,
+    asOf: at74,
+    aged74,
+    aged32,
+    marker,
+    turns,
+    fresh: newestReference(fresh),
+    cached: newestReference(failed),
+    after: newestReference(after),
+  }
+  recordReferenceEvidence(host, evidence)
+  console.log(
+    `${host} retention ${session}: actual take ${takenId}; 74h -> production sweep witnessed by ${canary} removed, take retained; fresh and cached provider lists at ${at74} hold it; 32 untouched days -> production cleanup removes turns and markers; fresh old-cut list excludes only ${takenId}`,
+  )
 }
