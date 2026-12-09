@@ -11,13 +11,12 @@ import (
 )
 
 // startCipherEarlyBuilds starts the builds shared by the named build-cost and stress rows below.
-// Other isolated consumers still build on demand. Commands use the consumers' definitions; a test
-// with a changed environment keeps its own key. The returned wait runs before cmdtest.Run removes
-// the binaries.
+// Builds needed by selected serial tests run first, in consumer order; the remaining builds then
+// run together. Other isolated consumers still build on demand. Commands use the consumers'
+// definitions; a test with a changed environment keeps its own key. The returned wait runs before
+// cmdtest.Run removes the binaries.
 func startCipherEarlyBuilds() func() {
-	var waits []func()
-	waitPlain := func() {}
-	if selectedCipherTest(
+	plainSelected := selectedCipherTest(
 		"TestSignInTakesEffectAfterAMachineCache",
 		"TestVersionNamesTheStampedReleaseAndOtherwiseSaysDevel",
 		"TestEveryFormAnswersHelp",
@@ -32,55 +31,103 @@ func startCipherEarlyBuilds() func() {
 		"TestARenewerFollowsTheEnrollmentTheRecordNames",
 		"TestACommandThatCannotKeepTheSignInRenewedSaysSoAndGoesOn",
 		"TestCommandsAtOnceKeepOneRenewer",
-	) {
-		waitPlain = cmdtest.StartBuild(cmdtest.Command{Name: "agent-secrets"})
-		waits = append(waits, waitPlain)
-	}
-	if cmdtest.SelectedTopLevel("TestVersionNamesTheStampedReleaseAndOtherwiseSaysDevel") {
-		waits = append(waits, cmdtest.StartBuild(versionCommand()))
-	}
-	if selectedCipherTest(
+	)
+	var recording cmdtest.Command
+	recordingSelected := selectedCipherTest(
 		"TestExecLearnsOfTheGrantWithinASecond",
 		"TestExecLearnsOfAGrantAfterAFullHold",
 		"TestExecBacksOffAgainstABrokerThatIgnoresWait",
 		"TestExecFormWaitOutlivesFailedStatusPolls",
 		"TestRegisterExecWithoutHelperWarnsAndStillExecs",
 		"TestMachineLoginPrintsTheCodeAndWaits",
-	) {
-		command, err := recordingBackoffCommand()
-		if err == nil {
-			command.Dir, err = testcheckout.Find()
-		}
+	)
+	if recordingSelected {
+		var err error
+		recording, err = recordingBackoffCommand()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "prepare the backoff build: %v\n", err)
-		} else {
-			// The plain build may end during a serial test's t.Setenv or t.Chdir. Snapshot
-			// both inputs before any test, so the later build and its consumers share a key.
-			command.Env = os.Environ()
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				waitPlain()
-				cmdtest.StartBuild(command)()
-			}()
-			waits = append(waits, func() { <-done })
+			recordingSelected = false
 		}
+	}
+	var parallelBuilds []cmdtest.Command
+	if cmdtest.SelectedTopLevel("TestVersionNamesTheStampedReleaseAndOtherwiseSaysDevel") {
+		parallelBuilds = append(parallelBuilds, versionCommand())
 	}
 	if cmdtest.SelectedTopLevel("TestABuildWithoutAStoreLinksNoneOfItsSDK") {
 		for _, b := range backends.All() {
-			waits = append(waits, cmdtest.StartBuild(noStoreCommand(b.ID())))
+			parallelBuilds = append(parallelBuilds, noStoreCommand(b.ID()))
 		}
 	}
 	if cmdtest.SelectedTopLevel("TestTheAgentSecretsBinaryBuildsWithoutThePrompt") {
 		for _, target := range promptBuildTargets {
-			waits = append(waits, cmdtest.StartBuild(promptBuildCommand(target.goos, target.goarch)))
+			parallelBuilds = append(parallelBuilds, promptBuildCommand(target.goos, target.goarch))
 		}
 	}
-	return func() {
+	if !plainSelected && !recordingSelected && len(parallelBuilds) == 0 {
+		return func() {}
+	}
+
+	// Delayed starts may run during a serial test's t.Setenv or t.Chdir. Snapshot every
+	// command's directory and environment before any test, retaining each variant's overrides.
+	dir, err := testcheckout.Find()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "prepare the early builds: %v\n", err)
+		return func() {}
+	}
+	env := os.Environ()
+	plain := cmdtest.Command{Name: "agent-secrets", Dir: dir, Env: env}
+	recording.Dir, recording.Env = dir, env
+	for i := range parallelBuilds {
+		parallelBuilds[i].Dir = dir
+		if parallelBuilds[i].Env == nil {
+			parallelBuilds[i].Env = env
+		}
+	}
+
+	plainAtChain := cmdtest.SelectedTopLevel("TestSignInTakesEffectAfterAMachineCache")
+	plainSerial := plainAtChain || cmdtest.SelectedTopLevel("TestRegisterWaitReturnsAtOnceWithoutALauncherCredential")
+	recordingSerial := recordingSelected && selectedCipherTest(
+		"TestExecLearnsOfTheGrantWithinASecond",
+		"TestExecLearnsOfAGrantAfterAFullHold",
+	)
+	recordingFirst := recordingSerial && !plainAtChain
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// The chain test needs plain before the exec tests need recording. Without the
+		// chain test, selected exec tests come before plain's register-wait consumer.
+		// Only the first serial consumer's build runs without nice.
+		if plainSerial && !recordingFirst {
+			cmdtest.StartBuildAtOnce(plain)()
+		}
+		if recordingSerial {
+			if recordingFirst {
+				cmdtest.StartBuildAtOnce(recording)()
+			} else {
+				cmdtest.StartBuild(recording)()
+			}
+		}
+		if plainSerial && recordingFirst {
+			cmdtest.StartBuild(plain)()
+		}
+
+		// Parallel consumers' builds must not compete with those serial builds, but
+		// have no ordering dependency on each other.
+		var waits []func()
+		if plainSelected && !plainSerial {
+			waits = append(waits, cmdtest.StartBuild(plain))
+		}
+		if recordingSelected && !recordingSerial {
+			waits = append(waits, cmdtest.StartBuild(recording))
+		}
+		for _, command := range parallelBuilds {
+			waits = append(waits, cmdtest.StartBuild(command))
+		}
 		for _, wait := range waits {
 			wait()
 		}
-	}
+	}()
+	return func() { <-done }
 }
 
 func selectedCipherTest(names ...string) bool {
