@@ -11,7 +11,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -81,6 +83,38 @@ func TestTheGitHubRefreshReadsOnlyTheClaimsOfItsPodsIssues(t *testing.T) {
 	reads := g.store.claimsReads()
 	if !slices.Equal(reads, []string{"IssuesClaims(" + testProject + ", " + testTree + ")"}) {
 		t.Errorf("the refresh made the claims reads %q, want the claims of its one issue pod's issue %s alone", reads, testTree)
+	}
+}
+
+// The minute refresh of the GitHub credentials reads the claims of its pods' issues in every
+// state, as on main: a retired claim still decides its slot's App. The implementer's agent ended
+// on a tester step at generation 3, later than the launch record of the implementer slot's Secret
+// (generation 2, the implementer), so among 10,000 retired claims of other issues the refresh
+// gives the slot the review App's lease, where the record and the slot's own name would each give
+// it the implement App's. The control is slotHolders skipping retired and failed claims, which
+// gives the slot the implement App's lease and fails this test alone; skipping every claim whose
+// state is not in supervise.LiveStates() fails it too.
+func TestTheGitHubRefreshLetsARetiredClaimDecideItsSlotsApp(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.GitHubBundles = appauth.BundlesOf(namedAppBundle("current"))
+	}))
+	name := g.spawn(rootSpec(t)).Sandbox.Name
+	g.store.mu.Lock()
+	g.store.claims = append(g.store.claims, retiredElsewhere()...)
+	g.store.claims = append(g.store.claims, supervise.Claim{
+		Token: implementerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester,
+		State: supervise.StateRetired, Generation: 3,
+	})
+	g.store.mu.Unlock()
+	editSecret(g, roleSecretName(name, claim.RoleImplementer), func(s *corev1.Secret) {
+		s.Annotations[launchedRoleAnnotation] = launchedRecord(2, claim.RoleImplementer)
+		s.Data[GitHubHostsKey("sjawhar")] = []byte(ghconfig.Hosts("ghs_stale"))
+	})
+	g.r.refreshGitHubCredentials(g.ctx)
+	if got, want := slotHostsToken(t, g, name, claim.RoleImplementer), "ghs_review_current"; got != want {
+		t.Errorf("the implementer slot holds %q, want %q: its retired claim, a tester step at generation 3, is later "+
+			"than the slot's launch record at 2 and decides its App, as on main", got, want)
 	}
 }
 
