@@ -153,7 +153,7 @@ import {
   timeoutManager,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { type DispatchApiClient, MissingReadContextError, type WriteOnlyApiClient } from "./client";
@@ -880,6 +880,16 @@ export function openInteractiveScope(client: QueryClient): void {
   readPurposes.get(client)?.openInteractive();
 }
 
+/** Opens a person's scope on `client`, then promotes the fetch out of the query under `queryKey`
+ *  (`promoteFetchOutOf`): for a person's reach or Retry that asks for that read itself, before it
+ *  enables, joins or refetches the read. A reach can come with no press the page watches
+ *  (`watchReadGestures`): the pointer entering a picker is none. Each reach promotes again, since a
+ *  background refetch of the read can be out after an earlier reach enabled it. */
+export function requestQueryRead(client: QueryClient, queryKey: QueryKey): void {
+  openInteractiveScope(client);
+  promoteFetchOutOf(client, queryKey);
+}
+
 /** The events a person's press or key reaches the page by. */
 const PRESSES = ["pointerdown", "click", "keydown"] as const;
 
@@ -944,4 +954,18 @@ export function useNavigationReadScope(): void {
 export function useReadScopeHold(held = true): void {
   const client = useQueryClient();
   useLayoutEffect(() => (held ? readPurposes.get(client)?.hold() : undefined), [client, held]);
+}
+
+/** For a read a component makes only once a person reaches for what shows it: whether a person
+ *  has reached for the read of the query under `queryKey`, false until the first reach, and what
+ *  each reach calls. A reach asks for that read (`requestQueryRead`), then marks it wanted, so a
+ *  query the caller enables with `wanted` starts inside the reach's scope. */
+export function useReadOnReach(queryKey: QueryKey): readonly [wanted: boolean, reach: () => void] {
+  const client = useQueryClient();
+  const [wanted, setWanted] = useState(false);
+  const reach = () => {
+    requestQueryRead(client, queryKey);
+    setWanted(true);
+  };
+  return [wanted, reach];
 }

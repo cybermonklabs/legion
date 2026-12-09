@@ -13,7 +13,7 @@ import {
 } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { drawsFailure } from "../../api/read-failure";
-import { openInteractiveScope, promoteFetchOutOf } from "../../api/read-purpose";
+import { useReadOnReach } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
 import type {
   CreateProjectInput,
@@ -108,15 +108,9 @@ export function ProjectsSection(): ReactNode {
   const defaultsFailed = drawsFailure(defaults);
   // The people list is read only once a reader reaches for a picker, as `AssigneeControl` does
   // it, so opening Settings makes no request for it.
-  const [wantUsers, setWantUsers] = useState(false);
-  const users = useQuery({ ...usersQuery(), enabled: wantUsers });
-  // Both pickers open a scope before enabling the shared read. Every reach also promotes an
-  // exact users fetch already out, even after an earlier reach enabled the query.
-  const reachUsers = () => {
-    openInteractiveScope(queryClient);
-    promoteFetchOutOf(queryClient, usersQuery().queryKey);
-    setWantUsers(true);
-  };
+  const usersRead = usersQuery();
+  const [wantUsers, reachUsers] = useReadOnReach(usersRead.queryKey);
+  const users = useQuery({ ...usersRead, enabled: wantUsers });
   const defaultAssignees = new Map((defaults.data ?? []).map((row) => [row.project, row.assignee]));
   const logins = (users.data ?? []).map((user) => user.login);
   // The server takes the person creating the project when the call names nobody, so that is what

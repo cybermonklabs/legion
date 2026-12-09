@@ -3,7 +3,7 @@ import { type ReactNode, useContext, useRef, useState } from "react";
 
 import { askThreadQuery, inboxQuery, issueAsksQuery, usersQuery } from "../../api/queries";
 import { drawsFailure, drawsLoading } from "../../api/read-failure";
-import { openInteractiveScope, promoteFetchOutOf } from "../../api/read-purpose";
+import { promoteFetchOutOf, useReadOnReach } from "../../api/read-purpose";
 import type { Ask } from "../../api/types";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -174,15 +174,9 @@ function HandOnControl({
   write: AskHandOnWrite;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const [wanted, setWanted] = useState(false);
-  const people = useQuery({ ...usersQuery(), enabled: wanted });
-  // Pointer entry opens no scope through the page's press watcher. Each reach opens one and
-  // promotes the people read already out, including a later refresh after the first reach.
-  const reachPeople = () => {
-    openInteractiveScope(queryClient);
-    promoteFetchOutOf(queryClient, usersQuery().queryKey);
-    setWanted(true);
-  };
+  const usersRead = usersQuery();
+  const [wanted, reachPeople] = useReadOnReach(usersRead.queryKey);
+  const people = useQuery({ ...usersRead, enabled: wanted });
   const [open, setOpen] = useState(false);
   const readCheck = useRef<(() => boolean) | null>(null);
   const page = usePageWords();

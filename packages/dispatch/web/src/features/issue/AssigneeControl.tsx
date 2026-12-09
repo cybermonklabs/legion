@@ -1,9 +1,9 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
 import { usersQuery } from "../../api/queries";
 import { drawsFailure, drawsLoading } from "../../api/read-failure";
-import { openInteractiveScope, promoteFetchOutOf } from "../../api/read-purpose";
+import { useReadOnReach } from "../../api/read-purpose";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
@@ -67,16 +67,9 @@ export function AssigneeControl({
   variant?: "badge" | "header";
 }): ReactNode {
   const page = usePageWords();
-  const queryClient = useQueryClient();
-  const [wanted, setWanted] = useState(false);
-  const users = useQuery({ ...usersQuery(), enabled: wanted });
-  // A pointer reach is no press: open its scope before enabling the query. Promote on every
-  // reach, since a later background fetch can be waiting after the first reach.
-  const reachPeople = () => {
-    openInteractiveScope(queryClient);
-    promoteFetchOutOf(queryClient, usersQuery().queryKey);
-    setWanted(true);
-  };
+  const usersRead = usersQuery();
+  const [wanted, reachPeople] = useReadOnReach(usersRead.queryKey);
+  const users = useQuery({ ...usersRead, enabled: wanted });
   const [open, setOpen] = useState(false);
   const write = useIssueAssignee(issueKey, host);
   /** The assignee as the badge and the list draw it (`IssueFieldWrite.shown`). */
