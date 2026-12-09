@@ -24,6 +24,85 @@ func ListMergeGroupRuns(ctx context.Context, waits pageClock, client *githubapp.
 	return readRunPages(ctx, waits, client, owner, repo, what, path, workflowRunsPageSize, true, decodeWorkflowRunsPage)
 }
 
+// ListStagingRuns lists ci.yaml push runs at the exact staging commit.
+func ListStagingRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, headSHA string) ([]FetchedRun, error) {
+	path := fmt.Sprintf("/repos/%s/%s/actions/workflows/ci.yaml/runs?event=push&head_sha=%s&", url.PathEscape(owner), url.PathEscape(repo), url.QueryEscape(headSHA))
+	return readRunPages(ctx, waits, client, owner, repo, "staging runs", path, workflowRunsPageSize, true, decodeWorkflowRunsPage)
+}
+
+// MainRecordArtifact adds the publication time needed to bound a record's cutoff.
+type MainRecordArtifact struct {
+	FetchedArtifact
+	CreatedAt time.Time
+}
+
+// ListMainRecordArtifacts keeps failed, incomplete and expired publications in
+// the census; the consumer must compare their cutoffs before deciding permission.
+func ListMainRecordArtifacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string) ([]MainRecordArtifact, error) {
+	path := fmt.Sprintf("/repos/%s/%s/actions/artifacts?name=main-record&", url.PathEscape(owner), url.PathEscape(repo))
+	return readRunPages(ctx, waits, client, owner, repo, "main record artifacts", path, artifactsPageSize, true, func(body []byte) ([]MainRecordArtifact, int, error) {
+		var payload struct {
+			Total     int `json:"total_count"`
+			Artifacts []struct {
+				ID        int64     `json:"id"`
+				Name      string    `json:"name"`
+				Size      int64     `json:"size_in_bytes"`
+				Digest    string    `json:"digest"`
+				Expired   bool      `json:"expired"`
+				CreatedAt time.Time `json:"created_at"`
+				Run       struct {
+					ID int64 `json:"id"`
+				} `json:"workflow_run"`
+			} `json:"artifacts"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return nil, 0, err
+		}
+		artifacts := make([]MainRecordArtifact, len(payload.Artifacts))
+		for i, a := range payload.Artifacts {
+			artifacts[i] = MainRecordArtifact{FetchedArtifact: FetchedArtifact{ID: a.ID, Name: a.Name, SizeInBytes: a.Size, Digest: a.Digest, Expired: a.Expired, RunID: a.Run.ID}, CreatedAt: a.CreatedAt}
+		}
+		return artifacts, payload.Total, nil
+	})
+}
+
+// RecordProducer binds a publication to the code its workflow actually ran.
+type RecordProducer struct {
+	ID                                           int64
+	Workflow, Branch, HeadRepository, Conclusion string
+}
+
+func FetchRecordProducer(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, run int64) (RecordProducer, error) {
+	token, err := client.RepositoryToken(ctx, owner, repo)
+	if err != nil {
+		return RecordProducer{}, err
+	}
+	path := fmt.Sprintf("/repos/%s/%s/actions/runs/%d", url.PathEscape(owner), url.PathEscape(repo), run)
+	body, status, header, err := readGitHubPage(ctx, waits, client, token, path)
+	if err != nil {
+		return RecordProducer{}, err
+	}
+	if err := checkActionsAnswer(status, header, body, ErrRunNotFound); err != nil {
+		return RecordProducer{}, err
+	}
+	var payload struct {
+		ID             int64  `json:"id"`
+		Path           string `json:"path"`
+		Branch         string `json:"head_branch"`
+		Conclusion     string `json:"conclusion"`
+		HeadRepository struct {
+			FullName string `json:"full_name"`
+		} `json:"head_repository"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return RecordProducer{}, err
+	}
+	if payload.ID != run {
+		return RecordProducer{}, fmt.Errorf("record producer answered another run")
+	}
+	return RecordProducer{ID: payload.ID, Workflow: payload.Path, Branch: payload.Branch, HeadRepository: payload.HeadRepository.FullName, Conclusion: payload.Conclusion}, nil
+}
+
 // FetchMergeGroupAttempt reads one historical attempt using the same decoding
 // and response checks as FetchWorkflowRun.
 func FetchMergeGroupAttempt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, run int64, attempt int) (FetchedRun, error) {
