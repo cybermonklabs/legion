@@ -17,6 +17,9 @@ body: |-
   `check_words_moved`, `retracted` and `not_counted` alone, beside `standing_only`. A check whose
   words a results option sends carries `text` only where it carries no `text_tree`, so a reader
   that sends `Dispatch-Trees: 1` reads the check's words from the tree alone.
+  The new issue page measures a row again when omitted words or cited names arrive, even if an
+  address has moved the row off screen. Its six-line cut and hidden-word count then match the
+  words it draws.
   Each answer under an option marks what it left out (`standing_only`, `words_omitted`,
   `version_count`) and the server skips the work for it. Each option is absent by default.
   Requests without an option and all `/api/v2` answers are unchanged.

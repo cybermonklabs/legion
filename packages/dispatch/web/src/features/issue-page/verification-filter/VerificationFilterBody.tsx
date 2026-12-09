@@ -1266,8 +1266,17 @@ function Statement({
           drawnFrom={node.tree ?? node.text}
           tabStops
           whole={false}
+          wordsOmitted={node.wordsOmitted === true}
         >
-          <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
+          {(onRedrawn) => (
+            <RowText
+              markdown={node.text}
+              onRedrawn={onRedrawn}
+              source={node.source}
+              tabStops
+              tree={node.tree}
+            />
+          )}
         </CutWords>
         {node.parentLine === undefined ? null : (
           <NodeParentLine line={node.parentLine} spaced tabStops />

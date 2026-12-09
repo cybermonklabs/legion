@@ -3044,18 +3044,17 @@ test("a check under two statements names the other by its words with no mark of 
   }
 });
 
-/** Lays every element out `height` px tall until the answer is called, as
+/** Lays every element out `height` px tall at `top` until the answer is called, as
  *  `NodeRow.drawn.test.tsx` lays a row out: no DOM of a unit test lays anything out, and a
- *  statement's cut reads the words' own boxes (`CutWords`, through `NodeRow.tsx`'s
- *  `measureClamp`). */
-function layOut(height: number): () => void {
+ *  statement's cut reads the words' own boxes (`CutWords`, through the page's clamp measurer). */
+function layOut(height: number, top: () => number = () => 0): () => void {
   const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
   Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
     configurable: true,
     get: () => height,
   });
-  const box = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 600, height)
+  const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, top(), 600, height)
   );
   return () => {
     if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
@@ -3063,6 +3062,106 @@ function layOut(height: number): () => void {
     box.mockRestore();
   };
 }
+
+// A statement's narrowed coverage read can draw its row before the batched names read brings
+// its words. An item's landing can have scrolled it beyond the band before those words arrive.
+test("a statement measured without its words is cut after the words arrive beyond the band", async () => {
+  let top = 0;
+  const restore = layOut(9600, () => top);
+  const near = installIntersectionObserver();
+  const client = testClient();
+  const empty = { ...statementNode("r1", ""), wordsOmitted: true as const };
+  const long = Array.from({ length: 60 }, (_unused, at) => `word${at + 1}`).join(" ");
+  const filled = { ...statementNode("r1", long), tree: displayTree(long) };
+  const view = render(bodyOf([empty], [], {}, client));
+  try {
+    await act(async () => {});
+    expect(view.container.querySelector("[data-node-more]")).toBeNull();
+    top = -20000;
+    await act(async () => {
+      view.rerender(bodyOf([filled], [], {}, client));
+    });
+    await measureNearWords(near);
+    expect(view.container.querySelector("[data-node-more]")?.textContent).toBe(
+      `${CONTROL_LABELS.read_more} · 59 ${CONTROL_LABELS.read_more_words}`
+    );
+  } finally {
+    view.unmount();
+    near.restore();
+    restore();
+  }
+});
+
+// The count includes a reference's drawn name, not its one-word address while the page's names
+// read is out. Names arriving after the first count must give the count of names present from
+// the start. In view this is the existing before-paint redraw pass; far away it is the next batch.
+test("a statement's delayed reference names give the same count as names present from its first measurement, in view or far away", async () => {
+  const reference = "dispatch://CORE-2/spec#b-source";
+  // Several words, within an inline chip's room (`node-row-chip.ts`'s `CHIP_LIMIT`).
+  const name = "Named source words";
+  const words = Array.from({ length: 60 }, (_unused, at) => `word${at + 1}`).join(" ");
+  const text = `${words} Read ${reference} first.`;
+  const statement = { ...statementNode("r1", text), tree: displayTree(text) };
+  const pending = publishedNames(new Map(), { asked: [reference] });
+  const answered = publishedNames(new Map([[reference, name]]));
+  let top = 0;
+  const restore = layOut(9600, () => top);
+  const near = installIntersectionObserver();
+  const frames: FrameRequestCallback[] = [];
+  const frame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    frames.push(callback);
+    return frames.length;
+  });
+  try {
+    let counted: string | undefined;
+    const fresh = drawBody([statement], [], { published: answered });
+    try {
+      await act(async () => {});
+      expect(fresh.container.textContent).toContain(name);
+      counted = fresh.container.querySelector("[data-node-more]")?.textContent ?? undefined;
+      expect(counted).toBeDefined();
+    } finally {
+      fresh.unmount();
+    }
+
+    for (const away of [false, true]) {
+      top = 0;
+      frames.splice(0);
+      const client = testClient();
+      const view = render(bodyOf([statement], [], { published: pending }, client));
+      try {
+        await act(async () => {});
+        expect(view.container.textContent).toContain(reference);
+        const before = view.container.querySelector("[data-node-more]")?.textContent;
+        expect(before).toBeDefined();
+        expect(before, "the delayed name did not change the count").not.toBe(counted);
+        top = away ? -20000 : 0;
+        await act(async () => {
+          view.rerender(bodyOf([statement], [], { published: answered }, client));
+        });
+        expect(view.container.textContent).toContain(name);
+        if (away) {
+          expect(view.container.querySelector("[data-node-more]")?.textContent).toBe(before);
+          expect(frames.length, "a far reference's new name asked for no batch").toBeGreaterThan(0);
+          act(() => {
+            for (const callback of frames.splice(0)) callback(0);
+          });
+        }
+        // No animation frame ran for the row in view, just as for NodeRow's own redraw pass.
+        expect(view.container.querySelector("[data-node-more]")?.textContent).toBe(counted);
+        expect(
+          view.container.querySelector<HTMLElement>("[data-node-words]")?.style.maxHeight
+        ).toBe("144px");
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    frame.mockRestore();
+    near.restore();
+    restore();
+  }
+});
 
 // The keyboard reaches each control of the view by Tab: each chip, the "more" control of a cut
 // statement, each check's words, each link in a check's words, each link in the words of a node
