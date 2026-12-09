@@ -49,14 +49,15 @@ type counts struct {
 	// pass paces each of them (pace). runPages counts the pages alone.
 	runCalls int
 	runPages int
-	// runsListed counts the completed CI-results runs the pass listed, and runsRead those of them
-	// whose latest attempt no read was recorded of, which it read (delivery.CIResults.Read). Of the
-	// runs read, runsRecorded is those whose read recorded the run's results, runsRefused those whose
-	// read refused the run and runsPending those GitHub had not completed; a run another reader
-	// recorded in between is none of these. runsFailed counts the runs whose read failed, and those
-	// whose record of a read the pass could not ask for, and runsCapped the runs no read was
-	// recorded of that the pass left unread once it had read CIResultsReadsPerPass: each waits for
-	// the next pass.
+	// runsListed counts the completed CI-results runs the pass listed: a run that the hour's listing
+	// (readRecentRuns) and the sweep or the listing from the watermark (readRunsOf) both list in one
+	// pass is counted by each. runsRead counts those of them whose latest attempt no read was
+	// recorded of, which it read (delivery.CIResults.Read). Of the runs read, runsRecorded is those
+	// whose read recorded the run's results, runsRefused those whose read refused the run and
+	// runsPending those GitHub had not completed; a run another reader recorded in between is none
+	// of these. runsFailed counts the runs whose read failed, and those whose record of a read the
+	// pass could not ask for, and runsCapped the runs no read was recorded of that the pass left
+	// unread once it had read CIResultsReadsPerPass: each waits for the next pass.
 	runsListed   int
 	runsRead     int
 	runsRecorded int

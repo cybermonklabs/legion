@@ -266,9 +266,10 @@ type Reconciler struct {
 	startRead    bool
 	// ciRuns is the state of each listing of a CI-results workflow's runs of a repository: its
 	// watermark, the creation time a pass lists that workflow's runs from (readRunsOf), never before
-	// CIResultsRetention ago, an unfinished sweep's resume position, and when a listing last
-	// finished a sweep of CIResultsSweepReach. It is in memory alone, so a process's first pass
-	// sweeps once. Only Pass touches it.
+	// CIResultsRetention ago, an unfinished sweep's resume position, when a listing last finished a
+	// sweep of CIResultsSweepReach, and whether the process's listing of the runs created in the
+	// CIResultsRecentReach before its first listing has finished (readRecentRuns). It is in memory
+	// alone, so a process's first pass sweeps once. Only Pass touches it.
 	ciRuns map[ciRunsKey]ciRunsListing
 	// readsListedAt is when the verify loop last listed the read requests (ReadRequestInterval).
 	// Only Verify touches it.
