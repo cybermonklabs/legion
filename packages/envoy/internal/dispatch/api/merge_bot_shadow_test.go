@@ -560,9 +560,7 @@ func TestTheShadowReportRefusesADayThatIsNoDate(t *testing.T) {
 }
 
 // TestTheShadowReportNeedsAnIdentityAndIsNoV1Route: a caller with no identity is 401 NO_IDENTITY
-// before anything is read, and /api/v1 serves no such route. A handler that skipped the identity
-// check answers the first request 404 FEATURE_OFF; a row served in both versions answers the
-// second.
+// before anything is read, and /api/v1 serves no such route.
 func TestTheShadowReportNeedsAnIdentityAndIsNoV1Route(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
