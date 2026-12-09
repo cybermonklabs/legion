@@ -1,15 +1,10 @@
 name: CI job broker-multiprocess
 
-# The steps of `.github/workflows/ci.yaml#broker-multiprocess` job, in a file of its own.
-# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
-#
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
-#
-# The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
-# decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
-# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
+# ci.yaml keeps the caller's selection; each sub-job runs only when its own Bazel unit is present
+# (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+# Five independent jobs keep each audit mode's bounds, BEP artifacts and evidence separate.
+# No leg's failure cancels another (.github/ci-notes/ci.md#the-secrets-brokers-two-process-tests).
+# Each job reports ci-ok for the caller through .github/actions/ci-ok-report.
 on:
   workflow_call:
     inputs:
@@ -28,66 +23,24 @@ on:
         required: false
         default: ''
 
-# A `|` between proxy entries makes a go command fall through to the next source after ANY error,
-# where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-# proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
-# go.sum already holds (sjawhar/legion#2512); with `|direct` the command fetches the same bytes
-# straight from the source and checks them against go.sum, so this is a second path, not a weaker
-# check.
 env:
+  # |direct falls through on any proxy error. Go still verifies source bytes against go.sum.
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # One job per leg, each building only its own controls, so the legs run beside each other.
-  # `core` is the job as it ran before the legs, under a 60-minute job bound and a 45-minute
-  # go test -timeout; each other leg is one audit mode whose head and controls run serially there
-  # (.github/ci-notes/ci.md#the-secrets-brokers-two-process-tests).
-  # A new leg's job_minutes and its go test -timeout (the tagged step's case) are measurement
-  # guards, not measured times. Its children hold audit-check.sh's per-child guard (30 minutes
-  # for export and reader-resources, 60 for export-large and backfill) and add up to more than
-  # GitHub's 360-minute job limit (export 20 x 30, export-large 15 x 60, reader-resources 23 x 30
-  # minutes), so the leg takes that limit, and its go test -timeout of 340 minutes leaves 20 for
-  # setup, the build and the uploads, so a hung test prints its dump before GitHub cancels the
-  # job. backfill's head child alone needs the 60 minutes (its 2,000,000-row copy outlasted 15 in
-  # core at aaf6e00b) and its 10 controls each judge a few of its properties, so it takes 120
-  # minutes and a go test -timeout of 110.
-  broker-multiprocess:
-    name: broker-multiprocess (${{ matrix.leg }})
+  broker-multiprocess-core:
+    name: broker-multiprocess (core)
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['core'] != null
     runs-on: ubuntu-24.04-arm
-    strategy:
-      # One leg's failure leaves the others running, so each reports its own mode.
-      fail-fast: false
-      matrix:
-        include:
-          - leg: core
-            checks: c-maintenance-prerequisite,c-ci-multiprocess,c-one-writer,c-judged-type,c-caller-text,c-frozen-facts,c-generation-lock,c-keep-rows,c-component-file
-            evidence: ''
-            job_minutes: 60
-          - leg: backfill
-            checks: c-legacy-backfill
-            evidence: -backfill
-            job_minutes: 120
-          - leg: export
-            checks: c-export-fence
-            evidence: -export
-            job_minutes: 360
-          - leg: export-large
-            checks: c-export-large
-            evidence: -export-large
-            job_minutes: 360
-          - leg: reader-resources
-            checks: c-reader-resources
-            evidence: -reader-resources
-            job_minutes: 360
-    timeout-minutes: ${{ matrix.job_minutes }}
+    timeout-minutes: 60
     services:
       postgres:
-        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml).
         image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
-        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        # Settings and health check: .github/scripts/postgres-service-settings.sh's header.
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
@@ -98,14 +51,18 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: ${{ matrix.job_minutes }} # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 60
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BAZEL_UNIT: broker-multiprocess/core
+      BAZEL_TARGETS: >-
+        //packages/envoy/cmd/cipherd:cipherd_test
+        //.github/ci/jobs:broker-multiprocess_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The shared selector fetches the selected baseline's history and blobs for git archive.
       - name: Select the lock compatibility baseline
+        id: baseline
         timeout-minutes: 2
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
@@ -113,48 +70,32 @@ jobs:
           baseline=$(.github/scripts/edited-migrations-base.sh)
           echo "$baseline" > "$RUNNER_TEMP/baseline-sha"
           echo "lock/schema compatibility baseline: $baseline (not the pinned audit previous-serving image)"
+          echo "sha=$baseline" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
-      # The settings the service's command: line asks for, read back from the server; why each one
-      # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
         timeout-minutes: 2
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
-      # The parsers hold no leg's runtime, so the core leg alone tests them.
       - name: Test the audit harness parsers
-        if: matrix.leg == 'core'
         run: bash packages/envoy/scripts/audit-check.test.sh
-      # Each leg builds the controls of its own checks alone; only the writer's (core) and
-      # backfill's read the integration base's producers.
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: broker-multiprocess
+          export-go-env: 'true'
       - name: Build the audit runtime inputs
+        id: audit-build
         run: |
           set -o pipefail
           baseline=$(cat "$RUNNER_TEMP/baseline-sha")
-          base=()
-          [[ "${{ matrix.leg }}" != core && "${{ matrix.leg }}" != backfill ]] || base=(--integration-base "$baseline")
-          bash packages/envoy/scripts/audit-check.sh build --source-root "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" "${base[@]}" --checks "${{ matrix.checks }}" --out "$RUNNER_TEMP/audit-build" | tee "$RUNNER_TEMP/audit-build.env"
-      # core runs every tagged test of ./cmd/cipherd but the parents the other legs run, under a
-      # 60-minute job bound and a 45-minute -timeout; each other leg runs its one parent under the
-      # guard the job's comment sizes. Each leg then requires the pass event of each parent it ran.
-      - name: Two-process tests of the secrets broker
-        env:
-          # The job's own PostgreSQL service container: TestAuditRuntimeBackfill runs psql, pg_dump
-          # and pg_restore of the server's own release in a container of its image, with no
-          # credential in their arguments, and the export and reader-resources rigs route their
-          # measured relays to its address.
-          AUDIT_PG_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
-        run: |
-          BASELINE_SHA=$(cat "$RUNNER_TEMP/baseline-sha")
-          export BASELINE_SHA
+          bash packages/envoy/scripts/audit-check.sh build --source-root "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" --integration-base "$baseline" --checks "c-maintenance-prerequisite,c-ci-multiprocess,c-one-writer,c-judged-type,c-caller-text,c-frozen-facts,c-generation-lock,c-keep-rows,c-component-file" --out "$RUNNER_TEMP/audit-build" | tee "$RUNNER_TEMP/audit-build.env"
           while IFS='=' read -r name value; do
             case "$name" in
               AUDIT_BINARIES|AUDIT_DRIVER|AUDIT_PREVIOUS_BROKER|AUDIT_CONTROLS) export "$name=$value" ;;
@@ -162,35 +103,550 @@ jobs:
             esac
           done < "$RUNNER_TEMP/audit-build.env"
           [[ -n "${AUDIT_BINARIES:-}" && -n "${AUDIT_DRIVER:-}" && -n "${AUDIT_CONTROLS:-}" ]] || { echo "the audit build step gave no inputs"; exit 1; }
-          export AUDIT_EVIDENCE="$RUNNER_TEMP/audit-evidence"
-          pattern=$(../../.github/scripts/go-tagged-tests.sh multiprocess ./cmd/cipherd)
-          case "${{ matrix.leg }}" in
-            core) skip='^(TestAuditRuntimeExport|TestAuditRuntimeExportLarge|TestAuditRuntimeReaderResources|TestAuditRuntimeBackfill)$' timeout=45m parents='["TestAuditRuntimeMaintenancePrerequisite","TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass","TestTheMergeBaseBrokerServesOnTheHeadSchema","TestAuditRuntimeJudged","TestAuditRuntimeWriter","TestAuditRuntimeRedaction","TestAuditRuntimeFacts","TestAuditRuntimeGenerationLock","TestAuditRuntimePartitions","TestAuditRuntimeArchitecture"]' ;;
-            backfill) pattern='^TestAuditRuntimeBackfill$' skip='' timeout=110m parents='["TestAuditRuntimeBackfill"]' ;;
-            export) pattern='^TestAuditRuntimeExport$' skip='' timeout=340m parents='["TestAuditRuntimeExport"]' ;;
-            export-large) pattern='^TestAuditRuntimeExportLarge$' skip='' timeout=340m parents='["TestAuditRuntimeExportLarge"]' ;;
-            reader-resources) pattern='^TestAuditRuntimeReaderResources$' skip='' timeout=340m parents='["TestAuditRuntimeReaderResources"]' ;;
-            *) echo "unknown broker-multiprocess leg"; exit 1 ;;
-          esac
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/broker-multiprocess.jsonl" --format standard-verbose --raw-command -- go test -json -tags multiprocess -count=1 -timeout "$timeout" -v -run "$pattern" -skip "$skip" ./cmd/cipherd
-          jq -se --argjson parents "$parents" '. as $events | $parents | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$RUNNER_TEMP/go-test-events/broker-multiprocess.jsonl"
-        working-directory: packages/envoy
-
+          {
+            echo "binaries=$AUDIT_BINARIES"
+            echo "driver=$AUDIT_DRIVER"
+            echo "previous_broker=${AUDIT_PREVIOUS_BROKER:-}"
+            echo "controls=$AUDIT_CONTROLS"
+          } >> "$GITHUB_OUTPUT"
+      # Tagged discovery still selects core; the four other jobs run their parents separately.
+      - name: List the multiprocess-tagged tests to run
+        id: tagged-tests
+        run: |
+          raw=$(.github/scripts/go-tagged-tests.sh multiprocess packages/envoy/cmd/cipherd)
+          [[ "$raw" == '^('*')$' ]] || { echo "unexpected tagged test filter"; exit 1; }
+          names="|${raw:2:${#raw}-4}|"
+          for parent in TestAuditRuntimeBackfill TestAuditRuntimeExport TestAuditRuntimeExportLarge TestAuditRuntimeReaderResources; do
+            [[ "$names" == *"|$parent|"* ]] || { echo "missing separately run parent: $parent"; exit 1; }
+            names=${names/"|$parent|"/|}
+            [[ "$names" != *"|$parent|"* ]] || { echo "parent still in core: $parent"; exit 1; }
+          done
+          names=${names#|}
+          names=${names%|}
+          [[ -n "$names" ]] || { echo "the core tagged filter is empty"; exit 1; }
+          filter="^($names)$"
+          echo "filter=$filter" >> "$GITHUB_OUTPUT"
+      - name: Two-process tests of the secrets broker
+        env:
+          BASELINE_SHA: ${{ steps.baseline.outputs.sha }}
+          AUDIT_BINARIES: ${{ steps.audit-build.outputs.binaries }}
+          AUDIT_DRIVER: ${{ steps.audit-build.outputs.driver }}
+          AUDIT_PREVIOUS_BROKER: ${{ steps.audit-build.outputs.previous_broker }}
+          AUDIT_CONTROLS: ${{ steps.audit-build.outputs.controls }}
+          AUDIT_EVIDENCE: ${{ runner.temp }}/audit-evidence
+          AUDIT_PG_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
+        uses: ./.github/actions/bazel-test
+        with:
+          job: broker-multiprocess
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: core
+          flags: >-
+            --config=multiprocess --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=2700
+            --test_env=BASELINE_SHA --test_env=AUDIT_BINARIES --test_env=AUDIT_DRIVER
+            --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
+            --test_env=AUDIT_PG_SERVICE_CONTAINER
+      - name: Require every core parent test to pass
+        run: |
+          events="$RUNNER_TEMP/go-test-events/bazel-core-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl"
+          [[ -s "$events" ]] || { echo "the tagged run gave no test events"; exit 1; }
+          jq -se '. as $events | ["TestAuditRuntimeMaintenancePrerequisite","TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass","TestTheMergeBaseBrokerServesOnTheHeadSchema","TestAuditRuntimeJudged","TestAuditRuntimeWriter","TestAuditRuntimeRedaction","TestAuditRuntimeFacts","TestAuditRuntimeGenerationLock","TestAuditRuntimePartitions","TestAuditRuntimeArchitecture"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$events"
       - name: Upload the maintenance and registry runtime evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: broker-maintenance-evidence-${{ github.run_attempt }}${{ matrix.evidence }}
+          name: broker-maintenance-evidence-${{ github.run_attempt }}
           path: ${{ runner.temp }}/audit-evidence
-
-      # Keep each Go run's test2json events, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: broker-multiprocess
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
 
+  broker-multiprocess-backfill:
+    name: broker-multiprocess (backfill)
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['backfill'] != null
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    services:
+      postgres:
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        # Settings and health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      JOB_TIMEOUT_MINUTES: 120
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BAZEL_UNIT: broker-multiprocess/backfill
+      BAZEL_TARGETS: >-
+        //packages/envoy/cmd/cipherd:cipherd_test
+        //.github/ci/jobs:broker-multiprocess_steps
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select the lock compatibility baseline
+        id: baseline
+        timeout-minutes: 2
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          baseline=$(.github/scripts/edited-migrations-base.sh)
+          echo "$baseline" > "$RUNNER_TEMP/baseline-sha"
+          echo "lock/schema compatibility baseline: $baseline (not the pinned audit previous-serving image)"
+          echo "sha=$baseline" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: broker-multiprocess
+          export-go-env: 'true'
+      - name: Build the audit runtime inputs
+        id: audit-build
+        run: |
+          set -o pipefail
+          baseline=$(cat "$RUNNER_TEMP/baseline-sha")
+          bash packages/envoy/scripts/audit-check.sh build --source-root "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" --integration-base "$baseline" --checks "c-legacy-backfill" --out "$RUNNER_TEMP/audit-build" | tee "$RUNNER_TEMP/audit-build.env"
+          while IFS='=' read -r name value; do
+            case "$name" in
+              AUDIT_BINARIES|AUDIT_DRIVER|AUDIT_PREVIOUS_BROKER|AUDIT_CONTROLS) export "$name=$value" ;;
+              *) echo "unexpected audit build output"; exit 1 ;;
+            esac
+          done < "$RUNNER_TEMP/audit-build.env"
+          [[ -n "${AUDIT_BINARIES:-}" && -n "${AUDIT_DRIVER:-}" && -n "${AUDIT_CONTROLS:-}" ]] || { echo "the audit build step gave no inputs"; exit 1; }
+          {
+            echo "binaries=$AUDIT_BINARIES"
+            echo "driver=$AUDIT_DRIVER"
+            echo "previous_broker=${AUDIT_PREVIOUS_BROKER:-}"
+            echo "controls=$AUDIT_CONTROLS"
+          } >> "$GITHUB_OUTPUT"
+      - name: Two-process tests of the secrets broker
+        env:
+          BASELINE_SHA: ${{ steps.baseline.outputs.sha }}
+          AUDIT_BINARIES: ${{ steps.audit-build.outputs.binaries }}
+          AUDIT_DRIVER: ${{ steps.audit-build.outputs.driver }}
+          AUDIT_PREVIOUS_BROKER: ${{ steps.audit-build.outputs.previous_broker }}
+          AUDIT_CONTROLS: ${{ steps.audit-build.outputs.controls }}
+          AUDIT_EVIDENCE: ${{ runner.temp }}/audit-evidence
+          AUDIT_PG_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
+        uses: ./.github/actions/bazel-test
+        with:
+          job: broker-multiprocess
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: backfill
+          flags: >-
+            --config=multiprocess --test_filter=^TestAuditRuntimeBackfill$ --test_timeout=6600
+            --test_env=BASELINE_SHA --test_env=AUDIT_BINARIES --test_env=AUDIT_DRIVER
+            --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
+            --test_env=AUDIT_PG_SERVICE_CONTAINER
+      - name: Require every backfill parent test to pass
+        run: |
+          events="$RUNNER_TEMP/go-test-events/bazel-backfill-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl"
+          [[ -s "$events" ]] || { echo "the tagged run gave no test events"; exit 1; }
+          jq -se '. as $events | ["TestAuditRuntimeBackfill"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$events"
+      - name: Upload the maintenance and registry runtime evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: broker-maintenance-evidence-${{ github.run_attempt }}-backfill
+          path: ${{ runner.temp }}/audit-evidence
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: broker-multiprocess
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  broker-multiprocess-export:
+    name: broker-multiprocess (export)
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['export'] != null
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    services:
+      postgres:
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        # Settings and health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      JOB_TIMEOUT_MINUTES: 360
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BAZEL_UNIT: broker-multiprocess/export
+      BAZEL_TARGETS: >-
+        //packages/envoy/cmd/cipherd:cipherd_test
+        //.github/ci/jobs:broker-multiprocess_steps
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select the lock compatibility baseline
+        id: baseline
+        timeout-minutes: 2
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          baseline=$(.github/scripts/edited-migrations-base.sh)
+          echo "$baseline" > "$RUNNER_TEMP/baseline-sha"
+          echo "lock/schema compatibility baseline: $baseline (not the pinned audit previous-serving image)"
+          echo "sha=$baseline" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: broker-multiprocess
+          export-go-env: 'true'
+      - name: Build the audit runtime inputs
+        id: audit-build
+        run: |
+          set -o pipefail
+          bash packages/envoy/scripts/audit-check.sh build --source-root "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" --checks "c-export-fence" --out "$RUNNER_TEMP/audit-build" | tee "$RUNNER_TEMP/audit-build.env"
+          while IFS='=' read -r name value; do
+            case "$name" in
+              AUDIT_BINARIES|AUDIT_DRIVER|AUDIT_PREVIOUS_BROKER|AUDIT_CONTROLS) export "$name=$value" ;;
+              *) echo "unexpected audit build output"; exit 1 ;;
+            esac
+          done < "$RUNNER_TEMP/audit-build.env"
+          [[ -n "${AUDIT_BINARIES:-}" && -n "${AUDIT_DRIVER:-}" && -n "${AUDIT_CONTROLS:-}" ]] || { echo "the audit build step gave no inputs"; exit 1; }
+          {
+            echo "binaries=$AUDIT_BINARIES"
+            echo "driver=$AUDIT_DRIVER"
+            echo "previous_broker=${AUDIT_PREVIOUS_BROKER:-}"
+            echo "controls=$AUDIT_CONTROLS"
+          } >> "$GITHUB_OUTPUT"
+      - name: Two-process tests of the secrets broker
+        env:
+          BASELINE_SHA: ${{ steps.baseline.outputs.sha }}
+          AUDIT_BINARIES: ${{ steps.audit-build.outputs.binaries }}
+          AUDIT_DRIVER: ${{ steps.audit-build.outputs.driver }}
+          AUDIT_PREVIOUS_BROKER: ${{ steps.audit-build.outputs.previous_broker }}
+          AUDIT_CONTROLS: ${{ steps.audit-build.outputs.controls }}
+          AUDIT_EVIDENCE: ${{ runner.temp }}/audit-evidence
+          AUDIT_PG_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
+        uses: ./.github/actions/bazel-test
+        with:
+          job: broker-multiprocess
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: export
+          flags: >-
+            --config=multiprocess --test_filter=^TestAuditRuntimeExport$ --test_timeout=20400
+            --test_env=BASELINE_SHA --test_env=AUDIT_BINARIES --test_env=AUDIT_DRIVER
+            --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
+            --test_env=AUDIT_PG_SERVICE_CONTAINER
+      - name: Require every export parent test to pass
+        run: |
+          events="$RUNNER_TEMP/go-test-events/bazel-export-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl"
+          [[ -s "$events" ]] || { echo "the tagged run gave no test events"; exit 1; }
+          jq -se '. as $events | ["TestAuditRuntimeExport"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$events"
+      - name: Upload the maintenance and registry runtime evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: broker-maintenance-evidence-${{ github.run_attempt }}-export
+          path: ${{ runner.temp }}/audit-evidence
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: broker-multiprocess
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  broker-multiprocess-export-large:
+    name: broker-multiprocess (export-large)
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['export-large'] != null
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    services:
+      postgres:
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        # Settings and health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      JOB_TIMEOUT_MINUTES: 360
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BAZEL_UNIT: broker-multiprocess/export-large
+      BAZEL_TARGETS: >-
+        //packages/envoy/cmd/cipherd:cipherd_test
+        //.github/ci/jobs:broker-multiprocess_steps
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select the lock compatibility baseline
+        id: baseline
+        timeout-minutes: 2
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          baseline=$(.github/scripts/edited-migrations-base.sh)
+          echo "$baseline" > "$RUNNER_TEMP/baseline-sha"
+          echo "lock/schema compatibility baseline: $baseline (not the pinned audit previous-serving image)"
+          echo "sha=$baseline" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: broker-multiprocess
+          export-go-env: 'true'
+      - name: Build the audit runtime inputs
+        id: audit-build
+        run: |
+          set -o pipefail
+          bash packages/envoy/scripts/audit-check.sh build --source-root "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" --checks "c-export-large" --out "$RUNNER_TEMP/audit-build" | tee "$RUNNER_TEMP/audit-build.env"
+          while IFS='=' read -r name value; do
+            case "$name" in
+              AUDIT_BINARIES|AUDIT_DRIVER|AUDIT_PREVIOUS_BROKER|AUDIT_CONTROLS) export "$name=$value" ;;
+              *) echo "unexpected audit build output"; exit 1 ;;
+            esac
+          done < "$RUNNER_TEMP/audit-build.env"
+          [[ -n "${AUDIT_BINARIES:-}" && -n "${AUDIT_DRIVER:-}" && -n "${AUDIT_CONTROLS:-}" ]] || { echo "the audit build step gave no inputs"; exit 1; }
+          {
+            echo "binaries=$AUDIT_BINARIES"
+            echo "driver=$AUDIT_DRIVER"
+            echo "previous_broker=${AUDIT_PREVIOUS_BROKER:-}"
+            echo "controls=$AUDIT_CONTROLS"
+          } >> "$GITHUB_OUTPUT"
+      - name: Two-process tests of the secrets broker
+        env:
+          BASELINE_SHA: ${{ steps.baseline.outputs.sha }}
+          AUDIT_BINARIES: ${{ steps.audit-build.outputs.binaries }}
+          AUDIT_DRIVER: ${{ steps.audit-build.outputs.driver }}
+          AUDIT_PREVIOUS_BROKER: ${{ steps.audit-build.outputs.previous_broker }}
+          AUDIT_CONTROLS: ${{ steps.audit-build.outputs.controls }}
+          AUDIT_EVIDENCE: ${{ runner.temp }}/audit-evidence
+          AUDIT_PG_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
+        uses: ./.github/actions/bazel-test
+        with:
+          job: broker-multiprocess
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: export-large
+          flags: >-
+            --config=multiprocess --test_filter=^TestAuditRuntimeExportLarge$ --test_timeout=20400
+            --test_env=BASELINE_SHA --test_env=AUDIT_BINARIES --test_env=AUDIT_DRIVER
+            --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
+            --test_env=AUDIT_PG_SERVICE_CONTAINER
+      - name: Require every export-large parent test to pass
+        run: |
+          events="$RUNNER_TEMP/go-test-events/bazel-export-large-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl"
+          [[ -s "$events" ]] || { echo "the tagged run gave no test events"; exit 1; }
+          jq -se '. as $events | ["TestAuditRuntimeExportLarge"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$events"
+      - name: Upload the maintenance and registry runtime evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: broker-maintenance-evidence-${{ github.run_attempt }}-export-large
+          path: ${{ runner.temp }}/audit-evidence
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: broker-multiprocess
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  broker-multiprocess-reader-resources:
+    name: broker-multiprocess (reader-resources)
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['broker-multiprocess']['reader-resources'] != null
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    services:
+      postgres:
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        # Settings and health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      JOB_TIMEOUT_MINUTES: 360
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BAZEL_UNIT: broker-multiprocess/reader-resources
+      BAZEL_TARGETS: >-
+        //packages/envoy/cmd/cipherd:cipherd_test
+        //.github/ci/jobs:broker-multiprocess_steps
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select the lock compatibility baseline
+        id: baseline
+        timeout-minutes: 2
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          baseline=$(.github/scripts/edited-migrations-base.sh)
+          echo "$baseline" > "$RUNNER_TEMP/baseline-sha"
+          echo "lock/schema compatibility baseline: $baseline (not the pinned audit previous-serving image)"
+          echo "sha=$baseline" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: broker-multiprocess
+          export-go-env: 'true'
+      - name: Build the audit runtime inputs
+        id: audit-build
+        run: |
+          set -o pipefail
+          bash packages/envoy/scripts/audit-check.sh build --source-root "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" --checks "c-reader-resources" --out "$RUNNER_TEMP/audit-build" | tee "$RUNNER_TEMP/audit-build.env"
+          while IFS='=' read -r name value; do
+            case "$name" in
+              AUDIT_BINARIES|AUDIT_DRIVER|AUDIT_PREVIOUS_BROKER|AUDIT_CONTROLS) export "$name=$value" ;;
+              *) echo "unexpected audit build output"; exit 1 ;;
+            esac
+          done < "$RUNNER_TEMP/audit-build.env"
+          [[ -n "${AUDIT_BINARIES:-}" && -n "${AUDIT_DRIVER:-}" && -n "${AUDIT_CONTROLS:-}" ]] || { echo "the audit build step gave no inputs"; exit 1; }
+          {
+            echo "binaries=$AUDIT_BINARIES"
+            echo "driver=$AUDIT_DRIVER"
+            echo "previous_broker=${AUDIT_PREVIOUS_BROKER:-}"
+            echo "controls=$AUDIT_CONTROLS"
+          } >> "$GITHUB_OUTPUT"
+      - name: Two-process tests of the secrets broker
+        env:
+          BASELINE_SHA: ${{ steps.baseline.outputs.sha }}
+          AUDIT_BINARIES: ${{ steps.audit-build.outputs.binaries }}
+          AUDIT_DRIVER: ${{ steps.audit-build.outputs.driver }}
+          AUDIT_PREVIOUS_BROKER: ${{ steps.audit-build.outputs.previous_broker }}
+          AUDIT_CONTROLS: ${{ steps.audit-build.outputs.controls }}
+          AUDIT_EVIDENCE: ${{ runner.temp }}/audit-evidence
+          AUDIT_PG_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
+        uses: ./.github/actions/bazel-test
+        with:
+          job: broker-multiprocess
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: reader-resources
+          flags: >-
+            --config=multiprocess --test_filter=^TestAuditRuntimeReaderResources$ --test_timeout=20400
+            --test_env=BASELINE_SHA --test_env=AUDIT_BINARIES --test_env=AUDIT_DRIVER
+            --test_env=AUDIT_PREVIOUS_BROKER --test_env=AUDIT_CONTROLS --test_env=AUDIT_EVIDENCE
+            --test_env=AUDIT_PG_SERVICE_CONTAINER
+      - name: Require every reader-resources parent test to pass
+        run: |
+          events="$RUNNER_TEMP/go-test-events/bazel-reader-resources-1-packages-envoy-cmd-cipherd-cipherd_test.jsonl"
+          [[ -s "$events" ]] || { echo "the tagged run gave no test events"; exit 1; }
+          jq -se '. as $events | ["TestAuditRuntimeReaderResources"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$events"
+      - name: Upload the maintenance and registry runtime evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: broker-maintenance-evidence-${{ github.run_attempt }}-reader-resources
+          path: ${{ runner.temp }}/audit-evidence
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

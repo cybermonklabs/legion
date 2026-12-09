@@ -24,7 +24,10 @@ go_library(
         "streamredact.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/audit",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/cipher/proxyrules",
         "//packages/envoy/internal/cipher/record",

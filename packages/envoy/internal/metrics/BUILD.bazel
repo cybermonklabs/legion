@@ -4,7 +4,10 @@ go_library(
     name = "metrics",
     srcs = ["metrics.go"],
     importpath = "github.com/sjawhar/envoy/internal/metrics",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],  # keep
 )
 
 go_test(

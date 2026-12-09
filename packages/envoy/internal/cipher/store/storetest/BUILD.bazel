@@ -7,7 +7,10 @@ go_library(
         "storetest.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/store/storetest",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store",
@@ -39,7 +42,7 @@ go_test(
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
     ],
     embed = [":storetest"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -50,6 +53,7 @@ go_test(
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

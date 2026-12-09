@@ -2,10 +2,6 @@
 
 package main
 
-//ci:reads packages/envoy/scripts/testdata/audit-mutants/backfill-*.patch TestAuditRuntimeBackfill judges the same properties against each supplied control binary
-//ci:reads packages/envoy/scripts/testdata/audit-seeds/backfill-*.seed TestAuditRuntimeBackfill injects only the closed seeded faults
-//ci:reads packages/envoy/internal/cipher/store/testdata/audit_partition_by_month.sql bfrPartition applies the actual isolated conversion through psql
-
 import (
 	"bytes"
 	"context"

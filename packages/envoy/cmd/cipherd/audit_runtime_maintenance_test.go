@@ -2,9 +2,6 @@
 
 package main
 
-//ci:builds packages/envoy ./internal/cipher/store ./internal/cipher/store/advisory CGO_ENABLED=0 runtimeTargetTests compiles static -tags multiprocess target tests from each head/control source, not from the unmodified driver's imports
-//ci:reads packages/envoy/internal/cipher/store/audit_projection_resources_test.go runtimeTargetTests includes the tagged real native cancellation/disposition helper in each tested-source target
-
 import (
 	"bytes"
 	"context"

@@ -27,13 +27,15 @@ go_test(
         "//packages/envoy/internal/dispatch/architecture/notes:files_testdata_all",  # keep
     ],
     embed = [":architecture-check_lib"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    visibility = ["//.github/ci/jobs:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/testcheckout",
     ],
 )

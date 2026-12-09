@@ -249,23 +249,27 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         # outage_test.go builds cmd/cipher with -tags cipher_test_time_unit
         # (buildAgentSecretsWithTestTimeUnit), which takes renew_test_unit.go, a file
         # :commands_go_srcs leaves out since Gazelle reads its tag as false.
         "//packages/envoy/cmd/cipher:go_files",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
-        "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
+        "//packages/envoy/scripts:all_files",  # keep
     ],
     embed = [":cipherd_lib"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
-    # The database skip counter's harness compiles this package's tests (go_srcs of
-    # //packages/envoy/scripts:database_skips_go_srcs).
-    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+    # The native audit build and the database skip counter's harness compile this package's
+    # tests through go_srcs.
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
@@ -334,6 +338,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_smithy_go//logging",
@@ -423,13 +428,14 @@ go_test(
     }),
 )
 
-# The command outage_test.go builds with the host go (cmd/cipher, through cmdtest.BuildCommand), as
-# its sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so a run of cipherd_test
-# compiles nothing of it.
+# The commands the tests build with the host go (cmd/cipher in outage_test.go, cmd/cipher-judge in
+# judge_target_test.go, both through cmdtest.BuildCommand), as their sources (bazel/go:srcs.bzl): no
+# test runs a binary Bazel built, so a run of cipherd_test compiles nothing of them.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
         "//packages/envoy/cmd/cipher",
+        "//packages/envoy/cmd/cipher-judge",
     ],
 )

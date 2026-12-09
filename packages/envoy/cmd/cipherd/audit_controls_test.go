@@ -1,8 +1,5 @@
 package main
 
-//ci:reads packages/envoy/scripts/testdata/audit-mutants/*.patch TestEveryRequiredAuditControlIsDeclared checks the closed patch inventory and headers
-//ci:reads packages/envoy/scripts/testdata/audit-seeds/*.seed TestEveryRequiredAuditControlIsDeclared checks the closed seeded-control inventory and headers
-
 import (
 	"bufio"
 	"os"

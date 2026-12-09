@@ -87,8 +87,9 @@ go_test(
         "store_test.go",
         "workpool_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = ["//packages/envoy:go_tree"],  # keep
     embed = [":store"],
+    visibility = ["//.github/ci/jobs:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/audit",
         "//packages/envoy/internal/cipher/ciphertest/pgrelay",

@@ -5,4 +5,5 @@ go_library(
     srcs = ["testbuild.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/testbuild",
     visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/envoy/testcheckout"],
 )
