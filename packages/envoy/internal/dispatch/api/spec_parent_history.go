@@ -156,9 +156,7 @@ func (h parentHistory) arrival(issue, root string, roots []string) (int64, bool)
 		if last == 0 {
 			return 0, false
 		}
-		if _, under := h.pathTo(issue, root, last-1, roots); !under {
-			return last, true
-		}
-		event = last - 1
+		// PLANTED FAULT R4: the last parent change on the path is taken as the arrival without asking whether the path led to root before it, so a move inside the root reads as an arrival.
+		return last, true
 	}
 }
