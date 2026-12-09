@@ -106,6 +106,10 @@ func TestTheShadowReportRejectsOnlyEmptyRecordedGroups(t *testing.T) {
 
 func TestTheShadowReportRefusesRepositoriesOutsideTheWindow(t *testing.T) {
 	t.Parallel()
+	_, document := readOpenAPI(t, apiV2)
+	if status := document.Paths["/api/v2/merge-bot/shadow"]["get"].RefusalCodes["NOT_FOUND"]; status != float64(http.StatusNotFound) {
+		t.Fatalf("shadow contract's NOT_FOUND status = %v, want 404 for an unserved repository", status)
+	}
 	var reads atomic.Int64
 	handler, _, _ := newTestServer(t, testServerOptions{
 		mergeWindowRepos: []string{shadowRepo}, app: &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
