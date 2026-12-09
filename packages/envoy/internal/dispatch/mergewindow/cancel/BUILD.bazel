@@ -46,7 +46,9 @@ go_test(
         "worker_started_test.go",
         "worker_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//:reads_mergegroupcancel",  # keep
+    ],
     embed = [":cancel"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",

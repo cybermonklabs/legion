@@ -989,6 +989,17 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The shared cases both merge-group cancellation test packages replay.
+# keep
+filegroup(
+    name = "reads_mergegroupcancel",
+    srcs = [".github/merge-group-cancels.cases.json"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/mergewindow/cancel:__pkg__",
+        "//packages/envoy/mergegroupcancel:__pkg__",
+    ],
+)
+
 # The workspace files go list reads, for the test that runs it (textcheck_go_list_test), and the
 # worker image's build, which copies them.
 # keep

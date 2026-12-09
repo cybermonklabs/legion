@@ -10,6 +10,9 @@ go_library(
 go_test(
     name = "mergegroupcancel_test",
     srcs = ["table_test.go"],
+    data = [
+        "//:reads_mergegroupcancel",  # keep
+    ],
     deps = [
         ":mergegroupcancel",
         "//packages/envoy/mergegroupcancel/mergegroupcanceltest",
