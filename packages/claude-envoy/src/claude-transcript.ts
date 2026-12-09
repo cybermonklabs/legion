@@ -244,7 +244,7 @@ async function refreshIndex<Row>(
  * times when a write starts and grows its size as the write copies its bytes, so for that moment
  * an append looks like a rewrite in place. The moment usually lasts microseconds; the longest one
  * a probe measured on Linux 6.18, with another process appending, was about 83 ms. So a read that
- * finds the file changed reads again, REREAD_PAUSE_MS apart, up to CHANGE_READS times: 110 ms of
+ * finds the file changed makes up to CHANGE_READS reads in all, REREAD_PAUSE_MS apart: 110 ms of
  * pauses, past that longest window and well inside the 2 s a replay waits
  * (AGENT_STREAM_REPLAY_TIMEOUT_MS in @legion/contracts). A file that stays changed in place past
  * them is refused, as a rewrite is. */

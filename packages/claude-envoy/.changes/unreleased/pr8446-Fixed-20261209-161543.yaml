@@ -1,5 +1,5 @@
 kind: Fixed
-body: Retry a Claude Code transcript read that overlaps an append, so a restarted session can restore its earlier turns while the transcript is growing. Refuse the read with its existing warning if the file keeps changing through twelve reads, ten milliseconds apart.
+body: Retry a Claude Code transcript read that overlaps an append, so a restarted session can restore its earlier turns while the transcript is growing. Report the existing warning if none of twelve reads, ten milliseconds apart, obtains a valid snapshot.
 time: 2026-12-09T16:15:43Z
 custom:
     Issue: pr8446
