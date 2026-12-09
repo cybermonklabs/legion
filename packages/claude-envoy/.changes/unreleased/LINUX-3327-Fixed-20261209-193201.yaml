@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Claude Code and Codex leave targeted Dispatch messages out of their reference lists until a durable conversation take, or a posted final command or BTW answer, proves they were taken.
+  Claude keeps reading terminal rows from earlier releases; handled attempts and Codex inbox reservations are not take evidence.
+  Immutable per-message markers let hooks and servers write concurrently without rewriting the turns JSON.
+  Codex queue deliveries wait for an actual transcript user event, matching the fitted queue argument and keeping the original recipient across server restarts and `/new`.
+  Untargeted messages, other list items and lists from older servers keep their existing behavior and deadlines.
+  A detached answers refresher from an earlier release is carried only where its whole list re-renders from this session's local cache, so it can be filtered too.
+  Markers and pending queue attribution are removed only with session turns state after 30 days untouched; cached or fresh lists at an old cut retain takes before that cleanup.
+  Cleanup leaves Dispatch caches and cut records alone; a later old-cut response excludes a targeted message whose take was removed, without changing unrelated items.
+time: 2026-12-09T19:32:01Z
+custom:
+  Issue: LINUX-3327

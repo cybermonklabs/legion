@@ -587,6 +587,7 @@ async function commandRouterOn(link: ModLink, dir: string, body: string, staleCo
   const session = modSession({ link, warn: () => undefined })
   const mode = "steer"
   const router = createUserTurnRouter({
+    taken: () => undefined,
     // A connected check can precede a close. The request still uses the real closed link.
     session: staleConnection ? { ...session, connected: () => true } : session,
     sessionId: () => liveSessionId,

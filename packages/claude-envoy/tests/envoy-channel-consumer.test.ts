@@ -265,10 +265,11 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
       capabilities: () => INBOX_CAPABILITIES,
       claudeStop: { inboxSocket: inbox.path, stopSocket: inbox.path },
       client,
-      router: (state, reply) =>
+      router: (state, reply, taken) =>
         createUserTurnRouter({
           state,
           reply,
+          taken,
           sessionId: () => SESSION,
           dispatch: async () =>
             ({

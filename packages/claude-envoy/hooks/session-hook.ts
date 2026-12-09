@@ -124,7 +124,12 @@ import { offWithError } from "@legion/envoy-client/envoy-config"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import {
   readSessionAnswers,
+  recoverSessionAnswersSnapshot,
   SESSION_ANSWERS_DEADLINE_MS,
+  SESSION_ANSWERS_MARKER,
+  type SessionAnswersFilterable,
+  type SessionAnswersSnapshot,
+  sessionAnswersAfterTakes,
   sessionAnswersSettled,
 } from "@legion/envoy-client/session-answers"
 import {
@@ -148,7 +153,9 @@ import { version as packageVersion } from "../package.json" with { type: "json" 
 import { claudeProjectDirectory, configuredValue } from "../src/claude-session"
 import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { recordChosenTitle } from "../src/session-state"
+import { readTakenMessages } from "../src/taken-messages"
 import { updateAnsweredMarked } from "../src/update-answered-marker"
+import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { endOnceWritten } from "./end-once-written"
 import { parseHookArguments } from "./hook-arguments"
 import { JJ_BASE_CHAIN_TIMEOUT_MS, OPEN_ASKS_TIMEOUT_MS } from "./open-asks-bounds"
@@ -208,6 +215,26 @@ const RefreshOutcome = z.object({
    *  none. A hook carries only an outcome read for the URL envoy.json names to it. */
   dispatch_url: z.string().nullable(),
   text: z.string().nullable(),
+  // Owner-only output of this bundle. Keep the structured source, never filter rendered words.
+  // Both keys are absent from an outcome an earlier release's refresher wrote (`refreshedAnswers`).
+  snapshot: z
+    .custom<SessionAnswersSnapshot>(
+      (value) =>
+        typeof value === "object" &&
+        value !== null &&
+        "items" in value &&
+        Array.isArray(value.items) &&
+        "shown" in value &&
+        Array.isArray(value.shown) &&
+        "options" in value &&
+        typeof value.options === "object" &&
+        value.options !== null &&
+        "now" in value.options &&
+        typeof value.options.now === "number",
+    )
+    .nullable()
+    .optional(),
+  reason: z.string().nullable().optional(),
   /** `readSessionAnswers`' notice that the Dispatch has no answers route, which the hook writes to
    *  stderr; null or absent when the read gave none. */
   notice: z.string().nullable().optional(),
@@ -569,7 +596,12 @@ function refreshOutcome(file: string, since: number): z.infer<typeof RefreshOutc
 }
 
 type Refreshed =
-  | { readonly text: string | undefined; readonly notice: string | undefined }
+  | {
+      readonly text: string | undefined
+      readonly notice: string | undefined
+      readonly snapshot?: SessionAnswersSnapshot | undefined
+      readonly reason?: string | undefined
+    }
   | { readonly reason: string }
 
 /** Starts the session's refresher unless one is running, and waits until `by` for what it reads.
@@ -606,7 +638,27 @@ async function refreshedAnswers(
     const outcome = refreshOutcome(file, startedAt)
     if (outcome !== undefined) {
       if (outcome.dispatch_url === dispatchUrl) {
-        return { text: outcome.text ?? undefined, notice: outcome.notice ?? undefined }
+        const text = outcome.text ?? undefined
+        const notice = outcome.notice ?? undefined
+        const reason = outcome.reason ?? undefined
+        // A failure line or no text holds no item; a new refresher always keeps the source of a
+        // list it printed (null only beside a failure line).
+        if (outcome.snapshot !== undefined || text?.startsWith(SESSION_ANSWERS_MARKER) !== true) {
+          return { text, notice, snapshot: outcome.snapshot ?? undefined, reason }
+        }
+        // An earlier release's refresher kept the list's words alone. Carry them only where this
+        // session's local cache re-renders that whole list exactly, so its takes can gate it.
+        const snapshot = recoverSessionAnswersSnapshot(text, {
+          session,
+          url: dispatchUrl,
+          env: process.env,
+          reason,
+        })
+        if (snapshot !== undefined) return { text, notice, snapshot, reason }
+        return {
+          reason:
+            "the refresher's list came from an earlier release and could not be checked against this session's takes",
+        }
       }
       // Compared whole above; the reason reaches the session's context, so it names the URL only
       // where it is a plain http(s) URL, and by a fixed phrase otherwise (`urlForText`).
@@ -629,6 +681,50 @@ async function refreshedAnswers(
   }
 }
 
+/** An item's explicit final command outcome counts as taken under either release, so its
+ *  message needs no local marker lookup (`sessionAnswersAfterTakes` admits it). */
+const FINAL_COMMAND_OUTCOMES: ReadonlySet<string> = new Set(["ran", "refused", "not_sent"])
+
+/** Read takes after the answers read: a take written while Dispatch answered already counts.
+ *  Only the markers of listed targeted messages without a final outcome are read, and older
+ *  servers and lists without such messages do no additional filesystem work. */
+async function answersAfterTakes<Read extends SessionAnswersFilterable>(
+  read: Read,
+  session: string,
+): Promise<Read> {
+  const candidates = new Set<string>()
+  for (const item of read.snapshot?.items ?? []) {
+    if (
+      item.kind === "message" &&
+      item.targeted === true &&
+      !FINAL_COMMAND_OUTCOMES.has(item.command_outcome ?? "")
+    ) {
+      candidates.add(item.id)
+    }
+  }
+  if (candidates.size === 0) return sessionAnswersAfterTakes(read, candidates)
+  let taken = new Set<string>()
+  try {
+    const directory =
+      HOST === "codex"
+        ? (configuredValue(process.env["PLUGIN_DATA"]) ??
+          configuredValue(process.env["CLAUDE_PLUGIN_DATA"]))
+        : configuredValue(process.env["CLAUDE_PLUGIN_DATA"])
+    if (directory === undefined) throw new Error("the plugin's state directory is unset")
+    const [markers, legacy] = await Promise.all([
+      readTakenMessages(directory, session, candidates),
+      readUserTurnState(userTurnStateFile(directory, session)),
+    ])
+    taken = markers
+    for (const row of legacy.rows) taken.add(row.message_id)
+  } catch (error) {
+    process.stderr.write(
+      `envoy: could not read message takes; targeted messages without a final command outcome left out — ${messageFor(error)}\n`,
+    )
+  }
+  return sessionAnswersAfterTakes(read, taken)
+}
+
 async function answersMessage(
   session: string,
   cwd: string,
@@ -649,20 +745,22 @@ async function answersMessage(
     dispatchUrl = await sessionDispatchUrl(file, process.env, { cwd })
     if (dispatchUrl !== undefined) {
       const refreshed = await refreshedAnswers(session, cwd, dispatchUrl, startedAt, by)
-      if ("text" in refreshed) return refreshed
+      if ("text" in refreshed) return answersAfterTakes(refreshed, session)
       dispatch = offWithError(refreshed.reason)
     }
   }
-  return readSessionAnswers({
+  const read = await readSessionAnswers({
     session,
     dispatch,
     dispatchUrl,
     env: process.env,
     userAgent: HOOKS_USER_AGENT,
+    includeSnapshot: true,
     // The read itself always gets the least wait, so a start-up and a resolution that spent the
     // budget on a loaded host never cost a list Dispatch answers at once.
     deadlineMs: armedWait("read", by, { leastMs: ANSWERS_LEAST_WAIT_MS }),
   })
+  return answersAfterTakes(read, session)
 }
 
 async function answers(text: string): Promise<never> {
@@ -732,12 +830,15 @@ async function answersRefresh(session: string, cwd: string): Promise<never> {
         env: process.env,
         userAgent: HOOKS_USER_AGENT,
         deadlineMs: REFRESH_READ_MS,
+        includeSnapshot: true,
       })
       const outcome: z.infer<typeof RefreshOutcome> = {
         finished_at: Date.now(),
         dispatch_url: dispatchUrl,
         text: read.text ?? null,
         notice: read.notice ?? null,
+        snapshot: read.snapshot ?? null,
+        reason: read.reason ?? null,
       }
       writeAtomically(join(directory, REFRESH_OUTCOME), JSON.stringify(outcome))
     } finally {

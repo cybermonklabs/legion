@@ -15,6 +15,7 @@ import {
   inboxContext,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { recordTakenMessage } from "../src/taken-messages"
 
 async function postToolUse(text: string): Promise<void> {
   const input: unknown = JSON.parse(text)
@@ -22,7 +23,9 @@ async function postToolUse(text: string): Promise<void> {
     typeof input === "object" && input !== null
       ? (input as { session_id?: unknown }).session_id
       : undefined
-  const pluginData = process.env["PLUGIN_DATA"] || process.env["CLAUDE_PLUGIN_DATA"]
+  const plugin = process.env["PLUGIN_DATA"]
+  const fallback = process.env["CLAUDE_PLUGIN_DATA"]
+  const pluginData = plugin?.trim() ? plugin : fallback?.trim() ? fallback : undefined
   if (typeof sessionId !== "string" || sessionId === "" || !pluginData) return
   // Only what fits under Codex's cap on a hook's text; a longer message waits for `codex queue`.
   const taken = await takeInbox(
@@ -31,12 +34,31 @@ async function postToolUse(text: string): Promise<void> {
     HOOK_CONTEXT_MAX_BYTES,
   )
   if (taken.length === 0) return
-  process.stdout.write(
+  await Bun.write(
+    Bun.stdout,
     JSON.stringify({
       hookSpecificOutput: {
         additionalContext: inboxContext(taken.map(({ item }) => item)),
         hookEventName: "PostToolUse",
       },
+    }),
+  )
+  // The rename only reserves the item. A take is durable only after the hook output flushed.
+  await Promise.all(
+    taken.map(async ({ item }) => {
+      // A waiting person item from the previous release also has positive evidence now: this
+      // hook just flushed it. Its inbox directory names the original recipient.
+      const take =
+        item.take ??
+        (item.dispatchMessageId === undefined
+          ? undefined
+          : { sessionId, messageId: item.dispatchMessageId })
+      if (take === undefined) return
+      try {
+        await recordTakenMessage(pluginData, take)
+      } catch (error) {
+        process.stderr.write(`envoy: could not record a Codex hook take — ${String(error)}\n`)
+      }
     }),
   )
 }

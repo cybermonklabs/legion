@@ -51,6 +51,7 @@ import { rememberBounded } from "./bounded-set"
 import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import { ComposerSendRefused, type ModSession } from "./mod-session"
+import type { TakenMessage } from "./taken-messages"
 import type { UserTurnState } from "./user-turn-state"
 
 /**
@@ -222,14 +223,27 @@ export function answerBtw(
     result: { readonly body?: string; readonly error?: string },
   ) => Promise<void>,
   warn: (text: string) => void,
+  taken: () => void,
 ): void {
   void (async () => {
+    let body: string
     try {
-      await reply(delivery, { body: await ask(delivery.body) })
+      body = await ask(delivery.body)
     } catch (error) {
-      if (error instanceof DispatchWriteLandedError) throw error
       await reply(delivery, { error: messageFor(error) })
+      return
     }
+    try {
+      await reply(delivery, { body })
+    } catch (error) {
+      if (error instanceof DispatchWriteLandedError) {
+        taken()
+        throw error
+      }
+      await reply(delivery, { error: messageFor(error) })
+      return
+    }
+    taken()
   })().catch((error: unknown) => {
     warn(btwAnswerWarning(delivery.id, error))
   })
@@ -248,6 +262,8 @@ export interface UserTurnRouterOptions {
   /** This session as Dispatch knows it: the actor the accept names, and the author of its
    *  replies. Read at each use, since a `/clear` moves it. */
   readonly sessionId: () => string
+  /** Records a confirmed take under its original recipient, even after a /clear. */
+  readonly taken: (take: TakenMessage) => void
   readonly state: UserTurnState
   readonly session: ModSession
   /** The session's Dispatch for one request, with `ms` to answer; undefined when Dispatch is not
@@ -353,6 +369,7 @@ function pickedEffort(value: string): ModEffort | undefined {
 
 export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRouter {
   const { reply, session, state, warn } = options
+  const rowRecipient = options.sessionId()
   const inPane = options.inbox !== undefined
   const waitingMs = options.commandWaitingMs ?? COMMAND_WAITING_MS
   /** The pictures this session has been shown, so one is sent once (`withDeliveredPictures`). */
@@ -377,11 +394,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   const record = (row: string, messageId: string): void => {
-    state.delivered(row, messageId).catch((error: unknown) => {
-      warn(
-        `could not record which Dispatch message a row of this session is — ${messageFor(error)}`,
-      )
-    })
+    void state.delivered(row, messageId).then(
+      () => options.taken({ sessionId: rowRecipient, messageId }),
+      (error: unknown) =>
+        warn(
+          `could not record which Dispatch message a row of this session is — ${messageFor(error)}`,
+        ),
+    )
   }
 
   const accepted = (
@@ -433,6 +452,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     turn: AcceptedUserTurn,
     eventId: string | undefined,
     startHandoff: () => void,
+    acceptingSessionId: string,
     guardWrite: GuardPersonWrite | undefined,
   ): Promise<PersonWriteOutcome> => {
     const pictures = await withDeliveredPictures(
@@ -459,6 +479,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             recordRecovered: async (uuid) => {
               forgetRow(expected)
               await state.delivered(uuid, turn.messageId)
+              options.taken({ sessionId: acceptingSessionId, messageId: turn.messageId })
             },
             failed: (error) => {
               forgetRow(expected)
@@ -488,6 +509,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           forgetRow(expected)
           return outcome
         }
+        options.taken({ sessionId: acceptingSessionId, messageId: turn.messageId })
       }
       for (const address of pictures.shown) shownPictures.add(address)
       return "taken"
@@ -529,15 +551,19 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     body: string | undefined,
     acceptingSessionId?: string,
     outcome?: DeliveryReplyArgs["command_outcome"],
-  ): Promise<void> => {
-    if (body === undefined) return
-    await post(
-      delivery,
-      { body, ...(outcome === undefined ? {} : { command_outcome: outcome }) },
-      acceptingSessionId,
-    ).catch((error: unknown) => {
+  ): Promise<boolean> => {
+    if (body === undefined) return false
+    try {
+      await post(
+        delivery,
+        { body, ...(outcome === undefined ? {} : { command_outcome: outcome }) },
+        acceptingSessionId,
+      )
+      return true
+    } catch (error) {
       warn(replyWarning(delivery.id, error))
-    })
+      return error instanceof DispatchWriteLandedError
+    }
   }
 
   /**
@@ -596,12 +622,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const value = body.slice(typed?.[0].length ?? 0).trim()
     const effort = name === "effort" ? pickedEffort(value) : undefined
     if (!session.connected()) {
-      await answer(
-        delivery,
-        typedInputReply(body, { error: "this session has no link to Claude Code" }),
-        acceptingSessionId,
-        "refused",
-      )
+      if (
+        await answer(
+          delivery,
+          typedInputReply(body, { error: "this session has no link to Claude Code" }),
+          acceptingSessionId,
+          "refused",
+        )
+      ) {
+        options.taken({ sessionId: acceptingSessionId, messageId: delivery.id })
+      }
       return
     }
     let running = true
@@ -657,7 +687,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     // A pick has run by now: the header shows its new value before the reply that names it
     // reaches the page.
     options.refreshSettings()
-    await answer(delivery, said, acceptingSessionId, outcome)
+    if (await answer(delivery, said, acceptingSessionId, outcome)) {
+      options.taken({ sessionId: acceptingSessionId, messageId: delivery.id })
+    }
   }
 
   /** A BTW: one question of the model with the conversation as its context, answered on Dispatch.
@@ -668,15 +700,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  nothing here guards a redelivered BTW and the fork would answer it afresh. A session with
    *  no link to Claude Code cannot ask the model, which is the error its BTW is answered with
    *  (`answerBtw`). */
-  const runBtw = (delivery: DispatchDelivery): void => {
+  const runBtw = (delivery: DispatchDelivery, acceptingSessionId: string): void => {
     answerBtw(
       delivery,
       async (question) => {
         if (!session.connected()) throw new Error("this session has no link to Claude Code")
         return session.fork(question)
       },
-      reply,
+      (target, result) => reply(target, result, acceptingSessionId),
       warn,
+      () => options.taken({ sessionId: acceptingSessionId, messageId: delivery.id }),
     )
   }
 
@@ -687,16 +720,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       return state.handled(handledAttemptKey(delivery.id, delivery.attempt)) ? undefined : delivery
     },
     async prepare(rendered, checkRecipient, startHandoff, frame, guardWrite) {
+      const acceptingSessionId = options.sessionId()
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
         return {
           handoff: () => {
             startHandoff()
-            runBtw(btw)
+            runBtw(btw, acceptingSessionId)
           },
         }
       }
-      const acceptingSessionId = options.sessionId()
       const accept = await accepted(rendered, acceptingSessionId, checkRecipient, frame)
       if (accept === undefined) return undefined
       const { delivery, turn } = accept
@@ -714,7 +747,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       return {
         acceptedKind: "plain",
         handoff: () =>
-          inject(delivery, turn, rendered.envelope?.event_id, startHandoff, guardWrite),
+          inject(
+            delivery,
+            turn,
+            rendered.envelope?.event_id,
+            startHandoff,
+            acceptingSessionId,
+            guardWrite,
+          ),
       }
     },
     observe(event) {

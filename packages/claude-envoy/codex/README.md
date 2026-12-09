@@ -42,5 +42,33 @@ its own:
 npx --package @sjawhar/codex-envoy dispatch login --device --person <address>
 ```
 
+The SessionStart answers hook leaves messages marked `targeted: true` out of its reference list
+until this session has taken them, including on resume before their frames arrive.
+During a turn, PostToolUse records a take only after its hook output has flushed to Codex.
+The inbox's `taken/` rename is only a reservation.
+Idle deliveries and the turn-end sweep use `codex queue`; its successful return means stored,
+not consumed.
+The server first saves the fitted queue argument, its pre-spawn transcript byte boundary,
+its durable queue order and its original recipient in `turns/<encoded-thread>.queued/`.
+It records a take only when a later transcript user row matches that argument.
+One user event matches one queued message, even when two bodies are identical.
+This attribution survives a server restart and keeps the original recipient across `/new`;
+reading it at startup alone records no take.
+Neither identical timestamps nor a clock change can make a row before the queue boundary count.
+Cards carry a separate take id, not the id that describes a person's own user turn.
+Aside enters the conversation; BTW counts after its side answer posts, and a command refusal
+counts after its final reply posts.
+A `!` line is plain input, not a shell command.
+Takes are immutable files in `turns/<encoded-session>.taken/` under `PLUGIN_DATA`, with
+`CLAUDE_PLUGIN_DATA` as the hook fallback.
+The server also derives the installed plugin's data directory when neither variable is set.
+The hook reads no handled attempt or old inbox rename as proof.
+Unset or unreadable state excludes targeted items and logs why; lists from servers without the
+flag and unrelated items are unchanged.
+The shared stale-session sweep removes takes and queue attribution only after 30 days of total
+session-state inactivity, not by marker age; cached/cut records count as activity and are not removed.
+After that full cleanup, a fresh response at an old cut can exclude a previously taken targeted
+message whose take was removed, without changing unrelated items.
+
 It is built from the same source as the Claude Code plugin, `@sjawhar/claude-envoy`, whose README
 describes both hosts: https://github.com/cybermonklabs/legion/tree/main/packages/claude-envoy

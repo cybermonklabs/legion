@@ -58,7 +58,7 @@ import { processStarted, SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
-import { askSideQuestion, type CodexCommand, codexProcessEnv, queueMessage } from "./codex-cli"
+import { askSideQuestion, type CodexCommand, codexProcessEnv } from "./codex-cli"
 import { createCodexDelivery } from "./codex-delivery"
 import { codexInboxDirectory, discardWaiting } from "./codex-inbox"
 import {
@@ -94,6 +94,7 @@ import {
 } from "./codex-session-record"
 import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "./codex-standby"
 import { ThreadStartBackoff } from "./codex-start-backoff"
+import { codexTakes } from "./codex-takes"
 import { threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
 import {
@@ -557,6 +558,7 @@ export function runDispatchCommand(
 function stateDirectoryFor(pluginRoot: string): string {
   return (
     configuredValue(process.env["PLUGIN_DATA"]) ??
+    configuredValue(process.env["CLAUDE_PLUGIN_DATA"]) ??
     codexPluginDataDirectory(pluginRoot) ??
     join(
       configuredValue(process.env["XDG_STATE_HOME"]) ?? join(homedir(), ".local", "state"),
@@ -1334,15 +1336,24 @@ function startCodexThreadRuntime(
      *  inbox are addressed by, which moves at `/new` before the Envoy session code adopts the new
      *  id from the hand-off file. */
     const runningSession = (): string => record.session_id
+    const takes = codexTakes(stateDirectory, warn)
+    await takes.restore(bound.session_id)
     const codexDelivery = createCodexDelivery({
       inboxDirectory: (sessionId) => codexInboxDirectory(stateDirectory, sessionId),
-      queue: async (text) => {
+      queue: async (item) => {
         if (legacy === undefined) await requireActive()
-        await queueMessage(
-          command(),
-          runningSession(),
-          text,
-          join(stateDirectory, "codex-long-messages"),
+        const target = record
+        const transcript =
+          target.transcript_path ?? (await findTranscript(target.codex_home, target.session_id))
+        if (
+          follower === undefined &&
+          transcript !== null &&
+          record.session_id === target.session_id
+        ) {
+          follow(transcript, target.session_id)
+        }
+        await takes.queue(command(), target.session_id, item, transcript, (text, messageId) =>
+          stream?.expect(text, messageId),
         )
       },
       sessionId: runningSession,
@@ -1380,14 +1391,15 @@ function startCodexThreadRuntime(
 
     /** Reads the transcript of the session now bound into the delivery's turn state and the live
      *  view, from its first line; a `/new` starts this again on the new session's transcript. */
-    const follow = (path: string | null): void => {
+    const follow = (path: string | null, thread: string): void => {
       follower?.stop()
       follower = undefined
       if (path === null) return
       follower = followTranscript(
         path,
-        (line) => {
+        (line, byteStart) => {
           for (const event of transcriptEvents(line)) {
+            takes.observe(thread, event, byteStart)
             if (event.kind === "turn-started") codexDelivery.turnStarted()
             else if (event.kind === "turn-ended") {
               void codexDelivery.turnEnded().catch((error: unknown) => warn(messageFor(error)))
@@ -1400,9 +1412,15 @@ function startCodexThreadRuntime(
     }
 
     moveTo = (next) => {
-      void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
-      stream?.rebind(next.session_id)
-      follow(next.transcript_path)
+      void takes
+        .restore(next.session_id)
+        .then(() => {
+          if (stopping.signal.aborted || record.session_id !== next.session_id) return
+          stream?.rebind(next.session_id)
+          follow(next.transcript_path, next.session_id)
+          void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
+        })
+        .catch((error: unknown) => warn(`could not restore queued takes — ${messageFor(error)}`))
     }
 
     await requireActive()
@@ -1475,7 +1493,7 @@ function startCodexThreadRuntime(
           : { admitted: (next: string) => admission.admitted(next) }),
       })
       // Learn the turn state before accepting forwarded deliveries through the listener.
-      follow(bound.transcript_path)
+      follow(bound.transcript_path, bound.session_id)
       if (generation !== undefined) {
         const published =
           bound.codex_started !== null &&
@@ -1506,12 +1524,16 @@ function startCodexThreadRuntime(
           ? {}
           : { reportOutagesTo: dialled.reportOutagesTo }),
         notifier: {
-          notification: ({ content, eventId }) =>
-            deliver({ content, ...(eventId === undefined ? {} : { eventId }) }),
+          notification: ({ content, eventId, take }) =>
+            deliver({
+              content,
+              ...(eventId === undefined ? {} : { eventId }),
+              ...(take === undefined ? {} : { take }),
+            }),
         },
         pluginVersion: installedPluginVersion(bundlePath) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,
-        router: (state, reply) =>
+        router: (state, reply, taken) =>
           createCodexUserTurnRouter({
             ask: async (question) => {
               if (legacy === undefined) await requireActive()
@@ -1525,7 +1547,7 @@ function startCodexThreadRuntime(
               )
               return active === null ? undefined : codexDispatchClient(active, ms)
             },
-            expect: (text, messageId) => stream?.expect(text, messageId),
+            taken,
             reply,
             sessionId: () => id.id,
             state,
@@ -1543,7 +1565,7 @@ function startCodexThreadRuntime(
       await requireActive()
     }
     runtime = { client, clientInstanceID, identity: id, session }
-    if (follower === undefined) follow(bound.transcript_path)
+    if (follower === undefined) follow(bound.transcript_path, bound.session_id)
 
     ready = true
     // A `/new` the record watcher saw while the session was starting.

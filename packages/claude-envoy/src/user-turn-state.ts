@@ -21,11 +21,20 @@
 // These records are bounded, by the rule the package writes once (`rememberBounded` and
 // `rememberBoundedEntry` in `./bounded-set`): a session that runs for weeks must not grow a file
 // without end, and entries thousands of messages old no longer help.
+import { lstat, readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
-import { writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
+import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
+import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
-import { pruneStateDirectory, writeAtomicStateFile, writtenLongAgo } from "./session-state"
+import { replayStateFile } from "./replay-state"
+import { roleStateFile } from "./session-identity"
+import {
+  STATE_FILE_MAX_AGE_MS,
+  sessionTitleFile,
+  writeAtomicStateFile,
+  writtenLongAgo,
+} from "./session-state"
 import { readStateFile } from "./state-file"
 
 const TURNS_DIRECTORY = "turns"
@@ -191,8 +200,69 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
   }
 }
 
-/** Drop `turns/` records nothing has touched in `STATE_FILE_MAX_AGE_MS`, as the titles are
- *  dropped: a session's id dies with it, so nothing else ever removes one. */
-export async function pruneStaleSessionTurns(stateDirectory: string): Promise<void> {
-  await pruneStateDirectory(join(stateDirectory, TURNS_DIRECTORY), writtenLongAgo)
+/** Takes have no age limit of their own: an as-of cut can keep an old message relevant.
+ *  Remove them only with an untouched session's turns state. Cached/cut answers count as
+ *  activity too, but are never removed here: a later token can impose that old cut afresh.
+ *  After full cleanup an old targeted item has no local take and is excluded again. */
+export async function pruneStaleSessionTurns(
+  stateDirectory: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Promise<void> {
+  const directory = join(stateDirectory, TURNS_DIRECTORY)
+  const names = await readdir(directory).catch((error: unknown) => {
+    if (hasErrnoCode(error, "ENOENT")) return []
+    throw error
+  })
+  const sessions = new Map<string, string[]>()
+  for (const name of names) {
+    const suffix = [".json", ".taken", ".queued"].find((ending) => name.endsWith(ending))
+    if (suffix === undefined) {
+      const file = join(directory, name)
+      if (await writtenLongAgo(file)) await rm(file, { recursive: true, force: true })
+      continue
+    }
+    const encoded = name.slice(0, -suffix.length)
+    const files = sessions.get(encoded) ?? []
+    files.push(join(directory, name))
+    sessions.set(encoded, files)
+  }
+  for (const [encoded, files] of sessions) {
+    const sessionId = decodeURIComponent(encoded)
+    const inspect = [
+      ...files,
+      replayStateFile(stateDirectory, sessionId),
+      roleStateFile(stateDirectory, sessionId),
+      sessionTitleFile(stateDirectory, sessionId),
+    ]
+    try {
+      const dispatchState = sessionDirectory(env, sessionId)
+      for (const name of await readdir(dispatchState).catch((error: unknown) => {
+        if (hasErrnoCode(error, "ENOENT")) return []
+        throw error
+      }))
+        inspect.push(join(dispatchState, name))
+    } catch {
+      // Cannot establish the session's last activity: keep its take evidence.
+      continue
+    }
+    let newest = 0
+    let readable = true
+    for (let index = 0; index < inspect.length; index++) {
+      const file = inspect[index]
+      if (file === undefined) continue
+      try {
+        const info = await lstat(file)
+        newest = Math.max(newest, info.mtimeMs, info.isFile() ? info.atimeMs : 0)
+        if (info.isDirectory()) {
+          for (const name of await readdir(file)) inspect.push(join(file, name))
+        }
+      } catch (error) {
+        if (hasErrnoCode(error, "ENOENT")) continue
+        readable = false
+        break
+      }
+    }
+    if (!readable || Date.now() - newest <= STATE_FILE_MAX_AGE_MS) continue
+    for (const file of files) await rm(file, { recursive: true, force: true })
+  }
 }

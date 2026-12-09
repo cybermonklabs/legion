@@ -1,4 +1,4 @@
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { acceptUserTurn } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
@@ -40,8 +40,7 @@ export interface CodexUserTurnOptions {
   readonly deliver: (item: CodexInboxItem) => Promise<void>
   /** Answers a side question in a throwaway copy of the session's conversation. */
   readonly ask: (question: string) => Promise<string>
-  /** Tells the live view the user message a person's message is about to become. */
-  readonly expect: (text: string, dispatchMessageId: string) => void
+  readonly taken: UserTurnRouterOptions["taken"]
   readonly warn: (text: string) => void
 }
 
@@ -55,16 +54,22 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
 
   return {
     async prepare(rendered, checkRecipient, startHandoff, frame) {
+      const acceptingSessionId = options.sessionId()
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
         return {
           handoff: () => {
             startHandoff()
-            answerBtw(btw, options.ask, options.reply, warn)
+            answerBtw(
+              btw,
+              options.ask,
+              (target, result) => options.reply(target, result, acceptingSessionId),
+              warn,
+              () => options.taken({ sessionId: acceptingSessionId, messageId: btw.id }),
+            )
           },
         }
       }
-      const acceptingSessionId = options.sessionId()
       const accepted = await acceptUserTurn({
         actorId: acceptingSessionId,
         checkRecipient,
@@ -93,8 +98,14 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             if (said !== undefined) {
               void options
                 .reply(delivery, { body: said, command_outcome: "refused" }, acceptingSessionId)
+                .then(() =>
+                  options.taken({ sessionId: acceptingSessionId, messageId: delivery.id }),
+                )
                 .catch((error: unknown) => {
                   warn(replyWarning(delivery.id, error))
+                  if (error instanceof DispatchWriteLandedError) {
+                    options.taken({ sessionId: acceptingSessionId, messageId: delivery.id })
+                  }
                 })
             }
           },
@@ -104,10 +115,10 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         acceptedKind: "plain",
         handoff: () => {
           startHandoff()
-          options.expect(turn.body, turn.messageId)
           return options.deliver({
             content: turn.body,
             dispatchMessageId: turn.messageId,
+            take: { sessionId: acceptingSessionId, messageId: turn.messageId },
             ...(rendered.envelope?.event_id === undefined
               ? {}
               : { eventId: rendered.envelope.event_id }),

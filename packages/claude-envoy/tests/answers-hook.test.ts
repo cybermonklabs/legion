@@ -16,6 +16,8 @@ import {
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import type { Subprocess } from "bun"
 import { buildBundles } from "../scripts/build"
+import { recordTakenMessage, takenMessagesDirectory } from "../src/taken-messages"
+import { userTurnStateFile } from "../src/user-turn-state"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 // The answers hook as Claude Code runs it: the bundle `hooks.json` names
@@ -500,7 +502,7 @@ const COMMAND_BOUND_MS = 60_000
 function runHook(
   env: Record<string, string>,
   input: Record<string, unknown>,
-  options: { readonly preload?: string } = {},
+  options: { readonly preload?: string; readonly host?: "claude" | "codex" } = {},
 ): Promise<HookRun> {
   rowGoesOn()
   const owner = currentRow()
@@ -508,19 +510,22 @@ function runHook(
   const timingFile = join(timingDirectory, `hook-${hookCount}.json`)
   owner.timings.push(timingFile)
   const preload = options.preload === undefined ? [] : ["--preload", options.preload]
-  const run = Bun.spawn(["bun", ...preload, bundle, "answers"], {
-    env: {
-      PATH: process.env["PATH"] ?? "",
-      ...NO_TRANSPILER_CACHE,
-      CLAUDE_PLUGIN_ROOT: packageRoot,
-      ENVOY_ANSWERS_TIMING_FILE: timingFile,
-      ENVOY_COMMAND_TIMEOUT_MS: String(COMMAND_BOUND_MS),
-      ...env,
+  const run = Bun.spawn(
+    ["bun", ...preload, bundle, "answers", "--host", options.host ?? "claude"],
+    {
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        ...NO_TRANSPILER_CACHE,
+        CLAUDE_PLUGIN_ROOT: packageRoot,
+        ENVOY_ANSWERS_TIMING_FILE: timingFile,
+        ENVOY_COMMAND_TIMEOUT_MS: String(COMMAND_BOUND_MS),
+        ...env,
+      },
+      stdin: new TextEncoder().encode(JSON.stringify(input)),
+      stdout: "pipe",
+      stderr: "pipe",
     },
-    stdin: new TextEncoder().encode(JSON.stringify(input)),
-    stdout: "pipe",
-    stderr: "pipe",
-  })
+  )
   const finished = (async (): Promise<HookRun> => {
     const [exitCode, stdout, stderr] = await Promise.all([
       run.exited,
@@ -1289,7 +1294,13 @@ async function refresherOutcome(state: string, dispatchUrl: string | null, text:
   await mkdir(directory, { recursive: true })
   await writeFile(
     join(directory, "answers-refresh.json"),
-    JSON.stringify({ finished_at: Date.now() + 60_000, dispatch_url: dispatchUrl, text }),
+    JSON.stringify({
+      finished_at: Date.now() + 60_000,
+      dispatch_url: dispatchUrl,
+      text,
+      snapshot: null,
+      reason: null,
+    }),
   )
 }
 
@@ -1467,3 +1478,256 @@ test("a hook whose start-up took past 800 ms still gives Dispatch its least wait
   if (outcome === "fresh") expect(dispatch.requests).toEqual([read])
   else expect(dispatch.requests.filter((request) => request !== read)).toEqual([])
 }, 60_000)
+
+function targetedMessage(
+  id: string,
+  extra: Partial<SessionAnswer> = {},
+  includeTarget = true,
+): SessionAnswer {
+  return {
+    kind: "message",
+    relation: "sent_you_a_message",
+    id,
+    at: new Date().toISOString(),
+    text: id,
+    author: { kind: "user", id: "person@example.com" },
+    owner: null,
+    ref: null,
+    href: `/agents/${SESSION}/live`,
+    ...(includeTarget ? { targeted: true } : {}),
+    ...extra,
+  }
+}
+
+for (const host of ["claude", "codex"] as const) {
+  test(`${host} answers admit durable takes and legacy rows, never handled attempts or command notices`, async () => {
+    const dispatch = standinDispatch()
+    const { home, state } = await scratch()
+    const pluginData = join(home, "plugin-data")
+    const env = {
+      HOME: home,
+      DISPATCH_STATE_DIR: state,
+      DISPATCH_URL: dispatch.base,
+      DISPATCH_TOKEN,
+      // A Codex hook's PLUGIN_DATA must win over the Claude fallback.
+      CLAUDE_PLUGIN_DATA: host === "claude" ? pluginData : join(home, "wrong-plugin-data"),
+      ...(host === "codex" ? { PLUGIN_DATA: pluginData } : {}),
+    }
+    const items = [
+      targetedMessage("waiting"),
+      targetedMessage("legacy"),
+      targetedMessage("marker"),
+      targetedMessage("notice", { command_outcome: "not_known" }),
+      ...(["ran", "refused", "not_sent"] as const).map((command_outcome) =>
+        targetedMessage(`final-${command_outcome}`, { command_outcome }),
+      ),
+      targetedMessage("ended", { command_outcome: "not_known" }),
+      targetedMessage("untargeted", { targeted: false }),
+      targetedMessage("old-server", {}, false),
+      targetedMessage("same-words", { targeted: false, text: "waiting" }),
+      answer("answer-unchanged", "waiting", 1),
+    ]
+    dispatch.route = { kind: "list", items }
+    await answersRead(state, dispatch.base, items)
+    await mkdir(join(pluginData, "turns"), { recursive: true })
+    await writeFile(
+      userTurnStateFile(pluginData, SESSION),
+      JSON.stringify({
+        handled: ["waiting#1", "notice#1"],
+        commands: [["notice#1", "answered"]],
+        rows: [{ row: "row-old-release", message_id: "legacy" }],
+      }),
+    )
+    await recordTakenMessage(pluginData, { sessionId: SESSION, messageId: "marker" })
+    await recordTakenMessage(pluginData, { sessionId: SESSION, messageId: "ended" })
+    const allowed = items.filter((item) => item.id !== "waiting" && item.id !== "notice")
+    const before = await runHook(env, sessionStart("resume", home), { host })
+    expect(allowedOutcome(contextOf(before, "SessionStart"), allowed, READ_MISSED)).not.toBe(
+      "failure",
+    )
+    expectWithinDeadline(before)
+    await recordTakenMessage(pluginData, { sessionId: SESSION, messageId: "waiting" })
+    const after = await runHook(
+      env,
+      {
+        ...sessionStart("resume", home),
+        hook_event_name: host === "claude" ? "SubagentStart" : "SessionStart",
+      },
+      { host },
+    )
+    expect(
+      allowedOutcome(
+        contextOf(after, host === "claude" ? "SubagentStart" : "SessionStart"),
+        items.filter((item) => item.id !== "notice"),
+        READ_MISSED,
+      ),
+    ).not.toBe("failure")
+    expectWithinDeadline(after)
+  }, 60_000)
+}
+
+test("unreadable or unset take state excludes only targeted items, and old servers keep their entire list", async () => {
+  const dispatch = standinDispatch()
+  const { home, state } = await scratch()
+  const pluginData = join(home, "plugin-data")
+  const unrelated = targetedMessage("unrelated", { targeted: false })
+  const items = [targetedMessage("targeted"), unrelated]
+  dispatch.route = { kind: "list", items }
+  await answersRead(state, dispatch.base, items)
+  const env = { HOME: home, DISPATCH_STATE_DIR: state, DISPATCH_URL: dispatch.base, DISPATCH_TOKEN }
+  const unset = await runHook(env, sessionStart("resume", home))
+  expect(allowedOutcome(contextOf(unset, "SessionStart"), [unrelated], READ_MISSED)).not.toBe(
+    "failure",
+  )
+  expect(unset.stderr).toContain("could not read message takes")
+  await mkdir(join(pluginData, "turns"), { recursive: true })
+  await writeFile(userTurnStateFile(pluginData, SESSION), "not JSON")
+  const malformed = await runHook(
+    { ...env, CLAUDE_PLUGIN_DATA: pluginData },
+    sessionStart("resume", home),
+  )
+  expect(allowedOutcome(contextOf(malformed, "SessionStart"), [unrelated], READ_MISSED)).not.toBe(
+    "failure",
+  )
+  expect(malformed.stderr).toContain("could not read message takes")
+  await writeFile(userTurnStateFile(pluginData, SESSION), JSON.stringify({ rows: [] }))
+  const markers = takenMessagesDirectory(pluginData, SESSION)
+  await mkdir(markers)
+  // An unrelated historical marker is not read; the listed candidate's own malformed marker is.
+  await writeFile(join(markers, "unrelated-history.taken"), "never read")
+  await writeFile(join(markers, "targeted.taken"), "malformed")
+  const brokenMarker = await runHook(
+    { ...env, CLAUDE_PLUGIN_DATA: pluginData },
+    sessionStart("resume", home),
+  )
+  expect(
+    allowedOutcome(contextOf(brokenMarker, "SessionStart"), [unrelated], READ_MISSED),
+  ).not.toBe("failure")
+  expect(brokenMarker.stderr).toContain("could not read message takes")
+  const notDirectory = join(home, "not-a-directory")
+  await writeFile(notDirectory, "")
+  const unreadable = await runHook(
+    { ...env, CLAUDE_PLUGIN_DATA: notDirectory },
+    sessionStart("resume", home),
+  )
+  expect(allowedOutcome(contextOf(unreadable, "SessionStart"), [unrelated], READ_MISSED)).not.toBe(
+    "failure",
+  )
+  expect(unreadable.stderr).toContain("could not read message takes")
+  const oldItems = items.map(({ targeted: _targeted, ...item }) => item)
+  dispatch.route = { kind: "list", items: oldItems }
+  await answersRead(state, dispatch.base, oldItems)
+  const oldServer = await runHook(env, sessionStart("resume", home))
+  expect(allowedOutcome(contextOf(oldServer, "SessionStart"), oldItems, READ_MISSED)).not.toBe(
+    "failure",
+  )
+  expect(oldServer.stderr).not.toContain("could not read message takes")
+}, 60_000)
+
+test("the detached answers refresher retains the snapshot and the receiving hook gates it by current takes", async () => {
+  const dispatch = standinDispatch()
+  const items = [
+    targetedMessage("waiting-for-frame"),
+    targetedMessage("taken-card"),
+    answer("ask-kept", "untouched answer", 1),
+  ]
+  dispatch.route = { kind: "list", items }
+  const { home, state, config, tmp } = await scratch()
+  const pluginData = join(home, "plugin-data")
+  const env = {
+    HOME: home,
+    DISPATCH_STATE_DIR: state,
+    CLAUDE_CONFIG_DIR: config,
+    TMPDIR: tmp,
+    CLAUDE_PLUGIN_DATA: pluginData,
+  }
+  await writeFile(
+    join(config, "envoy.json"),
+    JSON.stringify({
+      dispatch: { serverUrl: dispatch.base, token: `!printf ${COMMAND_TOKEN}` },
+    }),
+  )
+  const since = Date.now()
+  await runHook(env, sessionStart("resume", home))
+  await refresherFinished(state, since)
+  const outcomeFile = join(state, "sessions", SESSION, "answers-refresh.json")
+  const outcome = JSON.parse(await readFile(outcomeFile, "utf8"))
+  expect(outcome.snapshot.items).toEqual(items)
+  // Keep this real refresh outcome current for the receiving hook; the original cache stays raw.
+  await writeFile(outcomeFile, JSON.stringify({ ...outcome, finished_at: Date.now() + 60_000 }))
+  await recordTakenMessage(pluginData, { sessionId: SESSION, messageId: "taken-card" })
+  // The receiving hook's own refresher waits on a gate, so it cannot replace this outcome first.
+  const gate = join(home, "gate")
+  await writeFile(
+    join(config, "envoy.json"),
+    JSON.stringify({
+      dispatch: {
+        serverUrl: dispatch.base,
+        token: `!while [ ! -e '${gate}' ]; do sleep 0.02; done; printf ${COMMAND_TOKEN}`,
+      },
+    }),
+  )
+  cleanup.push(() => writeFile(gate, ""))
+  const run = await runHook(env, sessionStart("resume", home))
+  expect(allowedOutcome(contextOf(run, "SessionStart"), items.slice(1), READ_MISSED)).not.toBe(
+    "failure",
+  )
+  expectWithinDeadline(run)
+}, 60_000)
+
+for (const cache of ["matching", "absent"] as const) {
+  test(`an earlier release's refresher list is carried only through a verified snapshot (${cache} cache)`, async () => {
+    const dispatch = standinDispatch()
+    const kept = answer("ask-legacy", "LEGACY-KEPT-ANSWER", 1)
+    const items = [targetedMessage("legacy-untaken", { text: "LEGACY-UNTAKEN-WORDS" }), kept]
+    dispatch.route = { kind: "list", items }
+    const { home, state, config, tmp } = await scratch()
+    const env = {
+      HOME: home,
+      DISPATCH_STATE_DIR: state,
+      CLAUDE_CONFIG_DIR: config,
+      TMPDIR: tmp,
+      CLAUDE_PLUGIN_DATA: join(home, "plugin-data"),
+    }
+    // The hook's own refresher waits on a gate, so only the legacy outcome below can answer it.
+    const gate = join(home, "gate")
+    await writeFile(
+      join(config, "envoy.json"),
+      JSON.stringify({
+        dispatch: {
+          serverUrl: dispatch.base,
+          token: `!while [ ! -e '${gate}' ]; do sleep 0.02; done; printf ${COMMAND_TOKEN}`,
+        },
+      }),
+    )
+    cleanup.push(() => writeFile(gate, ""))
+    const text = renderSessionAnswers(items, { now: Date.now(), total: items.length }).text
+    if (text === undefined) throw new Error("the fixture must render a list")
+    if (cache === "matching") await answersRead(state, dispatch.base, items)
+    const directory = join(state, "sessions", SESSION)
+    await mkdir(directory, { recursive: true })
+    // An earlier release's refresher wrote no `snapshot` and no `reason`.
+    await writeFile(
+      join(directory, "answers-refresh.json"),
+      JSON.stringify({
+        finished_at: Date.now() + 60_000,
+        dispatch_url: dispatch.base,
+        text,
+        notice: null,
+      }),
+    )
+    const run = await runHook(env, sessionStart("resume", home))
+    const context = contextOf(run, "SessionStart")
+    expect(context).not.toContain("LEGACY-UNTAKEN-WORDS")
+    if (cache === "matching") {
+      expect(allowedOutcome(context, [kept], READ_MISSED)).toBe("fresh")
+    } else {
+      expect(context).toBe(
+        sessionAnswersFailureLine(
+          "the refresher's list came from an earlier release and could not be checked against this session's takes",
+        ),
+      )
+    }
+    expectWithinDeadline(run)
+  }, 60_000)
+}

@@ -118,9 +118,9 @@ describe("createCodexDelivery", () => {
       inboxDirectory: () => directory,
       sessionId: () => "session/1",
       pollMs,
-      queue: async (text) => {
+      queue: async ({ content }) => {
         if (failQueue) throw new Error("codex queue exited 1")
-        queued.push(text)
+        queued.push(content)
       },
       taken: (item) => taken.push(item),
       warn: () => undefined,
@@ -235,8 +235,8 @@ describe("createCodexDelivery", () => {
     const delivery = createCodexDelivery({
       inboxDirectory: (id) => codexInboxDirectory(base, id),
       pollMs: 10,
-      queue: async (text) => {
-        queued.push(`${session}:${text}`)
+      queue: async ({ content }) => {
+        queued.push(`${session}:${content}`)
       },
       sessionId: () => session,
       warn: () => undefined,
@@ -259,8 +259,8 @@ describe("createCodexDelivery", () => {
     const delivery = createCodexDelivery({
       inboxDirectory: () => directory,
       pollMs: 10,
-      queue: async (text) => {
-        queued.push(text)
+      queue: async ({ content }) => {
+        queued.push(content)
       },
       sessionId: () => "session/1",
       warn: (text) => warnings.push(text),
