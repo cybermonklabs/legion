@@ -1479,11 +1479,13 @@ type goingPlanRejectInput struct {
 // value `issue`, which its arguments do not hold (goingEditSend). The approval moves the run's
 // grant to the caller's credential, which must be a person's own sign-in or personal token holding
 // the approve scope; it is saved as a step of the run (agentwire.PersonStep), and the run, with a
-// row to run, is ready again for the agent, which runs them. A plan that is not the run's latest is
-// 409 GOING_PLAN_NOT_CURRENT, and a run or a plan that does not wait 409 GOING_PLAN_NOT_WAITING; a
-// version that is not the plan's now - another page read the plan again since, and the rows it
-// shows moved - is 409 GOING_PLAN_CHANGED, with nothing written, so a person approves only what
-// their page showed; a row the body names that is no waiting row of the plan, a value its tool's
+// row to run, goes to queueGoingRuns: it is ready again for the agent, which runs them, or, where
+// this server cannot run the agent, it fails with the reason and its end frame. A plan that is not
+// the run's latest is 409 GOING_PLAN_NOT_CURRENT, and a run or a plan that does not wait 409
+// GOING_PLAN_NOT_WAITING; a version that is not the plan's now - another page read the plan again
+// since, and the rows it shows moved - is 409 GOING_PLAN_CHANGED, with nothing written, so a
+// person approves only what their page showed; a row the body names that is no waiting row of
+// the plan, a value its tool's
 // schema refuses, or a value naming a new issue of the plan ("$N") that the row may not name,
 // 400 GOING_PLAN_VALUES; the last in the person's words (goingNewIssueApprovalRefusal), which
 // name rows and new issues as the page does. An approval approves at least one row: one that
@@ -1801,10 +1803,11 @@ func (s *server) writePlanAnswered(w http.ResponseWriter, r *http.Request, run g
 // another plan in place of the run's waiting plan. The plan is rejected, nothing of it runs, and
 // the words are saved as a step of the run (agentwire.PersonStep), which the run's model reads
 // beside the plan's rows when it proposes the next. The revision moves the run's grant to the
-// caller's credential, as an approval does, and makes the run ready again. The plan of a run
-// another writer's delete withdrew is 409 GOING_RUN_WITHDRAWN, with nothing written
-// (writeGoingRunWithdrawn), and that of a run its own deletes alone withdrew is refused as any
-// ended run's is.
+// caller's credential, as an approval does, and hands the run to queueGoingRuns, which makes it
+// ready again or, where this server cannot run the agent, fails it with the reason and its end
+// frame. The plan of a run another writer's delete withdrew is 409 GOING_RUN_WITHDRAWN, with
+// nothing written (writeGoingRunWithdrawn), and that of a run its own deletes alone withdrew is
+// refused as any ended run's is.
 func (s *server) reviseGoingPlan(w http.ResponseWriter, r *http.Request) {
 	_, run, plan, ok := s.planRoute(w, r)
 	if !ok {

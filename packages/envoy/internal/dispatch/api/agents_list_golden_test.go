@@ -37,9 +37,7 @@ func goldenRecordCommand(base string) string {
 }
 
 // goldenRecorderCommit is the commit the collaborators parity golden was recorded at
-// (goldenRecordCommand): that golden's base_commit plus the recorders the command runs. It is an
-// ancestor of the pull request's head, so after the squash merge `git fetch origin
-// pull/6804/head` reaches it.
+// (goldenRecordCommand): that golden's base_commit plus the recorders the command runs.
 const goldenRecorderCommit = "6d15ed3e7f87"
 
 // readGolden decodes the golden at path into golden, failing t when there is none: a golden is

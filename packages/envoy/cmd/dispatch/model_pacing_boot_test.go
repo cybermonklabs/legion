@@ -114,9 +114,10 @@ func TestTheServerKeepsTheWholeChatQuotaWhenItsQuarterCannotServeACall(t *testin
 	}
 }
 
-// queuedRunEndsWithin is how long a run queued before the restart may stay queued under a server
-// whose agent is unavailable: a Fast run's whole working time (90 s) and the sweep's tick, so a
-// fix may end it at boot, at a read, at a sweep or once its level's time is spent.
+// queuedRunEndsWithin is how long the test watches a run queued before the restart, under a
+// server whose agent is unavailable, before it fails the row: a Fast run's whole working time
+// (90 s) and the sweep's tick. It bounds only this test's observation, and is no bound of the
+// server's.
 const queuedRunEndsWithin = 2 * time.Minute
 
 // A run that a build with its agent left queued - one no agent took yet, or one whose agent the
