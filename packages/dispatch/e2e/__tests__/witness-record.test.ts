@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
@@ -12,6 +12,7 @@ import {
   type WitnessRecord,
   writeWitnessRecord,
 } from "../witness/record";
+import { recordFiles } from "../witness/report";
 
 // The witness record (e2e/witness/record.ts) against the plan's "Witness record" table: every
 // field of the table is written out here, and a record missing any of them, or a key a field must
@@ -117,4 +118,13 @@ test("no credential value of the run reaches a written record, and the record sa
   expect(written.record.errors).toEqual([
     "1 credential value(s) reached the record and were removed",
   ]);
+});
+
+test("the report reads a row's record once, not again in Playwright's copy of the attachment", async () => {
+  const written = await writeWitnessRecord(sink("attached"), fresh(), []);
+  // Playwright keeps an attached file's copy under the row's `attachments` directory.
+  const attachments = join(directory, "attached", "attachments");
+  mkdirSync(attachments, { recursive: true });
+  copyFileSync(written.path, join(attachments, "witness-record-0123abcd.json"));
+  expect(recordFiles(join(directory, "attached"))).toEqual([written.path]);
 });

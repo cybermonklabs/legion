@@ -184,11 +184,13 @@ export function witnessDocuments(
   return documents;
 }
 
-/** Every record file under `directory`, at any depth. */
-function recordFiles(directory: string): string[] {
+/** Every record file under `directory`, at any depth, once. Playwright copies each attached file
+ *  into its row's `attachments` directory under a hashed name, beside the record the row writes
+ *  to its output directory, so those copies are left out. */
+export function recordFiles(directory: string): string[] {
   return readdirSync(directory).flatMap((entry) => {
     const path = join(directory, entry);
-    if (statSync(path).isDirectory()) return recordFiles(path);
+    if (statSync(path).isDirectory()) return entry === "attachments" ? [] : recordFiles(path);
     return /^witness-.+\.json$/u.test(entry) ? [path] : [];
   });
 }
