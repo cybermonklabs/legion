@@ -713,11 +713,10 @@ func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 	mu.Lock()
 	cut, again, by := cutAt.Sub(entered[0]), entered[1].Sub(entered[0]), cutBy
 	mu.Unlock()
-	// The cut is timed to the first handling's context end, which the limit alone brings. A bound
-	// on the redelivery also held what comes after the cut: the failure's record, written to
-	// Postgres, and the redelivery's own way back to the handler. A slow store crossed it, 1.227 s
-	// against 1.2 s (Job legion-ci-intakepar-ab-xnw6n, run poolfix-r2), so the redelivery is held
-	// from below alone.
+	// The cut is timed to the first handling's context end, which the limit alone brings. An upper
+	// bound on the redelivery would also include what comes after the cut — the failure record
+	// written to Postgres and the redelivery's round trip back to the handler — which a slow store
+	// can exceed, so the redelivery is bounded from below alone.
 	if !errors.Is(by, context.DeadlineExceeded) || cut > 2*spec.HandlerLimit {
 		t.Errorf("the handler that never ends was cut %s after its first delivery began, by %v, want its %s handler limit's deadline within that limit: the limit is the only thing that ends this handling",
 			cut, by, spec.HandlerLimit)

@@ -1996,9 +1996,8 @@ func TestApplyFactSerializesConcurrentFacts(t *testing.T) {
 // A fact takes its pool's turn before it takes a connection (store.Pool.FactTurn), so a burst of
 // facts waiting on the fact lock holds one connection, not one each: with one fact inside its
 // handler and twice the pool's size of facts waiting behind it, a read of the pool still answers
-// at once. Before the turn every waiting fact held a connection, the burst held them all, and the
-// read waited for the whole burst (the boot replay's read of which facts are applied, which ran out
-// its budget so in 1 of 20 race-soak runs of internal/daemon).
+// at once. Without that turn, waiting facts can occupy every connection in the pool and starve a
+// concurrent read such as the boot replay's check of applied facts.
 func TestABurstOfFactsWaitingOnTheLockLeavesThePoolToOtherReads(t *testing.T) {
 	t.Parallel()
 	raw := migratedPool(t)
