@@ -739,7 +739,7 @@ func (r *renewalRig) requireRenewalEnds(want string) {
 func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
 	t.Parallel()
 	t.Run("idle", func(t *testing.T) {
-		rig := newRenewalRig(t, idleLease)
+		rig := newRenewalRig(t, idleLease, ciphertest.WithSessionProofsOnly())
 		// A grant of two seconds: once it ends and a lease has passed since the command, nothing
 		// needs the enrollment.
 		done := rig.useAutoSecret("2s")
@@ -765,7 +765,7 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 	t.Parallel()
 	t.Run("request cancelled", func(t *testing.T) {
 		t.Parallel()
-		rig := newRenewalRig(t, waitedLease)
+		rig := newRenewalRig(t, waitedLease, ciphertest.WithSessionProofsOnly())
 		code, stdout, stderr := rig.machine.run("request", "TEST_SECRET", "--reason", "check the sign-in renewal", "--ttl", "1m", "--json")
 		if code != exitPending {
 			t.Fatalf("request: exit %d, stdout %q, stderr %q; want %d", code, stdout, stderr, exitPending)
@@ -791,14 +791,18 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 	t.Run("record removed", func(t *testing.T) {
 		t.Parallel()
 		rig := newRenewalRig(t, renewalLease, ciphertest.WithSessionProofsOnly())
-		rig.useAutoSecret("1m")
 		// useAutoSecret waits for a renewer's process, which is counted from its exec, before it
 		// has read the record: removed then, the record is gone when that renewer first reads it,
 		// and it exits saying nobody is signed in. A live renewal shows it has read the record
-		// and replaced the startup minute with the broker's lease.
+		// and replaced the startup minute with the broker's lease. The minute is read before the
+		// command starts that renewer, whose first renewal can come before useAutoSecret sees its
+		// process, so the wait ends at that first renewal rather than at the next. leaseState
+		// reads the expiry and its liveness in one statement.
 		leased := rig.leaseExpiry()
+		rig.useAutoSecret("1m")
 		rig.waitFor("a live renewal before removing the record", func() bool {
-			return rig.enrollmentLive() && !rig.leaseExpiry().Equal(leased)
+			expires, live := rig.leaseState()
+			return live && !expires.Equal(leased)
 		})
 		if err := os.Remove(cipherclient.SignIns(rig.machine.getenv).Path(rig.broker.Operator)); err != nil {
 			t.Fatal(err)
@@ -808,10 +812,12 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 	t.Run("no enrollment", func(t *testing.T) {
 		t.Parallel()
 		rig := newRenewalRig(t, renewalLease, ciphertest.WithSessionProofsOnly())
-		rig.useAutoSecret("1m")
+		// The startup minute, read before the command, as in the record removed row.
 		leased := rig.leaseExpiry()
+		rig.useAutoSecret("1m")
 		rig.waitFor("a live renewal before ending the record's enrollment", func() bool {
-			return rig.enrollmentLive() && !rig.leaseExpiry().Equal(leased)
+			expires, live := rig.leaseState()
+			return live && !expires.Equal(leased)
 		})
 		rig.rewriteRecord(func(record *cipherclient.SignInRecord) { record.EnrollmentID = "" })
 		rig.requireRenewalEnds("stopped: the sign-in holds no enrollment")
@@ -838,7 +844,7 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 // test could not tell that stop from one that ignores the record.
 func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 	t.Parallel()
-	rig := newRenewalRig(t, waitedLease)
+	rig := newRenewalRig(t, waitedLease, ciphertest.WithSessionProofsOnly())
 	code, stdout, stderr := rig.machine.run("TEST_AUTO_SECRET", "--ttl", "1m", "--wait", "0s", "--", "true")
 	if code != 0 {
 		t.Fatalf("the use command: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
@@ -907,7 +913,7 @@ func TestACommandThatCannotKeepTheSignInRenewedSaysSoAndGoesOn(t *testing.T) {
 // through it.
 func TestCommandsAtOnceKeepOneRenewer(t *testing.T) {
 	t.Parallel()
-	rig := newRenewalRig(t, waitedLease)
+	rig := newRenewalRig(t, waitedLease, ciphertest.WithSessionProofsOnly())
 	round := func() {
 		t.Helper()
 		var started sync.WaitGroup
