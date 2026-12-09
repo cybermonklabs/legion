@@ -31,7 +31,7 @@ func scanDeploy(row pgx.Row, extra ...any) (model.Deploy, error) {
 	return deploy, nil
 }
 
-func CurrentDeploys(ctx context.Context, q Querier, repo string) ([]model.Deploy, error) {
+func CurrentDeploys(ctx context.Context, q store.Queryer, repo string) ([]model.Deploy, error) {
 	rows, err := q.Query(ctx, `select distinct on (program) `+deployColumns+` from deploys
 		where repo = $1 order by program, deployed_at desc, id desc`, repo)
 	if err != nil {
@@ -49,7 +49,7 @@ func CurrentDeploys(ctx context.Context, q Querier, repo string) ([]model.Deploy
 	return deploys, rows.Err()
 }
 
-func currentDeploy(ctx context.Context, q Querier, repo, program string) (model.Deploy, error) {
+func currentDeploy(ctx context.Context, q store.Queryer, repo, program string) (model.Deploy, error) {
 	deploy, err := scanDeploy(q.QueryRow(ctx, `select `+deployColumns+` from deploys
 		where repo = $1 and program = $2 order by deployed_at desc, id desc limit 1`, repo, program))
 	if errors.Is(err, pgx.ErrNoRows) {

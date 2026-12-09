@@ -32,7 +32,7 @@ type recordedStatement struct {
 // are no statement of the function's own to run again; the Queryer it wraps sends the pipeline,
 // as each one a test wraps - a pool, a transaction or a connection - does.
 type statementRecorder struct {
-	Queryer
+	store.Queryer
 	statements []recordedStatement
 }
 

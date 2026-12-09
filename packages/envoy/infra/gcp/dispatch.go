@@ -623,8 +623,9 @@ type DispatchArgs struct {
 	// the kubelet spends the wait and the server's own stop of 30 seconds inside it, so one under
 	// preStopSeconds plus those 30 is refused, naming terminationGracePeriodSeconds. A load
 	// balancer that takes longer than the default wait to stop sending to a pod needs a longer
-	// wait, and a grace period raised with it. The listener's and the front door's pods keep their
-	// own.
+	// wait, and a grace period raised with it. The grace period also contributes to the app
+	// Deployment's provider timeout. The listener's and the front door's pods keep their own grace
+	// periods.
 	PreStopSeconds                *int `pulumi:"preStopSeconds,optional"`
 	TerminationGracePeriodSeconds *int `pulumi:"terminationGracePeriodSeconds,optional"`
 
@@ -3300,6 +3301,20 @@ func mebibytes(bytes *big.Rat) string {
 // instance is the one existingDatabaseInstance names, for which the component registers no
 // DatabaseInstance, Database or User, or else the component's own. Whichever they are, the
 // component registers its network (newDispatchNetwork).
+//
+// An apply that creates or updates the app's Deployment waits for its rollout up to that
+// Deployment's Create and Update timeouts: terminationGracePeriodSeconds, 300 seconds of
+// cloud-sql-proxy startup, 1,800 seconds of envoy-dispatch startup and a 600-second margin, 2,735
+// seconds with the default grace period and longer with a longer one. With replaceUnderHold true,
+// heldReplacement gives the app's Deployment pulumi.com/skipAwait: the timeouts stay registered,
+// but the apply does not wait for its readiness. The margin covers scheduling, image pulls,
+// readiness and any minReadySeconds, and in a roll above one replica the pods after the first,
+// which run no migration; it does not grow with the replica count. A
+// consumer's job deadline must budget for this wait plus its Preview, its other work and the
+// reserves it keeps after the apply. Nothing bounds the rest of an apply, so a job with a finite
+// deadline can still stop Pulumi in the middle of another operation and leave the stack's lock
+// held. A delete of the app's Deployment, and every other Deployment, keeps the provider's default
+// timeout.
 func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...pulumi.ResourceOption) (*Dispatch, error) {
 	// The name is quoted in every refusal below and the component registers under it, so a seed
 	// there is refused first, as NewNatsHub refuses one in its own name.

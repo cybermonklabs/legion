@@ -119,6 +119,13 @@ var (
 	dependencyAdvisoryStatement = regexp.MustCompile(`pg_advisory_xact_lock`)
 )
 
+// startupApplication reads the application_name a backend's connection started with. An issue
+// write's transaction renames itself under the test hooks (api.IssuePatchApplicationName), and
+// in the same-tree run both builds' writes carry that name, so a pause that must hold one build's
+// write alone reads the startup name, which a transaction-local name leaves as it was. A trigger's
+// WHEN clause takes no subquery, so the trigger functions read it.
+const startupApplication = `(select reset_val from pg_catalog.pg_settings where name = 'application_name')`
+
 // Both builds append the issue's event after their walks and row writes. The trigger parks
 // only the named build at that point. The negative control arms both builds on separate keys.
 func pauseDependencyCommits(t *testing.T, database *store.Store, application string) pgx.Tx {
@@ -131,14 +138,16 @@ func pauseDependencyCommits(t *testing.T, database *store.Store, application str
 	for _, statement := range []string{
 		`create or replace function dispatch_test_hold_dependency_event() returns trigger language plpgsql as $$
 		begin
-			perform pg_advisory_xact_lock_shared(tg_argv[0]::bigint);
+			if ` + startupApplication + ` = tg_argv[1] then
+				perform pg_advisory_xact_lock_shared(tg_argv[0]::bigint);
+			end if;
 			return new;
 		end;
 		$$`,
 		fmt.Sprintf(`create trigger %s before insert on events for each row
-			when (new.type = 'issue.updated' and current_setting('application_name') = '%s')
-			execute function dispatch_test_hold_dependency_event('%d')`,
-			pgx.Identifier{"hold_dependency_event_" + application}.Sanitize(), application, key),
+			when (new.type = 'issue.updated')
+			execute function dispatch_test_hold_dependency_event('%d', '%s')`,
+			pgx.Identifier{"hold_dependency_event_" + application}.Sanitize(), key, application),
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("pause the dependency commits of %s: %v", application, err)
@@ -242,9 +251,9 @@ func raceDependencyEdits(t *testing.T, builds *twoBuilds, pairing dependencyLock
 	t.Helper()
 	pause := pauseDependencyCommits(t, builds.database, previousApplication)
 	firstAnswer := first.request(builds.previous()).send()
-	firstPID, _ := queuedBackend(t, builds.database, pause, previousApplication, dependencyEventInsert, 20*time.Second)
+	firstPID, _ := queuedBackend(t, builds.database, pause, previousWriters, dependencyEventInsert, 20*time.Second)
 	secondAnswer := second.request(builds.current()).send()
-	secondPID, statement := queuedBackend(t, builds.database, pause, currentApplication, dependencyAdvisoryStatement, 20*time.Second)
+	secondPID, statement := queuedBackend(t, builds.database, pause, currentWriters, dependencyAdvisoryStatement, 20*time.Second, firstPID)
 	t.Logf("this build's PATCH waits in %q behind the previous build's paused PATCH", statement)
 	requireDependencyLockWait(t, builds.database, secondPID, firstPID, pairing, want)
 	release(t, pause)
@@ -342,7 +351,7 @@ func pausePreviousPriorityMembersRecompute(t *testing.T, database *store.Store) 
 	if _, err := database.Pool.Exec(t.Context(), fmt.Sprintf(`
 		create function dispatch_test_hold_priority_members() returns trigger language plpgsql as $$
 		begin
-			if current_setting('application_name') = '%s' then
+			if `+startupApplication+` = '%s' then
 				perform pg_advisory_xact_lock_shared(%d::bigint);
 			end if;
 			return null;
@@ -377,7 +386,7 @@ func TestTwoBuildsOrderPriorityMembersRecomputes(t *testing.T) {
 
 		pause := pausePreviousPriorityMembersRecompute(t, builds.database)
 		first := reparentEdit(y, x).request(previous).send()
-		previousPID, _ := queuedBackend(t, builds.database, pause, previousApplication, regexp.MustCompile(`(?i)^commit$`), 20*time.Second)
+		previousPID, _ := queuedBackend(t, builds.database, pause, previousWriters, regexp.MustCompile(`(?i)^commit$`), 20*time.Second)
 		second := crossBuildWrite{process: current, method: http.MethodPatch, path: "/api/v1/issues/" + root,
 			body: fmt.Sprintf(`{"advances":[%q]}`, priority)}.send()
 		requirePriorityMembersCrossBuildWait(t, builds.database, previousPID, root, pairing)
@@ -413,13 +422,13 @@ func requirePriorityMembersCrossBuildWait(t *testing.T, database *store.Store, p
 				where pid = $1 and granted and locktype = 'advisory' and objsubid = 2
 				  and classid = hashtext('dispatch-priority-members')::oid and objid = 0),
 			exists (select 1 from pg_locks l join pg_stat_activity a on a.pid = l.pid
-				where a.datname = current_database() and a.application_name = $2
+				where a.datname = current_database() and a.application_name = any($2)
 				  and not l.granted and l.locktype = 'advisory' and l.objsubid = 2 and l.mode = 'ExclusiveLock'
 				  and $1 = any(pg_blocking_pids(l.pid))
 				  and (case when $3 then l.classid = $4::oid and l.objid = hashtext($5)::oid
 					else l.classid = hashtext('dispatch-priority-members')::oid and l.objid = 0
 					     and lower(a.query) = 'commit' end))`,
-			previousPID, currentApplication, sameProtocol, uint32(advisorystore.DependencyTreeLockNamespace), root).Scan(&held, &waited)
+			previousPID, currentWriters, sameProtocol, uint32(advisorystore.DependencyTreeLockNamespace), root).Scan(&held, &waited)
 		if err != nil {
 			t.Fatalf("read priority members lock modes behind previous backend %d: %v", previousPID, err)
 		}
@@ -581,7 +590,7 @@ func TestThePreviousBuildsBootWaitsForADependencyWriteInFlight(t *testing.T) {
 		c := newDependencyIssue(t, current, project, "C")
 		pause := pauseDependencyCommits(t, builds.database, currentApplication)
 		patched := blockedByEdit(a, b).request(current).send()
-		patchPID, _ := queuedBackend(t, builds.database, pause, currentApplication, dependencyEventInsert, 20*time.Second)
+		patchPID, _ := queuedBackend(t, builds.database, pause, currentWriters, dependencyEventInsert, 20*time.Second)
 
 		// Let the publish commit after the first PATCH, but prevent registration from stamping
 		// its own mark before the second PATCH tests the dashboard's mark on its own.
@@ -611,7 +620,7 @@ func TestThePreviousBuildsBootWaitsForADependencyWriteInFlight(t *testing.T) {
 		}
 		deployment := holdInTransaction(t, builds.database, `select `+deploymentDependencyLock)
 		next := blockedByEdit(b, c).request(current).send()
-		pid, _ := queuedBackend(t, builds.database, deployment, currentApplication, regexp.MustCompile(regexp.QuoteMeta(deploymentDependencyLock)), 20*time.Second)
+		pid, _ := queuedBackend(t, builds.database, deployment, currentWriters, regexp.MustCompile(regexp.QuoteMeta(deploymentDependencyLock)), 20*time.Second)
 		requireDependencyLockWait(t, builds.database, pid, deployment.Conn().PgConn().PID(), earlierDependencyPairing, dependencyRaceWant{})
 		release(t, deployment)
 		release(t, registry)
@@ -639,7 +648,7 @@ func TestThePreviousBuildsRegistrationWaitsForTheDependencyGateNoLongerThanItsBo
 
 		pause := pauseDependencyCommits(t, builds.database, currentApplication)
 		patched := blockedByEdit(a, b).request(current).send()
-		patchPID, _ := queuedBackend(t, builds.database, pause, currentApplication, dependencyEventInsert, 20*time.Second)
+		patchPID, _ := queuedBackend(t, builds.database, pause, currentWriters, dependencyEventInsert, 20*time.Second)
 		stopWatch := watchHeartbeat(t, builds.database, instance)
 		noDashboard := t.TempDir()
 		previous := startDependencyArrival(t, builds, noDashboard)
@@ -698,9 +707,9 @@ func TestABuildThatSeesNoEarlierProcessClosesTheRing(t *testing.T) {
 		firstPause := pauseDependencyCommits(t, builds.database, previousApplication)
 		secondPause := pauseDependencyCommits(t, builds.database, currentApplication)
 		firstAnswer := first.request(builds.previous()).send()
-		queuedBackend(t, builds.database, firstPause, previousApplication, dependencyEventInsert, 20*time.Second)
+		firstPID, _ := queuedBackend(t, builds.database, firstPause, previousWriters, dependencyEventInsert, 20*time.Second)
 		secondAnswer := second.request(builds.current()).send()
-		queuedBackend(t, builds.database, secondPause, currentApplication, dependencyEventInsert, 20*time.Second)
+		queuedBackend(t, builds.database, secondPause, currentWriters, dependencyEventInsert, 20*time.Second, firstPID)
 		// Both walks finished before either write committed. Release the pauses before reading
 		// the answers, so neither build's HTTP reply is part of the barrier.
 		release(t, firstPause)

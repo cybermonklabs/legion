@@ -470,11 +470,16 @@ func TestSchemaServesTheNatsServiceComponentWithNoSecretInput(t *testing.T) {
 	// The callout is the shared nats:AuthCallout, as the hubs' authCallout is.
 	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", s.Types["envoy-infra:aws:Authorization"].Properties["callout"].Ref)
 	require.Equal(t, "boolean", s.Types["envoy-infra:aws:Authorization"].Properties["privateProjects"].Type)
-	// Every input is required but the authorization and what belongs to it, and the optional
-	// settings.
+	// Only the images and the tailnet credentials are required: every other input names an
+	// existing piece or sets a value, and the component makes the piece or derives the value.
 	require.ElementsMatch(t, []string{
-		"authorization", "configHeader", "configPath", "tailnetEphemeral", "waitForSteadyState", "adopt",
-	}, optionalInputs(nats.InputProperties, nats.RequiredInputs))
+		"natsImage", "tailscaleImage", "tailnetHostname", "tailnetTags", "tailnetClientSecretArn",
+	}, nats.RequiredInputs)
+	// What it runs on, named or made, is an output, so a second component takes the first's.
+	for _, output := range []string{"vpcId", "securityGroupId", "clusterArn", "cloudMapNamespaceId", "cloudMapNamespaceName", "executionRoleArn", "taskRoleArn"} {
+		require.Equal(t, "string", nats.Properties[output].Type, output)
+	}
+	require.Equal(t, "array", nats.Properties["subnetIds"].Type)
 }
 
 func TestSchemaServesTheWebhookListenerComponentWithNoSecretInput(t *testing.T) {
@@ -485,23 +490,13 @@ func TestSchemaServesTheWebhookListenerComponentWithNoSecretInput(t *testing.T) 
 	for name, input := range listener.InputProperties {
 		require.False(t, input.Secret, "%s is not a secret input", name)
 	}
-	// Every input is required but the seed, each webhook's inputs, the verdict App's id, adopt and
-	// the sender limit.
-	require.ElementsMatch(t, []string{
-		"seedSecretArn", "githubWebhookSecretArn", "slackSigningSecretArn", "reviewerAppId", "verdictAppId", "mentionTrigger", "adopt",
-		"senderMessagesPerMinute", "senderMessageBurst",
-	}, optionalInputs(listener.InputProperties, listener.RequiredInputs))
-}
-
-// optionalInputs are the names in properties that required does not list.
-func optionalInputs[V any](properties map[string]V, required []string) []string {
-	var optional []string
-	for name := range properties {
-		if !slices.Contains(required, name) {
-			optional = append(optional, name)
-		}
+	// Only what has no safe value is required: the image, the machine id, the NATS URLs and the
+	// webhooks the listener serves, whose own inputs the resolver requires while one is listed.
+	require.ElementsMatch(t, []string{"machineId", "natsUrls", "image", "webhooks"}, listener.RequiredInputs)
+	for _, output := range []string{"vpcId", "securityGroupId", "clusterArn", "cloudMapNamespaceId", "cloudMapNamespaceName", "executionRoleArn", "taskRoleArn", "apiTokenSecretArn"} {
+		require.Equal(t, "string", listener.Properties[output].Type, output)
 	}
-	return optional
+	require.Equal(t, "array", listener.Properties["subnetIds"].Type)
 }
 
 // Every integer input of every component the plugin serves refuses a fraction through Construct,
