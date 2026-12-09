@@ -1,8 +1,7 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
 
-# The Go files the package's tests and gen-go.ts --check hold the generators to: the committed
-# outputs and the Go side's tables, each read by relative path.
+# The committed outputs and Go source tables that generator and package tests read.
 _GO_READS = [
     "//packages/daemon/internal/dispatch:reads_contracts",
     "//packages/daemon/internal/intake:reads_contracts",
@@ -14,10 +13,8 @@ _GO_READS = [
     "//packages/envoy/listenerwire:reads_contracts",
 ]
 
-# Job contracts: the package's test script (`bun run test`). Two cases
-# of scripts/adopt-api-layout.test.ts run the host's jj (on PATH), and refuse on GitHub Actions
-# without one. scripts/gen-api.test.ts asks git whether this checkout tracks the generated API
-# modules (git ls-files), so the copy is a repository whose index holds what the checkout's does.
+# The package suite generates its own inputs. Its fixtures and retained OpenAPI comparison use
+# host Go, and gen-api.test.ts reads the copied checkout's tracked-output index.
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
@@ -29,53 +26,83 @@ bun_test(
         ],
     ) + _GO_READS + [
         "//packages/test-fixtures:srcs",
+        "//:contracts_fixture_inputs",
         # src/dispatch-tools.test.ts checks that the skill dispatch_issue's spec names exists.
         "//skills:tree",
     ],
     git_index = True,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
-# Job contracts: the typecheck (`bun run typecheck`: gen-api.ts, then
-# tsc over src/, whose tests import @legion/test-fixtures).
+# The package's typecheck includes its generator scripts and comparison/fixture tests.
 bun_script_test(
     name = "typecheck",
     data = glob(
         ["**"],
         exclude = ["dist/**"],
-    ) + ["//packages/test-fixtures:srcs"],
+    ) + [
+        "//:contracts_fixture_inputs",
+        "//packages/test-fixtures:srcs",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # Jobs contracts, envoy-client, pi-envoy, pi-legion, pi-legion-build and envoy-session-stall,
 # each beside its own targets: `bun run build` into the copy's dist/. A test that reads dist/
-# builds it in its own copy first, as //packages/dispatch:bun_test_harness does.
+# builds it in its own copy first (BUILD_CONTRACTS of bazel/bun/defs.bzl).
 bun_script_test(
     name = "build",
     data = glob(
         ["**"],
         exclude = ["dist/**"],
-    ),
+    ) + ["//:contracts_generation_inputs"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
-# Job envoy-go-build: the Go contracts' check (`bun run
-# check:go`): gen-go.ts renders every Go output, pipes each through the host's gofmt (on PATH)
-# and compares it with the committed file.
-bun_script_test(
-    name = "check_go",
-    data = glob(
-        ["**"],
-        exclude = ["dist/**"],
-    ) + _GO_READS,
-    script = "check:go",
-)
-
-# The documents and the script every typecheck that runs gen-api.ts reads: it renders the
-# Dispatch API's types (src/dispatch-api*.generated.ts, which git ignores) in the copy.
+# Generator, preload, schema and source inputs of `bun run contracts`. Keep this independent of
+# :srcs and of the fixture groups so the production generation group has no consumer cycle.
 filegroup(
-    name = "api_documents",
-    srcs = [
-        "schemas/dispatch-openapi.json",
-        "schemas/dispatch-openapi-v2.json",
-        "scripts/gen-api.ts",
+    name = "generation_sources",
+    srcs = glob(
+        [
+            "schemas/**",
+            "scripts/*.ts",
+            "src/**",
+        ],
+        exclude = [
+            "**/*.test.ts",
+            "schemas/dispatch-openapi.json",
+            "schemas/dispatch-openapi-v2.json",
+            "src/dispatch-api.generated.ts",
+            "src/dispatch-api-v2.generated.ts",
+        ],
+    ) + _GO_READS + [
+        "bunfig.toml",
+        "fixtures/dispatch-frame-verdicts.json",
+        "package.json",
+        "tsconfig.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "fixture_sources",
+    srcs = glob([
+        "scripts/comparisondata/**",
+        "scripts/testdata/**",
+        "scripts/sameoutput/**",
+    ]) + [
+        "scripts/contracts-ajv.test.ts",
+        "//scripts:contracts_fixture_tests",
     ],
     visibility = ["//visibility:public"],
 )
@@ -94,6 +121,7 @@ filegroup(
 filegroup(
     name = "reads_claude_envoy",
     srcs = [
+        "fixtures/command-reply-outcomes.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
     ],
@@ -105,7 +133,8 @@ filegroup(
     srcs = glob(["fixtures/live/**"]) + [
         # e2e/priorities.e2e.ts reads it when the harness lane's Playwright listing loads it.
         "fixtures/priority-ids.json",
-        "schemas/dispatch-openapi.json",
+        # The registered inputs that emit the document these harness rows read.
+        "//:contracts_generation_inputs",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -136,7 +165,7 @@ filegroup(
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/session-grant.json",
-        "schemas/dispatch-openapi.json",
+        "//:contracts_generation_inputs",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
 )
@@ -144,10 +173,11 @@ filegroup(
 filegroup(
     name = "reads_pi_envoy",
     srcs = [
+        "fixtures/command-reply-outcomes.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
-        "schemas/dispatch-openapi.json",
+        "//:contracts_generation_inputs",
     ],
     visibility = ["//packages/pi-envoy:__pkg__"],
 )
@@ -173,6 +203,22 @@ filegroup(
         "tsconfig.json",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The archived-build owner's current-tree registered generation and package source inputs.
+filegroup(
+    name = "head_build_inputs",
+    srcs = [
+        "fixtures/dispatch-frame-verdicts.json",
+        ":srcs",
+    ] + glob(
+        [
+            "schemas/**",
+            "scripts/**",
+        ],
+        exclude = ["**/*.test.ts"],
+    ) + ["//:contracts_generation_inputs"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package.
@@ -329,8 +375,6 @@ exports_files(
         "fixtures/ask-reply-recipients.json",
         "fixtures/live/event.json",
         "fixtures/priority-ids.json",
-        "schemas/dispatch-openapi-v2.json",
-        "schemas/dispatch-openapi.json",
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
@@ -511,16 +555,6 @@ filegroup(
 filegroup(
     name = "files_fixtures_live_any",
     srcs = glob(["fixtures/live/*"]),
-    visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-filegroup(
-    name = "files_schemas_dispatch_openapiany_json",
-    srcs = glob(["schemas/dispatch-openapi*.json"]),
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],

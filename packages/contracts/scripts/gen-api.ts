@@ -65,13 +65,13 @@ const MODULES = [
   {
     id: "dispatch-api-v1",
     from: "openapi",
-    document: "schemas/dispatch-openapi.json",
+    document: "generated/dispatch-api-v1/openapi.json",
     split: true,
   },
   {
     id: "dispatch-api-v2",
     from: "openapi",
-    document: "schemas/dispatch-openapi-v2.json",
+    document: "generated/dispatch-api-v2/openapi.json",
     split: false,
   },
   {

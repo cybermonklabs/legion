@@ -1,5 +1,5 @@
 // The answers Dispatch's routes declare, read from the OpenAPI document the server generates
-// (`packages/contracts/schemas/dispatch-openapi.json`, which `bun run contracts:check` at the
+// (`packages/contracts/generated/dispatch-api-v1/openapi.json`, which `bun run contracts:check` at the
 // repository root keeps equal to the Go route table). `instance` writes the least or the most
 // answer a schema admits, which `src/__tests__/dispatch-write-rows.test.ts` drives every keyed
 // write with.
@@ -28,7 +28,7 @@ interface OpenApiDocument {
 }
 
 const document = JSON.parse(
-  readFileSync(new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url), "utf8")
+  readFileSync(new URL("../../contracts/generated/dispatch-api-v1/openapi.json", import.meta.url), "utf8")
 ) as OpenApiDocument;
 
 // The schema is reached by a JSON pointer into the document, as `stub-recordings.test.ts` of

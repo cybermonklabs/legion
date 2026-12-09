@@ -1,8 +1,5 @@
 package api
 
-//ci:reads packages/contracts/src/dispatch-api.ts declaredShapesUnchanged reads the /api/v1 module (contractsOf: dispatch-api.ts), runtime-relative to the repository root (repositoryRoot)
-//ci:reads packages/contracts/schemas/dispatch-openapi*.json committedDocument reads each version's committed OpenAPI document (openAPIDocumentPathOf: dispatch-openapi.json and dispatch-openapi-v2.json), runtime-relative to the repository root (repositoryRoot)
-
 import (
 	"bytes"
 	"cmp"
@@ -354,13 +351,12 @@ func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 
 // declaredShapesUnchanged walks every route the table held before this child and reads the shape
 // it answers out of what the contracts package declares for the version it is mounted under: an
-// /api/v1 route out of `schemas/dispatch-openapi.json`, which `dispatch-api.ts` publishes, an
-// /api/v2 route out of `schemas/dispatch-openapi-v2.json`, whose rendered types a client imports.
+// /api/v1 route out of its generated document, which `dispatch-api.ts` publishes, and an
+// /api/v2 route out of its generated document, whose rendered types a client imports.
 //
-// The chain is three links for each version. The emitter renders the version's rows of the table
-// into its document, so a committed document that differs from a fresh render is a table whose
-// shapes nobody published; this test holds that link, and every route below to a path and a
-// method of its version's document. The version's types (packages/contracts/generated/<id>/) are
+// The emitter and production whole-document writer supply each version's current document.
+// This test holds every route below to a path and method of that document.
+// The version's types (packages/contracts/generated/<id>/) are
 // rendered from that document by `bun run contracts` and committed nowhere, so they cannot be
 // left stale beside a table that moved, and packages/contracts/scripts/gen-api.test.ts holds the
 // generator to declaring every path and every schema of each document, field for field. And the
@@ -371,7 +367,7 @@ func declaredShapesUnchanged(t *testing.T) {
 	routes := routesBeforeThisChild(t, true)
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		documentPath := openAPIDocumentPathOf(version)
-		document := committedDocument(t, root, version)
+		document := committedDocument(t, version)
 		if files, wrapped := contractsOf[version]; wrapped {
 			module := readRepositoryFile(t, root, files.module)
 			if !strings.Contains(module, `export type * from "`+files.generated+`";`) {
@@ -416,18 +412,13 @@ type openAPISchema struct {
 	OneOf      []openAPISchema          `json:"oneOf"`
 }
 
-// committedDocument is the committed OpenAPI document of version, which that version's contracts
-// module is generated from, held to a fresh render of the route table first: a committed document
-// that differs from the render is a table whose shapes nobody published, and every comparison
-// below would be against the wrong thing.
-func committedDocument(t *testing.T, root string, version apiVersion) committedOpenAPIShapes {
+// committedDocument reads one version's complete build output through the production writer,
+// held to a fresh render before the shape comparisons below.
+func committedDocument(t *testing.T, version apiVersion) committedOpenAPIShapes {
 	t.Helper()
 	documentPath := openAPIDocumentPathOf(version)
 	rendered := renderOpenAPI(t, version)
-	committed, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(documentPath)))
-	if err != nil {
-		t.Fatalf("read the committed /api/v%d OpenAPI document: %v", version, err)
-	}
+	committed := committedOpenAPIOf(t, version)
 	if !bytes.Equal(committed, rendered) {
 		t.Fatalf("%s is not what the table renders: run `envoy-dispatch openapi --version %d`", documentPath, version)
 	}
@@ -1583,8 +1574,7 @@ func readsUnchanged(t *testing.T) {
 	}
 	settledCommentDeliveries(t, database, comment.ID)
 
-	root := repositoryRoot(t)
-	document := committedDocument(t, root, apiV1)
+	document := committedDocument(t, apiV1)
 	declared := schemaFields(document)
 	for _, read := range []struct{ name, target string }{
 		{"GET /api/v1/comments/{id}", "/api/v1/comments/" + comment.ID},

@@ -8,7 +8,19 @@ inside a `run:` body stays beside its command, in the workflow file, or in the s
 runs.
 In the text moved here, "this workflow" refers to `.github/workflows/release.yaml`.
 
-## Why the workflow level permissions block is empty, and the four stages a release waits for
+## Release inputs
+
+The root Go workspace uses `tools`, the only module outside the other selected paths.
+The `packages/envoy/**` path includes the infra module.
+Both module pins affect the versions Legion builds with.
+
+The plugins share `scripts/pi-plugin-prepack.sh`, which stages their skills and writes their notices.
+The notices scripts cover the plugin bundles, Go binaries and worker image.
+The release target list selects the Go archives.
+The daemon contract scripts supply the build's order stamp and the Legion plugin's contract number.
+The worker image reads both scripts and the remaining image inputs listed in the workflow.
+
+## Release stages
 
 Every job declares its own permissions (ref, legion_build, legion_names, pi_envoy_build,
 pi_envoy_names, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names,
@@ -49,19 +61,26 @@ that is what skipped legion's publish job in the first run on the build/publish 
 condition tests the result of every job whose outputs it reads, else a skipped or failed job is
 read through its empty outputs. check-release-credentials.sh rule 5 pins it.
 
-## Why a run a newer one replaces loses nothing
+## Release concurrency
 
 Only one run at a time by design, and a pending run GitHub replaces with a newer one loses
 nothing: each build releases every commit in its package's paths since that package's last tag,
 not this run's commit alone, so the next run releases every commit a replaced run would have.
 
-## What the version argument lists are, and the Envoy plugin's own
+## Envoy version arguments
 
 Each package's version arguments, after its tag prefix: the one list its build job's version
 step passes to `release-push.sh version`, and that legion_build passes for the two Oh My Pi
 plugins too, to decide the plugin pair it links. A step expands one unquoted on purpose: it is
 the argument list, split on its spaces. release-bump.sh reads a --patch-path only when it is
 also one of the paths after --.
+
+All three plugin builds now run the root contracts command before bundling.
+Their version arguments therefore include the register, command modules, Envoy emitter sources,
+root bunfig and effective workspace/module pins.
+The infra source exclusions leave its go.mod and go.sum in the selected inputs.
+The Claude plugin's existing build-input list and its test hold these positive paths and infra
+exclusions to the release arguments; installation still generates nothing.
 
 The Envoy Oh My Pi plugin. The seed before the first pi-envoy-v* tag is the version line this
 package continues, @sjawhar/pi-legion-envoy, which it was split from: its own name on npm holds
@@ -72,7 +91,7 @@ notices generator, the prepack itself and patches/ (the bundle inlines nats.js w
 patches/nats@2.29.3.patch applied) are shipped build inputs too, so they get the same patch
 release.
 
-## The Legion plugin's version arguments
+## Legion plugin version arguments
 
 The Legion Oh My Pi plugin, seeded as the Envoy one is. scripts/pi-plugin-prepack.sh copies
 this plugin's six skills into dist/skills, which a Legion pane's prompts load, so a commit
@@ -80,7 +99,7 @@ there releases whatever its type. Its notices generator, the prepack itself and 
 bundle inlines nats.js through envoy-client, with its patch applied) are shipped build inputs
 too, so they get the same patch release.
 
-## The Claude plugin's version arguments and the list they come from
+## Claude version arguments
 
 The Claude Code plugin, @sjawhar/claude-envoy. Its build runs from
 packages/claude-envoy/scripts/build-inputs.txt, the one statement of what can change this
@@ -88,13 +107,13 @@ plugin's bundles and its generated legion/ plugin, so the paths of `CLAUDE_ENVOY
 order: this package, the workspace packages its bundles inline, pi-legion's agents and all of
 skills/ (scripts/pi-plugin-prepack.sh stages pi-legion's share into legion/skills and this
 package's skills/ links into skills/), the notices generator, the prepack and patches/ (the
-bundles inline nats.js with patches/nats@2.29.3.patch applied). Everything after
-packages/claude-envoy/ is content the plugin ships rather than documentation, so a docs:
-commit there still releases: each is a --patch-path. Nothing has been published under this
-name, so --first-npm seeds the line at npm's 0.0.0 and the first release bumps from the whole
-history.
+bundles inline nats.js with patches/nats@2.29.3.patch applied), followed by the shared generation
+inputs above. Everything after packages/claude-envoy/ is shipped content or a generation input,
+so a docs: commit there still releases: each is a --patch-path.
+Nothing has been published under this name, so --first-npm seeds the line at npm's 0.0.0 and the
+first release bumps from the whole history.
 
-## The Go legion's version arguments and the command that prints its envoy packages
+## Legion version arguments
 
 The Go `legion`. The binary embeds its prompts (internal/prompts/roles and go), so a docs:
 commit there still releases. The notices scripts and the target list are runtime inputs of the
@@ -118,9 +137,9 @@ and fails naming each package the list misses, with the targets that link it, or
 links any longer. It fails too naming each module file the build reads that no listed path
 covers: the go.mod of each first-party module it links, and go.work. ci.yaml's lint job holds the
 list to what the release builds legion from (.github/scripts/check-legion-release-paths.sh) on
-every change the go_notices filter selects, which names release.yaml, the target list, the check
-and the two scripts it runs, and every Go file but a `_test.go`, and every go.mod and go.sum, and
-runs it after the module cache that filter restores: it reads the step that
+every change from which Bazel reaches the targets of its go_notices step gate (the lint job's
+`BAZEL_TARGETS` for its go-notices unit), and runs it after the go-notices restore of the module
+cache: it reads the step that
 expands LEGION_VERSION_ARGS as GitHub Actions runs it, the paths release-push.sh parses out of it,
 and the files git reads them as, so it also holds go.work, the release scripts and the target list,
 which no `go list` names. The check's header says which program it asks each question of, and
@@ -168,7 +187,7 @@ runs code of the checkout: a job's outputs are read when the job ends, after eve
 release-envoy-listener.yaml, release-envoy-infra.yaml, docs-pages.yaml and
 dispatch-grant-backfill.yaml carry copies of it.
 
-## What legion_build releases and why it holds no credential
+## Legion build
 
 The Go `legion`: linux and darwin archives of the binary, which embeds its role prompts, with
 its THIRD_PARTY_NOTICES, on a legion-v* tag of the commit the run checked out. Nothing is
@@ -183,7 +202,17 @@ scope and no secret: whatever that code does to this VM (a planted binary on the
 environment variable for later steps, the runner's memory) never meets the deploy key, the write
 token or the OIDC token, which publish holds on a VM of its own.
 
-## Why legion_build reads the tags before setup-go
+## Main releases
+
+Only main releases packages.
+A `workflow_dispatch` on main runs the release jobs as a push does.
+
+## Build permissions
+
+The build jobs need `contents: read` for checkout.
+They write nothing to the repository, a registry or a release.
+
+## Legion build versions
 
 First, before setup-go: no dependency code has run and no cache has been restored when the
 tags are read. release-push.sh version releases again a tag an earlier attempt pushed for
@@ -192,7 +221,7 @@ release" accepts its own tag at this commit and its "legion: Create GitHub relea
 published release and publishes a draft one), and otherwise bumps from the newest legion-v*
 tag over the paths $LEGION_VERSION_ARGS names (the workflow's `env:` says why each is there).
 
-## Why legion_build resolves the plugin pair before setup-go
+## Linked plugin versions
 
 Also before setup-go, so no dependency code has run yet either: the plugin pair this legion
 links, which the smoke test checks and the worker image installs. For each Oh My Pi plugin
@@ -204,7 +233,7 @@ workflow's one concurrency group keeps one run of main at a time, so no other ru
 tag between this step and the plugins' build jobs. publish's "legion: Check the linked
 plugin pair" refuses to release this legion unless npm then carries exactly this pair.
 
-## How legion_build stamps the contract order
+## Contract order
 
 The checkout fetches full history so `daemon-contract-order.sh --stamp HEAD` can read main's
 merge order before dependency code runs. The build links that stamp into the archive.
@@ -212,7 +241,12 @@ The smoke test checks the version, commit and linked plugins, then checks the co
 count and every entry's number and slug against the stamp. An unstamped archive reports
 `order id`; the smoke test requires `order stamped`, even with no entries.
 
-## What the legion build writes and why it is static
+## Daemon cache
+
+The Legion build restores CI's `go-daemon` cache and never saves it.
+`.github/workflows/ci-caches.yaml` fills that family on a push to main.
+
+## Legion archives
 
 CGO_ENABLED=0: a static binary, as the worker image builds it, so a linux archive runs on any
 distribution. One archive per target .github/go-release-targets.json lists (the pull
@@ -223,26 +257,31 @@ Go module that target's binary compiles in (scripts/go-third-party-notices.sh, r
 build's own GOOS, GOARCH and CGO_ENABLED), and fails the build when one cannot be determined.
 publish writes SHA256SUMS over the archives it accepts.
 
-## What legion_names checks
+## Notes artifacts
+
+Each build uploads its changelog entries exactly as rendered for publish.
+A release with no entries uploads no notes artifact.
+
+## Legion notes check
 
 legion_names uses .github/actions/private-names-release-notes on the rendered changelog if
 legion_build produced one. It has its own job so the term list never reaches the build.
 The publish steps for Legion require it to succeed.
 
-## What pi_envoy_build hands to publish
+## Envoy plugin build
 
 The Envoy Oh My Pi plugin, @sjawhar/pi-envoy. pi_envoy_build versions it, installs the
 workspace and packs it (the dependencies' code, so no write scope and no secret), and hands the
 tarball to publish, which publishes those bytes to npm, tags the release and creates the
 GitHub release. Nothing is committed: the tag records the version.
 
-## Why only main publishes a plugin
+## Main plugins
 
 Only main publishes: a workflow_dispatch from another branch skips this job and publish, so
 no branch build ever reaches npm or moves `latest` (CONTRIBUTING.md, "Deploys come only from
 main"). A workflow_dispatch on main runs it as a push does.
 
-## Why pi_envoy_build reads the tags before setup-bun, and what a re-run releases
+## Envoy plugin versions
 
 First, before setup-bun: no dependency code has run and no cache has been restored when the
 tags are read. A re-run after publish's "pi-envoy: Push tag" pushed the tag checks out this
@@ -253,7 +292,7 @@ release` reuses a published release and publishes a draft one, and `tag` accepts
 tag on this commit. Otherwise it bumps from the newest pi-envoy-v* tag over the paths
 $PI_ENVOY_VERSION_ARGS names (the workflow's `env:` says why each is there).
 
-## What the Envoy plugin's changelog step renders
+## Envoy changelog
 
 This release's own changelog entries, which publish writes into the GitHub release's body.
 A fragment stays under packages/pi-envoy/.changes/unreleased/ after the release that ships
@@ -262,13 +301,13 @@ ones its tag will hold. A release no fragment belongs to renders no file, and th
 line fold-notes prints says which of the two it was, since publish cannot look into the
 artifact before it downloads it.
 
-## Why pi_envoy_build installs Go
+## Envoy build Go
 
 The pack's prepack runs `bun run contracts` before it bundles the plugin, as pi-envoy's `build`
 does (docs/contracts.md), and the command's emitter steps compile the Dispatch server: the job
 installs the Go packages/envoy/go.mod pins, with no cache, as pi_legion_build does.
 
-## Why pi_envoy_build points its extensions at the packed bundle
+## Packed extensions
 
 The committed manifest keeps the source path (extensions/envoy.ts) so repo checkouts (dev
 sessions) load the source without a build. The published tarball ships only the self-contained
@@ -276,7 +315,7 @@ dist bundle, and scripts/pi-plugin-prepack.sh refuses to pack any other omp.exte
 restores the manifest: this job's tree is discarded, and no job commits a version, so the
 committed manifest keeps whatever it last held.
 
-## Why a plugin build reads repository.url back out of its tarball
+## Packed repository
 
 pi_envoy_build and pi_legion_build each read repository.url back out of the tarball the publish
 job will hand npm, not out of the working tree the step before wrote: the packed manifest is what
@@ -284,7 +323,16 @@ npm verifies the provenance against, and npm refuses a publish with provenance w
 the publishing repository's. So this is the check that catches a regression at the moment it
 would refuse the publish, here in the build job rather than in the job holding the credentials.
 
-## Why pi_legion_build installs Go
+## Plugin notes checks
+
+The `pi_envoy_names` and `pi_legion_names` jobs check the changelog entries their build jobs rendered, as `legion_names` does.
+Publish runs each plugin's steps only after that plugin's names check succeeds.
+
+## Legion plugin build
+
+The Legion Oh My Pi plugin, `@sjawhar/pi-legion`, is built and published as `@sjawhar/pi-envoy` is.
+
+## Legion plugin Go
 
 The pack's prepack runs pi-legion's `build`, which runs `bun run contracts` first
 (docs/contracts.md), whose emitter steps compile the Dispatch server: the job installs the Go
@@ -292,19 +340,25 @@ packages/envoy/go.mod pins, with no cache, since a release job restores none. Th
 the head of release.yaml name contracts/**, scripts/contracts.ts and scripts/contracts/** for the
 worker image, whose plugin stage runs that same pack.
 
-## Why pi_legion_build reads the tags before setup-bun
+## Legion plugin versions
 
 First, before setup-bun, as pi_envoy_build's version step is, and releasing again a tag
 an earlier attempt pushed for this commit as that step does, over the paths
 $PI_LEGION_VERSION_ARGS names (the workflow's `env:` says why each is there).
 
-## What the Legion plugin's changelog step renders
+## Legion plugin changelog
 
 This release's own changelog entries, as in pi_envoy_build and for the reasons given
 there: the fragments this release's own commits first added, and the `notes` line
 fold-notes prints says whether there were any.
 
-## Why pi_legion_build points the manifest at the publishing repository
+## Legion manifest
+
+The committed manifest declares no contract number.
+The pack writes this tree's number with `scripts/daemon-contract.sh`, alongside the release version.
+The prepack bundle inlines the manifest with that number and version.
+
+## Legion manifest repository
 
 As in pi_envoy_build, and for the reason .github/scripts/release-pi-envoy-manifest-repository.sh
 gives: npm refuses a publish with provenance whose repository.url is not the publishing
@@ -312,7 +366,7 @@ repository's, case for case, and the publish job packs nothing of its own. The c
 keeps today's repository; this writes whichever one the job runs in, and this job's tree is
 discarded.
 
-## What claude_envoy_build packs and why it builds the plugin first
+## Claude plugin build
 
 The Claude Code plugin, @sjawhar/claude-envoy, built and published as the two Oh My Pi plugins
 are. The difference is what it packs: the plugin's own tree carries no built file, so this job
@@ -327,19 +381,19 @@ own, built from the same source and released with this one.
 `>=1.0.0`, so Claude Code installs the newest release and never the 0.0.0 placeholder that
 `latest` points at until the first one.
 
-## Why claude_envoy_build reads the tags before setup-bun
+## Claude plugin versions
 
 First, before setup-bun, as pi_envoy_build's version step is, and releasing again a tag
 an earlier attempt pushed for this commit as that step does, over the paths
 $CLAUDE_ENVOY_VERSION_ARGS names (the workflow's `env:` says why each is there).
 
-## What the Claude plugin's changelog step renders
+## Claude changelog
 
 This release's own changelog entries, as in pi_envoy_build and for the reasons given
 there: the fragments this release's own commits first added, and the `notes` line
 fold-notes prints says whether there were any.
 
-## Why claude_envoy_build writes the generated contract files
+## Claude contracts
 
 packages/claude-envoy/scripts/verify-build.sh, the plugin's build, runs no `bun run contracts` of
 its own; the package's verify-build script, which the build and pack step runs, runs the command
@@ -355,14 +409,19 @@ The bundles carry none of those outputs today, since every module that reads one
 The command's emitter steps compile the Dispatch server, so the job installs the Go
 packages/envoy/go.mod pins first, with no cache, as pi_legion_build does.
 
-## What the Claude plugin's build and pack step checks
+## Claude build checks
 
 What it builds and checks: packages/claude-envoy/scripts/verify-build.sh, which builds the
 plugin twice into scratch directories outside the checkout, compares the two byte for
 byte and packs it into the tar `release-push.sh check-built` then checks member by member.
 The private-name check of the build is claude_envoy_names's, below.
 
-## What the Claude plugin's pack step puts in the tarball
+## Checked Claude build
+
+The Claude plugin tracks neither build directory.
+The `release-push.sh extract-built` command places the checked build in the checkout where `bun pm pack` reads it.
+
+## Claude package
 
 package.json's "files" decides what is packed, not git, so the build's two directories go
 in even though .gitignore names them. The pack runs the package's prepack and postpack
@@ -370,13 +429,13 @@ in even though .gitignore names them. The pack runs the package's prepack and po
 repository's skills/, which bun packs as nothing at all, so the prepack replaces each
 link with the skill's files and the postpack puts the links back.
 
-## What the Codex plugin's build and pack step builds
+## Codex package
 
 The Codex plugin's package, built from the checked dist/ the "Pack plugin" step packed rather than
 bundled again, with the manifests and skills of this tree (scripts/build.ts --codex-out).
 It is written outside the checkout, as every build here is.
 
-## What claude_envoy_names checks, and why it is a job of its own
+## Claude private names
 
 The private-name checks of what claude_envoy_build hands publish: the plugin it packed, over
 the tarball publish will hand npm (its dist/ and legion/, the very bytes verify-build.sh tarred
@@ -390,7 +449,7 @@ release rendered entries, and no dependency code (.github/scripts/check-release-
 reads the actions' steps). The check fails a push's run without the list. publish needs this
 job, and its claude-envoy steps run only when it succeeded.
 
-## Why the jobs that read a secret run on the release Environment
+## Release environment
 
 DEPLOY_KEY and PRIVATE_NAME_TERMS are secrets of the `release` GitHub Environment, not of the repository, and the Environment's branch policy admits runs from main alone.
 A push or a dispatched run of any other branch runs that branch's own workflow files, and a pull request's jobs run its own, so a repository secret could be printed by any change that edits a workflow before a person reviews it; an Environment secret reaches a job only when the run is on main, whose workflow files came through review and the merge queue.
@@ -398,7 +457,7 @@ Each names and publish job that reads a stored secret names `environment: releas
 The names jobs call the scanner action from their own steps: an Environment secret resolves to an empty string in a reusable workflow if the caller does not pass it.
 The Environment and its branch policy are repository settings.
 
-## What the publish job runs, and why one job publishes all four packages
+## Publish job
 
 Publishes what the four build jobs made, in one job for all four packages, so their release
 waits for a runner once: pi-envoy, pi-legion, claude-envoy, then legion, which links the two
@@ -430,7 +489,7 @@ committed: `release-push.sh tag` tags $GITHUB_SHA itself, which main already hol
 `tagged` finds a tag only on HEAD. So no package's steps move main, and a re-run of this job
 reads the same tags its first attempt pushed.
 
-## Why the publish job holds each of its scopes
+## Publish scopes
 
 contents: write creates the GitHub releases (`release-push.sh release`, in each "Create GitHub release" step); id-token: write
 is the OIDC token npm trusted publishing exchanges for the publish credential (the registry
@@ -440,7 +499,24 @@ the legion archives' provenance attestation, which attestations: write stores. T
 use the deploy key, held only by the env of each plugin's "Push tag" step and of legion's
 "Tag release", which pushes its own tag, not any scope.
 
-## What the Envoy plugin's hand-over check refuses
+## Publish outputs
+
+The `pair_ok` output reports whether both Oh My Pi plugins published or had nothing to release.
+The `version` and `tag` outputs name the Legion release this run made.
+They are empty when Legion did not release.
+
+## Publish checkout
+
+Publish checks out the scripts and every tag because Legion's existing-tag check reads the tags.
+Checkout leaves no credential behind.
+The deploy key reaches only the tag push steps.
+
+## Publish artifacts
+
+Downloaded artifacts stay under the runner's temporary directory, outside the checkout.
+A package's checkout reset cannot remove them, and Git commands do not see them.
+
+## Plugin handover
 
 pi_envoy_build chooses the tarball's bytes, and hands over only it and the version. This
 step puts the checkout back on the run's commit, then names the tarball itself, from that
@@ -450,21 +526,37 @@ an artifact that is not exactly that one regular file, and prints the tag. The "
 take the name's stem and spell the `.tgz` themselves, so each reads as the publish of a
 tarball (check-release-credentials.sh allows `npm publish` of nothing else).
 
-## Why the deploy key reaches the Envoy plugin's tag push alone
+## Published tarballs
+
+Publish gives npm the exact tarball bytes from each plugin's build job, without repacking.
+No package prepack script runs in publish.
+The `pi-legion` steps publish what `pi_legion_build` packed, as the `pi-envoy` steps do for their build.
+
+## Plugin tag keys
+
+For each plugin, the deploy key reaches only that package's tag push step.
+
+## Envoy tag key
 
 The deploy key reaches this step alone of this package's. release-push.sh push-tag writes
 it to a directory of its own, pushes over SSH to GitHub's pinned host keys, and removes the
 key again. The tag goes before the release, the "pi-envoy: Create GitHub release" step, which verifies it on GitHub; the tag is
 all this package puts in the repository.
 
-## How the Envoy plugin's changelog reaches the release body
+## Downloaded notes
+
+Publish downloads the entries each build rendered from that release's fragments.
+The entries stay under the runner's temporary directory, outside the checkout, as the tarballs do.
+The `pi-legion`, `claude-envoy` and Legion entries are written into their own release bodies as the `pi-envoy` entries are.
+
+## Release changelog
 
 pi_envoy_build's entries become the release body's one "## Changelog" section, below the
 notes `release-push.sh release` generated for it. release-section replaces a section that
 heading already holds, and says there why the write is a replace and not an append. The
 artifact holds the one file fold-notes wrote, under the name the build job gave it.
 
-## Why the Claude plugin is not part of the plugin pair
+## Claude independence
 
 claude-envoy: what claude_envoy_build packed, published as the two Oh My Pi plugins, pi-envoy and pi-legion,
 are. It is not part of the plugin pair the "Check the plugin pair npm carries" step decides: that pair is the two Oh My Pi plugins the
@@ -475,7 +567,7 @@ need claude_envoy_build, as it needs every build job, so a legion release waits 
 build to finish, whatever it decided; and it needs claude_envoy_names, whose private-name
 check of the packed plugin must pass before the plugin is published.
 
-## What the publish job does with the Codex plugin
+## Codex publish
 
 codex-envoy: the Codex CLI plugin claude_envoy_build packed beside claude-envoy, from the
 same build and at the same version, published to npm on its own name and tagged with
@@ -489,7 +581,7 @@ the checked dist/ that job's packed-plugin check reads, copied byte for byte
 codex/, skills/ and scripts/build.ts, which the merge queue's private-names job read, so a
 finding there stops both packages.
 
-## What the plugin pair check decides
+## Plugin pair
 
 The plugin pair npm carries for this run, which legion links and the worker image installs:
 for each Oh My Pi plugin, the version its build released when "Create GitHub release", the
@@ -500,14 +592,14 @@ both plugins are in one of those states; otherwise legion is not released and
 worker_image_attest does not attest the image on main, so neither links a plugin version
 npm lacks.
 
-## Why legion is released only once both plugins are on npm
+## Legion release gate
 
 legion: what legion_build built and smoke-tested, once legion_names found no private name in
 its changelog entries. It goes only once both plugins it links are on npm, and this first
 step refuses archives that link any pair but the one npm now carries: the binary installs
 that pair from npm on a stale-plugin relaunch.
 
-## What legion's hand-over check refuses, and where SHA256SUMS is written
+## Legion handover
 
 legion_build chooses the archives' bytes, and hands over only them and the version. This
 step puts the checkout back on the run's commit, then names the archives itself, from that
@@ -516,14 +608,14 @@ release-push.sh handed refuses a version that is not X.Y.Z and an artifact that 
 those archives, each a regular file, and prints the tag. SHA256SUMS is then written over them,
 and the tag and the explicit lists go to the steps after it, from "legion: Tag release" on.
 
-## Why the deploy key reaches legion's tag step alone
+## Legion tag key
 
 The only legion step that holds the deploy key. release-push.sh push-tag writes it to a
 directory of its own, pushes the tag over SSH to GitHub's pinned host keys, and removes the
 key again. The tag names $GITHUB_SHA, the commit legion_build built, which is what every
 package of this job checks out and tags.
 
-## What the archives' attestation is for and how a consumer verifies it
+## Archive provenance
 
 Build provenance for the archives a mise pin installs, which the "legion: Create GitHub release" step uploads
 exactly, so a downloaded asset is checked against a run of this workflow on main rather than
@@ -537,13 +629,13 @@ and adds `--source-digest <the legion-v<version> tag's commit>` to pin the commi
 It runs after "legion: Tag release", so a run whose tag step refuses (the tag already names
 another commit) leaves no attestation for archives no release carries.
 
-## What legion's GitHub release step does on a re-run
+## Legion release
 
 `.github/scripts/release-push.sh#release)`: creates the release, reuses a published one, or publishes a draft an
 earlier attempt left, with the files the "legion: Check build's archives and write SHA256SUMS" step listed. Its
 version and tag are the job's outputs, which worker_image_release names the worker image on.
 
-## What the worker image build is given and what it pushes
+## Worker image build
 
 The worker image, built from this run's commit with the plugin pair legion_build decided (empty
 off main, where legion_build skips and the Dockerfile links none) and labelled with the legion
@@ -564,7 +656,7 @@ only on ci.yaml's merge_group call,
 write, for the image's GitHub attestation). The release note, which needs contents: write,
 and the legion version tag on ghcr.io, which needs packages: write, are the worker_image_release job's.
 
-## Why the image attestation is a second call of worker-image.yaml
+## Image attestation
 
 The worker image's GitHub attestation: a second call of worker-image.yaml, whose attest job
 attests the digest worker_image pushed (`attest_digest`; its build job then skips). It stays in
@@ -579,7 +671,12 @@ job's outputs or the ref. Off main (a workflow_dispatch from a branch) publish s
 image is attested, as a branch dispatch's image always was; on a branch named `Main` or `MAIN`,
 which that `github.ref` comparison takes for main, publish skips and the image is not attested.
 
-## Why the attest call is handed the image repository
+## Attest scopes
+
+The attestation call grants the same scopes as the worker image build call.
+The grant must cover every permissions block in the called workflow, including the build this call skips.
+
+## Image repository
 
 The image repository the attestation names. worker-image.yaml derives it from
 $GITHUB_REPOSITORY in its build job, which this call skips (attest_digest), and its attest
@@ -588,7 +685,7 @@ The build-only call, the worker_image job, reported the repository it pushed to 
 this call hands that value back: both calls name one image, whatever the repository is
 called.
 
-## What names the worker image on the legion release
+## Image release
 
 Names the worker image on the legion release this run made: tags the image's digest with the
 legion version on ghcr.io, so a version tag still means "released", and writes the digest
@@ -599,20 +696,25 @@ fails closed. It runs no build and no dependency code, only the runner's own `do
 imagetools`, release-push.sh, gh and the pinned login action, so the scopes it holds never meet
 the Dockerfile worker_image ran.
 
-## Why worker_image_release checks the run's commit out
+## Image release condition
+
+The image release job uses `always()` so an upstream skipped job does not skip it.
+Its condition tests the results of both jobs it reads.
+
+## Image release checkout
 
 For release-push.sh, which the last step runs: nothing else checks this job out, and that
 step would exit 127. The run's commit by sha, the commit the release this names was built
 from; no credential is left in the checkout.
 
-## Why the version tag is a carbon copy of the manifest the build pushed
+## Image version tag
 
 The runner's own docker buildx runs imagetools, so this job sets up no BuildKit builder.
 --prefer-index=false makes the tag a carbon copy of the single manifest the build pushed,
 where the default would wrap it in a new index of another digest; the read-back in this step's `run:` (`docker buildx imagetools inspect`) fails
 the job unless the tag names exactly the digest the release note and the attestation name.
 
-## What the release's worker image section holds
+## Worker image notes
 
 The release's body gets one "## Worker image" section, naming the digest the version tag
 points at now. release-section replaces a section that heading already holds, which is what

@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "GENERATE_CONTRACTS", "bun_script_test", "bun_test")
 
 # What the census scripts import beside their directory: envoy-client's Dispatch client and its
 # test helpers (route-answers.ts and keyed-layer.ts, by path), contracts' sources and the API
@@ -7,23 +7,29 @@ _DATA = glob(
     ["**"],
     exclude = ["**/*.test.ts"],
 ) + [
+    "//:contracts_generation_inputs",
     "//packages/contracts:srcs",
     "//packages/envoy-client:test_support",
     "//packages/test-fixtures:srcs",
 ]
 
-# Job test: the Dispatch census script's test (`bun test scripts/dispatch` from
-# the root).
+# Job test (unit test/test): the Dispatch census script's test (`bun test scripts/dispatch` from
+# the root). The root command emits the document its route-answer helper reads.
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
+    before = GENERATE_CONTRACTS,
     bun_args = ["scripts/dispatch"],
     data = _DATA,
     directory = "",
     script = None,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
-# Job tooling-checks: the Dispatch census script's lint
+# Job tooling-checks (unit tooling-checks/tooling-checks): the Dispatch census script's lint
 # (`bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none
 # scripts/dispatch` from the root).
 bun_script_test(
@@ -42,12 +48,12 @@ bun_script_test(
     directory = "",
 )
 
-# Job tooling-checks: the Dispatch census script's
+# Job tooling-checks (unit tooling-checks/tooling-checks): the Dispatch census script's
 # typecheck (`bunx tsc --noEmit -p scripts/dispatch` from the root), over the Dispatch API's
-# generated types (GEN_API).
+# generated types.
 bun_script_test(
     name = "typecheck",
-    before = GEN_API,
+    before = GENERATE_CONTRACTS,
     command = [
         "bun",
         "x",
@@ -57,10 +63,14 @@ bun_script_test(
         "scripts/dispatch",
     ],
     data = _DATA + glob(["**/*.test.ts"]) + [
-        "//packages/contracts:api_documents",
+        "//:contracts_generation_inputs",
         "//packages/pi-shared:srcs",
     ],
     directory = "",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

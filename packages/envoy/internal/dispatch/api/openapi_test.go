@@ -1,8 +1,5 @@
 package api
 
-//ci:reads packages/contracts/schemas/dispatch-openapi.json committedOpenAPIOf (the path built runtime-relative ../../../../.., then read: the committed /api/v1 document TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites compares the emitter's bytes with)
-//ci:reads packages/contracts/schemas/dispatch-openapi-v2.json committedOpenAPIOf, the same read of the committed /api/v2 document, which TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites compares too and TestTheV2DocumentRequiresWhatTheStructsTag, TestTheV2DocumentListsEveryCodeItCanAnswer and TestTheV2CreateOfAProjectAnswersTheItemItsListPages hold to the Go types, the code list and the project item's members
-
 import (
 	"bytes"
 	"cmp"
@@ -332,37 +329,60 @@ func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	})
 }
 
-// The committed artifacts are what the clients' types are rendered from, so a tree whose document
-// has moved on fails `go test` as well as `envoy-dispatch openapi --check`: nobody has to remember
-// to run the command.
+// The complete build-output writer preserves the emitter's bytes. The root contracts check
+// holds generated files and their consumers; native Go tests need no Bun install to read them.
 func TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites(t *testing.T) {
 	t.Parallel()
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		if !bytes.Equal(committedOpenAPIOf(t, version), renderOpenAPI(t, version)) {
-			t.Fatalf("%s is stale: run `go run ./cmd/dispatch openapi` in packages/envoy and commit the result",
-				openAPIDocumentPathOf(version))
+			t.Fatalf("the whole-document writer changed the /api/v%d emitter's bytes", version)
 		}
 	})
 }
 
-// committedOpenAPI reads the /api/v1 document this repository holds, which is what every
-// generated client of /api/v1 is written from and so what a test about the contract a client is
-// given reads.
+// committedOpenAPI reads the /api/v1 build-output document written through the production
+// whole-document writer from the current route table.
 func committedOpenAPI(t testing.TB) []byte {
 	t.Helper()
 	return committedOpenAPIOf(t, apiV1)
 }
 
-// committedOpenAPIOf reads the committed document of version.
+// Materialize both documents once through the production writer, then read its complete files.
+// The temporary directory is removed before returning; no generated file in the checkout is
+// needed or modified by a native Go test.
+var committedOpenAPIEntries = sync.OnceValues(func() (map[apiVersion][]byte, error) {
+	files, err := renderedOpenAPI()
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.MkdirTemp("", "dispatch-openapi-documents-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(root) }()
+	documents := make(map[apiVersion][]byte, len(files))
+	for _, file := range files {
+		path := filepath.Join(root, fmt.Sprintf("v%d.json", file.Version))
+		if err := WriteDocument(path, file.Bytes); err != nil {
+			return nil, err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		documents[apiVersion(file.Version)] = data
+	}
+	return documents, nil
+})
+
+// committedOpenAPIOf reads the complete build-output document of version.
 func committedOpenAPIOf(t testing.TB, version apiVersion) []byte {
 	t.Helper()
-	// From this package to the repository root, which openAPIDocumentPathOf is written from.
-	path := filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(openAPIDocumentPathOf(version)))
-	committed, err := os.ReadFile(path)
+	documents, err := committedOpenAPIEntries()
 	if err != nil {
-		t.Fatalf("read the committed /api/v%d document: %v", version, err)
+		t.Fatalf("read the written /api/v%d document: %v", version, err)
 	}
-	return committed
+	return documents[version]
 }
 
 // Each route that answers as_of (asOfAnswers) declares the query parameter as_of in the committed

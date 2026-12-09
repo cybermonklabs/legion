@@ -1,7 +1,5 @@
 package daemon
 
-//ci:reads packages/daemon/internal/capabilities/testdata/cases/capability-redaction-branches.json redactionBranches reads it through contracttest.Cases
-
 import (
 	"bytes"
 	"context"

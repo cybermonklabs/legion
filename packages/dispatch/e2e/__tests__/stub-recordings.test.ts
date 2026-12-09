@@ -8,7 +8,7 @@
  *  commit that causes it rather than hours later.
  *
  *  What it refuses, per entry: a path that matches no route of
- *  `packages/contracts/schemas/dispatch-openapi.json`, a method that route does not take, a
+ *  `packages/contracts/generated/dispatch-api-v1/openapi.json`, a method that route does not take, a
  *  status that operation does not declare, a JSON body that fails that status's schema, and a
  *  200 that answers a stored text without the display tree the contract declares beside it, or
  *  with a tree that holds nothing to draw. An event carries its trees in a map of its own, keyed
@@ -62,7 +62,7 @@ interface OpenApiOperation {
 }
 
 const documentPath = fileURLToPath(
-  new URL("../../../contracts/schemas/dispatch-openapi.json", import.meta.url)
+  new URL("../../../contracts/generated/dispatch-api-v1/openapi.json", import.meta.url)
 );
 const document = JSON.parse(readFileSync(documentPath, "utf8")) as OpenApiDocument;
 

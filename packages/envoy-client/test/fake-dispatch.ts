@@ -132,12 +132,12 @@ interface DispatchDocument {
 
 let v1Document: DispatchDocument | undefined;
 
-/** The /api/v1 document the server emits, `packages/contracts/schemas/dispatch-openapi.json`,
+/** The /api/v1 document the server emits, `packages/contracts/generated/dispatch-api-v1/openapi.json`,
  *  which `bun run contracts:check` at the repository root keeps equal to the Go route table. It is
  *  read at the first canned answer, so a test that serves none reads no document. */
 function dispatchDocument(): DispatchDocument {
   v1Document ??= JSON.parse(
-    readFileSync(new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url), "utf8")
+    readFileSync(new URL("../../contracts/generated/dispatch-api-v1/openapi.json", import.meta.url), "utf8")
   ) as DispatchDocument;
   return v1Document;
 }

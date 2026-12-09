@@ -27,10 +27,10 @@ skills/AGENTS.md
 # does not read .gitignore, would otherwise copy them into the worker image with packages/envoy.
 **/out
 
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-filter-leaves-out-daemon-test-files-and-testdata
+# why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-leaves-out-daemon-test-files-and-testdata
 **/testdata/**
 
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-filter-leaves-out-daemon-test-files-and-testdata
+# why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-leaves-out-daemon-test-files-and-testdata
 packages/daemon/**/*_test.go
 
 # The files `bun run contracts` writes and its stamp, which .gitignore ignores: each image writes
@@ -43,17 +43,18 @@ packages/envoy/**/*_test.go
 packages/envoy/internal/integration/
 packages/envoy/internal/smoke/
 packages/envoy/deploy/
-# The envoy-infra Pulumi plugin's module, which no image builds. Leaving it out of the context lets
-# ci.yaml's worker_image filter leave it out, so a merge group that touches only it builds no
-# worker image. On main, release.yaml's push paths still match it (packages/envoy/**), and every
-# release.yaml run on main builds the worker image.
-packages/envoy/infra/
+# Keep only this module's selection inputs: generation stages use the root workspace's module
+# selection convention without copying the Pulumi sources into their contexts.
+packages/envoy/infra/*
+!packages/envoy/infra/go.mod
+!packages/envoy/infra/go.sum
 
 # Every package's changelog fragments, which no build reads: a pull request writes its changelog
 # entry as a fragment under packages/<pkg>/.changes/unreleased/, where it stays, and the release
 # that first ships it renders it into its GitHub release notes. Each published plugin ships only
 # the paths its package.json "files" names, and packages/claude-envoy/scripts/build-inputs.txt
-# already calls these fragments non-inputs. Leaving them out of the context lets ci.yaml's
-# worker_image filter leave them out, so a change that only writes a changelog entry builds no
-# worker image in its merge group.
+# already calls these fragments non-inputs, so the context leaves them out. The worker image's
+# target holds them in its data, through the context files of the packages it names, so a merge
+# group whose change only writes a changelog entry under one of those packages builds the worker
+# image in ci.yaml's worker-image job: a run that costs runner time and misses no test.
 packages/*/.changes/

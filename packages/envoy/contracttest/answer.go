@@ -4,8 +4,9 @@
 // that both languages run, against the Go side of that rule. Its TypeScript twin is
 // @legion/test-fixtures/contracts.
 //
-// It imports the standard library and github.com/santhosh-tekuri/jsonschema/v6 alone, so the
-// daemon's tests import it too, through the daemon's replace of this module.
+// It imports only the standard library, github.com/santhosh-tekuri/jsonschema/v6 and
+// github.com/sjawhar/envoy/testcheckout, within the envoy module that the daemon replaces.
+// The daemon's tests can therefore import it too.
 package contracttest
 
 import (

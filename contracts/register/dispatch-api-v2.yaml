@@ -9,30 +9,27 @@ source:
     - "packages/envoy/internal/dispatch/**"
     - "packages/envoy/cmd/dispatch/**"
     - packages/envoy/internal/cipher/wire/wire.go
-    - packages/envoy/internal/contracts/dispatch_tools_generated.go
+    - packages/envoy/internal/contracts/dispatch_tools.go
     - packages/envoy/listenerwire/listenerwire.go
 steps:
   - id: dispatch-openapi-v2
     kind: emitter
     generator: {kind: go-library, module: github.com/swaggest/openapi-go, pin: packages/envoy/go.mod}
-    run: "go run {overlay} ./cmd/dispatch openapi --version 2 --out {out}/packages/contracts/schemas/dispatch-openapi-v2.json"
+    run: "go run {overlay} ./cmd/dispatch openapi --version 2 --out {out}/packages/contracts/generated/dispatch-api-v2/openapi.json"
     cwd: packages/envoy
     inputs:
       go_closure: ./cmd/dispatch
-      paths: [packages/envoy/go.mod, packages/envoy/go.sum, packages/envoy/go.work, packages/envoy/go.work.sum]
+      paths: [go.work, go.work.sum, packages/daemon/go.mod, packages/daemon/go.sum, packages/envoy/go.mod, packages/envoy/go.sum, packages/envoy/infra/go.mod, packages/envoy/infra/go.sum, tools/go.mod, tools/go.sum]
     outputs:
-      - path: packages/contracts/schemas/dispatch-openapi-v2.json
-        tracked:
-          reason: "readers in the tree read it"
-          child: dispatch-document
+      - path: packages/contracts/generated/dispatch-api-v2/openapi.json
   - id: dispatch-api-v2-types
     kind: generator
     generator: {kind: npm, package: openapi-typescript, pin: packages/contracts/package.json}
-    run: "bun packages/contracts/scripts/gen-api.ts --module dispatch-api-v2 --document {out}/packages/contracts/schemas/dispatch-openapi-v2.json --out-root {out}"
+    run: "bun packages/contracts/scripts/gen-api.ts --module dispatch-api-v2 --document {out}/packages/contracts/generated/dispatch-api-v2/openapi.json --out-root {out}"
     list: "bun packages/contracts/scripts/gen-api.ts --list-outputs"
     inputs:
       ts_closure: packages/contracts/scripts/gen-api.ts
-      paths: [packages/contracts/schemas/dispatch-openapi-v2.json]
+      paths: [packages/contracts/generated/dispatch-api-v2/openapi.json]
     outputs:
       - path: packages/contracts/generated/dispatch-api-v2/types.ts
       - path: packages/contracts/generated/dispatch-api-v2/index.ts

@@ -1,10 +1,8 @@
 # The shapes under `web/src/api` and `e2e` that are still written by hand
 
 The Dispatch HTTP API's request and response shapes are generated: `envoy-dispatch openapi`
-reflects the Go route table and the Go types each row takes and answers into
-`packages/contracts/schemas/dispatch-openapi.json`, and `bun run contracts` at the repository root
-renders that into `packages/contracts/generated/dispatch-api-v1/` (docs/contracts.md), which
-`@legion/contracts` re-exports.
+reflects the Go route table and the Go types each row takes and answers into `packages/contracts/generated/dispatch-api-v1/openapi.json`.
+`bun run contracts` at the repository root renders its types into `packages/contracts/generated/dispatch-api-v1/` (docs/contracts.md), which `@legion/contracts` re-exports.
 
 So a request or response shape written by hand here is a finding. This file is the list of what
 is left and why each one is not a shape of that kind, so a reader checks the grep's answer rather

@@ -13,13 +13,13 @@ const repoRoot = resolve(import.meta.dir, "../../..");
 const MODULES = [
   {
     id: "dispatch-api-v1",
-    document: "schemas/dispatch-openapi.json",
+    document: "generated/dispatch-api-v1/openapi.json",
     version: "v1",
     alias: 'export type Issue = components["schemas"]["Issue"];',
   },
   {
     id: "dispatch-api-v2",
-    document: "schemas/dispatch-openapi-v2.json",
+    document: "generated/dispatch-api-v2/openapi.json",
     version: "v2",
     alias: 'export type AskV2 = components["schemas"]["AskV2"];',
   },
@@ -238,6 +238,10 @@ for (const module of MODULES) {
     // It is in no commit: it is rendered from its document, and git ignores it.
     test("is in no commit of this checkout", () => {
       expect(committedModule(repoRoot, join(repoRoot, name))).toBe("");
+    });
+
+    test("the assembled OpenAPI document is not tracked", () => {
+      expect(committedModule(repoRoot, resolve(import.meta.dir, "..", module.document))).toBe("");
     });
 
     // The control: a scratch repository whose commit holds the module is read as holding it.

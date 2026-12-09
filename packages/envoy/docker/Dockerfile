@@ -82,17 +82,22 @@ ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local GOPROXY=https://proxy.golang.
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* \
     && go version && gofmt -l /dev/null
-# The command's go commands run in packages/envoy under that module's own go.work, which binds it
-# alone, so its module and workspace files come before the download, in a layer of their own that
-# a source change reuses.
-COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/go.work packages/envoy/go.work.sum packages/envoy/
-RUN cd packages/envoy && go mod download
+# The root workspace is the module selector. As in worker.Dockerfile's go-modules stage, leave
+# the uncopied Pulumi and tools source modules out, while keeping their declared pin inputs.
+COPY go.work go.work.sum ./
+COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
+COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
+COPY packages/envoy/infra/go.mod packages/envoy/infra/go.sum packages/envoy/infra/
+COPY tools/go.mod tools/go.sum tools/
+RUN go work edit -dropuse=./packages/envoy/infra -dropuse=./tools \
+    && cd packages/envoy && go mod download
 
 # What `bun run contracts` reads (contracts/register names each input): the register, the
 # command, the generator scripts and their sources in packages/contracts, and the Envoy module,
 # whose ./cmd/dispatch the emitter steps compile and into which gen-go.ts writes the committed Go
 # outputs, byte for byte as the commit holds them. The SPA compiles in the document schema
 # manifest the server embeds (web/src/features/doc/schema.ts), which the module holds too.
+COPY bunfig.toml bunfig.toml
 COPY contracts contracts
 COPY scripts/contracts.ts scripts/contracts.ts
 COPY scripts/contracts scripts/contracts

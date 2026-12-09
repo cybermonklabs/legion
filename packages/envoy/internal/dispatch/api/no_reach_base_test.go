@@ -3,14 +3,20 @@
 package api
 
 import (
+	"archive/tar"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles/sameoutput"
 	"github.com/sjawhar/envoy/internal/testbaseline"
 )
 
@@ -49,7 +55,7 @@ func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 	t.Parallel()
 	root := gitOutput(t, ".", "rev-parse", "--show-toplevel")
 	commit := testbaseline.Commit(t)
-	base := decodeServedDocument(t, "the fork point's document", []byte(gitOutput(t, root, "show", commit+":"+OpenAPIDocumentPath)))
+	base := decodeServedDocument(t, "the fork point's document", baselineOpenAPI(t, root, commit))
 	rendered := renderOpenAPI(t, apiV1)
 	now := decodeServedDocument(t, "this build's render", rendered)
 	t.Logf("the fork point is %s: %d paths and %d schemas, against %d paths and %d schemas now",
@@ -403,6 +409,85 @@ func requestSchemas(t *testing.T, document []byte) map[string]bool {
 		})
 	}
 	return reached
+}
+
+func baselineOpenAPI(t *testing.T, root, commit string) []byte {
+	t.Helper()
+	const historicalPath = "packages/contracts/schemas/dispatch-openapi.json"
+	// Older releases committed the complete document; the intermediate split kept its entries.
+	if gitOutput(t, root, "ls-tree", "--name-only", commit, "--", historicalPath) != "" {
+		return []byte(gitOutput(t, root, "show", commit+":"+historicalPath))
+	}
+	directory := strings.TrimSuffix(historicalPath, ".json")
+	if gitOutput(t, root, "ls-tree", "--name-only", commit, "--", directory+"/metadata.json") == "" {
+		// A build-output-only commit is read by its own emitter and module pins, never by this
+		// head's serializer. No install hook or replacement snapshot stands in for its source.
+		destination := t.TempDir()
+		archive := tar.NewReader(strings.NewReader(gitOutput(t, root, "archive", commit, "--", "packages/envoy")))
+		for {
+			header, err := archive.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(destination, filepath.FromSlash(header.Name))
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			switch header.Typeflag {
+			case tar.TypeReg:
+				file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, os.FileMode(header.Mode))
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, copyErr := io.Copy(file, archive)
+				closeErr := file.Close()
+				if copyErr != nil || closeErr != nil {
+					t.Fatalf("extract %s: copy=%v close=%v", header.Name, copyErr, closeErr)
+				}
+			case tar.TypeSymlink:
+				if err := os.Symlink(header.Linkname, path); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		cmd := exec.Command("go", "run", "./cmd/dispatch", "openapi", "--version", "1", "--out", "-")
+		cmd.Dir = filepath.Join(destination, "packages", "envoy")
+		cmd.Env = append(os.Environ(), "GOWORK=off")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		data, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("render the fork point %s with its own emitter: %v: %s", commit, err, stderr.String())
+		}
+		return bytes.TrimSpace(data)
+	}
+	archive := tar.NewReader(strings.NewReader(gitOutput(t, root, "archive", commit, "--", directory)))
+	files := map[string][]byte{}
+	for {
+		header, err := archive.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if header.Typeflag != tar.TypeReg {
+			continue
+		}
+		data, err := io.ReadAll(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[strings.TrimPrefix(header.Name, directory+"/")] = data
+	}
+	data, err := sameoutput.Assemble(files)
+	if err != nil {
+		t.Fatalf("assemble the fork point's OpenAPI entries: %v", err)
+	}
+	return bytes.TrimSpace(data)
 }
 
 // servedDocument is an OpenAPI document as this test compares two of them: each operation's

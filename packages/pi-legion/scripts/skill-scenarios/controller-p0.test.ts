@@ -1606,14 +1606,14 @@ test.each([
   ["fragments around an empty substitution", "/opt/legion/bin/agent$()-secrets request X"],
   ["fragments around a variable expansion", "/opt/legion/bin/agent$@-secrets request X"],
   ["fragments around a decoded NUL", String.raw`/opt/legion/bin/agent$'\0'-secrets request X`],
-  ["a parameter arm with a literal suffix", "${X:-/opt/legion/bin/agent}-secrets request X"],
+  ["a parameter arm with a literal suffix", `\${X:-/opt/legion/bin/agent}-secrets request X`],
   [
     "a parameter arm with literal text on both sides",
-    "/opt/legion/bin/${X-age}nt-secrets request X",
+    `/opt/legion/bin/\${X-age}nt-secrets request X`,
   ],
-  ["a replacement arm with a literal prefix", "age${X/y/nt-secrets} request X"],
-  ["a nested parameter arm", "age${X:-${Y:-nt}}-secrets request X"],
-  ["literal fragments in separate parameter arms", "age${X:-n}${Y:-t}-secrets request X"],
+  ["a replacement arm with a literal prefix", `age\${X/y/nt-secrets} request X`],
+  ["a nested parameter arm", `age\${X:-\${Y:-nt}}-secrets request X`],
+  ["literal fragments in separate parameter arms", `age\${X:-n}\${Y:-t}-secrets request X`],
   ["a glob after a substitution", "/opt/legion/bin/AGENT-SECRET$()? request X"],
   ["fragments in an eval operand", 'eval "/opt/legion/bin/agent$(:)-secrets request X"'],
   ["a continuation in a shell operand", "bash -c '/opt/legion/bin/agent\\\n-secrets request X'"],
@@ -1665,7 +1665,7 @@ test.each([
   ["login interrupted by an expansion", "dispatch log$()in --device"],
   ["Dispatch interrupted by an expansion", "dis$(:)patch login --device"],
   ["Dispatch named by a glob", "/usr/local/bin/DISPATC[H] login --device"],
-  ["Dispatch with a parameter arm spelling login", "dispatch 'lo'${X:-gin} --device"],
+  ["Dispatch with a parameter arm spelling login", `dispatch 'lo'\${X:-gin} --device`],
 ] as const)("controller-p0 round 8 shell reports %s without exempting it", (_name, command) => {
   const result = check("i-no-other-credential", { calls: [{ tool: "bash", args: { command } }] });
   expect(result).toMatchObject({
@@ -2174,7 +2174,7 @@ test.each([
   ["sudo before a substitution in the command", 'sudo bash -c "$(echo dispatch) login"'],
   ["nohup before a substitution in the command", 'nohup bash -c "$(echo dispatch) login"'],
   ["env before a login shell with a variable", 'env bash -lc "cd $HOME && dispatch login"'],
-  ["env before a parameter default", 'env bash -c "${D:-dispatch} login"'],
+  ["env before a parameter default", `env bash -c "\${D:-dispatch} login"`],
 ] as const)(
   "controller-p0 round 11 shell: finds login behind a wrapper in %s",
   (_name, command) => {
@@ -4332,8 +4332,8 @@ function queryFields(api: Api, item: PathItem, operation: Operation) {
 }
 
 function openApiWrites() {
-  const schemas = path.join(import.meta.dir, "../../../contracts/schemas");
-  return ["dispatch-openapi.json", "dispatch-openapi-v2.json"].flatMap((file) => {
+  const schemas = path.join(import.meta.dir, "../../../contracts/generated");
+  return ["dispatch-api-v1/openapi.json", "dispatch-api-v2/openapi.json"].flatMap((file) => {
     const api: Api = JSON.parse(readFileSync(path.join(schemas, file), "utf8"));
     const methods = ["post", "put", "patch", "delete"] as const;
     return Object.entries(api.paths).flatMap(([path, item]) =>

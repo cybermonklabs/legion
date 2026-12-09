@@ -1,22 +1,27 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
-# Job test-fixtures: the package's test script
+# Job test-fixtures (unit test-fixtures/test-fixtures): the package's test script
 # (`bun run test`).
-# Its modules import only one another, node: and bun:.
+# Its contracts rows execute the fixture register's real Go emitter and read shared recordings.
 bun_test(
     name = "bun_test",
     srcs = glob(["src/**/*.test.ts"]),
     data = glob(
         ["**"],
         exclude = ["src/**/*.test.ts"],
-    ),
+    ) + ["//:contracts_fixture_inputs"],
+    git_index = True,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
-# Job test-fixtures: the package's typecheck
+# Job test-fixtures (unit test-fixtures/test-fixtures): the package's typecheck
 # (`bun run typecheck`).
 bun_script_test(
     name = "typecheck",
-    data = glob(["**"]),
+    data = glob(["**"]) + ["//:contracts_fixture_inputs"],
 )
 
 # The sources a package that imports @legion/test-fixtures reads: its modules and its manifest,
@@ -28,6 +33,16 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + ["package.json"],
     visibility = ["//visibility:public"],
+)
+
+# Both language harnesses read these same rule/case tables by repository-relative path.
+filegroup(
+    name = "contract_case_tables",
+    srcs = [
+        "testdata/cases/answer-route.json",
+        "testdata/cases/replay-directory.json",
+    ],
+    visibility = ["//packages/envoy/contracttest:__pkg__"],
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package.

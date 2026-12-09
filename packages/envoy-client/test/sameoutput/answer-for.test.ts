@@ -39,7 +39,7 @@ interface Operations {
 /** The /api/v1 document both copies' answers are read against: the one the fake reads. */
 const DOCUMENT = JSON.parse(
   readFileSync(
-    path.resolve(import.meta.dir, "../../../contracts/schemas/dispatch-openapi.json"),
+    path.resolve(import.meta.dir, "../../../contracts/generated/dispatch-api-v1/openapi.json"),
     "utf8"
   )
 ) as { readonly paths: { readonly [template: string]: Operations } };

@@ -1,7 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import {
   chmodSync,
+  cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   rmSync,
@@ -17,10 +19,12 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 
 const output = resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go");
 const envelopeOutput = resolve(import.meta.dir, "../../envoy/listenerwire/envelope_generated.go");
-const dispatchToolsOutput = resolve(
-  import.meta.dir,
-  "../../envoy/internal/contracts/dispatch_tools_generated.go"
-);
+const dispatchToolsOutput = [
+  ...new Bun.Glob("dispatch_tool_*_generated.go").scanSync(
+    resolve(import.meta.dir, "../../envoy/internal/contracts")
+  ),
+  "dispatch_tools_head_generated.go",
+].map((name) => resolve(import.meta.dir, "../../envoy/internal/contracts", name));
 const blockSchemaOutput = resolve(
   import.meta.dir,
   "../../envoy/internal/dispatch/pmdoc/schema_generated.go"
@@ -46,7 +50,7 @@ const daemonKeyedOutput = resolve(
 const generated = [
   output,
   envelopeOutput,
-  dispatchToolsOutput,
+  ...dispatchToolsOutput,
   blockSchemaOutput,
   ...blockSchemaTypes,
   dashboardPagesCopy,
@@ -57,8 +61,8 @@ const questionSchema = resolve(import.meta.dir, "../schemas/dispatch-question.sc
 const generator = resolve(import.meta.dir, "gen-go.ts");
 const repoRoot = resolve(import.meta.dir, "../../..");
 
-// `--out-root` renders each Go file through the gofmt of the toolchain packages/envoy's go.work
-// and go.mod select, and refuses when that module and a `go` are both there and the toolchain
+// `--out-root` renders each Go file through the gofmt selected by the root workspace and
+// packages/envoy/go.mod, and refuses when that module and a `go` are both there and the toolchain
 // cannot be selected. The gofmt on PATH formats only in a tree without that go.mod or on a host
 // with no `go`, so a host with no gofmt on PATH is one where these cases say nothing, and the
 // refusal needs a `go` to refuse.
@@ -136,6 +140,62 @@ describe("gen-go --list-outputs", () => {
     expect(existsSync(calls)).toBe(false);
   });
 });
+
+// Generation can bootstrap missing outputs from a source-only copy of the web stage's inputs.
+// This fixture exercises the direct generator with installed Bun dependencies and no Go toolchain.
+test("gen-go creates missing outputs from the web stage's copied inputs", async () => {
+  const root = mkdtempSync(join(tmpdir(), "gen-go-web-stage-"));
+  const packageDir = join(root, "packages/contracts");
+  const omitted: Record<string, true> = {
+    node_modules: true,
+    dist: true,
+    build: true,
+    coverage: true,
+    testdata: true,
+    ".changes": true,
+  };
+  try {
+    mkdirSync(dirname(packageDir), { recursive: true });
+    cpSync(resolve(import.meta.dir, ".."), packageDir, {
+      recursive: true,
+      filter: (source) => omitted[basename(source)] !== true,
+    });
+    const blocks = "packages/envoy/internal/dispatch/pmdoc/schema/blocks.json";
+    mkdirSync(dirname(join(root, blocks)), { recursive: true });
+    cpSync(join(repoRoot, blocks), join(root, blocks));
+    symlinkSync(join(repoRoot, "node_modules"), join(root, "node_modules"), "dir");
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    symlinkSync(process.execPath, join(bin, "bun"));
+    expect(existsSync(join(root, "packages/envoy/internal/contracts"))).toBe(false);
+    const env = { ...process.env, PATH: bin };
+    const listed = Bun.spawnSync(
+      [process.execPath, "run", join(packageDir, "scripts/gen-go.ts"), "--list-outputs"],
+      { cwd: packageDir, env, stdout: "pipe", stderr: "pipe" }
+    );
+    expect(listed.exitCode).toBe(0);
+    expect(listed.stdout.toString()).toContain("packages/envoy/internal/contracts/generated.go");
+    expect(existsSync(join(root, "packages/envoy/internal/contracts"))).toBe(false);
+
+    const spawned = Bun.spawn([process.execPath, "scripts/gen-go.ts"], {
+      cwd: packageDir,
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const stderr = await new Response(spawned.stderr).text();
+    const exitCode = await spawned.exited;
+    expect(stderr).not.toContain("ENOENT");
+    expect(exitCode).toBe(0);
+    for (const source of generated) {
+      const fresh = Bun.file(join(root, relative(repoRoot, source)));
+      expect(await fresh.exists()).toBe(true);
+      expect(fresh.size).toBeGreaterThan(0);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 120_000);
 
 describe.skipIf(skip)("gen-go", () => {
   // The generator shells out to gofmt, so Bun's 5 s default cannot cover a cold CI runner. The

@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "contractscan_lib",
+    srcs = [
+        "main.go",
+        "members.go",
+        "scan.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/contractscan",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "contractscan",
+    embed = [":contractscan_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "contractscan_test",
+    srcs = [
+        "canonical_semantics_test.go",
+        "contractscan_test.go",
+        "lexical_scope_test.go",
+    ],
+    embed = [":contractscan_lib"],
+)

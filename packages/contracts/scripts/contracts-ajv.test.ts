@@ -23,7 +23,7 @@ import {
 const root = resolve(import.meta.dir, "../../..");
 const FIXTURE = "contracts-fixture";
 const MODULE = `packages/contracts/generated/${FIXTURE}`;
-const V2 = "packages/contracts/schemas/dispatch-openapi-v2.json";
+const V2 = "packages/contracts/generated/dispatch-api-v2/openapi.json";
 
 type Guard = (value: unknown) => boolean;
 interface Document {

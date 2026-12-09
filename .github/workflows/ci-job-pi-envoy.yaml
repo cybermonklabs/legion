@@ -4,8 +4,12 @@ name: CI job pi-envoy
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -20,8 +24,12 @@ on:
         type: string
         required: true
 
+env:
+  GOPROXY: https://proxy.golang.org|direct
+
 jobs:
   pi-envoy:
+    name: pi-envoy-share
     runs-on: ubuntu-24.04
     # At least the job's sum, so that a hook or row that hangs fails by name at the test script's
     # --timeout (package.json) rather than as a job this limit cancels: over the job's 42 green
@@ -30,21 +38,27 @@ jobs:
     # (run 44807153227); over its 139 green merge-group runs from 2026-11-26T23:42Z to
     # 2026-11-29T08:18Z, its other steps at most 65 s, its clock over its steps at most 8 s (job
     # 141038861861 of run 46164194522) and its test step's longest, 420 s (job 140445867641 of
-    # run 45981231693). That is 94, 8 and 420 s, 522 s, which leaves one hang 378 s of 15 minutes.
-    # The test script's one guard is six times the slowest askgate.test.ts row at its rung
+    # run 45981231693). That is 94, 8 and 420 s, 522 s, which leaves one hang 378 s of the 15
+    # minutes. The test script's one guard is six times the slowest askgate.test.ts row at its rung
     # under the calibrated load, or this room where the room is less: six times 98 295 ms (the
     # markdown-upload row at the 240 rung, Job infra-6557-r3-mdu240-l7l5j; package.json's "//") is
-    # 590 s, so the guard is the room, 375 s, just inside it. A slower step lowers the guard. The
-    # contract write before the test (setup-go, the go-envoy-test restore and `bun run contracts`'
-    # compile of the Dispatch server) and the test script's own `bun run contracts`, which no run
-    # has measured yet, have 3 minutes of their own above those 15, so the room stays 378 s; their
-    # first runs are their measurement.
-    timeout-minutes: 18
+    # 590 s, so the guard is the room, 375 s, just inside it. A slower step lowers the guard.
+    timeout-minutes: 15
     env:
-      JOB_TIMEOUT_MINUTES: 18 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # The nats service below, for extensions/card-delivery-omp.test.ts; .bazelrc's ci
+      # configuration passes it to the tests.
+      LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
+      BAZEL_UNIT: pi-envoy/pi-envoy
+      BAZEL_TARGETS: >-
+        //packages/contracts:build
+        //packages/pi-envoy:typecheck
+        //packages/pi-envoy:bun_test
+        //packages/pi-envoy:pack
+        //.github/ci/jobs:pi-envoy_steps
     # The NATS server extensions/card-delivery-omp.test.ts delivers Envoy cards and a person's Send
-    # through (LEGION_TEST_NATS_URL on the test step): the copy of nats:2.15.1, the version the
-    # deployment runs, pinned by digest as this file's other service images are.
+    # through (LEGION_TEST_NATS_URL above): the copy of nats:2.15.1, the version the deployment
+    # runs, pinned by digest.
     services:
       nats:
         # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1 (.github/ci-images.yaml)
@@ -54,12 +68,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
       # extensions/dispatch-first-omp.test.ts, extensions/askgate/askgate-omp.test.ts,
       # extensions/card-delivery-omp.test.ts and extensions/tmux-place-omp.test.ts run the pinned
       # Oh My Pi against stand-ins (packages/pi-shared/test/omp-harness.ts) and refuse on GitHub
       # Actions without one. The pin is read from .omp-pin, the repository's one copy of it
       # (.github/actions/install-omp, which needs no mise and no token).
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
       - uses: ./.github/actions/install-omp
       # extensions/tmux-place-omp.test.ts runs that binary in a pane of a tmux server of its own,
       # the only way the place a session registers can be read from the session itself, and refuses
@@ -67,73 +86,30 @@ jobs:
       - name: Install tmux
         timeout-minutes: 5
         uses: ./.github/actions/install-tmux
-      - run: bun install --frozen-lockfile
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # why: .github/ci-notes/ci.md#why-a-job-that-writes-the-contract-files-restores-go-envoy-test
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          job: pi-envoy
+          export-go-env: 'true'
+      # The contracts build, the typecheck, the tests (LEGION_E2E, the target's own env, runs the
+      # docker-backed reply-grant row of extensions/envoy.test.ts, which starts a NATS server from
+      # NATS_IMAGE of packages/envoy-client/test/nats-server.ts, the copy of nats:2.10) and the
+      # release's pack (release.yaml's pi_envoy_build job; scripts/pack-check.sh checks what the
+      # tarball ships), on Bazel's own Bun and install.
+      - name: Run the reached pi-envoy targets with Bazel
+        uses: ./.github/actions/bazel-test
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      - name: Write the generated contract files
-        run: bun run contracts
-      - name: Build contracts for pi-envoy
-        run: bun run build
-        working-directory: packages/contracts
-      - name: Typecheck pi-envoy
-        run: bun run typecheck
-        working-directory: packages/pi-envoy
-      - name: Test pi-envoy
-        run: ../../.github/scripts/bun_test_run.py test bun run test
-        working-directory: packages/pi-envoy
-        # LEGION_E2E runs the docker-backed reply-grant row of extensions/envoy.test.ts, which starts
-        # a NATS server with an authorization of its own from the image the nats service above
-        # pulled (packages/envoy-client/test/nats-server.ts, NATS_IMAGE).
-        env:
-          LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
-          LEGION_E2E: "1"
-      # The release's pack (release.yaml's pi_envoy_build job), which is also this job's build: the
-      # manifest pointed at the one bundle, then scripts/pi-plugin-prepack.sh, which bundles
-      # envoy.ts, writes dist/THIRD_PARTY_NOTICES (failing the pack on a bundled package whose
-      # license cannot be determined) and stages this plugin's eleven skills. The listing shows the
-      # tarball ships those and nothing of the Legion plugin's: no legion.js, no agents/, none of
-      # its skills.
-      - name: Pack pi-envoy
-        run: |
-          jq '.omp.extensions = ["dist/envoy.js"]' package.json > "$RUNNER_TEMP/package.json"
-          mv "$RUNNER_TEMP/package.json" package.json
-          bun pm pack --destination ../../out/pr-artifacts
-          listing=$RUNNER_TEMP/pi-envoy-listing
-          tar tzf ../../out/pr-artifacts/*.tgz > "$listing"
-          for shipped in package/dist/envoy.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/dispatch/SKILL.md; do
-            grep -qxF "$shipped" "$listing" || { echo "::error::the pi-envoy tarball does not ship $shipped"; exit 1; }
-          done
-          for legion in package/dist/legion.js package/agents/ package/dist/skills/legion-worker/; do
-            if grep -qF "$legion" "$listing"; then
-              echo "::error::the pi-envoy tarball ships $legion, which is the Legion plugin's"
-              exit 1
-            fi
-          done
-        working-directory: packages/pi-envoy
+          job: pi-envoy
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: pi-envoy
+      # The pack target's tarball, from its undeclared outputs, which the step above keeps beside
+      # its BEP file. The pack runs only on a run that reaches it, so a run with no tarball uploads
+      # none.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: pi-envoy-pr
-          path: out/pr-artifacts/*.tgz
-
-      - name: Keep the bun test reports
-        if: always()
-        uses: ./.github/actions/bun-test-reports-upload
-        with:
-          check-run-id: ${{ job.check_run_id }}
+          path: ${{ runner.temp }}/bazel-test/pi-envoy-pi-envoy-1/testlogs/packages/pi-envoy/pack/test.outputs/*.tgz
+          if-no-files-found: ignore
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

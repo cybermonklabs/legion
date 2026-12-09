@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import document from "../schemas/dispatch-openapi.json";
+import document from "../generated/dispatch-api-v1/openapi.json";
 import { ActorActSchema, DISPATCH_SCOPES, DISPATCH_TOKEN_SCOPES } from "./dispatch-api";
 
 // The scope `p0` is what a priority of 0 needs: only a credential that holds it may make an

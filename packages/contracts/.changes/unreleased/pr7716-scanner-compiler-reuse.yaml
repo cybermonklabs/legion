@@ -42,6 +42,13 @@ body: |-
   with the real fixture entries, emitter and reader generator sources, pins, committed Go output
   and replay recordings. It no longer repeats production generation and scanning across the
   checkout. The root contract command still checks the whole repository.
+
+  The current-main integration keeps the Bazel package checks and a separate full
+  `contracts / check`: pristine comparison, generation, command tests, then the independent
+  `GOWORK=off` decoder, within the existing 15-minute bound. Consumers declare the command's
+  source-only Go and register inputs; installation generates nothing. Both Dispatch documents
+  are generated whole under `generated/dispatch-api-v1` and `generated/dispatch-api-v2`.
+  The unchanged former assemblers have recorded and seed-6472 byte comparisons.
 time: 2026-12-08T12:50:28Z
 custom:
   Issue: pr7716

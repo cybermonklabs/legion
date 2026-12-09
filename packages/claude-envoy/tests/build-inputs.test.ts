@@ -126,15 +126,15 @@ test("scripts/build-inputs.txt matches every file the build reads", async () => 
 
 /** The entries of scripts/build-inputs.txt that are not release inputs, so
  *  $CLAUDE_ENVOY_VERSION_ARGS does not carry them: the toolchain block the list's own header
- *  names — the Bun pin, the lockfile and root manifest and bunfig a `bun install` reads, the two
- *  .gitattributes files, and the two .github paths the build jobs run the build through. No
- *  plugin's version arguments carry theirs, because a lockfile or runner change alone releases
- *  nothing and the next source commit publishes whatever it built. */
+ *  names — the Bun pin, the lockfile and root manifest, the two .gitattributes files, and the
+ *  two .github paths the build jobs run the build through. The root bunfig is instead a
+ *  generation/preload input carried by the release arguments.
+ *  A lockfile or runner change alone releases nothing; the next source commit publishes
+ *  whatever it built. */
 const NON_RELEASE_INPUTS = [
   ".bun-version",
   "bun.lock",
   "package.json",
-  "bunfig.toml",
   ".gitattributes",
   "packages/.gitattributes",
   ".github/scripts/release-push.sh",
@@ -166,11 +166,14 @@ test(".github/workflows/release.yaml's $CLAUDE_ENVOY_VERSION_ARGS carries the bu
   // Every entry of NON_RELEASE_INPUTS is on the list, so a renamed one is reported here rather
   // than quietly widening what the args must carry.
   expect(NON_RELEASE_INPUTS.filter((path) => !pathspecs.includes(path))).toEqual([])
-  // An `:(exclude…)` pathspec narrows a directory already on the list rather than naming a
-  // source of its own, so it is no path for the args either.
+  // Non-input exclusions narrow the package directories rather than adding sources. The infra
+  // exclusions are also release inputs: a directory-wide exclusion would drop its module pins.
+  const infraExclusions = (paths: string[]) =>
+    paths.filter((path) => path.startsWith(":(exclude)packages/envoy/infra/")).sort()
+  expect(infraExclusions(argPaths)).toEqual(infraExclusions(pathspecs))
   const listed = pathspecs
     .filter((pathspec) => !pathspec.startsWith(":"))
     .filter((pathspec) => !NON_RELEASE_INPUTS.includes(pathspec))
 
-  expect([...argPaths].sort()).toEqual([...listed].sort())
+  expect(argPaths.filter((path) => !path.startsWith(":")).sort()).toEqual([...listed].sort())
 })

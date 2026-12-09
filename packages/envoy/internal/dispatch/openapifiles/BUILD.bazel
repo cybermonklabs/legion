@@ -1,0 +1,4 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+# The retained test-only comparison and its support packages live below this directory.
+all_files()

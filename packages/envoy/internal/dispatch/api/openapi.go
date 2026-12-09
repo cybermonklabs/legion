@@ -9,8 +9,8 @@
 //
 // Nothing here reads the database or opens a listener, as WriteRouteIndex needs neither: the table
 // with its test hooks in and reflection over the Go types its routes name are the whole input.
-// `envoy-dispatch openapi` writes both documents, and `bun run contracts:check` at the repository
-// root holds each committed artifact to what it writes.
+// `envoy-dispatch openapi` writes both complete build-output documents. The root contract command
+// checks registered outputs and their readers against that source.
 package api
 
 import (
@@ -20,6 +20,8 @@ import (
 	"iter"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -33,13 +35,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// OpenAPIDocumentPath and OpenAPIV2DocumentPath are where the emitted documents of /api/v1 and
-// /api/v2 are committed, from the repository root. The subcommand's --check and the test that
-// holds each artifact to the emitter resolve them against their own directory, so each path is
-// written once.
+// OpenAPIDocumentPath and OpenAPIV2DocumentPath are the ignored build-output documents,
+// from the repository root, that `bun run contracts` emits whole from the route table.
 const (
-	OpenAPIDocumentPath   = "packages/contracts/schemas/dispatch-openapi.json"
-	OpenAPIV2DocumentPath = "packages/contracts/schemas/dispatch-openapi-v2.json"
+	OpenAPIDocumentPath   = "packages/contracts/generated/dispatch-api-v1/openapi.json"
+	OpenAPIV2DocumentPath = "packages/contracts/generated/dispatch-api-v2/openapi.json"
 )
 
 // openAPISchemaPrefix is where a schema is referenced from, which is also what decides the name
@@ -53,8 +53,8 @@ const openAPISessionParameter = "the session the caller's credential acts for, w
 	"credential proved none; a credential that proved a session is refused a parameter naming " +
 	"another (403 ACTOR_SESSION_MISMATCH)"
 
-// OpenAPIFile is one document `envoy-dispatch openapi` writes: the version of the API it
-// describes, where the repository commits it, and its bytes.
+// OpenAPIFile is one document `envoy-dispatch openapi` writes: its version,
+// output path, and bytes.
 type OpenAPIFile struct {
 	Version int
 	Path    string
@@ -74,22 +74,64 @@ func RenderOpenAPI() ([]OpenAPIFile, error) {
 	}
 	files := make([]OpenAPIFile, 0, len(documents))
 	for _, version := range []apiVersion{apiV1, apiV2} {
-		var rendered bytes.Buffer
-		encoder := json.NewEncoder(&rendered)
-		encoder.SetIndent("", "  ")
-		// SetEscapeHTML(false) leaves what the encoder writes itself unescaped, but the spec writes
-		// its own JSON (its MarshalJSON), which escapes `<`, `>` and `&` in a description as
-		// \u003c, \u003e and \u0026, so the documents carry those escapes.
-		encoder.SetEscapeHTML(false)
-		if err := encoder.Encode(documents[version].spec); err != nil {
+		rendered, err := EncodeOpenAPI(documents[version].spec)
+		if err != nil {
 			return nil, fmt.Errorf("write the /api/v%d document: %w", version, err)
 		}
-		files = append(files, OpenAPIFile{Version: int(version), Path: openAPIDocumentPathOf(version), Bytes: rendered.Bytes()})
+		files = append(files, OpenAPIFile{Version: int(version), Path: openAPIDocumentPathOf(version), Bytes: rendered})
 	}
 	return files, nil
 }
 
-// openAPIDocumentPathOf is where the document of version is committed.
+// EncodeOpenAPI encodes one OpenAPI 3.1 specification as the whole-document writer emits it:
+// two spaces to the level and a trailing newline.
+func EncodeOpenAPI(spec *openapi31.Spec) ([]byte, error) {
+	var rendered bytes.Buffer
+	encoder := json.NewEncoder(&rendered)
+	encoder.SetIndent("", "  ")
+	// SetEscapeHTML(false) leaves what the encoder writes itself unescaped, but the spec writes
+	// its own JSON (its MarshalJSON), which escapes `<`, `>` and `&` in a description as
+	// \u003c, \u003e and \u0026, so the documents carry those escapes.
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(spec); err != nil {
+		return nil, err
+	}
+	return rendered.Bytes(), nil
+}
+
+// WriteDocument leaves a document that already holds data alone, so a run of `bun run contracts`
+// over an unchanged tree, or beside another one, rewrites nothing. Otherwise it creates the
+// parent directory as needed, writes data to a temporary file in path's directory and renames it
+// into place: a reader sees the earlier document or the new one, never part of one, and a failed
+// write leaves the earlier document as it was.
+func WriteDocument(path string, data []byte) error {
+	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, data) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	// After the rename the temporary name is gone, so this removes only a file a failed write left.
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// openAPIDocumentPathOf is where the document of version is written.
 func openAPIDocumentPathOf(version apiVersion) string {
 	if version == apiV2 {
 		return OpenAPIV2DocumentPath

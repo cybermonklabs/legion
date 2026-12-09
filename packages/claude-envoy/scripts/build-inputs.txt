@@ -10,10 +10,10 @@
 #   and content paths by hand: the release's version is bumped from the commits since the newest
 #   claude-envoy-v* tag that touch them, so a source missing from both is one no release
 #   publishes a new version for. A path added or dropped here is owed the same change there.
-#   The toolchain entries below (.bun-version, bunfig.toml, bun.lock, the root package.json, the
-#   .gitattributes files and the .github paths) are not among them, as no plugin's version
-#   arguments carry theirs: a lockfile or runner change alone releases nothing, and the next
-#   source commit publishes whatever it built.
+#   The runner/toolchain entries below (.bun-version, bun.lock, the root package.json, the
+#   .gitattributes files and the .github paths) are not among them: a lockfile or runner change
+#   alone releases nothing, and the next source commit publishes whatever it built. The root
+#   bunfig is a generation/preload input and is among the version arguments.
 # - tests/build-inputs.test.ts, which runs the build and fails when a file the bundles or the
 #   Legion plugin read is not matched: each bundle's sources, the manifest, tsconfig and license
 #   files of each workspace package they reach, the lockfile, root manifest and patches that decide
@@ -52,6 +52,36 @@ packages/envoy-client
 packages/contracts
 packages/pi-shared
 packages/cipher-client
+
+# The build's contract-generation prefix, its emitter sources and effective workspace pins.
+contracts
+scripts/contracts.ts
+scripts/contracts
+packages/envoy
+go.work
+go.work.sum
+packages/daemon/go.mod
+packages/daemon/go.sum
+tools/go.mod
+tools/go.sum
+
+# Keep the Envoy infra module's selection pins, but not its Pulumi sources.
+:(exclude)packages/envoy/infra/AGENTS.md
+:(exclude)packages/envoy/infra/BUILD.bazel
+:(exclude)packages/envoy/infra/README.md
+:(exclude)packages/envoy/infra/aws
+:(exclude)packages/envoy/infra/cmd
+:(exclude)packages/envoy/infra/core
+:(exclude)packages/envoy/infra/docs
+:(exclude)packages/envoy/infra/gcp
+:(exclude)packages/envoy/infra/host
+:(exclude)packages/envoy/infra/internal
+:(exclude)packages/envoy/infra/nats
+:(exclude)packages/envoy/infra/provider
+:(exclude)packages/envoy/infra/render
+:(exclude)packages/envoy/infra/routes
+:(exclude)packages/envoy/infra/scripts
+:(exclude)packages/envoy/infra/seed
 
 # The build's outputs themselves, not inputs.
 :(exclude)packages/claude-envoy/dist

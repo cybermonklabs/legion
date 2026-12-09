@@ -9,6 +9,8 @@ on:
     paths:
       - "packages/envoy/**"
       - "!packages/envoy/infra/**"
+      - "packages/envoy/infra/go.mod"
+      - "packages/envoy/infra/go.sum"
       - "packages/contracts/**"
       - "packages/dispatch/**"
       - "packages/proof-editor/**"
@@ -26,8 +28,14 @@ on:
       - ".dockerignore"
       - ".bun-version"
       - ".github/workflows/release-envoy-listener.yaml"
-      # What the web stage's `bun run contracts` reads besides packages/contracts and packages/envoy
-      # (whose own go.work it compiles the Dispatch server under): the register and the command.
+      - "go.work"
+      - "go.work.sum"
+      - "packages/daemon/go.mod"
+      - "packages/daemon/go.sum"
+      - "tools/go.mod"
+      - "tools/go.sum"
+      - "bunfig.toml"
+      # What the web stage's registered command reads besides the package sources.
       - "contracts/**"
       - "scripts/contracts.ts"
       - "scripts/contracts/**"
@@ -65,10 +73,24 @@ env:
     --patch-path scripts/assemble-third-party-notices.sh --patch-path .github/go-release-targets.json
     --patch-path .github/agent-secrets-client-targets.json --patch-path contracts/
     --patch-path scripts/contracts.ts --patch-path scripts/contracts/
-    -- :(exclude)packages/envoy/infra packages/envoy/ packages/contracts/ scripts/third-party-notices.ts
+    --patch-path go.work --patch-path go.work.sum --patch-path packages/daemon/go.mod
+    --patch-path packages/daemon/go.sum --patch-path packages/envoy/infra/go.mod
+    --patch-path packages/envoy/infra/go.sum --patch-path tools/go.mod --patch-path tools/go.sum
+    --patch-path bunfig.toml
+    -- :(exclude)packages/envoy/infra/AGENTS.md :(exclude)packages/envoy/infra/BUILD.bazel
+    :(exclude)packages/envoy/infra/README.md :(exclude)packages/envoy/infra/aws
+    :(exclude)packages/envoy/infra/cmd :(exclude)packages/envoy/infra/core
+    :(exclude)packages/envoy/infra/docs :(exclude)packages/envoy/infra/gcp
+    :(exclude)packages/envoy/infra/host :(exclude)packages/envoy/infra/internal
+    :(exclude)packages/envoy/infra/nats :(exclude)packages/envoy/infra/provider
+    :(exclude)packages/envoy/infra/render :(exclude)packages/envoy/infra/routes
+    :(exclude)packages/envoy/infra/scripts :(exclude)packages/envoy/infra/seed
+    packages/envoy/ packages/contracts/ scripts/third-party-notices.ts
     scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh
     .github/go-release-targets.json .github/agent-secrets-client-targets.json contracts/
     scripts/contracts.ts scripts/contracts/
+    go.work go.work.sum packages/daemon/go.mod packages/daemon/go.sum
+    packages/envoy/infra/go.mod packages/envoy/infra/go.sum tools/go.mod tools/go.sum bunfig.toml
 
 
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct

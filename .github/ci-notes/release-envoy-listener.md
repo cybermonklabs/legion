@@ -15,13 +15,13 @@ Every file packages/envoy/docker/Dockerfile builds from: the Go module and the D
 root workspace's package.json), the Bun pin that stage holds its own Bun to, the sources it builds
 the SPA from, what its `bun run build:web` reads through `bun run contracts` before Vite runs (the
 register under contracts/, scripts/contracts.ts with its modules under scripts/contracts/, and
-packages/contracts; the workspace the command compiles the Dispatch server in is packages/envoy's
-own go.work, under packages/envoy/**), the
+packages/contracts; the emitter uses the root go.work and go.work.sum with the daemon, Envoy,
+Envoy infra and tools module/sum pins), the root bunfig preload configuration, the
 context's .dockerignore, and this workflow. A commit touching
 only one of them would otherwise publish no image, so no pin could name it.
 .github/scripts/check-image-trigger-paths.sh fails the build when this list misses a file the image
-build reads. The envoy-infra plugin's module (packages/envoy/infra) is no input of the image or of
-this release's binaries, and release-envoy-infra.yaml releases it.
+build reads. The envoy-infra plugin's sources are no input of the image or this release's
+binaries; only its module/sum files participate in workspace selection.
 
 ## Why only the newest waiting push builds, and why a dispatch is never replaced
 
@@ -80,8 +80,11 @@ script changes an artifact this release publishes, and the target lists decide t
 take a patch release; so do the register (contracts/) and scripts/contracts.ts with its modules
 under scripts/contracts/, which decide what the image's web stage generates before its SPA build,
 as packages/envoy/ and packages/contracts/ do.
-packages/envoy/infra is excluded,
-since release-envoy-infra.yaml releases it and nothing this workflow publishes compiles it in.
+The root workspace, all four modules' pins and root bunfig also affect generation.
+The arguments exclude the infra module's source directories and root documentation separately,
+not the whole module: Git applies exclusions after positive paths, so a directory-wide exclusion
+would discard even an explicitly listed infra/go.mod or infra/go.sum.
+The independent infra release still owns its Pulumi sources.
 
 ## What the targets job reads and derives, and why it is a build job
 
@@ -435,14 +438,14 @@ and the job goes on.
 The deployment repository moves Dispatch from the release its server runs to the next one only
 on a proof that the two builds serve one database and one message bus side by side: a ci.yaml run
 at the new release's commit whose dispatch-two-builds job passed with the earlier release as its
-previous build. The merge group's run seldom is that proof: its job runs only when its filter
-matched the group's change, and it pairs the change with the newest release at the group's base,
-which can be older than the release before
+previous build. The merge group's run seldom is that proof: its job runs only when Bazel reached
+one of its targets from the group's change, and it pairs the change with the newest release at
+the group's base, which can be older than the release before
 (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone has the
 counts). So once the release is published, the step reads the release before it, the newest
 legion-envoy-v* tag in the history of this commit that does not name this commit, and runs `gh
 workflow run ci.yaml --ref <the tag it pushed> -f two-builds-previous=<that release's commit>`. The
-run is at the release's own commit, the job runs whatever its filter says, and nothing else of
+run is at the release's own commit, the job runs whole, and nothing else of
 ci.yaml runs but the jobs every dispatch runs. A workflow_dispatch made with release_publish's
 GITHUB_TOKEN creates a run, and actions: write lets the token make it, as for ci-caches.yaml
 above. It is the job's last step and runs once the release step succeeded, also when the

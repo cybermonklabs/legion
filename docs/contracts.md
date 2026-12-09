@@ -125,7 +125,8 @@ It fails, naming the table and the reader, on a reader that does not call the ha
 An entry whose `compatibility` is `cases` names one table at least, and each of its tables has a Go reader and a TypeScript reader: it fails otherwise, naming the entry, and the table where one is at fault.
 The tables of an entry of another `compatibility` keep every other rule, with readers in either language.
 
-The harness reads a table by its path from the repository's root, the first directory from the test's working directory up that holds `.git` or `.jj`, so a test of any package finds it, a package of `packages/envoy`, whose `go.work` is not the root's, among them (`packages/envoy/contracttest/cases.go#Cases`, `packages/test-fixtures/src/contracts.ts#cases`).
+The harness reads a table by its path from the repository's root: the first directory from the test's working directory up that holds `.git` or `.jj`, even past a nested Go workspace.
+Under Bazel, the Go harness uses `testcheckout.Runfile` to find its declared case tables and recordings in the runfiles tree (`packages/envoy/contracttest/cases.go#Cases`, `packages/test-fixtures/src/contracts.ts#cases`).
 It runs one test per case, named by the case, and fails it, naming the case and the table, where the answer, as JSON, is not the case's `want`.
 It fails the test that reads the table, naming the table, where the table is missing, is not JSON or is not of the shape above.
 `TestCasesFailsNamingTheCase`, `TestCasesFailsNamingAMalformedTable` and `TestCasesFindsRepositoryPastNestedGoWorkspace` in `packages/envoy/contracttest`, and the `cases` rows of `packages/test-fixtures/src/contracts.test.ts`, hold each of these.
@@ -164,7 +165,7 @@ Those imports are its relative imports, which `bun build --packages=external` fo
 | --- | --- | --- | --- |
 | swaggest openapi-go, through `go run ./cmd/dispatch openapi` | v0.2.61 | a `require` of `packages/envoy/go.mod` | the `/api/v1` and `/api/v2` documents |
 | swaggest jsonschema-go, which openapi-go builds on | v0.3.78 | a `require` of `packages/envoy/go.mod` | the schemas of those documents |
-| gofmt | Go 1.27.3 or newer | the `go` line of `packages/envoy/go.mod`, a minimum: `bun run contracts` and `bun run contracts:check` format with the gofmt of the toolchain that module's `go.work` and `go.mod` select, which is that version or a newer one, and refuse when no such toolchain can run there; CI's contracts jobs install exactly that version | the formatting of every generated Go file but oapi-codegen's, which formats its own |
+| gofmt | Go 1.27.3 or newer | the `go` line of `packages/envoy/go.mod`, a minimum: `bun run contracts` and `bun run contracts:check` format with the gofmt selected by the root `go.work` and the module's `go.mod`, which is that version or a newer one, and refuse when no such toolchain can run there; CI's contracts jobs install exactly that version | the formatting of every generated Go file but oapi-codegen's, which formats its own |
 | `packages/contracts/scripts/gen-go.ts` | this repository's | the script itself | the Go copies of TypeScript constants and schemas, until the children named above end them |
 | `packages/contracts/scripts/gen-api.ts` with openapi-typescript | 7.13.0 | an exact version in `packages/contracts/package.json` | the Dispatch API's TypeScript types, from the `/api/v1` and `/api/v2` documents |
 | `packages/contracts/scripts/gen-api.ts` with json-schema-to-typescript | 16.0.0 | an exact version in `packages/contracts/package.json` | the TypeScript types of the envelope schema and of the Dispatch frame schema |
@@ -291,7 +292,9 @@ They fail, naming the file, where the committed file differs from the step's out
   An output that already holds its render is left alone, and a changed one is written whole and renamed into place, its temporary file outside every directory the stamp lists: a run beside another over the same inputs changes no output and no listing.
   Two runs at once over inputs that change while they run are not made safe beyond that: the run that sees the change writes no stamp.
   Each package script that builds, type-checks or tests with an output (`bun test`, `bun build`, `vite build`, `tsc`) runs it first, and no install script generates anything.
-  A CI job that reads an output runs it in a step of its own after its install, and its filter reads what the command reads (`.github/ci-notes/ci.md`, "contract_outputs").
+  Bazel consumers declare `//:contracts_generation_inputs`, including the effective root Go workspace and the emitter's source-only Go/embed closure, and run generation before reading an output.
+  Package scripts already run the command; direct Bun targets use its ordered `before` hook.
+  The full `contracts / check` target checks the pristine checkout before generation, then runs every root command test; a later invocation runs the independent Go decoder (`.github/ci-notes/ci.md`, "Contracts in the Bazel graph").
   An image builds the outputs in the stage that runs the package script, which therefore holds Go and the register (`packages/envoy/docker/Dockerfile`'s web stage, `packages/daemon/docker/worker.Dockerfile`'s plugin stage).
 
 - `bun run contracts:check` runs the same steps into a scratch directory, compiling Go through `go -overlay` so a compile reads the regenerated files rather than the committed copies, and fails naming each committed output that differs (`scripts/contracts/run.ts#checkContracts`).

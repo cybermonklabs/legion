@@ -129,13 +129,26 @@ func TestCasesFailsNamingAMalformedTable(t *testing.T) {
 	}
 }
 
-// packages/envoy holds a go.work of its own, the first above each of its packages, and Cases finds
-// the repository's root past it: run from packages/envoy, it reads the route table of
-// packages/test-fixtures by its repository path.
+// A nested go.work is not a repository marker. Cases climbs past it to find the table.
 func TestCasesFindsRepositoryPastNestedGoWorkspace(t *testing.T) {
-	t.Chdir("..")
-	if _, err := os.Stat("go.work"); err != nil {
-		t.Fatalf("the row runs from packages/envoy, which holds a go.work: %v", err)
+	const table = "packages/test-fixtures/testdata/cases/answer-route.json"
+	raw, err := os.ReadFile(filepath.Join("..", "..", "test-fixtures", "testdata", "cases", "answer-route.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	root := t.TempDir()
+	nested := filepath.Join(root, "packages", "envoy")
+	for _, directory := range []string{filepath.Join(root, ".git"), nested, filepath.Dir(filepath.Join(root, table))} {
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(nested, "go.work"), []byte("go 1.27.3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, table), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(nested)
 	contracttest.Cases(t, "packages/test-fixtures/testdata/cases/answer-route.json", routeCase)
 }

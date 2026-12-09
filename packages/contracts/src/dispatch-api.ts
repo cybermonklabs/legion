@@ -10,7 +10,7 @@
  * `DispatchEvent` union and a comment of `internal/dispatch/model/display_tree.go` names
  * `dispatch-api-core.ts`.
  *
- * The wire shapes are generated from the Go route table through `schemas/dispatch-openapi.json`:
+ * The wire shapes are generated from the Go route table through `generated/dispatch-api-v1/openapi.json`:
  * `generated/dispatch-api-v1/` is the one definition of every HTTP request and response body of
  * that table, and this file re-exports it whole. `bun run contracts` at the repository root
  * writes that directory, which git ignores (docs/contracts.md), and it declares types alone, so it

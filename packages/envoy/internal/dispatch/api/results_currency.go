@@ -15,9 +15,8 @@ import "github.com/sjawhar/envoy/internal/dispatch/model"
 // packages/envoy/cmd/dispatch/README.md and the route files.
 // From the repository root, grep for `pi-envoy 17[.]1[.]0|Currency` in packages/envoy and
 // packages/contracts to find the compatibility code, tests and documentation together.
-// `bun run contracts` at the repository root writes packages/contracts/schemas/dispatch-openapi.json
-// and dispatch-openapi-v2.json from the route table, and renders the uncommitted TypeScript types
-// under packages/contracts/generated/ from them.
+// `bun run contracts` at the repository root writes the complete documents and TypeScript types
+// under packages/contracts/generated/dispatch-api-v1/ and dispatch-api-v2/ from the route table.
 // Keep standingCommit: the gate uses it.
 
 // answerCompatibilityCurrency adds only the field older clients print. A read that names a

@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // Cases runs the case table at path, a repository-relative path, as one subtest of t per case,
@@ -23,8 +25,7 @@ import (
 // value it would hold.
 //
 // The repository's root is the first directory, from the working directory up, that holds .git or
-// .jj, so a table is found from any package of any module of the repository, past the go.work of
-// packages/envoy.
+// .jj, so a table is found past any nested workspace. Under Bazel it reads the declared runfiles.
 func Cases(t *testing.T, path string, fn func(t *testing.T, input json.RawMessage) any) {
 	t.Helper()
 	table, err := readTable(path)
@@ -151,10 +152,8 @@ func sameJSON(a, b []byte) (bool, error) {
 	return reflect.DeepEqual(left, right), nil
 }
 
-// repositoryRoot is the repository's root: the first directory holding .git or .jj, found by
-// climbing out of the working directory, which go test makes the package's directory. It reads the
-// version-control marker and not go.work: packages/envoy has a go.work of its own, so the first
-// go.work above one of its packages is packages/envoy, not the repository's root.
+// repositoryRoot finds a temporary or ordinary repository by its version-control marker, never
+// by go.work. A Bazel test running in its runfiles tree instead reads that tree's declared data.
 func repositoryRoot() (string, error) {
 	here, err := os.Getwd()
 	if err != nil {
@@ -168,6 +167,12 @@ func repositoryRoot() (string, error) {
 		}
 		parent := filepath.Dir(directory)
 		if parent == directory {
+			if root := testcheckout.Runfile("."); filepath.IsAbs(root) {
+				relative, err := filepath.Rel(root, here)
+				if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+					return root, nil
+				}
+			}
 			return "", fmt.Errorf("has no repository root: no directory above %s holds .git or .jj", here)
 		}
 		directory = parent

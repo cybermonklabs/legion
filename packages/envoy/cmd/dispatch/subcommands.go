@@ -163,20 +163,14 @@ func writeRouteIndex(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// writeOpenAPIDocument runs `envoy-dispatch openapi` over the OpenAPI document of each version of
-// the API (api.RenderOpenAPI). With no flag it writes each document where the repository commits
-// it, found from the working directory; --check writes nothing at all — it renders each document
-// to memory and holds its committed artifact to it, printing, for each that differs, a unified
-// diff and then the line that names the file stale and the command that fixes it, the convention
-// packages/contracts/scripts/gen-go.ts follows for every file it generates, and exiting 1.
-// --version 1 or 2 takes that version's document alone, and --out <path>, which needs it, names
-// the file to write, or with --check to compare, in place of the committed one (- writes stdout).
+// writeOpenAPIDocument emits the two complete build-output documents. --version selects one,
+// --out changes its path (- for stdout), and --check compares the complete bytes without writing.
 func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("openapi", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	version := flags.Int("version", 0, "the version of the API whose document alone to write or check: 1 or 2; both where it is left out")
-	out := flags.String("out", "", "write the --version document to this path instead of the committed one (- for stdout); with --check, the file compared")
-	check := flags.Bool("check", false, "compare each committed document with a fresh render, write nothing, and exit 1 on a difference")
+	out := flags.String("out", "", "write the --version document to this path (- for stdout); with --check, compare this file")
+	check := flags.Bool("check", false, "compare the whole documents with a fresh render, write nothing, and exit 1 on a difference")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -203,7 +197,7 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 		}
 		path, fix := *out, "envoy-dispatch openapi"
 		if path == "" {
-			found, err := committedOpenAPIPath(file.Path)
+			found, err := openAPIOutputPath(file.Path)
 			if err != nil {
 				fmt.Fprintf(stderr, "openapi: %v\n", err)
 				return 1
@@ -234,7 +228,7 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			fmt.Fprint(stdout, diff)
-			fmt.Fprintf(stderr, "%s is stale: run `%s` and commit the result.\n", path, fix)
+			fmt.Fprintf(stderr, "%s is stale: run `%s`.\n", path, fix)
 			stale = true
 		case path == "-":
 			if _, err := stdout.Write(file.Bytes); err != nil {
@@ -242,7 +236,7 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 		default:
-			if err := writeDocument(path, file.Bytes); err != nil {
+			if err := api.WriteDocument(path, file.Bytes); err != nil {
 				fmt.Fprintf(stderr, "openapi: %v\n", err)
 				return 1
 			}
@@ -254,53 +248,22 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// writeDocument leaves a document that already holds data alone, so a run of `bun run contracts`
-// over an unchanged tree, or beside another one, rewrites nothing. Otherwise it writes data to a
-// temporary file in path's directory and renames it into place: a reader sees the earlier document
-// or the new one, never part of one, and a failed write leaves the earlier document as it was.
-func writeDocument(path string, data []byte) error {
-	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, data) {
-		return nil
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	// After the rename the temporary name is gone, so this removes only a file a failed write left.
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
-}
-
-// committedOpenAPIPath finds where the repository commits the document at relative, a path from
-// the repository root, by walking up from the working directory to the first directory that holds
-// its parent directory, so `openapi` reads and writes the same file whether it is run from the
-// repository root or from a package in it, and writes a document the repository does not hold
-// yet where it belongs.
-func committedOpenAPIPath(relative string) (string, error) {
+// openAPIOutputPath finds the repository by its contracts package, including a clean checkout
+// whose generated directories do not exist yet.
+func openAPIOutputPath(relative string) (string, error) {
 	directory, err := os.Getwd()
 	if err != nil {
 		return "", fmt.Errorf("read the working directory: %w", err)
 	}
 	for {
 		candidate := filepath.Join(directory, filepath.FromSlash(relative))
-		if info, err := os.Stat(filepath.Dir(candidate)); err == nil && info.IsDir() {
+		if info, err := os.Stat(filepath.Join(directory, "packages/contracts/package.json")); err == nil && !info.IsDir() {
 			return candidate, nil
 		}
 		parent := filepath.Dir(directory)
 		if parent == directory {
 			return "", fmt.Errorf("no %s in any directory above the working directory: run it "+
-				"inside the repository, or name the file with --version and --out", filepath.Dir(relative))
+				"inside the repository, or name the file with --version and --out", "packages/contracts/package.json")
 		}
 		directory = parent
 	}

@@ -1,0 +1,42 @@
+{
+  "//": "R44: each old copy this directory holds, by its row of the Verification table \"Same output (R44)\", its path at the merge base and its symbol. files.go holds them, moved unchanged from f6e969538d9747d457ad3cf40e39593b7e7e07c6 without Check; compare_test.go is the Go side of row N-7112-4's comparison.",
+  "merge_base": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
+  "comparison": [{ "file": "compare_test.go", "row": "N-7112-4" }],
+  "rows": [
+    {
+      "row": "N-7112-4",
+      "path": "packages/envoy/internal/dispatch/openapifiles/files.go",
+      "symbol": "Directory"
+    },
+    {
+      "row": "N-7112-4",
+      "path": "packages/envoy/internal/dispatch/openapifiles/files.go",
+      "symbol": "encode"
+    },
+    {
+      "row": "N-7112-4",
+      "path": "packages/envoy/internal/dispatch/openapifiles/files.go",
+      "symbol": "Split"
+    },
+    {
+      "row": "N-7112-4",
+      "path": "packages/envoy/internal/dispatch/openapifiles/files.go",
+      "symbol": "entries"
+    },
+    {
+      "row": "N-7112-4",
+      "path": "packages/envoy/internal/dispatch/openapifiles/files.go",
+      "symbol": "Read"
+    },
+    {
+      "row": "N-7112-4",
+      "path": "packages/envoy/internal/dispatch/openapifiles/files.go",
+      "symbol": "Assemble"
+    },
+    {
+      "row": "N-7112-4",
+      "path": "packages/envoy/internal/dispatch/openapifiles/files.go",
+      "symbol": "Write"
+    }
+  ]
+}

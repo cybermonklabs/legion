@@ -507,9 +507,11 @@ describe("the gen-go.ts exception of the repository's dispatch-tools entry", () 
 
   test("passes with the child that ends it, cli-actions-go", () => {
     const entry = dispatchTools();
-    expect(
-      entry.steps.flatMap((step) => step.outputs.map((output) => output.exception?.child))
-    ).toEqual(["cli-actions-go"]);
+    const outputs = entry.steps.flatMap((step) => step.outputs);
+    expect(outputs.length).toBeGreaterThan(1);
+    expect(outputs.map((output) => output.exception?.child)).toEqual(
+      outputs.map(() => "cli-actions-go")
+    );
     expect(problems(entry)).toEqual([]);
   }, 60_000);
 
@@ -525,13 +527,17 @@ describe("the gen-go.ts exception of the repository's dispatch-tools entry", () 
         })),
       })),
     };
-    expect(problems(unknown)).toEqual([
-      expect.objectContaining({
-        kind: "pin",
-        entry: "dispatch-tools",
-        file: "packages/envoy/internal/contracts/dispatch_tools_generated.go",
-        message: expect.stringContaining("writes Go from TypeScript"),
-      }),
-    ]);
+    expect(problems(unknown)).toEqual(
+      unknown.steps.flatMap((step) =>
+        step.outputs.map((output) =>
+          expect.objectContaining({
+            kind: "pin",
+            entry: "dispatch-tools",
+            file: output.path,
+            message: expect.stringContaining("writes Go from TypeScript"),
+          })
+        )
+      )
+    );
   }, 60_000);
 });

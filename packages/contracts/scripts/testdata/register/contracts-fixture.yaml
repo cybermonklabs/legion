@@ -14,7 +14,7 @@ steps:
     cwd: packages/envoy
     inputs:
       go_closure: ./contracttest/internal/fixturedoc/cmd/emit
-      paths: [packages/envoy/go.mod, packages/envoy/go.sum, packages/envoy/go.work, packages/envoy/go.work.sum]
+      paths: [go.work, go.work.sum, packages/daemon/go.mod, packages/daemon/go.sum, packages/envoy/go.mod, packages/envoy/go.sum, packages/envoy/infra/go.mod, packages/envoy/infra/go.sum, tools/go.mod, tools/go.sum]
     outputs:
       - path: packages/contracts/generated/contracts-fixture/openapi.json
       - {path: packages/contracts/generated/contracts-fixture/values.json, kind: values, schema: Thing}

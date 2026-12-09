@@ -1,9 +1,5 @@
 package capabilities
 
-//ci:reads packages/daemon/internal/capabilities/testdata/cases/capability-redaction-patterns.json TestNormalizeCleansEachDetailAsTheSharedFixtureSays, TestRedactCredentialsReachesAFixedPointWithinItsBound and TestCleanDetailKeepsWhatCameBeforeTheCutAndIsIdempotent read it through contracttest.Cases
-//ci:reads packages/daemon/internal/capabilities/testdata/cases/capability-redaction-long-inputs.json TestCleanDetailKeepsLongNonCredentials reads it through contracttest.Cases
-//ci:reads packages/contracts/fixtures/capability-redaction-plugin-report.json readFixture reads it
-
 import (
 	"encoding/json"
 	"fmt"

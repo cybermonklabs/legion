@@ -1806,11 +1806,11 @@ const outputs = [
     rendered: renderBlockSchemaGo(blockSchema),
     language: "go",
   },
-  {
-    path: resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_tools_generated.go"),
-    rendered: renderDispatchTools(),
-    language: "go",
-  },
+  ...Object.entries(renderDispatchTools()).map(([name, rendered]) => ({
+    path: resolve(import.meta.dir, "../../envoy/internal/contracts", name),
+    rendered,
+    language: "go" as const,
+  })),
   // The block schema's TypeScript types are a build output (docs/contracts.md): readers import
   // `@legion/contracts/generated/block-schema`, which the package's one `./generated/*` export
   // maps to the index.
@@ -1931,6 +1931,18 @@ if (writesGo && fmt === null && (outRoot !== undefined || only !== undefined)) {
 // into place: the Go package directory it lands in, whose listing the stamp does record, holds no
 // entry of the write but the output, and a failed write leaves the earlier output as it was.
 const root = outRoot ?? repoRoot;
+// A removed tool leaves no obsolete tracked generated output. A listing writes nothing, and a
+// partial register step touches only its own outputs. The tools step names the complete split.
+const tools = outputs.filter(({ path }) => /^dispatch_tool.*_generated\.go$/.test(basename(path)));
+if (tools.every(({ path }) => selected.some((output) => output.path === path))) {
+  const directory = resolve(root, "packages/envoy/internal/contracts");
+  const expected = new Set(tools.map(({ path }) => basename(path)));
+  if (existsSync(directory)) {
+    for (const name of new Bun.Glob("dispatch_tool*_generated.go").scanSync(directory)) {
+      if (!expected.has(name)) rmSync(join(directory, name));
+    }
+  }
+}
 let staging: string | undefined;
 try {
   for (const { path: output, rendered, language } of selected) {
