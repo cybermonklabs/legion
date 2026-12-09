@@ -71,8 +71,9 @@ const (
 	GraphQL = "graphql"
 )
 
-// None is the installation of a call that carries no registered token and that the App's JWT did
-// not sign (WithApp), and the resource of an answer that names none or of a call that got none.
+// None is the installation of a call that carries no registered installation token and that the
+// App's JWT did not sign (WithApp), and the resource of an answer that names none or of a call that
+// got none.
 const None = "none"
 
 // StatusError is the status class of a call that got no answer: its transport's error, such as a
@@ -99,17 +100,18 @@ func CallerOf(ctx context.Context) string {
 type appKey struct{}
 
 // WithApp marks ctx's calls to GitHub as calls the App's JWT signs, app being the App's id: a
-// Counter's Transport counts each answer to one under the installation app-<app>, though it
-// carries no registered token, and among the App's calls (AppJWT). GitHub charges those calls to
-// no installation, so no installation's window takes them.
+// Counter's Transport counts each answer to one under the installation app-<app>, whether or not
+// RegisterApp registered the JWT, and among the App's calls (AppJWT). GitHub charges those calls
+// to no installation, so no installation's window takes them.
 func WithApp(ctx context.Context, app string) context.Context {
 	return context.WithValue(ctx, appKey{}, "app-"+app)
 }
 
 // Call is one call to GitHub as a Counter tells its recorder of it (SetRecorder): Installation is
-// the installation of the registered token it carried, app-<id> for a call the App's JWT signed
-// (WithApp), and None for any other; Resource is the budget the answer's X-RateLimit-Resource
-// names, None where it names none or there was no answer; Caller is the caller kind (CallerOf);
+// the installation of the registered installation token it carried, app-<id> for a call the App's
+// JWT signed (WithApp), and None for any other; Resource is the budget the answer's
+// X-RateLimit-Resource names, None where it names none or there was no answer; Caller is the
+// caller kind (CallerOf);
 // StatusClass is the answer's 2xx, 3xx, 4xx or 5xx, or StatusError; Duration is the time from the
 // request to the answer's headers, or to the transport's error; and Points is the GraphQL points
 // the answer cost (Transport), zero for any other.
@@ -157,7 +159,8 @@ type registration struct {
 	installation string
 	at           time.Time
 
-	// app marks an App JWT: native receipts identify it, but legacy own-call counts exclude it.
+	// app marks an App JWT (RegisterApp): it names no installation, so neither count nor
+	// noteSecondary takes it for an installation token, and native receipts name it app.
 	app bool
 }
 
@@ -607,7 +610,8 @@ func (c *Counter) established(installation, counter string) *counted {
 // GraphQL window by caller kind (Transport), all three read under one lock, so the points are
 // those of the calls the GraphQL counts hold. The points are empty, never nil, where none cost
 // any, and where the window's reset has passed with none costing any since. Only a registered
-// token's answers hold a window, so the App's installation, app-<id>, and None always answer empty.
+// installation token's answers hold a window, so the App's installation, app-<id>, and None always
+// answer empty.
 func (c *Counter) OwnWithPoints(installation string) (core, graphql, points map[string]int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

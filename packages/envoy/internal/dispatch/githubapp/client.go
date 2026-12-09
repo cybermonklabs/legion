@@ -393,12 +393,9 @@ func WithLimits(limits Limits) Option {
 // where sendPartial sends it (githubrate.WithApp), so it is counted under the App and among the
 // App's calls, and each App JWT the client signs is registered as an App credential
 // (githubrate.Counter.RegisterApp), which the native cost receipts name it by. Every client of one
-// process that calls GitHub takes the one Counter, as Dispatch's do: the three that call with an
-// installation token (the API's, which the architecture importer and the delivery intakes and
-// reconcile share, the CI reconcile's, and the merge-group cancel App's) and the redelivery
-// sweep's, which calls with the App's JWT alone. GitHub budgets each installation and each App
-// separately, and the reading reports what the process spent of each, whichever client spent it.
-// A nil counter counts nothing, which is a client built without the option.
+// process that calls GitHub takes the one Counter, so each call is counted once and an
+// installation's counts hold the calls every client made with its tokens. A nil counter counts
+// nothing, which is a client built without the option.
 func WithRateCounter(counter *githubrate.Counter) Option {
 	return func(c *Client) { c.rate = counter }
 }
