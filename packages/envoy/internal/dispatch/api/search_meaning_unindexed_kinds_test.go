@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -187,6 +191,149 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRunsItsKeywordStatemen
 					record.KeywordsOnly, record.FallbackReason, record.Embedder)
 			}
 		})
+	}
+}
+
+// TestAPastTimeCommentHitNamesItsBestBlock: at a cut taken once its window was embedded, a comment
+// of three paragraphs, embedded as one window over all three, is found by meaning, and its hit
+// names the block whose own text ranks highest for the query, not the comment's first block. A
+// comment's covered block is ranked on its block text (searchPageAndTailReading's
+// comment_block_texts), and the query's words stand past the head of the third paragraph that a
+// block's stored excerpt holds (refs.BlockExcerptRunes), so a reading of the excerpt, as a
+// message's block is read, ranks no block above the first. The search is at a cut because the
+// present's meaning statement reads no comment window (searchMeaningUnindexedKinds).
+func TestAPastTimeCommentHitNamesItsBestBlock(t *testing.T) {
+	t.Parallel()
+	const query = "theodolite recalibration"
+	w := newSearchAtCutWorld(t, "ASBB", "Survey gear", "Body text.")
+	w.embedder.vectors[query] = queryVector()
+	third := strings.Repeat("The survey party walks the ridge line. ", 15) + "The theodolite needs recalibration before the survey."
+	if runes := len([]rune(third)); runes <= refs.BlockExcerptRunes {
+		t.Fatalf("the third paragraph is %d runes, want more than the %d a block's excerpt holds", runes, refs.BlockExcerptRunes)
+	}
+	comment := w.comment(t, "Alpha notes on the mounting bracket.\n\nBeta notes on the tripod legs.\n\n"+third)
+	if windows := windowTexts(t, w.database, "comment_block", "comment/"+comment); len(windows) != 1 || windows["b1"] == "" {
+		t.Fatalf("the comment's windows = %v, want one window named for its first block", windows)
+	}
+	w.embedPost(t, "comment", comment, angledVector(0.9, 2))
+	processAllPending(t, w.database, w.embedder)
+	cut := w.cut(t)
+	w.fill(t, cut)
+
+	at := w.searchAt(t, meaning(query), cut)
+	if at.Degraded != "" {
+		t.Fatalf("the search at the cut answered degraded %q: its meaning arms did not run", at.Degraded)
+	}
+	hit := at.hit("comment", comment)
+	if hit == nil {
+		t.Fatalf("the search at the cut misses the comment: %+v", at.Results)
+	}
+	if hit.BlockID == nil || *hit.BlockID != "b3" {
+		t.Fatalf("block_id = %q, want b3, the block holding the query's words", *cmp.Or(hit.BlockID, new("none")))
+	}
+}
+
+// TestAPastTimeSearchFindsOtherDocumentsPastOneLongDocumentsWindows is why the document arm at a
+// cut walks searchWindowCandidates windows rather than the contracts.SearchKindDepth items it
+// keeps: one document of more windows than that depth, every one of them nearer the query than
+// anything else, fills a walk of that depth on its own, and the arm's `distinct on (id)` then
+// yields that one document, losing the short document the query matches by meaning too. The
+// search is at a cut because the present's meaning statement reads no document window
+// (searchMeaningUnindexedKinds). The test drops embeddings_cosine in its own database so the
+// walk reads an exact order and only its depth decides which documents survive: an approximate
+// walk can miss the short document among the long one's nearer windows at any depth.
+func TestAPastTimeSearchFindsOtherDocumentsPastOneLongDocumentsWindows(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "ASCR", "Crowded windows", "Body text.")
+	// One block per window: a block of exactly the most block text a window holds
+	// (itemblocks.WindowTextChars) leaves no room for the one after it.
+	const windowChars = 1200
+	paragraphs := make([]string, contracts.SearchKindDepth+1)
+	for index := range paragraphs {
+		line := fmt.Sprintf("Passage %04d of the long document. ", index)
+		paragraphs[index] = strings.Repeat(line, 1+windowChars/len(line))[:windowChars]
+	}
+	long := uploadSearchDocument(t, w.handler, w.issue, "long.md", strings.Join(paragraphs, "\n\n")+"\n")
+	short := uploadSearchDocument(t, w.handler, w.issue, "short.md", "A short note on the same subject.\n")
+	windowOwedOwners(t, w.served.deps)
+	windows := windowTexts(t, w.database, "document_block", long.ID)
+	if len(windows) <= contracts.SearchKindDepth {
+		t.Fatalf("the long document holds %d windows, want more than the %d items an arm keeps", len(windows), contracts.SearchKindDepth)
+	}
+	// Each of the long document's windows has a vector of its own, a hair apart from the next and
+	// every one nearer the query than the short document's 0.5, so the exact order has one total
+	// order.
+	for index, id := range slices.Sorted(maps.Keys(windows)) {
+		w.embedder.vectors[windows[id]] = angledVector(0.9-float64(index)*0.0001, 10+index)
+	}
+	embedWindowsAs(t, w.database, w.embedder, "document_block", short.ID, angledVector(0.5, 3))
+	// The index goes before the vectors are written, so none of them is inserted into a graph the
+	// test never reads.
+	if _, err := w.database.Pool.Exec(t.Context(), `drop index embeddings_cosine`); err != nil {
+		t.Fatalf("drop embeddings_cosine, so the document arm reads an exact order: %v", err)
+	}
+	processAllPending(t, w.database, w.embedder)
+	cut := w.cut(t)
+	w.fill(t, cut)
+
+	if words := w.searchAt(t, keywords(searchAtCutQuery), cut); len(words.Results) != 0 {
+		t.Fatalf("the keyword search at the cut answers %+v, want nothing: each hit below must be the meaning arm's", words.Results)
+	}
+	at := w.searchAt(t, meaning(searchAtCutQuery), cut)
+	if at.Degraded != "" {
+		t.Fatalf("the search at the cut answered degraded %q: its meaning arms did not run", at.Degraded)
+	}
+	for _, document := range []model.Artifact{long, short} {
+		if at.hit("document", document.ID) == nil {
+			t.Errorf("the search at the cut misses the document %s (%s): it answers %v", document.Name, document.ID, searchResultKeys(at.Results))
+		}
+	}
+}
+
+// TestAPastTimeDocumentMeaningSearchReadsItsNewestVersionsDate: at a cut, the document arm reads
+// a document's updated_since date from its newest version, the one that stood at the cut. Of two
+// documents embedded near the query, both written before a mark, one gets a second version after
+// the mark; a meaning search at a cut after both narrowed by updated_since at the mark finds that
+// document, whose first version is older than the mark, and not the other, whose one version is.
+// The same search without updated_since finds both, so the other's absence is the filter's.
+func TestAPastTimeDocumentMeaningSearchReadsItsNewestVersionsDate(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "ASVD", "Versioned notes", "Body text.")
+	owner := "/api/v1/issues/" + w.issue
+	revised := asOfUpload(t, w.handler, owner, "revised.md", "# Revised\n\nThe first draft of the tide table.\n")
+	kept := asOfUpload(t, w.handler, owner, "kept.md", "# Kept\n\nThe only draft of the current chart.\n")
+	mark := w.cut(t)
+	awaitDatabasePast(t, w.database, mark.Time())
+	if again := asOfUpload(t, w.handler, owner, "revised.md", "# Revised\n\nThe second draft of the tide table.\n"); again.ID != revised.ID {
+		t.Fatalf("the second upload of revised.md wrote the document %s, want a version of %s", again.ID, revised.ID)
+	}
+	windowOwedOwners(t, w.served.deps)
+	embedWindowsAs(t, w.database, w.embedder, "document_block", revised.ID, angledVector(0.9, 2))
+	embedWindowsAs(t, w.database, w.embedder, "document_block", kept.ID, angledVector(0.85, 3))
+	processAllPending(t, w.database, w.embedder)
+	var versions int
+	if err := w.database.Pool.QueryRow(t.Context(), `
+		select count(*) from artifact_versions where artifact_id = $1::uuid and created_at < $2 and number = 1`,
+		revised.ID, mark.Time()).Scan(&versions); err != nil || versions != 1 {
+		t.Fatalf("revised.md's first version is older than the mark %s: %d rows (%v), want 1", mark, versions, err)
+	}
+	cut := w.cut(t)
+	w.fill(t, cut)
+
+	every := w.searchAt(t, meaning(searchAtCutQuery), cut)
+	if every.Degraded != "" || every.hit("document", revised.ID) == nil || every.hit("document", kept.ID) == nil {
+		t.Fatalf("the search at the cut, with no updated_since, answers %+v, degraded %q, want both documents by meaning", every.Results, every.Degraded)
+	}
+	since := url.Values{"q": {searchAtCutQuery}, "updated_since": {mark.Time().UTC().Format(time.RFC3339Nano)}}
+	at := w.searchAt(t, since, cut)
+	if at.Degraded != "" {
+		t.Fatalf("the search at the cut answered degraded %q: its meaning arms did not run", at.Degraded)
+	}
+	if at.hit("document", revised.ID) == nil {
+		t.Errorf("the search at the cut since the mark misses revised.md, whose newest version is after the mark: %+v", at.Results)
+	}
+	if at.hit("document", kept.ID) != nil {
+		t.Errorf("the search at the cut since the mark finds kept.md, whose one version is older than the mark: %+v", at.Results)
 	}
 }
 
