@@ -1,8 +1,5 @@
 package main
 
-//ci:reads-set refgen_api TestTheApprovalPagesRoutesAreReadInTheirOwnPackage and TestAVerbatimJSONFieldIsNamedAsTheJSONItIs and TestTheSignInClassRefusesPastTheRateLimit and TestTheReleaseDocumentsEachNamesVariables readAPI(repo root) and apiPage of what it read parse it
-//ci:reads-set refgen_api TestThePendingReferenceNamesEveryPageParameter reads the actual pending route through readAPI(repo root)
-
 import (
 	"net/http"
 	"path/filepath"

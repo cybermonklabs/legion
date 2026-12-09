@@ -162,8 +162,8 @@ var pendingReaderContracts = []callerRow{
 		why:   "test-only browser callers/artifacts: edge-refusal probes, pending-request builders, response barriers, network overrides, timed-poll/visual accounting and captured row timings; not complete-list transports",
 	},
 	{
-		files: pendingFiles("packages/contracts/", `schemas/dispatch-openapi-v2.json schemas/dispatch-openapi.json src/dispatch-api-constants.ts src/export-surface.main.json`),
-		why:   "generated/public contract artifacts: route schemas, credential state helper documentation and export names; no HTTP traversal. Generated broker reference pages are build output, rebuilt from the inventoried route/type/handler source, not tracked readers",
+		files: pendingFiles("packages/contracts/", `schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fcredential-requests.json src/dispatch-api-constants.ts src/export-surface.main.json`),
+		why:   "generated/public contract artifacts: committed per-path v1 schema references CredentialPendingResponse; other entries document credential state helpers and export names. No HTTP traversal. Generated broker reference pages are build output, rebuilt from the inventoried route/type/handler source, not tracked readers",
 	},
 	{
 		files: pendingFiles("packages/envoy/internal/cipher/store/migrations/", `0011_credential_requests_approver.up.sql 0033_credential_request_dismissals.up.sql 0034_request_judge_until.up.sql 0036_request_notify.up.sql`),
@@ -428,8 +428,8 @@ var pendingOwnerAssignment = regexp.MustCompile(`(?i)\b(owner|operator|subject|k
 
 // Only dependencies, VCS/index data and generated build products are omitted.
 // There is deliberately no test, testdata, e2e, scripts, generated-source or
-// recordings exclusion. Build-generated contract types and reference pages
-// are regenerated from the inventoried schemas and broker sources; their
+// recordings exclusion. Build-generated contract aggregates, types and reference
+// pages are regenerated from the inventoried schemas and broker sources; their
 // presence on one developer's machine must not change repository membership.
 func scanPendingSources(root string) (pendingSourceScan, error) {
 	scan := pendingSourceScan{readers: map[string][]int{}, writers: map[string][]int{}}
@@ -448,7 +448,7 @@ func scanPendingSources(root string) (pendingSourceScan, error) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if slices.Contains([]string{"packages/contracts/src/dispatch-api.generated.ts", "packages/contracts/src/dispatch-api-v2.generated.ts", "packages/dispatch/e2e/row-map.md"}, rel) || strings.Contains(rel, "/playwright-report/") || strings.Contains(rel, "/test-results/") || strings.Contains(rel, "/blob-report/") || strings.HasPrefix(rel, "docs/site/src/content/docs/") && strings.Contains(rel, "/reference/") {
+		if slices.Contains([]string{"packages/contracts/schemas/dispatch-openapi.json", "packages/contracts/schemas/dispatch-openapi-v2.json", "packages/contracts/src/dispatch-api.generated.ts", "packages/contracts/src/dispatch-api-v2.generated.ts", "packages/dispatch/e2e/row-map.md"}, rel) || strings.Contains(rel, "/playwright-report/") || strings.Contains(rel, "/test-results/") || strings.Contains(rel, "/blob-report/") || strings.HasPrefix(rel, "docs/site/src/content/docs/") && strings.Contains(rel, "/reference/") {
 			return nil
 		}
 		ext := filepath.Ext(path)

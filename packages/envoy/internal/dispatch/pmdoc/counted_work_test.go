@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The parent selects the input and operation through the child's environment.
@@ -168,8 +169,10 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// countedCommand waits on the test's deadline and keeps the command's output with a failure. It
+// runs in dir, or in the test's own working directory when dir is empty.
 // Go writes module-download diagnostics to standard error, not to its package-data stream.
-func countedCommand(t *testing.T, what string, env []string, binary string, args ...string) ([]byte, error) {
+func countedCommand(t *testing.T, what string, env []string, dir, binary string, args ...string) ([]byte, error) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	// A subprocess of go can inherit these descriptors. Files let the wait end
@@ -186,6 +189,7 @@ func countedCommand(t *testing.T, what string, env []string, binary string, args
 	}
 	defer stderr.Close()
 	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Dir = dir
 	if len(env) != 0 {
 		cmd.Env = append(cmd.Environ(), env...)
 	}
@@ -215,7 +219,13 @@ func countedCommand(t *testing.T, what string, env []string, binary string, args
 // -race=false overrides GOFLAGS, including when cgo is disabled.
 func buildCounted(t *testing.T) error {
 	t.Helper()
-	listed, err := countedCommand(t, "list the packages to count", nil, "go", "list", "-race=false", "-deps",
+	// go runs in the checkout's copy of this package: under Bazel the test's working directory is
+	// its runfiles tree, which holds no module (testcheckout).
+	checkout, err := testcheckout.Find()
+	if err != nil {
+		return err
+	}
+	listed, err := countedCommand(t, "list the packages to count", nil, checkout, "go", "list", "-race=false", "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}{{end}}", ".")
 	if err != nil {
 		return err
@@ -249,7 +259,7 @@ func buildCounted(t *testing.T) error {
 	}
 	countedBuild.dir = dir
 	countedBuild.binary = filepath.Join(dir, "pmdoc.test")
-	if _, err := countedCommand(t, "build the counted pmdoc test binary", nil, "go", "test", "-c", "-race=false",
+	if _, err := countedCommand(t, "build the counted pmdoc test binary", nil, checkout, "go", "test", "-c", "-race=false",
 		"-cover", "-covermode=count", "-coverpkg="+strings.Join(packages, ","), "-o", countedBuild.binary, "."); err != nil {
 		return err
 	}
@@ -280,7 +290,7 @@ func runCountedChild(t *testing.T, binary, what, profile string, env ...string) 
 	if profile != "" {
 		args = append(args, "-test.coverprofile="+profile)
 	}
-	output, err := countedCommand(t, what, env, binary, args...)
+	output, err := countedCommand(t, what, env, "", binary, args...)
 	if err != nil {
 		return countedMeasurement{}, err
 	}

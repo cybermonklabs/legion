@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
@@ -132,11 +133,7 @@ func (e *auditEvidence) unknown(property auditProperty, caseName string, expecte
 }
 func auditScriptsDir(t *testing.T) string {
 	t.Helper()
-	dir, err := filepath.Abs(filepath.Join("..", "..", "scripts"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir
+	return testcheckout.In(t, filepath.Join("..", "..", "scripts"))
 }
 
 var auditBuild struct {
