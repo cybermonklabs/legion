@@ -1485,17 +1485,16 @@ type goingPlanRejectInput struct {
 // GOING_PLAN_NOT_WAITING; a version that is not the plan's now - another page read the plan again
 // since, and the rows it shows moved - is 409 GOING_PLAN_CHANGED, with nothing written, so a
 // person approves only what their page showed; a row the body names that is no waiting row of
-// the plan, a value its tool's
-// schema refuses, or a value naming a new issue of the plan ("$N") that the row may not name,
-// 400 GOING_PLAN_VALUES; the last in the person's words (goingNewIssueApprovalRefusal), which
-// name rows and new issues as the page does. An approval approves at least one row: one that
-// leaves out every waiting row, by its unticks and the rows that need them, is 400
-// GOING_PLAN_INPUT, with nothing written, in words that tell the person to reject the plan
-// instead, since a reject is how a plan ends with nothing done. A ticked row whose comment or
-// issue message its author deleted after the plan read it is 409 POST_DELETED, with nothing
-// written: it shows no word of the post, and nothing changes a deleted one. The plan of a run
-// another writer's delete withdrew (goingRunWithdrawnByOther) is 409 GOING_RUN_WITHDRAWN, with
-// nothing written (writeGoingRunWithdrawn); a run its own deletes alone withdrew is stopped
+// the plan, a value its tool's schema refuses, or a value naming a new issue of the plan ("$N")
+// that the row may not name, 400 GOING_PLAN_VALUES; the last in the person's words
+// (goingNewIssueApprovalRefusal), which name rows and new issues as the page does. An approval
+// approves at least one row: one that leaves out every waiting row, by its unticks and the rows
+// that need them, is 400 GOING_PLAN_INPUT, with nothing written, in words that tell the person to
+// reject the plan instead, since a reject is how a plan ends with nothing done. A ticked row whose
+// comment or issue message its author deleted after the plan read it is 409 POST_DELETED, with
+// nothing written: it shows no word of the post, and nothing changes a deleted one. The plan of a
+// run another writer's delete withdrew (goingRunWithdrawnByOther) is 409 GOING_RUN_WITHDRAWN,
+// with nothing written (writeGoingRunWithdrawn); a run its own deletes alone withdrew is stopped
 // (readOwnGoingRun), so its plan is refused as any ended run's is, 409 GOING_PLAN_NOT_WAITING.
 func (s *server) approveGoingPlan(w http.ResponseWriter, r *http.Request) {
 	login, run, plan, ok := s.planRoute(w, r)
