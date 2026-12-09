@@ -7651,11 +7651,16 @@ time=2026-12-09T02:24:54.469Z level=WARN msg="dispatch: transaction observation 
 
 `reason` is one of these:
 
-- `failed`, a read that failed, with its `error`;
-- `unresolved`, a transaction whose length's bounds lie on both sides of 5 s, a late read among the causes;
-- `unseen`, a transaction that may have run unseen, longer than 5 s, before the one a read found;
-- `unsettled`, a backend whose transaction changed during three reads in a row;
-- `stopped`, work still unclassified when the observer stopped;
+- `failed`, a read that failed, with its `error`.
+
+- `unresolved`, a transaction whose length's bounds lie on both sides of 5 s, a late read among the causes.
+
+- `unseen`, a transaction that may have run unseen, longer than 5 s, before the one a read found.
+
+- `unsettled`, a backend whose transaction changed during three reads in a row.
+
+- `stopped`, work still unclassified when the observer stopped.
+
 - `own read`, an observer read still open at 4.5 s.
 
 The process also writes its observer's lifecycle at INFO: `dispatch: transaction observer started` when it opens its store, `dispatch: transaction observer covered` every 4 s, each naming in `from` the moment of the line before it, and `dispatch: transaction observer stopped` when its store closes, which counts in `unresolved` the work it left unclassified.
@@ -7731,6 +7736,9 @@ So a read at a cut applies the filters, the joins, the order and the pages of th
 Each statement that the shared pool binds at a cut must be a read: `asof.Bind` refuses any other statement, and the pool refuses at a cut each connection that it hands out and each copy (`RefusedAtCutError`).
 The database holds each of them to reading too: the shared pool runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
 That costs a statement of `Query`, `QueryRow` or `Exec` two round trips more, and a batch one round trip for each of its statements (`internal/dispatch/store/README.md`).
+An issue read or listing ends the specs' database read before it counts their Markdown task items.
+A listing retains the first spec and buffers later ones up to the one-document byte budget.
+It spools remaining specs into a temporary file and removes it after success, error or cancellation.
 The separate pools `Rooms`, `RoomAppends`, `Compaction` and `Horizon` check no cut, and send their SQL as the caller wrote it (`internal/dispatch/store/README.md`).
 A read at a cut reads a table outside the shadows only where that table is a base table that a shadow reads, or where `asof.MachineryTables` or `asof.CutReadTables` lists it with its reason: `TestAPastTimeStatementReadsNoShadowedTableDirectly` fails on any other table.
 A source that is not SQL (the live document room, the route roster, the Envoy listener, GitHub, the embedder) is read at a cut only through a branch of the route that reads it.
