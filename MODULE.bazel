@@ -10,6 +10,15 @@ bazel_dep(name = "gazelle", version = "0.54.0")
 # root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
+use_repo(go_sdk, "go_host_compatible_sdk_label")
+
+# The execution platform's own shell utilities, declared inputs of the native actions
+# (bazel/tools/runtime.bzl): configured files identified by their bytes, not pinned tools.
+native_posix_runtime_repository = use_repo_rule("//bazel/tools:runtime.bzl", "native_posix_runtime_repository")
+
+native_posix_runtime_repository(name = "native_posix_runtime")
+
+register_toolchains("//bazel/tools:native_posix_runtime_toolchain")
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
@@ -90,7 +99,23 @@ tool_row_fixture(
 # target's PATH (//bazel/tools:with_tools). A machine a tool names no row for (omp on arm64,
 # whose publisher builds no Linux arm64 asset) gets a repository whose programs refuse when
 # run, so its targets run in configurations of the other machine (.github/ci/configurations.json).
+# A native checker (`native_checker`) names the four Linux and Darwin rows of its release and
+# writes the resolution record //:check_tool_pins reads.
 ci_tool = use_repo_rule("//bazel/tools:repositories.bzl", "ci_tool")
+
+# actionlint, the release //:check_tool_pins holds the actionlint payload's checker to, the
+# release of the actionlint image row of .github/ci-images.yaml.
+ci_tool(
+    name = "actionlint",
+    executables = {"actionlint": "actionlint"},
+    native_checker = True,
+    rows = {
+        "amd64": "actionlint",
+        "arm64": "actionlint-aarch64",
+        "darwin-amd64": "actionlint-darwin",
+        "darwin-arm64": "actionlint-darwin-aarch64",
+    },
+)
 
 # The Temurin Java runtime and Apalache that the formal models' exhaustive stage runs TLC with
 # (MODELS_JAVA=1), which //tests/models:fixture_ci_test lays out with Quint and its evaluator as
@@ -138,9 +163,12 @@ ci_tool(
     name = "conftest",
     archive_type = "tar.gz",
     executables = {"conftest": "conftest"},
+    native_checker = True,
     rows = {
         "amd64": "conftest",
         "arm64": "conftest-aarch64",
+        "darwin-amd64": "conftest-darwin",
+        "darwin-arm64": "conftest-darwin-aarch64",
     },
 )
 
@@ -175,6 +203,21 @@ ci_tool(
     strip_prefix = "{asset}",
 )
 
+# golangci-lint, the release //:check_tool_pins holds the boundary payload's linter to, the
+# release tools/quality/internal/tools/golangci.go's GolangciVersion names.
+ci_tool(
+    name = "golangci_lint",
+    executables = {"golangci-lint": "golangci-lint"},
+    native_checker = True,
+    rows = {
+        "amd64": "golangci-lint",
+        "arm64": "golangci-lint-aarch64",
+        "darwin-amd64": "golangci-lint-darwin",
+        "darwin-arm64": "golangci-lint-darwin-aarch64",
+    },
+    strip_prefix = "{asset}",
+)
+
 ci_tool(
     name = "helm",
     executables = {"helm": "helm"},
@@ -194,13 +237,19 @@ ci_tool(
     },
 )
 
+# jv, the schema validator of the manifest gate (//.github/scripts:check_ci_tools). It prints no
+# release version, so its resolution record holds a real schema execution instead.
 ci_tool(
     name = "jv",
     archive_type = "tar.gz",
+    checker_identity = "schema_execution",
     executables = {"jv": "jv"},
+    native_checker = True,
     rows = {
         "amd64": "jv",
         "arm64": "jv-aarch64",
+        "darwin-amd64": "jv-darwin",
+        "darwin-arm64": "jv-darwin-aarch64",
     },
 )
 
@@ -302,9 +351,12 @@ ci_tool(
 ci_tool(
     name = "shellcheck",
     executables = {"shellcheck": "shellcheck"},
+    native_checker = True,
     rows = {
         "amd64": "shellcheck",
         "arm64": "shellcheck-aarch64",
+        "darwin-amd64": "shellcheck-darwin",
+        "darwin-arm64": "shellcheck-darwin-aarch64",
     },
     strip_prefix = "shellcheck-v{version}",
 )

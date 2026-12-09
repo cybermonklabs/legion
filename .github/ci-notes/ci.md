@@ -281,8 +281,10 @@ ShellCheck is the `shellcheck` rows' `ci_tool`, and the Go of the Go checks the 
 
 ### How the tool manifest gate runs
 
-`//.github/scripts:check_ci_tools` runs `.github/scripts/check-ci-tools.sh` over the checkout.
-Its declared tools are jv and Conftest, fetched from the canonical `.github/ci-tools.yaml` rows through `ci_tool`.
+`//.github/scripts:check_ci_tools` runs `.github/scripts/check-ci-tools.sh` in one native action, `bazel/quality/defs.bzl#ci_tools_check`, whose exit status is the verdict; the test prints the gate's log.
+The action's inputs are the files of the whole tree (`//:tree`): the `.github` the gate scans and every pin file it reads, and in a sandbox no other file of the checkout.
+Its jv and Conftest are the executables of the `jv` and `conftest` `ci_tool` repositories, from the canonical `.github/ci-tools.yaml` rows, which the action passes as `--jv <path> --conftest <path>`.
+The execution platform's declared Bash (`//bazel/tools:posix_runtime_type`) runs the gate with no inherited environment, a private HOME and TMPDIR, and that runtime's `bin/` as the only directory of PATH: jq, base64, GNU `find`, `cp`, `env` and `mktemp` are its declared files.
 The target installs no checker through mise and reads no registry state.
 
 jv validates the native manifest against `.github/ci-tools.schema.json`.
@@ -296,10 +298,19 @@ It uses GNU `find`, checked GNU `base64` calls and jq.
 Required read, encoding, write and subprocess failures stop before policy evaluation.
 An arbitrary scanned file with invalid UTF-8 is a named skip, not an empty successful read.
 The gate rejects a malformed report, a missing namespace, a zero-rule evaluation or a process/result mismatch.
-The [development prerequisites](../../README.md#development) also apply to direct script use.
+The [development prerequisites](../../README.md#development) also apply to direct script use, where `bash .github/scripts/check-ci-tools.sh` runs the jv and conftest PATH names; `--jv` or `--conftest` names another executable, and one that is empty or names no executable file refuses.
 
 Run the native target with `bazel test --config=ci //.github/scripts:check_ci_tools`.
 The independent model-tool Conftest preparation and the copier's lazy ORAS bootstrap remain separate installation paths.
+
+### The native pin check
+
+`//:check_tool_pins` runs one `conftest test --combine --namespace native_tool_pins` over the policy `rules/conftest/tool-pins/native_tool_pins.rego`, and judges together the resolution record (`@<repository>//:resolution.v1.json`) of each checker release, the configured bindings `//bazel/quality:consumer_bindings` reports for the eight payloads it names, its own binding, and the Bun and Go locks.
+A checker release is a `ci_tool` with `native_checker`: actionlint, Conftest, golangci-lint, jv and ShellCheck, each with its four Linux and Darwin rows.
+Its record names the archive digest, the source that served it, the executable's SHA-256 and what identifies the release: the version command's output, or for jv, which prints no release version, a schema execution that allows one instance and refuses another.
+A payload whose target returns no `QualityCheckInfo` is an incomplete graph, and the check fails; it never passes a subset.
+The target is manual and no configuration names it.
+`bazel build --output_groups=pin_inputs //:check_tool_pins` writes the documents the policy reads without judging them, and `bazel test --config=ci //:check_tool_pins` judges them.
 
 
 ## Why the Azure CLI lock check reads two files

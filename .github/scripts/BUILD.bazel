@@ -1,4 +1,5 @@
 load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/quality:defs.bzl", "ci_tools_check")
 load("//bazel/sh:defs.bzl", "NESTED_BAZEL_ENV", "NESTED_BAZEL_ENV_INHERIT", "harness_test", "step_test")
 
 # The shell harnesses of .github/scripts: one harness_test per *.test.sh that a job runs, each
@@ -1084,6 +1085,7 @@ step_test(
         "no-sandbox",
     ],
     tools = _LINT_TOOLS,
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # "Check each image stage copies every file its Bun builds read": check-image-build-inputs.sh,
@@ -1235,20 +1237,15 @@ harness_test(
 )
 
 # "Check every tool asset of .github/ci-tools.yaml agrees with its pin": it reads every file under
-# .github and each file a row names as its pin.
-harness_test(
+# .github and each file a row names as its pin, every tracked file being an input of its native
+# action, which runs check-ci-tools.sh with the jv and Conftest of their ci_tool repositories
+# (bazel/quality/defs.bzl, ci_tools_check). //:check_tool_pins reads its configured binding.
+ci_tools_check(
     name = "check_ci_tools",
-    src = "check-ci-tools.sh",
-    checkout = True,
-    data = ["//:tree"],
-    tags = [
-        "manual",
-        "no-sandbox",
-    ],
-    tools = [
-        "conftest",
-        "jv",
-    ],
+    entry = "check-ci-tools.sh",
+    tags = ["manual"],
+    tree = "//:tree",
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # "Check every remote action is pinned to a commit SHA, and every setup-go step reads Go from
@@ -1382,6 +1379,7 @@ step_test(
         "no-sandbox",
     ],
     tools = ["go"],
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # "Dispatch reaches Envoy through public packages": lint's boundary step, with the same
@@ -1468,6 +1466,7 @@ step_test(
         "requires-network",
     ],
     tools = ["go"],
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # "Check the legion release's version paths cover every package the binary links": go list over
@@ -1582,6 +1581,7 @@ step_test(
         "manual",
         "no-sandbox",
     ],
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # "Check every shell file the change adds or edits with ShellCheck at error severity":
@@ -1605,6 +1605,7 @@ step_test(
         "bazel_pins",
         "shellcheck",
     ],
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # The public private-name scan, the second job of the lint job's workflow before (it walks every
@@ -1724,6 +1725,7 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
+    visibility = ["//bazel/quality:__pkg__"],
 )
 
 # Job ci-filters, the third check: no command or self-starting test binary links

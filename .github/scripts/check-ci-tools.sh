@@ -30,12 +30,37 @@
 # Conftest status 0 with no failures passes; status 1 with failures is a domain denial.
 # Engine, read, malformed-report and zero-rule failures are evaluation failures.
 # The expected main namespace must evaluate at least one rule.
-# Run from anywhere: bash .github/scripts/check-ci-tools.sh
+# Run from anywhere: bash .github/scripts/check-ci-tools.sh [--jv <executable>] [--conftest <executable>]
+# With no option it runs the jv and conftest that PATH names. An option names the executable to
+# run instead, as //.github/scripts:check_ci_tools passes the configured executables of its jv
+# and conftest ci_tool repositories; an option whose path is empty or names no executable file
+# refuses, whatever PATH holds. The gate hands ci-tools-inputs.sh the Conftest it runs.
 set -euo pipefail
+usage='usage: check-ci-tools.sh [--jv <executable>] [--conftest <executable>]'
+declare -A given=()
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --jv | --conftest)
+      [[ $# -ge 2 ]] || { printf 'check-ci-tools: %s takes an executable path; %s\n' "$1" "$usage" >&2; exit 1; }
+      path=$2
+      [[ -z $path || $path == /* ]] || path=$PWD/$path
+      [[ -n $path && -f $path && -x $path ]] ||
+        { printf "check-ci-tools: %s '%s' names no executable file\n" "$1" "$2" >&2; exit 1; }
+      given[${1#--}]=$path
+      shift 2
+      ;;
+    *) printf 'check-ci-tools: unknown argument %s; %s\n' "$1" "$usage" >&2; exit 1 ;;
+  esac
+done
 cd "$(dirname "$0")/../.."
 for tool in jv conftest jq base64; do
+  [[ ! ${given[$tool]+set} ]] || continue
   command -v "$tool" > /dev/null || { printf 'check-ci-tools: missing required tool: %s\n' "$tool" >&2; exit 1; }
 done
+jv=${given[jv]:-$(command -v jv)}
+conftest=${given[conftest]:-$(command -v conftest)}
+[[ $jv == /* ]] || jv=$PWD/$jv
+[[ $conftest == /* ]] || conftest=$PWD/$conftest
 CI_TOOLS=.github/ci-tools.yaml
 SCHEMA=.github/ci-tools.schema.json
 POLICY=rules/conftest/ci-tools
@@ -44,17 +69,17 @@ INPUTS=.github/scripts/ci-tools-inputs.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failed=0
-if ! jv "$SCHEMA" "$CI_TOOLS" > "$work/jv.out" 2>&1; then
+if ! "$jv" "$SCHEMA" "$CI_TOOLS" > "$work/jv.out" 2>&1; then
   printf '::error file=%s::%s refuses the native %s, or cannot read it; locations are manifest JSON pointers.\n' "$SCHEMA" "$SCHEMA" "$CI_TOOLS" >&2
   cat "$work/jv.out" >&2
   failed=1
 fi
-if ! bash "$INPUTS" "$work"; then
+if ! bash "$INPUTS" "$work" "$conftest"; then
   printf '::error file=%s::native input preparation failed; no successful policy evaluation is claimed\n' "$INPUTS" >&2
   exit 1
 fi
 policy_status=0
-conftest test --combine --no-color --show-builtin-errors --output json \
+"$conftest" test --combine --no-color --show-builtin-errors --output json \
   --policy "$POLICY" --policy "$PAIRING" --data "$work/facts.json" \
   "$CI_TOOLS" packages/daemon/docker/worker.Dockerfile \
   > "$work/verdict.json" 2> "$work/conftest.stderr" || policy_status=$?

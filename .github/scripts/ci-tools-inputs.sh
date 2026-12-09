@@ -2,22 +2,28 @@
 # Prepare only filesystem bytes, inventories, directory/file identity and a successful own-URL
 # answer. jv and Conftest read the manifest natively; this script creates no manifest view.
 # Run as an independent process: a caller's conditional must not disable this errexit boundary.
+# Its Conftest is the absolute executable its caller runs (check-ci-tools.sh passes its own),
+# never one PATH names.
 # GNU find supplies one NUL inventory; checked GNU base64 encodes each filename and body
 # before jq reads them. The original listing and a separate byte-copy survive until framing,
 # UTF-8 filename identity and bidirectional completeness pass, before map reduction.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-[[ $# == 1 && -d $1 ]] || { echo 'usage: ci-tools-inputs.sh <existing-work-directory>' >&2; exit 1; }
+[[ $# == 2 && -d $1 && $2 == /* && -f $2 && -x $2 ]] ||
+  { echo 'usage: ci-tools-inputs.sh <existing-work-directory> <absolute conftest executable>' >&2; exit 1; }
 work=$1
+conftest=$2
 fail() { printf 'preparation error: %s\n' "$*" >&2; exit 1; }
 manifest=.github/ci-tools.yaml
 worker=packages/daemon/docker/worker.Dockerfile
 if [[ -e .bazelversion ]]; then bazel_present=true; else bazel_present=false; fi
 
-conftest parse --parser yaml "$manifest" > "$work/manifest.json" || fail "$manifest: conftest parse failed"
+"$conftest" parse --parser yaml "$manifest" > "$work/manifest.json" || fail "$manifest: conftest parse failed"
 jq -e 'type == "object" and (.tools | type == "array") and ((.no_second_source // []) | type == "array")' \
   "$work/manifest.json" > /dev/null || fail "$manifest: expected one native object with tools and no_second_source arrays"
-find .github -xtype f -print0 > "$work/scan.expected" || fail 'find failed listing .github'
+# -H follows .github itself where it is a link to the directory, as it is in an unsandboxed Bazel
+# action's execroot; every link below it stays a link, read as the file it names (-xtype f).
+find -H .github -xtype f -print0 > "$work/scan.expected" || fail 'find failed listing .github'
 # Keep the original discovery independent of loaded records, with a separate load-stream file.
 cp -- "$work/scan.expected" "$work/scan.read" || fail '.github: copying original inventory to scan.read failed'
 

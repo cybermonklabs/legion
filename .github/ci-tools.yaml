@@ -1138,3 +1138,106 @@ pins:
     url: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.xz
     digest: 12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
     digest_of: the release tarball shellcheck-v0.11.0.linux.aarch64.tar.xz, whole
+
+  # The rows below are native checker releases: a ci_tool of MODULE.bazel with native_checker
+  # (bazel/tools/repositories.bzl) names a checker's four rows, Linux and Darwin on amd64 and
+  # arm64, requires all four, at one release, before it fetches the one for its host, and
+  # //:check_tool_pins holds each to its release's asset address. A Darwin row is fetched only on
+  # a macOS host, and no CI configuration runs on one, so CI reads those rows as text alone. No
+  # job installs any of them. Each digest is the one GitHub records for the release asset; where
+  # the release publishes a checksum file, the row says so, and that file gives the same digest.
+
+  # ShellCheck for macOS, the release of the shellcheck row, for the native shellcheck checker.
+  - name: shellcheck-darwin
+    version: 0.11.0
+    url: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.x86_64.tar.xz
+    digest: 3c89db4edcab7cf1c27bff178882e0f6f27f7afdf54e859fa041fca10febe4c6
+    digest_of: the release tarball shellcheck-v0.11.0.darwin.x86_64.tar.xz, whole
+
+  - name: shellcheck-darwin-aarch64
+    version: 0.11.0
+    url: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.aarch64.tar.xz
+    digest: 56affdd8de5527894dca6dc3d7e0a99a873b0f004d7aabc30ae407d3f48b0a79
+    digest_of: the release tarball shellcheck-v0.11.0.darwin.aarch64.tar.xz, whole
+
+  # Conftest for macOS, the release of the conftest row of `tools:`. The release's checksums.txt
+  # gives each digest.
+  - name: conftest-darwin
+    version: 0.71.1
+    url: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Darwin_x86_64.tar.gz
+    digest: a309853b5763c18486768157442d440248ee683b20a2aa1f6b28214e818bd780
+    digest_of: the release tarball conftest_0.71.1_Darwin_x86_64.tar.gz, whole
+
+  - name: conftest-darwin-aarch64
+    version: 0.71.1
+    url: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Darwin_arm64.tar.gz
+    digest: e1cc50d2590b6c5e3da6912666a71264bae82d60bdd62d7ae2b99971ccc8eedd
+    digest_of: the release tarball conftest_0.71.1_Darwin_arm64.tar.gz, whole
+
+  # jv for macOS, the release of the jv row of `tools:`. The release publishes an MD5 file for
+  # each tarball, which agrees with these bytes, and no SHA-256 file.
+  - name: jv-darwin
+    version: 6.0.3
+    url: https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-darwin-amd64.tar.gz
+    digest: f41e3541d0ba2b5f628d1a04701db3acefcf6aa1feb5c28e10f446dfc584952d
+    digest_of: the release tarball jv-v6.0.3-darwin-amd64.tar.gz, whole
+
+  - name: jv-darwin-aarch64
+    version: 6.0.3
+    url: https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-darwin-arm64.tar.gz
+    digest: d5962c5a7abe0c82be6b69bbed6bd5c9883462f13e0353ddca9878c46ec6ed6f
+    digest_of: the release tarball jv-v6.0.3-darwin-arm64.tar.gz, whole
+
+  # actionlint, the release of the actionlint image row of .github/ci-images.yaml, for the native
+  # actionlint checker on its four platforms. The release's actionlint_1.7.12_checksums.txt gives
+  # each digest.
+  - name: actionlint
+    version: 1.7.12
+    url: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+    digest: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    digest_of: the release tarball actionlint_1.7.12_linux_amd64.tar.gz, whole
+
+  - name: actionlint-aarch64
+    version: 1.7.12
+    url: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_arm64.tar.gz
+    digest: 325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
+    digest_of: the release tarball actionlint_1.7.12_linux_arm64.tar.gz, whole
+
+  - name: actionlint-darwin
+    version: 1.7.12
+    url: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_amd64.tar.gz
+    digest: 5b44c3bc2255115c9b69e30efc0fecdf498fdb63c5d58e17084fd5f16324c644
+    digest_of: the release tarball actionlint_1.7.12_darwin_amd64.tar.gz, whole
+
+  - name: actionlint-darwin-aarch64
+    version: 1.7.12
+    url: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_arm64.tar.gz
+    digest: aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f
+    digest_of: the release tarball actionlint_1.7.12_darwin_arm64.tar.gz, whole
+
+  # golangci-lint, the release tools/quality/internal/tools/golangci.go's GolangciVersion names,
+  # for the native golangci-lint checker on its four platforms. The release's
+  # golangci-lint-2.15.0-checksums.txt gives each digest.
+  - name: golangci-lint
+    version: 2.15.0
+    url: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz
+    digest: 9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea
+    digest_of: the release tarball golangci-lint-2.15.0-linux-amd64.tar.gz, whole
+
+  - name: golangci-lint-aarch64
+    version: 2.15.0
+    url: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-arm64.tar.gz
+    digest: b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998
+    digest_of: the release tarball golangci-lint-2.15.0-linux-arm64.tar.gz, whole
+
+  - name: golangci-lint-darwin
+    version: 2.15.0
+    url: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-darwin-amd64.tar.gz
+    digest: 767b899a28285e88ded2823d5dcc4bc5ef681173eb2d80f029a7b17ee4ece3b8
+    digest_of: the release tarball golangci-lint-2.15.0-darwin-amd64.tar.gz, whole
+
+  - name: golangci-lint-darwin-aarch64
+    version: 2.15.0
+    url: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-darwin-arm64.tar.gz
+    digest: d1e409481a8ca846c4bc97e781eb5cb1bd5c23353a0b3977a1cbda1b1b6447d5
+    digest_of: the release tarball golangci-lint-2.15.0-darwin-arm64.tar.gz, whole

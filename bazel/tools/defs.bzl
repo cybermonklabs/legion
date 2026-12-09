@@ -23,28 +23,38 @@ before the test starts:
   none, as bazel/bun/runner.sh places it in its copy, so no job installs the workspace's packages.
 A target's env wins over a --test_env of the same name, so .bazelrc passes none of these.
 
+A tool a native action runs (bazel/quality/defs.bzl) has a `resolution` or a `native_kind` too,
+and tool_attributes' native_tools names its executable, its resolution record and the kind of
+its owner: `resolution` is the resolution.v1.json of a native_checker ci_tool repository, a
+release a row pins on every platform (kind `release`), and `native_kind` names another owner,
+the Go SDK (`go_sdk`) or the Bun of .bun-version (`bun`). Neither field changes data or env.
+
 go_tools gives a go_test that names no `tools` the tools of its module's tests.
 """
 
-# Each tool: `path`, the executables first on PATH; `files` and `dirs`, the variables above.
+# Each tool: `path`, the executables first on PATH; `files` and `dirs`, the variables above;
+# `resolution` and `native_kind`, the native binding above.
 TOOLS = {
+    "actionlint": struct(path = ["@actionlint//:actionlint"], resolution = "@actionlint//:resolution.v1.json"),
     "bazel_cache": struct(files = {"BAZEL_CACHE": "//tools/bazelci/cmd/bazel-cache"}),
     "bazel_pins": struct(files = {"BAZEL_PINS": "//tools/bazelci/cmd/bazel-pins"}),
     "bazel_remote": struct(files = {"BAZEL_REMOTE_BIN": "@bazel_remote//:bazel-remote"}),
-    "bun": struct(path = ["@bun//:bun"]),
+    "bun": struct(path = ["@bun//:bun"], native_kind = "bun"),
     "bun_checkout": struct(files = {"LEGION_BUN_CHECKOUT_INSTALL": "@bun_deps//:install_fields.json"}),
     "changie": struct(path = ["@changie//:changie"]),
     "chromium": struct(dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium//:browsers"}),
     "claude": struct(files = {"LEGION_TEST_CLAUDE": "@claude_code//:claude"}),
-    "conftest": struct(path = ["@conftest//:conftest"]),
+    "conftest": struct(path = ["@conftest//:conftest"], resolution = "@conftest//:resolution.v1.json"),
     "crane": struct(path = ["@crane//:crane"]),
     "envoy_stack": struct(dirs = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_bin"}),
     "gh": struct(path = ["@gh//:gh"]),
-    "go": struct(path = ["//bazel/tools:go"]),
+    "go": struct(path = ["//bazel/tools:go"], native_kind = "go_sdk"),
+    "gofmt": struct(path = ["//bazel/tools:gofmt"], native_kind = "go_sdk"),
     "go_licenses": struct(files = {"GO_LICENSES_BIN": "//tools:go_licenses"}),
+    "golangci_lint": struct(path = ["@golangci_lint//:golangci-lint"], resolution = "@golangci_lint//:resolution.v1.json"),
     "helm": struct(path = ["@helm//:helm"]),
     "jj": struct(path = ["@jj//:jj"]),
-    "jv": struct(path = ["@jv//:jv"]),
+    "jv": struct(path = ["@jv//:jv"], resolution = "@jv//:resolution.v1.json"),
     "lean": struct(path = ["@lean_toolchain//:lake"]),
     "legion_carry": struct(files = {"LEGION_CARRY_BIN": "//tools/moves/cmd/legion-carry"}),
     "mise": struct(path = ["@mise//:mise"]),
@@ -55,7 +65,7 @@ TOOLS = {
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     "pulumi": struct(path = ["@pulumi//:pulumi"], files = {"ENVOY_INFRA_DOCKER_PLUGIN": "@pulumi_docker//:tarball"}),
     "quint": struct(path = ["@quint//:quint"], dirs = {"QUINT_HOME": "@quint_evaluator//:root"}),
-    "shellcheck": struct(path = ["@shellcheck//:shellcheck"]),
+    "shellcheck": struct(path = ["@shellcheck//:shellcheck"], resolution = "@shellcheck//:resolution.v1.json"),
     "tmux": struct(path = ["@tmux//:tmux"]),
     "uv": struct(files = {"LEGION_TEST_UV": "@uv//:uv"}),
     "zsh": struct(path = ["@zsh//:zsh"], files = {"LEGION_TEST_ZSH": "@zsh//:zsh"}),
@@ -85,18 +95,28 @@ def tool_attributes(tools):
       tools: names of TOOLS.
 
     Returns:
-      struct(data, env): the labels to add to the target's data, and the variables to add to its
-      env, which hold runfiles paths that //bazel/tools:with_tools makes absolute.
+      struct(data, env, native_tools): the labels to add to the target's data, and the variables
+      to add to its env, which hold runfiles paths that //bazel/tools:with_tools makes absolute;
+      and for each tool with a native binding, its executable label, resolution label (None but
+      for a release), owner kind and runtime labels, for a native rule's configured attributes.
     """
     data = []
     path = []
     files = {}
     dirs = {}
+    native_tools = {}
     for name in tools:
         tool = TOOLS.get(name)
         if tool == None:
             fail("no tool %s: bazel/tools/defs.bzl's TOOLS names %s" % (name, ", ".join(sorted(TOOLS.keys()))))
         path.extend(getattr(tool, "path", []))
+        if hasattr(tool, "resolution") or hasattr(tool, "native_kind"):
+            native_tools[name] = struct(
+                executable = tool.path[0],
+                resolution = getattr(tool, "resolution", None),
+                kind = getattr(tool, "native_kind", "release"),
+                runtime = getattr(tool, "path", []) + getattr(tool, "files", {}).values() + getattr(tool, "dirs", {}).values(),
+            )
         files.update(getattr(tool, "files", {}))
         dirs.update(getattr(tool, "dirs", {}))
     env = {}
@@ -113,15 +133,25 @@ def tool_attributes(tools):
     for label in path + files.values() + dirs.values():
         if label not in data:
             data.append(label)
-    return struct(data = data, env = env)
+    return struct(data = data, env = env, native_tools = native_tools)
 
 def _go_sdk_tool_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     files = depset([sdk.go, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers])
-    return [DefaultInfo(files = depset([sdk.go]), runfiles = ctx.runfiles(transitive_files = files))]
+    executable = sdk.go
+    if ctx.attr.tool == "gofmt":
+        matches = [file for file in sdk.tools.to_list() if file.basename in ["gofmt", "gofmt.exe"] and file.dirname == sdk.go.dirname]
+        if len(matches) != 1:
+            fail("the selected Go SDK must contain exactly one bin/gofmt: %s" % matches)
+        executable = matches[0]
+    return [
+        DefaultInfo(files = depset([executable]), runfiles = ctx.runfiles(transitive_files = files)),
+        OutputGroupInfo(root_file = depset([sdk.root_file])),
+    ]
 
 go_sdk_tool = rule(
     implementation = _go_sdk_tool_impl,
+    attrs = {"tool": attr.string(default = "go", values = ["go", "gofmt"])},
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "The go command of the Go SDK Bazel fetched for go.work's go line, with gofmt beside it, and the SDK's files in its runfiles.",
+    doc = "The go command (or, with tool = \"gofmt\", the gofmt beside it) of the Go SDK Bazel fetched for go.work's go line, the SDK's files in its runfiles, and its root file in the root_file output group.",
 )
