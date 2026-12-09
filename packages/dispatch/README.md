@@ -51,6 +51,10 @@ A later document review does not change that result.
 Only an approved choice has a green tick.
 Other recorded choices use the ink.
 
+An untitled agent reads as "An agent" in the card's author and waiting-on lines.
+An approval mark keeps its state when this build does not know the gate step's name.
+Only the unknown step name is omitted.
+
 The priority control uses its page header's P0 mark.
 Today's issue page and the Inbox use the square.
 The new issue page uses the bars.
