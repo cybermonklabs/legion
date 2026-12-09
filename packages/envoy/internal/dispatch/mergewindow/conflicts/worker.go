@@ -46,9 +46,8 @@ const (
 const maxResponseBytes = maxQuestions*(6*(maxAnswerFileBytes+maxAnswerErrorBytes)+4<<10) + 1<<10
 
 // deadlineMargin is how long before a forward-merge request's deadline the worker writes its
-// response: the time the response has to reach a caller whose call ends at that deadline. A serial
-// test shortens it through export_test.go's SetDeadlineMargin.
-var deadlineMargin = 5 * time.Second
+// response: the time the response has to reach a caller whose call ends at that deadline.
+const deadlineMargin = 5 * time.Second
 
 // Verdict is one question's answer.
 type Verdict string
@@ -168,6 +167,23 @@ type handler struct {
 	// forwarding counts the goroutines that run the pair work of forward-merge requests with a
 	// deadline, work that can outlive its request's response (forwardBy).
 	forwarding sync.WaitGroup
+	// clock is what forwardBy reads a forward-merge request's arrival on and arms its work's deadline
+	// on, both: nil in every handler NewHandler and NewUnchangedHandler make, for the time package's
+	// own clock, and a test's clocktest.Fake in a handler export_test.go's NewHandlerOn makes. It is
+	// set before the handler serves, and never after.
+	clock deadlineClock
+	// observePut is nil but in a handler NewHandlerOn makes, for a test: the put of a forward-merge
+	// request with a deadline (forwardAnswers.put) tells it each pair it was handed an answer for
+	// and whether it kept that answer.
+	observePut func(k int, kept bool)
+}
+
+// deadlineClock is the part of internal/clock's Clock, with the same signatures, that forwardBy
+// reads (handler.clock), so clock.Real and a clocktest.Fake fit it. The worker builds from the
+// standard library alone (docker/merge-window.Dockerfile), so it imports no clock package.
+type deadlineClock interface {
+	Now() time.Time
+	WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc)
 }
 
 // NewHandler serves the worker's API: POST /v1/conflicts, POST /v1/forward-merges and GET
@@ -634,7 +650,7 @@ func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	started := time.Now()
-	response := ForwardMergeResponse{Answers: h.forwardBy(r.Context(), req, started)}
+	response := ForwardMergeResponse{Answers: h.forwardBy(r.Context(), req)}
 	failed := 0
 	for _, a := range response.Answers {
 		if a.Error != "" {
@@ -647,22 +663,28 @@ func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 }
 
 // forwardBy answers each pair of req, in the request's order (forwardAll), by req.Deadline as
-// ForwardMergeRequest says, now being the moment the request arrived. Where it has a moment to
-// answer by still ahead, the pair work, prepareAll's fetch included, runs on a goroutine of its
-// own (h.forwarding), under a context that ends at that moment: work that still waits for the
-// fetch lock, the store, a comparison slot, another request's re-merge of the same merge, or a
-// git, is off the response's path, and stops at its next point of cancellation. The answers are
-// taken (forwardAnswers) once every pair has one or that context has ended, whichever comes first.
-func (h *handler) forwardBy(ctx context.Context, req ForwardMergeRequest, now time.Time) []ForwardMergeAnswer {
-	if req.Deadline.IsZero() || !req.Deadline.After(now) {
+// ForwardMergeRequest says, reading the moment the request arrived, and making the context that
+// ends at the moment to answer by, on h.clock. Where it has a moment to answer by still ahead, the
+// pair work, prepareAll's fetch included, runs on a goroutine of its own (h.forwarding), under that
+// context: work that still waits for the fetch lock, the store, a comparison slot, another
+// request's re-merge of the same merge, or a git, is off the response's path, and stops at its
+// next point of cancellation. The answers are taken (forwardAnswers) once every pair has one or
+// that context has ended, whichever comes first.
+func (h *handler) forwardBy(ctx context.Context, req ForwardMergeRequest) []ForwardMergeAnswer {
+	now, withDeadline := time.Now, context.WithDeadline
+	if h.clock != nil {
+		now, withDeadline = h.clock.Now, h.clock.WithDeadline
+	}
+	arrived := now()
+	if req.Deadline.IsZero() || !req.Deadline.After(arrived) {
 		answers := make([]ForwardMergeAnswer, len(req.Pairs))
 		h.forwardAll(ctx, req, func(k int, a ForwardMergeAnswer) { answers[k] = a })
 		return answers
 	}
 	respondBy := req.Deadline.Add(-deadlineMargin)
-	answers := &forwardAnswers{answers: make([]ForwardMergeAnswer, len(req.Pairs)), answered: make([]bool, len(req.Pairs))}
-	if respondBy.After(now) {
-		work, cancel := context.WithDeadline(ctx, respondBy)
+	answers := &forwardAnswers{observe: h.observePut, answers: make([]ForwardMergeAnswer, len(req.Pairs)), answered: make([]bool, len(req.Pairs))}
+	if respondBy.After(arrived) {
+		work, cancel := withDeadline(ctx, respondBy)
 		defer cancel()
 		answers.work = work
 		done := make(chan struct{})
@@ -685,7 +707,9 @@ func (h *handler) forwardBy(ctx context.Context, req ForwardMergeRequest, now ti
 // deadline (take).
 type forwardAnswers struct {
 	// work is the pair work's context, nil where no work runs, and then nothing puts.
-	work     context.Context
+	work context.Context
+	// observe is the handler's observePut, nil in production.
+	observe  func(k int, kept bool)
 	mu       sync.Mutex
 	answers  []ForwardMergeAnswer
 	answered []bool
@@ -693,12 +717,18 @@ type forwardAnswers struct {
 
 // put keeps a, pair k's answer, unless work has ended. It reads work's end under the lock take
 // holds, and a pair's work that work's end stopped answers that end only once work.Err() reports
-// it, so put drops such an answer whether it comes before take or after.
+// it, so put drops such an answer whether it comes before take or after. Once it has let the lock
+// go, it tells observe, where set, whether it kept a: what observe does decides nothing put keeps,
+// and holds up neither take nor another pair's put.
 func (c *forwardAnswers) put(k int, a ForwardMergeAnswer) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.work.Err() == nil {
+	kept := c.work.Err() == nil
+	if kept {
 		c.answers[k], c.answered[k] = a, true
+	}
+	c.mu.Unlock()
+	if c.observe != nil {
+		c.observe(k, kept)
 	}
 }
 

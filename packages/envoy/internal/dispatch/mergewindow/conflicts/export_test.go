@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // SetMaintainEvery makes each repository start a maintenance pass after every n fetches,
@@ -113,19 +115,33 @@ func PauseRemerge(t testing.TB, merge string) (reached <-chan struct{}, release 
 	return stopped, release
 }
 
-// SetDeadlineMargin makes the worker answer a forward-merge request margin before its deadline
-// until t ends. A test that calls it stays serial: deadlineMargin is the package's.
-// The test registers its pair-work cleanup after this call, so the work ends before the margin is restored.
-func SetDeadlineMargin(t testing.TB, margin time.Duration) {
-	t.Helper()
-	old := deadlineMargin
-	deadlineMargin = margin
-	t.Cleanup(func() { deadlineMargin = old })
+// DeadlineMargin is deadlineMargin: how long before a forward-merge request's deadline the worker
+// writes its response.
+const DeadlineMargin = deadlineMargin
+
+// NewHandlerOn is NewHandler whose forward-merge requests read their arrival on c and make the
+// context of their pair work, which ends at the moment to answer by, on c too (forwardBy): a
+// clocktest.Fake, which reaches that moment only where the test moves it. Where observe is not nil,
+// the collector of the answers of a request with a deadline (forwardAnswers.put) tells it the index
+// of each pair it was handed an answer for and whether it kept that answer, once it has let its
+// lock go. observe runs on the goroutine of that pair's work, which waits for it, so it must return
+// at once. Both are set before the handler serves.
+func NewHandlerOn(gitDir, origin string, parallel int, c clock.Clock, observe func(k int, kept bool)) http.Handler {
+	h := newHandler(gitDir, origin, parallel, false)
+	h.clock, h.observePut = c, observe
+	return h
 }
 
 // SetGitWaitDelay bounds a git command's wait for output after its context ends or it exits by
-// delay until t ends. A test that calls it stays serial: gitWaitDelay is the package's.
-// The test registers its pair-work cleanup after this call, so the work ends before the delay is restored.
+// delay until t ends. A test that calls it stays serial: gitWaitDelay is the package's, and each
+// git command of every handler reads it (execute). Its restore runs after each cleanup the test
+// registers after this call, so the test registers there the cleanups that end every goroutine of
+// its handlers that can still run git, in this order: server.Close (httptest.Server), which waits
+// for each request the server still answers, whose comparisons and forward merges with no deadline
+// run git on the request's own goroutine; then WaitForwardMerges, for the pair work that a
+// forward-merge request with a deadline left running past its response; then WaitMaintenance, for
+// the maintenance passes that a request or that pair work started, which neither of the others
+// waits for.
 func SetGitWaitDelay(t testing.TB, delay time.Duration) {
 	t.Helper()
 	old := gitWaitDelay
@@ -134,8 +150,9 @@ func SetGitWaitDelay(t testing.TB, delay time.Duration) {
 }
 
 // WaitForwardMerges waits for the pair work of every forward-merge request with a deadline that h,
-// a handler NewHandler made, has answered to end, the work that ran on after its response among
-// it (forwardBy). Its caller calls it while h answers no request.
+// a handler NewHandler or NewHandlerOn made, has answered to end, the work that ran on after its
+// response among it (forwardBy). Its caller calls it while h answers no request. It waits for no
+// maintenance pass that work started (WaitMaintenance).
 func WaitForwardMerges(h http.Handler) {
 	h.(*handler).forwarding.Wait()
 }

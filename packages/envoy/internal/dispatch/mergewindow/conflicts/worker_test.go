@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -697,30 +698,35 @@ func TestForwardMergesKeepsTheAnswersOfEveryRequestThatCompleted(t *testing.T) {
 	}
 }
 
-// deadlineMargin is the response margin these serial deadline tests set in the worker.
-const deadlineMargin = 100 * time.Millisecond
+// workerArrival is the moment the worker's clock in a deadline test, a clocktest.Fake
+// (conflicts.NewHandlerOn), reads as the test's request with a deadline arrives.
+var workerArrival = time.Date(2030, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// deadlineSettle is how long after a test sends a forward-merge request with a deadline the
-// worker answers it, the deadline less deadlineMargin: the time each pair the test holds
-// nothing of has to finish, and a pair the test holds to reach its hold. Before such a request
-// the clone holds every pair's commits, so each runs three git commands before its re-merge.
-const deadlineSettle = 100 * time.Millisecond
+// deadlineAhead is how far past workerArrival the deadline of a deadline test's request is: past
+// conflicts.DeadlineMargin, so the worker still has a moment to answer by and runs the pair work
+// under a context that ends there. No time passes on the fake until the test moves it to that
+// moment, once what the test holds is held and the pairs it holds nothing of have answered.
+const deadlineAhead = time.Minute
 
 // TestADeadlineAnswersARemergeStillRunningWithAnError: a forward-merge request whose deadline comes
-// while the re-merge of one of its three pairs is held (conflicts.PauseRemerge) is answered before
-// that deadline. The held pair has an error answer that names the deadline and lists no conflict
-// merges, and the other two have the answers a request with no deadline gets, in the request's
-// order. The stopped re-merge keeps no verdict: once the hold is let go, the next request for that
-// pair re-merges it again and gets its answer.
+// while the re-merge of one of its three pairs is held (conflicts.PauseRemerge) is answered once the
+// worker's clock, a clocktest.Fake, reaches the deadline less the margin, before the deadline
+// itself. The test moves the fake there only once the held re-merge has reached its hold and the
+// other two pairs' answers have counted. The held pair has an error answer that names the deadline
+// and lists no conflict merges, and the other two have the answers a request with no deadline gets,
+// in the request's order. Once the hold is let go, the held pair's answer counts for nothing, and
+// the stopped re-merge keeps no verdict: the next request for that pair re-merges it again and gets
+// its answer.
 //
-// Not parallel: it sets the package variables deadlineMargin and remergePause.
+// Not parallel: it sets the package variable remergePause (conflicts.PauseRemerge).
 func TestADeadlineAnswersARemergeStillRunningWithAnError(t *testing.T) {
-	conflicts.SetDeadlineMargin(t, deadlineMargin)
 	o := mergewindowtest.NewOrigin(t)
 	base := o.SHA("main")
 	pairs := deadlinePairs(t, o)
 	want := forwardWithNoDeadline(t, o, base, pairs)
-	h := conflicts.NewHandler(t.TempDir(), o.URL(), len(pairs))
+	fake := clocktest.New(workerArrival)
+	puts := make(chan pairPut, len(pairs))
+	h := conflicts.NewHandlerOn(t.TempDir(), o.URL(), len(pairs), fake, observePuts(puts))
 	server := httptest.NewServer(h)
 	t.Cleanup(server.Close)
 	client := conflicts.NewClient(server.URL, server.Client())
@@ -728,32 +734,42 @@ func TestADeadlineAnswersARemergeStillRunningWithAnError(t *testing.T) {
 	// held pair's range here is empty, so nothing re-merges its merge yet.
 	forwardAnswered(t, client, base, []conflicts.ForwardMergePair{pairs[0], {From: pairs[1].To, To: pairs[1].To}, pairs[2]})
 	reached, release := conflicts.PauseRemerge(t, pairs[1].To)
-	// Release and join the pair work before PauseRemerge restores the shared pause.
+	// Before PauseRemerge restores the shared pause: let the held re-merge go, end the requests,
+	// then join the pair work, which WaitForwardMerges does once h answers no request.
 	t.Cleanup(func() {
 		release()
+		server.Close()
 		conflicts.WaitForwardMerges(h)
 	})
-	deadline := time.Now().Add(deadlineMargin + deadlineSettle)
-	ctx, cancel := context.WithDeadline(t.Context(), deadline)
-	defer cancel()
-	got, err := client.ForwardMerges(ctx, conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: pairs})
-	if err != nil {
-		t.Fatalf("the request with a deadline: %v", err)
+	deadline := workerArrival.Add(deadlineAhead)
+	called := forwardWithDeadline(t, client, base, pairs, deadline)
+	testwait.Receive(t, "the re-merge of "+pairs[1].To+" to reach its hold", reached)
+	counted := make(map[int]bool)
+	for range 2 {
+		put := testwait.Receive(t, "the answers of the pairs the test holds nothing of to count", puts)
+		counted[put.k] = put.kept
 	}
-	requireBefore(t, deadline)
-	select {
-	case <-reached:
-	default:
-		t.Fatalf("the re-merge of %s had not reached its hold by the response: this test held no re-merge", pairs[1].To)
+	if !counted[0] || !counted[2] {
+		t.Fatalf("the answers put, by pair, and whether each counted, before the worker's clock reached the moment to answer by: %v, want those of pairs 0 and 2, each counted", counted)
 	}
-	if len(got.Answers) != len(pairs) {
-		t.Fatalf("%d answers for %d pairs", len(got.Answers), len(pairs))
+	respondBy := deadline.Add(-conflicts.DeadlineMargin)
+	fake.AwaitArmedAt(t, "the pair work's deadline, the request's less the margin", respondBy)
+	fake.Set(respondBy)
+	got := testwait.Receive(t, "the response, once the worker's clock reached the moment to answer by", called)
+	if got.err != nil {
+		t.Fatalf("the request with a deadline: %v", got.err)
 	}
-	requireLateAnswer(t, got.Answers[1], pairs[1], deadline)
-	if kept := []conflicts.ForwardMergeAnswer{got.Answers[0], got.Answers[2]}; !forwardAnswersEqual(kept, []conflicts.ForwardMergeAnswer{want[0], want[2]}) {
+	if len(got.res.Answers) != len(pairs) {
+		t.Fatalf("%d answers for %d pairs", len(got.res.Answers), len(pairs))
+	}
+	requireLateAnswer(t, got.res.Answers[1], pairs[1], deadline)
+	if kept := []conflicts.ForwardMergeAnswer{got.res.Answers[0], got.res.Answers[2]}; !forwardAnswersEqual(kept, []conflicts.ForwardMergeAnswer{want[0], want[2]}) {
 		t.Fatalf("the answers of the pairs held nothing of:\n  got:  %+v\n  want: %+v", kept, []conflicts.ForwardMergeAnswer{want[0], want[2]})
 	}
 	release()
+	if put := testwait.Receive(t, "the held pair's answer, once its re-merge was let go", puts); put.k != 1 || put.kept {
+		t.Fatalf("pair %d's answer, put once the held re-merge was let go, counted: %t; want pair 1's, not counted, since the pair work's context had ended", put.k, put.kept)
+	}
 	again := forwardAnswered(t, client, base, pairs[1:2])
 	select {
 	case <-reached:
@@ -766,18 +782,20 @@ func TestADeadlineAnswersARemergeStillRunningWithAnError(t *testing.T) {
 }
 
 // TestADeadlineAnswersAPairBehindTheFetchLock: a forward-merge request whose pair waits for the
-// repository's fetch lock, which the test holds (conflicts.HoldFetch) past the request's deadline,
-// is answered before that deadline, with an error answer that names it. Once the test lets the
-// lock go, the pair's work ends with no fetch, since its context ended with the response, and the
-// next request for the pair fetches its commits and gets its answer.
-//
-// Not parallel: it sets the package variable deadlineMargin.
+// repository's fetch lock, which the test holds (conflicts.HoldFetch) from before the request until
+// after its response, is answered once the worker's clock, a clocktest.Fake, reaches the deadline
+// less the margin, before the deadline itself, with an error answer that names it. Nothing on the
+// pair work's way to that lock reads its context, so the work waits there whether the test's move
+// of the fake comes before it gets there or after. Once the test lets the lock go, the pair's work
+// ends with no fetch, since its context ended with the move, and the next request for the pair
+// fetches its commits and gets its answer.
 func TestADeadlineAnswersAPairBehindTheFetchLock(t *testing.T) {
-	conflicts.SetDeadlineMargin(t, deadlineMargin)
+	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
 	base := o.SHA("main")
-	h := conflicts.NewHandler(t.TempDir(), o.URL(), 1)
-	// Its cleanup runs after the lock's, which lets the held work go.
+	fake := clocktest.New(workerArrival)
+	h := conflicts.NewHandlerOn(t.TempDir(), o.URL(), 1, fake, nil)
+	// Its cleanup runs after the lock's, which lets the held work go, and the server's close.
 	t.Cleanup(func() { conflicts.WaitForwardMerges(h) })
 	server := httptest.NewServer(h)
 	t.Cleanup(server.Close)
@@ -792,18 +810,19 @@ func TestADeadlineAnswersAPairBehindTheFetchLock(t *testing.T) {
 	release := conflicts.HoldFetch(t, h, "o/r")
 	// The clone lacks m_far, so the pair's work waits for the lock to fetch it.
 	pair := conflicts.ForwardMergePair{From: base, To: o.SHA("m_far")}
-	deadline := time.Now().Add(deadlineMargin + deadlineSettle)
-	ctx, cancel := context.WithDeadline(t.Context(), deadline)
-	defer cancel()
-	got, err := client.ForwardMerges(ctx, conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: []conflicts.ForwardMergePair{pair}})
-	if err != nil {
-		t.Fatalf("the request with a deadline: %v", err)
+	deadline := workerArrival.Add(deadlineAhead)
+	called := forwardWithDeadline(t, client, base, []conflicts.ForwardMergePair{pair}, deadline)
+	respondBy := deadline.Add(-conflicts.DeadlineMargin)
+	fake.AwaitArmedAt(t, "the pair work's deadline, the request's less the margin", respondBy)
+	fake.Set(respondBy)
+	got := testwait.Receive(t, "the response, once the worker's clock reached the moment to answer by", called)
+	if got.err != nil {
+		t.Fatalf("the request with a deadline: %v", got.err)
 	}
-	requireBefore(t, deadline)
-	if len(got.Answers) != 1 {
-		t.Fatalf("%d answers for 1 pair", len(got.Answers))
+	if len(got.res.Answers) != 1 {
+		t.Fatalf("%d answers for 1 pair", len(got.res.Answers))
 	}
-	requireLateAnswer(t, got.Answers[0], pair, deadline)
+	requireLateAnswer(t, got.res.Answers[0], pair, deadline)
 	release()
 	testwait.Returns(t, "the pair's work, let go of the fetch lock, to end", func() { conflicts.WaitForwardMerges(h) })
 	if n := fetches() - fetched; n != 0 {
@@ -815,18 +834,20 @@ func TestADeadlineAnswersAPairBehindTheFetchLock(t *testing.T) {
 // TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay: a forward-merge pair whose re-merge
 // needs file contents the blobless clone lacks starts a lazy fetch, whose upload-pack is a stub the
 // clone's configuration names (remote.origin.uploadpack): the stub holds the output that git
-// merge-tree and that fetch share, and waits on a fifo the test holds. The request is answered
-// before its deadline, with an error answer that names it. git merge-tree, killed as the answers
-// are taken, returns once its wait for that output has run its bound (conflicts.SetGitWaitDelay),
-// while the stub still holds it, and the stopped re-merge keeps no verdict: once the stub is let
-// go, the next request for the pair runs git merge-tree again and gets its answer.
+// merge-tree and that fetch share, and waits on a fifo the test holds. Once the stub has started,
+// the test moves the worker's clock, a clocktest.Fake, to the deadline less the margin: that move
+// ends the pair work's context, which kills git merge-tree, and the request is answered with an
+// error answer that names the deadline. git merge-tree returns once its wait for that output has
+// run its bound (conflicts.SetGitWaitDelay), no sooner and not much later, while the stub still
+// holds it, and the stopped re-merge keeps no verdict: once the stub is let go, the next request
+// for the pair runs git merge-tree again and gets its answer.
 //
-// Not parallel: it sets the package variables deadlineMargin and gitWaitDelay.
+// Not parallel: it sets the package variable gitWaitDelay, and it bounds on the wall clock the span
+// from the move to git merge-tree's return, against that wait.
 func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
+	// os/exec's wait for the output runs on the wall clock, so the test shortens the worker's 10 s.
 	const gitWaitDelay = 100 * time.Millisecond
-	conflicts.SetDeadlineMargin(t, deadlineMargin)
 	conflicts.SetGitWaitDelay(t, gitWaitDelay)
-	meter := testwait.StartStallMeter(t)
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
 	main := o.SHA("main")
@@ -840,11 +861,19 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	o.Push(t, work, to)
 	pair := conflicts.ForwardMergePair{From: from, To: to}
 
-	h := conflicts.NewHandler(t.TempDir(), o.URL(), 1)
-	// Its cleanup runs after the fifo's close, which lets the stub go.
-	t.Cleanup(func() { conflicts.WaitForwardMerges(h) })
+	fake := clocktest.New(workerArrival)
+	puts := make(chan pairPut, 1)
+	h := conflicts.NewHandlerOn(t.TempDir(), o.URL(), 1, fake, observePuts(puts))
 	server := httptest.NewServer(h)
-	t.Cleanup(server.Close)
+	// Every git of h reads gitWaitDelay, so this cleanup, which runs after the fifo's close lets the
+	// stub go and before SetGitWaitDelay's restore, ends each goroutine of h that can still run
+	// git: the requests, then the pair work that outlives its response, then the maintenance passes
+	// either starts.
+	t.Cleanup(func() {
+		server.Close()
+		conflicts.WaitForwardMerges(h)
+		conflicts.WaitMaintenance(h)
+	})
 	client := conflicts.NewClient(server.URL, server.Client())
 	// The clone takes the pair's commits and trees and no file contents: a range of no commits
 	// re-merges nothing.
@@ -876,35 +905,47 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	}
 	before := mergeTrees()
 
-	deadline := time.Now().Add(deadlineMargin + deadlineSettle)
-	ctx, cancel := context.WithDeadline(t.Context(), deadline)
-	defer cancel()
-	got, err := client.ForwardMerges(ctx, conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: []conflicts.ForwardMergePair{pair}})
-	if err != nil {
-		t.Fatalf("the request with a deadline: %v", err)
-	}
-	requireBefore(t, deadline)
-	if len(got.Answers) != 1 {
-		t.Fatalf("%d answers for 1 pair", len(got.Answers))
-	}
-	requireLateAnswer(t, got.Answers[0], pair, deadline)
-	if _, err := os.Stat(started); err != nil {
-		t.Fatalf("the re-merge's lazy fetch had not started its upload-pack by the response (%v): this test held no output", err)
-	}
-	testwait.Until(t, "git merge-tree, killed while the stub holds its output, to return", func() (int64, bool) {
-		n := mergeTrees()
-		return n, n > before
+	deadline := workerArrival.Add(deadlineAhead)
+	called := forwardWithDeadline(t, client, base, []conflicts.ForwardMergePair{pair}, deadline)
+	testwait.Until(t, "the re-merge's lazy fetch to start its upload-pack, which holds git merge-tree's output", func() (string, bool) {
+		_, err := os.Stat(started)
+		return fmt.Sprint(err), err == nil
 	})
-	// The worker took the answers, which ended the re-merge's context, at the deadline less the
-	// margin.
-	took := testwait.OnTimeWithin(t, meter, "git merge-tree, once its context ended", deadline.Add(-deadlineMargin), gitWaitDelay, gitWaitDelay/10)
-	// Keep the original one-percent lower tolerance when the test shortens the delay.
-	if took < gitWaitDelay-gitWaitDelay/100 {
-		t.Fatalf("git merge-tree returned %s after its context ended, before its %s wait for its output ran out: nothing held that output, so this test held nothing", took, gitWaitDelay)
+	respondBy := deadline.Add(-conflicts.DeadlineMargin)
+	fake.AwaitArmedAt(t, "the pair work's deadline, the request's less the margin", respondBy)
+	// The meter starts here, and OnTimeWithin counts only the stalls between moved and git
+	// merge-tree's return, none of the setup's. moved is read before the move ends the context,
+	// and os/exec arms its wait for the output only once it sees that end.
+	meter := testwait.StartStallMeter(t)
+	moved := time.Now()
+	fake.Set(respondBy)
+	// From the move on the test waits here first, so it reads the end where the pair's answer is
+	// put, the step after git merge-tree returned, with no poll.
+	if put := testwait.Receive(t, "the held pair's answer, once git merge-tree returned", puts); put.k != 0 || put.kept {
+		t.Fatalf("pair %d's answer, put once git merge-tree returned, counted: %t; want pair 0's, not counted, since the move had ended the pair work's context", put.k, put.kept)
+	}
+	// Between the move and that put, the context's end reaching os/exec, the kill, the wait's
+	// timer, the close of the pipes and the pair's return each wait for a goroutine to run: a few
+	// ms in all, each wait shorter than the meter's 5 ms tick, which it does not count. 20 ms of
+	// slack covers them, a fifth of the 100 ms that a wait of twice its bound adds.
+	took := testwait.OnTimeWithin(t, meter, "git merge-tree, once the move ended its context", moved, gitWaitDelay, 20*time.Millisecond)
+	// A git merge-tree whose output was held the whole wait returns no sooner than gitWaitDelay
+	// after moved, since its wait begins after moved: a sooner return waited less than its bound,
+	// or for no held output.
+	if took < gitWaitDelay {
+		t.Fatalf("git merge-tree returned %s after the move ended its context, before its %s wait for its output ran out: its wait is shorter than its bound, or nothing held that output", took, gitWaitDelay)
 	}
 	if _, err := os.Stat(ended); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the stub had ended before git merge-tree returned (%v): this test held no output", err)
 	}
+	got := testwait.Receive(t, "the response, once the worker's clock reached the moment to answer by", called)
+	if got.err != nil {
+		t.Fatalf("the request with a deadline: %v", got.err)
+	}
+	if len(got.res.Answers) != 1 {
+		t.Fatalf("%d answers for 1 pair", len(got.res.Answers))
+	}
+	requireLateAnswer(t, got.res.Answers[0], pair, deadline)
 	letGo()
 	testwait.Until(t, "the stub, let go, to end", func() (string, bool) {
 		_, err := os.Stat(ended)
@@ -1622,11 +1663,43 @@ func forwardAnswered(t *testing.T, client *conflicts.Client, base string, pairs 
 	return r.Answers
 }
 
-// requireBefore fails t unless now is before deadline: the response it reads came before it.
-func requireBefore(t *testing.T, deadline time.Time) {
-	t.Helper()
-	if now := time.Now(); !now.Before(deadline) {
-		t.Fatalf("the response came at %s, not before the request's deadline %s", now.Format(time.RFC3339Nano), deadline.Format(time.RFC3339Nano))
+// forwardCall is what a call of Client.ForwardMerges answered.
+type forwardCall struct {
+	res conflicts.ForwardMergeResponse
+	err error
+}
+
+// forwardWithDeadline asks client, on a goroutine of its own, about pairs of o/r at base in a
+// request whose deadline is deadline, a moment of the worker's fake clock, and answers the channel
+// the call's result comes on. The call runs under t.Context(), which reports no deadline: on a
+// context that reports one, Client.ForwardMerges sends that deadline in place of the request's, and
+// a moment of the wall clock would reach the worker in place of the fake's. The call ends with t,
+// and the test's wait for its result is the wait the tests share (testwait.Receive).
+func forwardWithDeadline(t *testing.T, client *conflicts.Client, base string, pairs []conflicts.ForwardMergePair, deadline time.Time) <-chan forwardCall {
+	ctx := t.Context()
+	called := make(chan forwardCall, 1)
+	go func() {
+		res, err := client.ForwardMerges(ctx, conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: pairs, Deadline: deadline})
+		called <- forwardCall{res, err}
+	}()
+	return called
+}
+
+// pairPut is one answer the collector of a request's answers was handed (conflicts.NewHandlerOn's
+// observe): the pair's index, and whether the answer counted.
+type pairPut struct {
+	k    int
+	kept bool
+}
+
+// observePuts is an observe for conflicts.NewHandlerOn that sends each put on puts, and drops one
+// puts has no room for, so it returns at once and never holds up the pair work that calls it.
+func observePuts(puts chan<- pairPut) func(k int, kept bool) {
+	return func(k int, kept bool) {
+		select {
+		case puts <- pairPut{k, kept}:
+		default:
+		}
 	}
 }
 
