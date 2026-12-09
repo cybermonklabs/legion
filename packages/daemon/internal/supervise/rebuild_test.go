@@ -334,6 +334,7 @@ var rebuildFields = map[string]string{
 	"podLoad":                "kept: where the row records its process, since a load has a bound once started",
 	"askDelivered":           "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
 	"adoptionBackgroundHold": "kept: a refused claim write must not repeat an adoption hold log or notice",
+	"adoptionTurnHold":       "kept: a refused claim write must neither restart the delivery's turn wait nor repeat its notice",
 	"refusal":                "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":             "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
 	"rereadDropped":          "set by the rebuild: the events a read owed dropped, named when the read lands (D5)",

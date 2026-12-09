@@ -402,6 +402,15 @@ func (c Client) call(ctx context.Context, method, target string, body []byte, in
 // (redirectDrain) only where its declared length is unknown or no longer than that bound, and
 // closed unread otherwise, so a connection cut in it fails nothing.
 func (c Client) exchange(ctx context.Context, through *http.Client, method, target string, body []byte, into any, accept string) (status int, next, redirect string, headers http.Header, err error) {
+	var retainPrice func([]byte)
+	if accept == graphQLAccept {
+		if pricing, ok := through.Transport.(interface {
+			GraphQLReceipt(context.Context) (context.Context, func([]byte))
+		}); ok {
+			ctx, retainPrice = pricing.GraphQLReceipt(ctx)
+			defer retainPrice(nil)
+		}
+	}
 	var payload io.Reader
 	if body != nil {
 		payload = bytes.NewReader(body)
@@ -441,6 +450,9 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 		return 0, "", resolved.String(), response.Header, nil
 	}
 	answer, err := io.ReadAll(response.Body)
+	if retainPrice != nil {
+		retainPrice(answer)
+	}
 	if err != nil {
 		return 0, "", "", response.Header, err
 	}

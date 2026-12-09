@@ -2004,9 +2004,11 @@ PLUGIN_PACK = [
     "TestTheRealPluginsOnTheRealOhMyPi",
 ]
 
-# The step-models chain and its five stand-in unit tests, all in //go:build e2e files.
+# The step-models chain, the late-completion proof and the stand-ins' unit tests, all in
+# //go:build e2e files (daemon_step_models_chain_test).
 STEP_MODELS_CHAIN = [
     "TestClaudeSkillListsKeepEveryExternalSkill",
+    "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestQueuedConflictDequeueBeforeARefusalIsNotRetried",
     "TestQueuedConflictRecordsDisableAutoAsAnAgentDequeue",
     "TestQueuedConflictVerdictRejectsAgentDequeues",

@@ -133,6 +133,10 @@
       "types": "./src/jj-attribution.ts",
       "bun": "./src/jj-attribution.ts"
     },
+    "./update-answered": {
+      "types": "./src/update-answered.ts",
+      "bun": "./src/update-answered.ts"
+    },
     "./test/daemon-state": {
       "types": "./test/daemon-state.ts",
       "bun": "./test/daemon-state.ts"
