@@ -427,6 +427,7 @@ export function IssueHeader({
       <IssueSidebarGroups
         blockedBy={blockedBy}
         claim={{ release: () => releaseClaim.mutate(), releasing: releaseClaim.isPending }}
+        collaboratorsAtAddress={false}
         documentArtifact={documentArtifact}
         drafts={drafts}
         isClosed={isClosed}

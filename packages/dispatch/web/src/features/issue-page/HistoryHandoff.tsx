@@ -15,12 +15,12 @@ import {
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageMarkBg, pageRowAct } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { DetailsErrorLine, useRetryHandOff } from "./details-error";
 import type { HandoffBodyReads } from "./handoff-band";
 import { type HandoffBodyLoader, handoffBodyQuery } from "./handoff-body-loader";
 import { handoffRows, jsonText } from "./handoff-rows";
-import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, sentenceCase } from "./page-words";
 
 /** The box a list or an object at the top of a handoff's body is drawn in: at most 16 rem high,

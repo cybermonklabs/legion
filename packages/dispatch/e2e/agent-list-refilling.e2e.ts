@@ -18,7 +18,6 @@ import {
   patchIssue,
   userHeaders,
 } from "./api";
-import { openAskRecipients } from "./ask-card";
 import { openIssueDetails } from "./issue-details";
 import { frontLiveView } from "./live-views";
 import { openRefPicker } from "./ref-picker";
@@ -156,7 +155,9 @@ async function expectNoAbsenceClaim(page: Page): Promise<void> {
   await expect(page.getByRole("region", { name: "Agents empty state" })).toHaveCount(0);
   await expect(page.getByText("No reference matches.")).toHaveCount(0);
   await expect(page.getByText(/may have ended/)).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /^Subscribers: \d/ })).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: /^(Subscribers: \d|Agents following \(\d+\)$)/ })
+  ).toHaveCount(0);
   await expect(
     page
       .getByRole("heading", { name: /^Reaches \d/ })
@@ -181,7 +182,27 @@ async function expectNoRefillingWording(page: Page): Promise<void> {
   await expect(page.getByTestId("issue-route-refilling")).toHaveCount(0);
 }
 
-/** Opens the issue's Conversation and the header's Details, where the subscribers are. */
+/** Opens the header's More menu, reads its Agents following entry, and closes the menu again.
+ *  Where no usable count exists (`expectedCount === null`), the menu must omit the entry rather
+ *  than fabricate a count (`IssueHeaderMenu.tsx`). */
+async function expectHeaderFollowing(page: Page, expectedCount: number | null): Promise<void> {
+  const header = page.getByTestId("issue-header");
+  const more = header.getByRole("button", { exact: true, name: "More" });
+  await more.click();
+  const menu = header.locator("[data-issue-more-menu]");
+  await expect(menu).toBeVisible();
+  if (expectedCount === null) {
+    await expect(menu.getByRole("button", { name: /^Agents following/ })).toHaveCount(0);
+  } else {
+    await expect(
+      menu.getByRole("button", { exact: true, name: `Agents following (${expectedCount})` })
+    ).toBeVisible();
+  }
+  await more.click();
+  await expect(menu).toBeHidden();
+}
+
+/** Opens the issue's Conversation and Details, including the route's current reach. */
 async function openIssueConversation(page: Page, issueKey: string): Promise<void> {
   await page.goto(`/issues/${issueKey}/conversation`);
   await expect(page.getByRole("form", { name: "Comment composer" })).toBeVisible();
@@ -196,9 +217,21 @@ async function openReferencePicker(page: Page): Promise<Locator> {
   return openRefPicker(field, "@");
 }
 
-/** Opens the actual Reaches disclosure or the supported direct-body recipient popover. */
+/** Opens a fresh Inbox card's recipients disclosure, uncounted while its read is out or failed. */
 async function askRecipients(page: Page, askId: string): Promise<Locator> {
-  return openAskRecipients(page.getByTestId(`ask-${askId}`));
+  const card = page.getByTestId(`ask-${askId}`);
+  await expect(card).toBeVisible();
+  const recipients = card.getByRole("region", { name: "Recipients" });
+  const disclosure = recipients.getByRole("button", {
+    name: /^(?:Recipients|Reaches \d+(?: \+ route \(unknown\))?)$/,
+  });
+  await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+  await disclosure.click();
+  await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    recipients.getByRole("list", { name: "Followers" }).getByRole("link")
+  ).toHaveAttribute("href", livePath);
+  return recipients;
 }
 
 async function openProjectList(page: Page, issueKey: string): Promise<void> {
@@ -224,7 +257,10 @@ async function expectFreshViewsRefilling(page: Page, fixture: RefillFixture): Pr
   const header = page.getByTestId("issue-header");
   await expect(refillingNotice(header)).toHaveText(REFILLING, { timeout: REFILL_TIMEOUT });
   await expect(refillingNotice(header)).toHaveAttribute("role", "status");
-  await expect(page.getByRole("button", { name: "Subscribers", exact: true })).toBeVisible();
+  await expect(
+    refillingNotice(header).locator("..").getByRole("button", { exact: true, name: "Retry" })
+  ).toBeVisible();
+  await expectHeaderFollowing(page, null);
   await expect(page.getByTestId("issue-route-refilling")).toHaveText(
     `Route reach unknown: ${REFILLING}`
   );
@@ -242,6 +278,14 @@ async function expectFreshViewsRefilling(page: Page, fixture: RefillFixture): Pr
   await page.goto("/");
   const recipients = await askRecipients(page, fixture.askId);
   await expect(refillingNotice(recipients)).toHaveText(REFILLING, { timeout: REFILL_TIMEOUT });
+  await expect(recipients.getByRole("button", { exact: true, name: "Recipients" })).toHaveAttribute(
+    "aria-expanded",
+    "true"
+  );
+  await expect(recipients.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+  const route = recipients.getByRole("list", { name: "Via claim or route" });
+  await expect(route).toContainText(`role:${PLANNER_ROLE}`);
+  await expect(route.getByText("Route reach unknown", { exact: true })).toBeVisible();
   await expect(
     recipients
       .getByRole("list", { name: "Followers" })
@@ -277,7 +321,7 @@ test("a list that starts refilling after a complete read claims no agent absent,
 
     const issuePage = await alice.newPage();
     await openIssueConversation(issuePage, fixture.issueKey);
-    await expect(issuePage.getByRole("button", { name: "Subscribers: 1" })).toBeVisible();
+    await expectHeaderFollowing(issuePage, 1);
     await expect(issuePage.getByTestId("issue-route-unknown")).toHaveCount(0);
     await expect(issuePage.getByTestId("issue-route-unreachable")).toHaveCount(0);
     const before = await openReferencePicker(issuePage);
@@ -330,7 +374,7 @@ test("a list that starts refilling after a complete read claims no agent absent,
     await expectPlannerFacts(livePage);
 
     await openIssueConversation(issuePage, fixture.issueKey);
-    await expect(issuePage.getByRole("button", { name: "Subscribers: 1" })).toBeVisible();
+    await expectHeaderFollowing(issuePage, 1);
     await expect(issuePage.getByTestId("issue-route-refilling")).toHaveCount(0);
     await expect(issuePage.getByTestId("issue-route-unknown")).toHaveCount(0);
     await expect(
@@ -375,10 +419,11 @@ test("an empty list that starts refilling never says nobody is connected", async
 
     const issuePage = await alice.newPage();
     await openIssueConversation(issuePage, fixture.issueKey);
-    await expect(issuePage.getByRole("button", { name: "Subscribers: 1" })).toBeVisible();
-    await expect(issuePage.getByTestId("issue-route-unreachable")).toContainText(
-      "Nobody holds it right now"
-    );
+    await expectHeaderFollowing(issuePage, 1);
+    const vacancy = issuePage.getByTestId("issue-route-unreachable");
+    await expect(vacancy).toContainText(`role:${PLANNER_ROLE}:`);
+    await expect(vacancy).toContainText("reach nobody");
+    await expect(vacancy).toContainText(`No running session holds role:${PLANNER_ROLE}`);
     const before = await openReferencePicker(issuePage);
     // A complete, empty list: the picker offers no agent and no role of its own, and says
     // nothing about a list it could not read.
@@ -506,12 +551,13 @@ test("a listener that cannot answer reads as unreachable on every view, never as
     await expectNoAbsenceClaim(page);
 
     await openIssueConversation(page, fixture.issueKey);
-    await expect(
-      page
-        .getByRole("alert")
-        .filter({ hasText: "Subscribed agents unavailable — Envoy listener unreachable." })
-    ).toBeVisible();
-    await expect(page.getByRole("button", { name: "Subscribers", exact: true })).toBeVisible();
+    const header = page.getByTestId("issue-header");
+    const unavailable = header
+      .getByRole("alert")
+      .filter({ hasText: "Subscribed agents unavailable — Envoy listener unreachable." });
+    await expect(unavailable).toBeVisible();
+    await expect(unavailable.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    await expectHeaderFollowing(page, null);
     await expect(page.getByTestId("issue-route-unknown")).toHaveText("Route reach unknown");
     const suggestions = await openReferencePicker(page);
     await expect(suggestions.getByTestId("agent-list-unreachable")).toHaveText(
@@ -536,6 +582,13 @@ test("a listener that cannot answer reads as unreachable on every view, never as
         .getByRole("alert")
         .filter({ hasText: "Subscribers unavailable — Envoy listener unreachable." })
     ).toBeVisible();
+    await expect(
+      recipients.getByRole("button", { exact: true, name: "Recipients" })
+    ).toHaveAttribute("aria-expanded", "true");
+    await expect(recipients.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    const route = recipients.getByRole("list", { name: "Via claim or route" });
+    await expect(route).toContainText(`role:${PLANNER_ROLE}`);
+    await expect(route.getByText("Route reach unknown", { exact: true })).toBeVisible();
     await expect(
       recipients
         .getByRole("list", { name: "Followers" })

@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 
+import { authorText } from "../issue/text-marks";
 import { useMarginDrawsSlot } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
-import { authorText } from "./page-structure";
 
 /**
  * The margin's own cards on the issue page: the threads anchored in an open document and its
@@ -33,7 +33,7 @@ export function IssueMarginCards({
         data-testid={drawsPanel ? "issue-margin" : undefined}
       >
         {/* The threads anchored in an open document and its composer, in the margin's words and
-            the authors' own, and not the page's declared vocabulary (`page-structure.ts`). */}
+            the authors' own, and not the page's declared vocabulary (`issue/text-marks.ts`). */}
         <div className="contents" {...authorText}>
           {conversation}
         </div>

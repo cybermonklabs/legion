@@ -9,7 +9,7 @@
  */
 import type { InboxRow } from "@legion/contracts";
 import { statusLabel } from "../web/src/features/project/board-model";
-import { setLiveSessions } from "./agents";
+import { type FakeSession, setLiveSessions } from "./agents";
 import {
   createArtifactAsk,
   createAsk,
@@ -28,6 +28,7 @@ import {
   agentRowId,
   asSession,
   COMPACT_VIEWPORT_WIDTH,
+  OTHER_SESSION,
   replyRowId,
   seedAgentThread,
   seedCommentThread,
@@ -35,6 +36,7 @@ import {
 } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
+import { sessionIds } from "./session-ids";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
@@ -61,7 +63,7 @@ const COPY_REF_SELECTOR = "[data-copy-ref] button";
 
 /** Nine questions as a person reads them in an Inbox: whole sentences, each on its own issue,
  *  40 to 54 characters, about 280 to 370 px on a row's first line. A band in the list column
- *  depends on how long its rows' words are: these fill a list column of 440 px, and leave more
+ *  depends on how long its rows' words are: these fill a list column of 520 px, and leave more
  *  than 64 px empty in one that takes 40 % of a window of 1920 px. */
 const QUESTIONS = [
   ["Mirror retries", "Should the mirror retry a failed replay three times?"],
@@ -627,9 +629,8 @@ const longText = (subject: string) =>
 
 /** What one compact row must hold, by the item it lists. */
 interface CompactWant {
-  /** The words of the approval mark the row's issue's gate puts at line two's start, or null for
-   *  an item whose read carries no gate: one on no issue, or on an issue whose project gates no
-   *  step. */
+  /** The approval words expected from the seed's writes, including a step prefix on a multi-step
+   *  gate, or null for an item on no issue: a project-document ask or an Agent row. */
   readonly approval: string | null;
   /** Who wrote what the row shows, as the phone row names them. */
   readonly author: string;
@@ -663,8 +664,8 @@ function documentRow(wants: CompactWants): readonly [string, CompactWant] {
 }
 
 /** What the list's rows hold, read back from the server - `inbox`, the asks the seed's last read
- *  of the Inbox answered, and the reader's thread rows - with the approval words each row's issue
- *  gate puts on it (`approvals`, by issue key: the words of cybermonklabs/legion#6927's gate). */
+ *  of the Inbox answered, and the reader's thread rows - with approval words derived separately
+ *  from the seed's writes (`approvals`, by issue key), never from the response's gate. */
 async function compactWants(
   inbox: readonly InboxRow[],
   approvals: ReadonlyMap<string, string>
@@ -673,12 +674,18 @@ async function compactWants(
   const writer = (actor: { id: string; kind: string }) =>
     actor.kind === "session" ? AUTHOR : actor.id;
   const wants = new Map<string, CompactWant>();
+  const approvalFor = (key: string | undefined): string | null => {
+    if (key === undefined) return null;
+    const words = approvals.get(key);
+    if (words === undefined) throw new Error(`the seed has no approval expectation for ${key}`);
+    return words;
+  };
   for (const ask of inbox) {
     const kind = ask.kind === "approval" ? "approval" : ask.block_id ? "decision" : "question";
     const level = ask.resolved_priority ?? ask.priority;
     const key = ask.issue?.key ?? ask.issue_key ?? undefined;
     wants.set(ask.id, {
-      approval: key === undefined ? null : (approvals.get(key) ?? null),
+      approval: approvalFor(key),
       author: writer(ask.author),
       key: key ?? ask.document?.name ?? undefined,
       kind: ask.document === undefined ? kind : `${kind} on a document`,
@@ -697,7 +704,7 @@ async function compactWants(
     const level = agent ? null : (thread.resolved_priority ?? thread.priority);
     const key = agent ? undefined : thread.issue?.key;
     wants.set(agent ? agentRowId(thread.thread_id) : replyRowId(thread.thread_id), {
-      approval: key === undefined ? null : (approvals.get(key) ?? null),
+      approval: approvalFor(key),
       author: writer(thread.reply.author),
       key,
       kind: agent ? "agent" : "reply",
@@ -748,8 +755,9 @@ function decisionSpec(id: string, urgency: string, question: string): string {
  * The seed of c-phone-row and c-list-row: 20 items of every kind the Inbox lists, each with a long
  * title and a long text, over the priorities P0 to P3 and none, the urgencies blocking, high, med
  * and low, and four issue statuses; one ask on a project document; and in the project GATE, which
- * gates its spec, an urgent question on an issue whose spec waits for approval, and a question on
- * an issue whose spec nobody has put to a person. CORE gates no step, so its items carry no gate.
+ * gates its spec and verification, an urgent question on an issue whose spec waits for approval,
+ * and a question on an issue whose spec nobody has put to a person. CORE gates no step, so its
+ * issues show their primary document's state with no step name.
  * `documentName` names the project document; the checks' second seed names it
  * `LONG_DOCUMENT_NAME` and changes nothing else.
  */
@@ -757,7 +765,8 @@ async function seedCompactRows(documentName = "Runbook"): Promise<CompactWants> 
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "GATE", name: "Gated" });
-  await setGatedSteps("GATE", ["spec"]);
+  await setGatedSteps("GATE", ["spec", "criteria"]);
+  const approvals = new Map<string, string>();
   // Long titles of words no two share much of: the server refuses an issue whose title is close
   // to another's (409 with its near copies).
   const titles: Readonly<Record<string, string>> = {
@@ -796,6 +805,7 @@ async function seedCompactRows(documentName = "Runbook"): Promise<CompactWants> 
   ];
   for (const [subject, status, priority, urgency] of questions) {
     const key = await issueAt("CORE", title(subject), status, priority);
+    approvals.set(key, "Not requested");
     await createAsk(
       key,
       {
@@ -820,13 +830,14 @@ async function seedCompactRows(documentName = "Runbook"): Promise<CompactWants> 
     ["audit-scope", "triage", undefined, "low"],
   ];
   for (const [id, status, priority, urgency] of decisions) {
-    await issueAt(
+    const key = await issueAt(
       "CORE",
       title(`Decision ${id}`),
       status,
       priority,
       decisionSpec(id, urgency, longText(`Which service moves first for ${id}`))
     );
+    approvals.set(key, "Not requested");
   }
   for (const [subject, priority] of [
     ["Replay window", 1],
@@ -839,15 +850,17 @@ async function seedCompactRows(documentName = "Runbook"): Promise<CompactWants> 
       { summary: longText(`The ${subject.toLowerCase()} draft`) },
       asSession()
     );
+    approvals.set(key, "Awaiting approval");
   }
-  // GATE gates its spec: one issue's spec waits for approval, which its urgent question and the
-  // request's own row carry; the other's spec has no version put to a person.
+  // GATE's first of two steps is its spec, so its marks keep the step prefix. One spec waits
+  // for approval; the other has no version put to a person.
   const awaiting = await issueAt("GATE", title("Gated replay"), "todo", 1, "# Gated\n\nDraft.\n");
   await requestApproval(
     (await getIssue(awaiting)).primary_artifact_id,
     { summary: longText("The gated replay draft") },
     asSession()
   );
+  approvals.set(awaiting, "Spec · Awaiting approval");
   await createAsk(
     awaiting,
     { question: longText("May the replay start before the window is approved"), urgency: "high" },
@@ -865,12 +878,14 @@ async function seedCompactRows(documentName = "Runbook"): Promise<CompactWants> 
     { question: longText("Should the audit wait for the spec"), urgency: "med" },
     asSession()
   );
+  approvals.set(unrequested, "Spec · Not requested");
   for (const [subject, status, priority] of [
     ["Audit clock", "in_progress", 1],
     ["Mirror lag", "backlog", 3],
     ["Ledger gap", "todo", undefined],
   ] as const) {
     const key = await issueAt("CORE", title(subject), status, priority);
+    approvals.set(key, "Not requested");
     await seedCommentThread(
       key,
       `Please look at the ${subject.toLowerCase()} before the freeze.`,
@@ -889,13 +904,7 @@ async function seedCompactRows(documentName = "Runbook"): Promise<CompactWants> 
       return inbox.filter((ask) => ask.block_id).length;
     })
     .toBe(decisions.length);
-  const wants = await compactWants(
-    inbox,
-    new Map([
-      [awaiting, "Awaiting approval"],
-      [unrequested, "Not requested"],
-    ])
-  );
+  const wants = await compactWants(inbox, approvals);
   expect(wants.size, "the seed lists 20 items").toBe(20);
   return wants;
 }
@@ -1276,10 +1285,10 @@ function sharedBreaks(row: DrawnRow, want: CompactWant): { approval: string[]; r
   const mark = partWords(row, "approval");
   if (want.approval === null) {
     if (mark !== "") approval.push(`the row draws the approval mark "${mark}" for no gate`);
-  } else if (!APPROVAL_STEP_WORDS.test(mark) || !mark.endsWith(want.approval)) {
+  } else if (!APPROVAL_STEP_WORDS.test(mark) || mark !== want.approval) {
     approval.push(`the approval mark reads "${mark}", not "${want.approval}"`);
   } else {
-    const line = rowLines(row).two;
+    const line = rowLines(row, ["checkbox", "avatar"]).two;
     if (line[0]?.part !== "approval") {
       approval.push(`the approval mark stands after the ${line[0]?.part ?? "nothing"} on line two`);
     }
@@ -2180,6 +2189,533 @@ test("the list row's list shows whole the rows its height holds, recorded beside
     }
   } finally {
     await recordNumbers(testInfo, numbers);
+    await alice.close();
+  }
+});
+
+/** The width the Inbox's list opens at beside its reading pane, `DEFAULT_LIST_WIDTH` in
+ *  `web/src/features/inbox/PaneDivider.tsx`, which this file does not import: the component
+ *  pulls in React and the theme, which Playwright's Node does not load for a test. */
+const LIST_OPENS_AT = 520;
+
+/** The room a default row keeps for its title at 1440x900, beside its status, key, priority and
+ *  urgency. */
+const TITLE_ROOM_AT_LEAST = 180;
+
+/** The one-pixel tolerance for fractional text metrics meeting the run's edge. */
+const NAME_FIT_ROUNDING = 1;
+
+/** One writer the compact-writer row seeds: a session a Legion role's claim named with the issue
+ *  key its work is on, and the issue its reply is about. */
+interface KeyNamedWriter {
+  /** The role's words, the part of the name a narrow row cuts. */
+  readonly lead: string;
+  /** The title of the issue the row's thread is on. */
+  readonly subject: string;
+  /** The issue key the title ends in, with the dot that leads it. */
+  readonly tail: string;
+}
+
+/** Three writers with keyed titles: two longer names and a short CI label for a narrow run. */
+const KEY_NAMED_WRITERS: readonly (KeyNamedWriter & { readonly session: FakeSession })[] = [
+  {
+    lead: "Legion implementer for the eastern mirror replay window",
+    session: THREAD_SESSION,
+    subject: "Mirror replay ordering across the two eastern ledger regions this quarter",
+    tail: " · ACME-6758",
+  },
+  {
+    lead: "Release bot",
+    session: OTHER_SESSION,
+    subject: "Release notes gathered for the quarterly audit export fortnight",
+    tail: " · CORE-7",
+  },
+  {
+    lead: "CI",
+    session: { ...THREAD_SESSION, session_id: sessionIds.tester },
+    subject: "Build checks for the release candidate",
+    tail: " · CORE-9",
+  },
+];
+
+/** Three Reply rows, each written by a session whose title ends in an issue key, by row id. */
+async function seedKeyNamedWriters(): Promise<ReadonlyMap<string, KeyNamedWriter>> {
+  const writers = KEY_NAMED_WRITERS.map((writer) => ({
+    ...writer,
+    session: {
+      ...writer.session,
+      title: `${writer.lead}${writer.tail}`,
+    },
+  }));
+  await setLiveSessions(writers.map((writer) => writer.session));
+  await createProject({ key: "CORE", name: "Core" });
+  const wants = new Map<string, KeyNamedWriter>();
+  for (const writer of writers) {
+    const key = await issueAt("CORE", writer.subject, "todo", undefined);
+    const thread = await seedCommentThread(
+      key,
+      `Please read the ${writer.subject.toLowerCase()} before the freeze.`,
+      longText(`Done, the ${writer.subject.toLowerCase()} is green`),
+      writer.session
+    );
+    wants.set(replyRowId(thread), writer);
+  }
+  return wants;
+}
+
+/** A compact row's writer name: its full text's measured width, the lead's text geometry,
+ *  whether the lead's start and the key are hit across their text boxes, and its tooltip. */
+interface DrawnWriter {
+  readonly id: string;
+  readonly keyShown: "absent" | "partial" | "whole";
+  readonly keyWords: string;
+  /** Where the lead's own glyphs run, read as a text Range and not as a box: a box says nothing
+   *  about the letters inside it, and a run cut to nothing still has one. */
+  readonly leadLeft: number;
+  readonly leadRight: number;
+  readonly leadStartShown: boolean;
+  readonly runLeft: number;
+  readonly runRight: number;
+  readonly runWords: string;
+  readonly title: string;
+  readonly wholeWidth: number;
+}
+
+/** Every row's writer name as drawn, once two reads agree. */
+function writerNames(page: Page): Promise<DrawnWriter[]> {
+  return settledValue("the rows' writer names as drawn", () =>
+    page.evaluate(() => {
+      const metrics = document.createElement("canvas").getContext("2d");
+      if (metrics === null) throw new Error("the browser cannot measure the writer's whole name");
+      // Probe the text's pixels, not just its box or center: an overflow or clip can leave
+      // only part of a key drawn. Visibility also accounts for opacity and hidden ancestors.
+      const shownText = (element: Element, range: Range): DrawnWriter["keyShown"] => {
+        let pixels = 0;
+        let hits = 0;
+        if (!element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
+          return "absent";
+        }
+        for (const rect of range.getClientRects()) {
+          for (let x = Math.ceil(rect.left); x < Math.floor(rect.right); x += 1) {
+            for (let y = Math.ceil(rect.top); y < Math.floor(rect.bottom); y += 1) {
+              pixels += 1;
+              if (element.contains(document.elementFromPoint(x, y))) hits += 1;
+            }
+          }
+        }
+        if (hits === 0) return "absent";
+        return hits === pixels ? "whole" : "partial";
+      };
+      const drawn: DrawnWriter[] = [];
+      const rows = [
+        ...document.querySelectorAll<HTMLElement>('[data-testid="inbox-list"] [data-inbox-row]'),
+      ];
+      for (const row of rows) {
+        const run = row.querySelector<HTMLElement>("[data-agent-name] [data-name-cut]");
+        const key = row.querySelector<HTMLElement>("[data-agent-name] [data-name-key]");
+        if (run === null || key === null) continue;
+        const walker = document.createTreeWalker(run, NodeFilter.SHOW_TEXT, {
+          acceptNode: (node) =>
+            key.contains(node) || (node.textContent ?? "").trim() === ""
+              ? NodeFilter.FILTER_REJECT
+              : NodeFilter.FILTER_ACCEPT,
+        });
+        const lead = walker.nextNode();
+        if (lead === null) {
+          throw new Error(
+            `the writer on row ${row.getAttribute("data-inbox-row")} has no lead text`
+          );
+        }
+        const range = document.createRange();
+        range.selectNodeContents(lead);
+        const glyphs = range.getBoundingClientRect();
+        const runBox = run.getBoundingClientRect();
+        range.setEnd(lead, (lead.textContent ?? "").split(" ")[0]?.length ?? 0);
+        const leadStartShown = shownText(run, range) === "whole";
+        range.selectNodeContents(key);
+        const keyShown = shownText(key, range);
+        const font = getComputedStyle(run);
+        metrics.font = `${font.fontStyle} ${font.fontWeight} ${font.fontSize} ${font.fontFamily}`;
+        drawn.push({
+          id: row.getAttribute("data-inbox-row") ?? "",
+          keyShown,
+          keyWords: key.textContent ?? "",
+          leadLeft: glyphs.left,
+          leadRight: glyphs.right,
+          leadStartShown,
+          runLeft: runBox.left,
+          runRight: runBox.right,
+          runWords: run.textContent ?? "",
+          title: run.getAttribute("title") ?? "",
+          wholeWidth: metrics.measureText(run.textContent ?? "").width,
+        });
+      }
+      return drawn;
+    })
+  );
+}
+
+// In a compact row's narrow writer slot, a session title's issue key must not take the whole
+// run and leave a leading dot or half a key instead of the name's start.
+// At 390x844 and at 1440x900 each writer's first word is drawn at its run's own left edge; a key
+// that does not fit whole beside it is dropped whole, never half drawn, and remains in the
+// accessible text and the run's tooltip; a key that fits is drawn. The row reads both outcomes,
+// so an implementation that always drops the key fails it as surely as one that never does.
+// SLOW(>=2s): three issues and three threads seeded, then the list read at two widths.
+test("a compact row's writer keeps the start of its name and drops its key whole where the name does not fit @phone", async ({
+  browser,
+}) => {
+  const wants = await seedKeyNamedWriters();
+  const alice = await asUser(browser, "alice");
+  const keyDrawn: string[] = [];
+  const keyDropped: string[] = [];
+  try {
+    const page = await alice.newPage();
+    for (const size of [
+      { height: 844, width: 390 },
+      { height: 900, width: 1440 },
+    ]) {
+      const at = `at ${size.width}x${size.height}`;
+      await page.setViewportSize(size);
+      await page.goto("/?group=none");
+      await expect(page.locator("[data-inbox-row]")).toHaveCount(wants.size);
+      // Each name as the registry titles it: a row read before that read lands is named by the
+      // session's own address, which ends in no key and draws no key run at all.
+      await expect(page.locator("[data-inbox-row] [data-name-key]")).toHaveCount(wants.size);
+      // The pointer off the rows: a list row draws its checkbox over the avatar under the hand,
+      // and the reading the row makes is of a row nobody is touching.
+      await page.mouse.move(0, 0);
+      const drawn = await writerNames(page);
+      expect(drawn.length, `${at} every row draws its writer's name`).toBe(wants.size);
+      for (const writer of drawn) {
+        const want = wants.get(writer.id);
+        expect(want, `${at}: writer ${writer.id} belongs to the seed`).toBeDefined();
+        if (want === undefined) continue;
+        const whole = `${want.lead}${want.tail}`;
+        const named = `${at} the row written by "${whole}"`;
+        console.log(
+          `compact writer ${at}: ${JSON.stringify({
+            label: whole,
+            wholeWidth: writer.wholeWidth,
+            availableWidth: writer.runRight - writer.runLeft,
+            keyShown: writer.keyShown,
+          })}`
+        );
+        const fits = writer.wholeWidth <= writer.runRight - writer.runLeft + NAME_FIT_ROUNDING;
+        (fits ? keyDrawn : keyDropped).push(`${at}: ${whole}`);
+        expect
+          .soft(writer.runWords, `${named}: the whole name stays in the row's own words`)
+          .toBe(whole);
+        expect.soft(writer.title, `${named}: the whole name is the run's tooltip`).toBe(whole);
+        expect
+          .soft(
+            await inboxList(page).locator(`[data-inbox-row="${writer.id}"]`).ariaSnapshot(),
+            `${named}: a screen reader gets the whole name, including a dropped key`
+          )
+          .toContain(whole);
+        // What the reader sees of the lead: the part of its glyphs that stands inside the run,
+        // which a run collapsed to nothing has none of, however long its text node is.
+        const shownLead =
+          Math.min(writer.leadRight, writer.runRight) - Math.max(writer.leadLeft, writer.runLeft);
+        expect
+          .soft(
+            Math.abs(writer.leadLeft - writer.runLeft) <= NAME_FIT_ROUNDING &&
+              shownLead > 0 &&
+              writer.leadStartShown,
+            `${named}: its first word is drawn at the run's own left edge (its glyphs run from ${writer.leadLeft} to ${writer.leadRight}, the run from ${writer.runLeft} to ${writer.runRight})`
+          )
+          .toBe(true);
+        expect
+          .soft(
+            writer.keyShown,
+            `${named}: its key ${fits ? "fits beside the lead, so it is drawn whole" : "does not fit beside the lead, so it is entirely absent"} (the whole name needs ${writer.wholeWidth} px, the run has ${writer.runRight - writer.runLeft} px)`
+          )
+          .toBe(fits ? "whole" : "absent");
+        if (fits) {
+          expect.soft(writer.keyWords, `${named}: the key it draws`).toBe(want.tail);
+        }
+      }
+    }
+    expect(
+      keyDropped,
+      "no row dropped its key at either width, so the run tests no dropped key"
+    ).not.toEqual([]);
+    expect(
+      keyDrawn,
+      "no row drew its key whole at either width, so a row that always drops it would pass"
+    ).not.toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+/** Three asks on issues with a status, a priority and an urgency: every mark a default row wears
+ *  beside its title. */
+async function seedTitleRoomRows(): Promise<number> {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const asks = [
+    {
+      priority: 0,
+      status: "in_progress",
+      subject: "lease handover",
+      title: "Lease handover moves the primary lock once the previous writer drains its queue",
+      urgency: "blocking",
+    },
+    {
+      priority: 1,
+      status: "todo",
+      subject: "ledger rollout",
+      title: "Ledger rollout ordering across regions, starting with the smallest tenant group",
+      urgency: "high",
+    },
+    {
+      priority: 2,
+      status: "backlog",
+      subject: "clock drift",
+      title: "Clock drift alarms fire twice an hour on hosts running the older kernel build",
+      urgency: "med",
+    },
+  ];
+  for (const ask of asks) {
+    const key = await issueAt("CORE", ask.title, ask.status, ask.priority);
+    await createAsk(
+      key,
+      { question: longText(`Can the ${ask.subject} move now`), urgency: ask.urgency as never },
+      asSession()
+    );
+  }
+  return asks.length;
+}
+
+// Beside a list of 440 px, a row's title has about 120 px left after its marks, which cuts it to a
+// dozen characters while the reading pane holds 900 px. The list opens at `LIST_OPENS_AT` instead:
+// at 1440x900 every row's title keeps at least 180 px, and at the split width the list gives way
+// so the reading pane keeps the 480 px R1 holds it to.
+// SLOW(>=2s): three issues and three asks seeded, then the columns read at two widths.
+test("the Inbox opens its list 520 px wide, leaving a row's title 180 px at 1440 px and the pane 480 px at the split width", async ({
+  browser,
+}, testInfo) => {
+  const rows = await seedTitleRoomRows();
+  const alice = await asUser(browser, "alice");
+  const numbers: Record<string, number> = {};
+  try {
+    const page = await alice.newPage();
+    // A row open at each width: the reading pane stands beside the list once an item is read, as
+    // R1's row reads the two columns.
+    await openInbox(page, 1440, rows);
+    await selectRow(page, (await drawnIds(page))[0] ?? "");
+    const wide = await columnWidths(page, "the columns at 1440x900");
+    numbers["list at 1440"] = wide.list;
+    numbers["pane at 1440"] = wide.pane;
+    expect(wide.list, `the list opens ${wide.list} px wide, not ${LIST_OPENS_AT}`).toBe(
+      LIST_OPENS_AT
+    );
+    expect(wide.pane, `the reading pane takes ${wide.pane} px beside it`).toBeGreaterThanOrEqual(
+      PANE_AT_LEAST
+    );
+    const title = await tightestTitle(page);
+    numbers["tightest title at 1440"] = Math.round(title.room);
+    expect(
+      Math.round(title.room),
+      `the tightest title, on the row of ${title.key}, has ${Math.round(title.room)} px`
+    ).toBeGreaterThanOrEqual(TITLE_ROOM_AT_LEAST);
+
+    // At the split width the list gives way before the pane goes under its own minimum.
+    await openInbox(page, SPLIT_WIDTH, rows);
+    await selectRow(page, (await drawnIds(page))[0] ?? "");
+    const split = await columnWidths(page, `the columns at ${SPLIT_WIDTH}x${HEIGHT}`);
+    numbers[`list at ${SPLIT_WIDTH}`] = split.list;
+    numbers[`pane at ${SPLIT_WIDTH}`] = split.pane;
+    expect(
+      split.pane,
+      `the reading pane takes ${split.pane} px beside a ${split.list} px list`
+    ).toBeGreaterThanOrEqual(PANE_AT_LEAST);
+    expect(split.list, `the list keeps ${split.list} px`).toBeGreaterThanOrEqual(LIST_AT_LEAST);
+  } finally {
+    await recordNumbers(testInfo, numbers);
+    await alice.close();
+  }
+});
+
+/** A box a row reads, in the window's own pixels. */
+interface DrawnBox {
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+}
+
+/** What two boxes share, in pixels: a measure that is 0 or less in either direction is two boxes
+ *  that do not touch. */
+function sharedRoom(one: DrawnBox, other: DrawnBox): { height: number; width: number } {
+  return {
+    height: Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top),
+    width: Math.min(one.right, other.right) - Math.max(one.left, other.left),
+  };
+}
+
+/** Whether `inner` stands inside `outer`, to half a pixel. */
+function standsInside(inner: DrawnBox, outer: DrawnBox): boolean {
+  return (
+    inner.left >= outer.left - 0.5 &&
+    inner.right <= outer.right + 0.5 &&
+    inner.top >= outer.top - 0.5 &&
+    inner.bottom <= outer.bottom + 0.5
+  );
+}
+
+/** One row's avatar as drawn: the kind badge's box with the name it carries, the initials' own
+ *  glyphs as a text Range - never the tile's box, which says nothing about the letters inside it -
+ *  and the lead both stand in. */
+interface DrawnAvatar {
+  readonly badge: DrawnBox;
+  readonly badgeName: string;
+  readonly glyphs: DrawnBox;
+  readonly id: string;
+  readonly initials: string;
+  readonly lead: DrawnBox;
+}
+
+/** Every row's avatar as drawn, once two reads agree. */
+function drawnAvatars(page: Page): Promise<DrawnAvatar[]> {
+  return settledValue("the rows' avatars as drawn", () =>
+    page.evaluate(() => {
+      const box = (read: DOMRect): DrawnBox => ({
+        bottom: read.bottom,
+        left: read.left,
+        right: read.right,
+        top: read.top,
+      });
+      const drawn: DrawnAvatar[] = [];
+      const rows = [
+        ...document.querySelectorAll<HTMLElement>('[data-testid="inbox-list"] [data-inbox-row]'),
+      ];
+      for (const row of rows) {
+        const lead = row.querySelector<HTMLElement>("[data-inbox-row-lead]");
+        const tile = row.querySelector<HTMLElement>("[data-inbox-avatar] [data-avatar]");
+        const badge = row.querySelector<HTMLElement>("[data-inbox-avatar] [data-inbox-kind]");
+        const letters = tile?.firstChild ?? null;
+        if (lead === null || tile === null || badge === null || letters === null) continue;
+        const range = document.createRange();
+        range.selectNodeContents(letters);
+        drawn.push({
+          badge: box(badge.getBoundingClientRect()),
+          badgeName: badge.getAttribute("aria-label") ?? "",
+          glyphs: box(range.getBoundingClientRect()),
+          id: row.getAttribute("data-inbox-row") ?? "",
+          initials: (tile.textContent ?? "").trim(),
+          lead: box(lead.getBoundingClientRect()),
+        });
+      }
+      return drawn;
+    })
+  );
+}
+
+/** The two writers the avatar row seeds: one named by two words, whose initials are two letters,
+ *  and one named by a single word, whose initial is one. */
+const AVATAR_WRITERS: readonly { initials: string; subject: string; title: string }[] = [
+  {
+    initials: "RB",
+    subject: "Audit clock flakiness in nightly integration suites since the toolchain bump",
+    title: "Release bot",
+  },
+  {
+    initials: "M",
+    subject: "Mirror lag dashboard missing percentile panels after the metrics migration",
+    title: "Mirror",
+  },
+];
+
+/** A Reply row for each of those writers, by row id. */
+async function seedAvatarWriters(): Promise<ReadonlyMap<string, (typeof AVATAR_WRITERS)[number]>> {
+  const sessions = [THREAD_SESSION, OTHER_SESSION];
+  const writers = AVATAR_WRITERS.map((writer, index) => ({
+    ...writer,
+    session: { ...(sessions[index] ?? THREAD_SESSION), title: writer.title },
+  }));
+  await setLiveSessions(writers.map((writer) => writer.session));
+  await createProject({ key: "CORE", name: "Core" });
+  const wants = new Map<string, (typeof AVATAR_WRITERS)[number]>();
+  for (const writer of writers) {
+    const key = await issueAt("CORE", writer.subject, "todo", undefined);
+    const thread = await seedCommentThread(
+      key,
+      `Please read the ${writer.subject.toLowerCase()} before the freeze.`,
+      longText(`Done, the ${writer.subject.toLowerCase()} is green`),
+      writer.session
+    );
+    wants.set(replyRowId(thread), writer);
+  }
+  return wants;
+}
+
+// The row's kind badge must not cover its writer's initials. At 1440x900 the badge's box and the
+// initials' own glyph box share no room, with one-letter and two-letter avatars, and both stand
+// inside the row's lead; the badge still names the row's kind, and the row is still 56 px tall.
+// SLOW(>=2s): two issues and two threads seeded, then the list read.
+test("a row's kind badge shares no room with its avatar's initials, with one letter and with two", async ({
+  browser,
+}) => {
+  const wants = await seedAvatarWriters();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto("/?group=none");
+    await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(wants.size);
+    // The initials each name gives it, once the registry's read has landed: before it, a session
+    // is named by its own address and its tile draws that name's initials instead.
+    await expect
+      .poll(
+        async () =>
+          [
+            ...(await inboxList(page)
+              .locator("[data-inbox-avatar] [data-avatar]")
+              .allTextContents()),
+          ].sort(),
+        { message: "both avatars draw the initials their names give them" }
+      )
+      .toEqual(AVATAR_WRITERS.map((writer) => writer.initials).sort());
+    // The avatar gives way to the checkbox while the pointer is over a row or the focus is in it.
+    await page.mouse.move(0, 0);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    const drawn = await drawnAvatars(page);
+    expect(drawn.length, "every row draws its writer's avatar").toBe(wants.size);
+    const read: string[] = [];
+    for (const avatar of drawn) {
+      const want = wants.get(avatar.id);
+      if (want === undefined) continue;
+      read.push(avatar.initials);
+      const named = `the avatar of "${want.title}"`;
+      expect.soft(avatar.initials, `${named}: the initials its name gives it`).toBe(want.initials);
+      expect.soft(avatar.badgeName, `${named}: its badge names the row's kind`).toBe("Reply");
+      const shared = sharedRoom(avatar.badge, avatar.glyphs);
+      expect
+        .soft(
+          shared.height <= 0 || shared.width <= 0,
+          `${named}: its badge covers ${shared.width} x ${shared.height} px of the initials`
+        )
+        .toBe(true);
+      expect
+        .soft(standsInside(avatar.badge, avatar.lead), `${named}: its badge stands inside the lead`)
+        .toBe(true);
+      expect
+        .soft(
+          standsInside(avatar.glyphs, avatar.lead),
+          `${named}: its initials stand inside the lead`
+        )
+        .toBe(true);
+      const height = avatar.lead.bottom - avatar.lead.top;
+      expect
+        .soft(height <= ROW_HEIGHT + 0.5, `${named}: its lead is ${height} px tall, over the row`)
+        .toBe(true);
+    }
+    expect([...read].sort(), "the rows read a one-letter avatar and a two-letter one").toEqual(
+      AVATAR_WRITERS.map((writer) => writer.initials).sort()
+    );
+  } finally {
     await alice.close();
   }
 });

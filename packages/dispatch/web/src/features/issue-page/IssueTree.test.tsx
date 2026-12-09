@@ -102,13 +102,8 @@ import {
   useFocusBranch,
   useOutlineRequest,
 } from "./outline-request";
-import {
-  LANDING_WAIT_MS,
-  type Landing,
-  type OutlineWriter,
-  OutlineWriterProvider,
-  useOutlineWriter,
-} from "./outline-writer";
+import { LANDING_WAIT_MS, OutlineWriterProvider } from "./outline-writer";
+import { type Landing, type OutlineWriter, useOutlineWriter } from "./outline-writer-context";
 import { KEY_REPORTS } from "./page-structure";
 import {
   CONTROL_LABELS,

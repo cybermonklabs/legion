@@ -33,6 +33,7 @@ import {
   issueColumnWidth,
   openDetails,
   phase,
+  showWholeHistory,
   viewportClientWidth,
 } from "./issue-page";
 import {
@@ -89,7 +90,7 @@ import {
   sendWithKeys,
   wordsInField,
 } from "./issue-page-l";
-import { focusedNodeFacts, historyItem, historyPanel } from "./issue-page-m";
+import { focusedNodeFacts, historyItem, historyPanel, whollyInHistoryView } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { runClockUntil, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
@@ -779,6 +780,48 @@ async function replyToMessage(key: string, turn: string, words: string): Promise
   return id;
 }
 
+/** What leaves `reply`, a turn of the panel's history, short of wholly on screen, with the boxes
+ *  it was read in; nothing where it stands wholly on screen. From 1280 px the history scrolls in
+ *  the sidebar's own box beside the outline's column (`IssueOutlinePage.tsx`), and the page lands
+ *  a reply sent from it in that box (`history-landing.ts`), so the reply is read there as the
+ *  history's own parts are (`whollyInHistoryView`), and not by `onScreen`, whose bounds are the
+ *  outline's: the box at the foot of the outline's column stands beside the sidebar, not over
+ *  it. That reading is the vertical one; the reply also stands inside the window, and across
+ *  inside what that box shows, the box found as that reading finds it, each to a pixel. */
+async function replyOffScreen(reply: Locator): Promise<string[]> {
+  const inView = await whollyInHistoryView(reply);
+  return await reply.evaluate((element, inView) => {
+    let box: HTMLElement | null = element.parentElement;
+    while (box !== null && !["auto", "scroll"].includes(getComputedStyle(box).overflowY)) {
+      box = box.parentElement;
+    }
+    const round = (value: number) => Math.round(value * 10) / 10;
+    const bounds = (rect: DOMRect) => {
+      const edges = [rect.left, rect.top, rect.right, rect.bottom];
+      return edges.map((edge) => round(edge)).join(",");
+    };
+    const at = element.getBoundingClientRect();
+    const faults: string[] = [];
+    if (!inView) faults.push("it is not wholly in the view of the box the history scrolls in");
+    if (at.top < -1 || at.bottom > innerHeight + 1 || at.left < -1 || at.right > innerWidth + 1) {
+      faults.push(`it runs past the ${innerWidth} by ${innerHeight} px window`);
+    }
+    let port = "none, the page scrolls it";
+    if (box !== null) {
+      // A box cuts what it holds at its padding edge: inside its border, short of its scrollbar.
+      const left = box.getBoundingClientRect().left + box.clientLeft;
+      const right = left + box.clientWidth;
+      if (at.left < left - 1 || at.right > right + 1) {
+        faults.push(`the box the history scrolls in shows only ${round(left)} to ${round(right)}`);
+      }
+      port = `${bounds(box.getBoundingClientRect())} scrolled ${round(box.scrollTop)} px`;
+    }
+    if (faults.length === 0) return [];
+    const where = `the reply at ${bounds(at)}, the box the history scrolls in at ${port}`;
+    return [`${faults.join("; ")}: ${where}, the page scrolled ${round(scrollY)} px`];
+  }, inView);
+}
+
 // c-replies (3), part M's reading (root R15, decision 127): a reply from the panel's history to a
 // turn of a thread the Legion daemon began lands in the history, under that turn, on screen and
 // focused, and the outline draws no row of it. The daemon writes as the session of its project
@@ -789,7 +832,7 @@ test("what the reader sends from the box as a reply to a turn of the daemon's th
   await phase(browser, seedHistoryTurns, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
-    await openDetails(page);
+    await showWholeHistory(page);
     const turn = historyItem(page, seeded.daemon.id);
     await expect(turn, "the panel's history draws no turn of the daemon's thread").toHaveCount(1);
     await turn.locator(`[data-history-reply="${seeded.daemon.id}"]`).click();
@@ -809,8 +852,8 @@ test("what the reader sends from the box as a reply to a turn of the daemon's th
       .poll(() => focusInside(reply), { message: "the focus is not on the reply in the history" })
       .toBe(true);
     await expect
-      .poll(() => onScreen(reply), { message: "the reply in the history is off screen" })
-      .toBe(true);
+      .poll(() => replyOffScreen(reply), { message: "the reply in the history is off screen" })
+      .toEqual([]);
     await expect(
       nodeRows(page).filter({ hasText: words }),
       "the outline draws a row of the reply to the daemon's turn"
@@ -832,7 +875,7 @@ test("what the reader sends from the box as a reply to an agent's comment in the
       nodeRow(page, seeded.agent.id),
       "the outline draws the agent's comment before a person wrote in its thread"
     ).toHaveCount(0);
-    await openDetails(page);
+    await showWholeHistory(page);
     const turn = historyItem(page, seeded.agent.id);
     await expect(turn, "the panel's history draws no agent's comment").toHaveCount(1);
     await turn.locator(`[data-history-reply="${seeded.agent.id}"]`).click();
@@ -1427,6 +1470,7 @@ test("the box at the foot is never drawn in Threads, and under Threads Details d
         focusedNodeFacts(page).getByRole("button", { exact: true, name: CONTROL_LABELS.edit }),
         `Details' facts of the reader's own comment draw Edit in Threads ${at}`
       ).toHaveCount(0);
+      await showWholeHistory(page);
       await expect(
         panelEntry(page, seeded.daemon.words),
         `Details' history draws no turn of the daemon's in Threads, so the row proves nothing ${at}`

@@ -362,17 +362,71 @@ function WordRuns({ text, title }: { text: string; title: string | undefined }):
   );
 }
 
+/** A compact host's name on one line: the lead, which the run cuts, and the issue key the title
+ *  ends in, drawn only while its box ends before the run's edge. Where it does not fit, the key
+ *  is clipped to nothing (`clip-path: inset(50%)`, `sr-only`'s clip), which moves no box and
+ *  keeps the key in the accessible name, so the line shows the name's start and the run's own
+ *  ellipsis rather than a leading dot or half a key, and the key returns whole once the run is
+ *  wide enough. The key keeps its box either way, so what the read measures never moves with
+ *  what it decides. Read before paint and on resize or font loading, as `WordRuns` reads its
+ *  words, never counted in characters. */
+function CompactName({
+  lead,
+  tail,
+  title,
+}: {
+  lead: string;
+  tail: string;
+  title: string | undefined;
+}): ReactNode {
+  const [whole, setWhole] = useState(true);
+  const ref = useRef<HTMLSpanElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the name is the trigger, so a renamed session is measured again; the boxes are read as they stand.
+  useLayoutEffect(() => {
+    const run = ref.current;
+    const key = run?.lastElementChild;
+    if (run === null || key === null || key === undefined) return;
+    const read = () => {
+      const edge = run.getBoundingClientRect();
+      if (edge.width <= 0) return;
+      setWhole(key.getBoundingClientRect().right <= edge.right + ROUNDING);
+    };
+    read();
+    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(read);
+    sizes?.observe(run);
+    const fonts = "fonts" in document ? document.fonts : undefined;
+    fonts?.addEventListener("loadingdone", read);
+    return () => {
+      sizes?.disconnect();
+      fonts?.removeEventListener("loadingdone", read);
+    };
+  }, [lead, tail]);
+  return (
+    <span className="min-w-0 truncate" data-name-cut="" ref={ref} title={title}>
+      {lead}
+      <span
+        className={`inline-block whitespace-pre${whole ? "" : " [clip-path:inset(50%)]"}`}
+        data-name-key=""
+      >
+        {tail}
+      </span>
+    </span>
+  );
+}
+
 /** The name as the host draws it: the page's word for a session nothing names in its own mark
  *  (`fallbackMark`); else the name, in a run the host cuts where it draws it on one line
  *  (`oneLine`), after a whole word where it asks for that (`byWords`, `WordRuns`), and with the
  *  issue key its title ends in (`parts`) a run of its own that never breaks, beside the role's
- *  words the host cuts. `cutTitle` is the cut run's tooltip. */
+ *  words the host cuts. Compact writers omit that suffix if the full name cannot fit.
+ *  `cutTitle` is the cut run's tooltip. */
 function shownNameOf(
   name: string,
   parts: { lead: string; tail: string } | undefined,
   fallbackMark: Readonly<Record<string, string>> | undefined,
   oneLine: boolean,
   byWords: boolean,
+  omitKeyWhenTight: boolean,
   cutTitle: string | undefined
 ): ReactNode {
   if (fallbackMark !== undefined) return <span {...fallbackMark}>{name}</span>;
@@ -386,6 +440,9 @@ function shownNameOf(
         </span>
       </>
     );
+  }
+  if (parts !== undefined && omitKeyWhenTight) {
+    return <CompactName lead={parts.lead} tail={parts.tail} title={cutTitle} />;
   }
   const cutText = parts?.lead ?? name;
   const cut = byWords ? (
@@ -410,6 +467,7 @@ export function SessionAgentName({
   className,
   inline,
   markAfterName = false,
+  omitKeyWhenTight = false,
   oneLine = false,
   oneLineTitle = false,
   stateWords,
@@ -426,6 +484,9 @@ export function SessionAgentName({
    *  of it - the mark's 8 px and its 4 px of room (step 9's review, visual issue a #7; the
    *  design's Part 5, 21.2 rule 1). */
   markAfterName?: boolean;
+  /** Whether a one-line compact writer omits its entire key suffix when the full name cannot
+   *  fit, keeping the lead instead. Other hosts keep their whole-key byline behaviour. */
+  omitKeyWhenTight?: boolean;
   /** Whether the host draws the name on one line and cuts what does not fit: the ask card's
    *  byline does (`ask-body/AskBody.tsx`'s `data-one-line-name`). The name then gives way in
    *  its role's words and keeps the issue key its title ends in whole (`splitKeyTail`). */
@@ -472,7 +533,15 @@ export function SessionAgentName({
   // (`oneLineTitle`), and where tooltips are drawn, the run it cuts carries the whole name as its
   // tooltip: a cut line gives back what it cut (the design's Part 5, 21.2 rule 4).
   const cutTitle = oneLineTitle && tooltips ? name : undefined;
-  const shownName = shownNameOf(name, parts, fallbackMark, oneLine, wholeWords, cutTitle);
+  const shownName = shownNameOf(
+    name,
+    parts,
+    fallbackMark,
+    oneLine,
+    wholeWords,
+    omitKeyWhenTight,
+    cutTitle
+  );
   // Whether the name stands in a run of its own that gives way inside the host's line.
   const ownRun = oneLine && fallbackMark === undefined;
   const state = registry.state(sessionId);

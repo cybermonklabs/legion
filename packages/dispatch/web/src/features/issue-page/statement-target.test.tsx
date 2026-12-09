@@ -17,14 +17,13 @@ import { useKeymapScope } from "../shell/keymap";
 import { BOB, KEY, node, SPEC_SOURCE, STATEMENT_WORDS } from "./composer-fixture";
 import { IssueTree } from "./IssueTree";
 import type { TreeNode } from "./issue-tree";
+import { OutlineWriterProvider, replyItemOf } from "./outline-writer";
 import {
   type OutlineWriter,
-  OutlineWriterProvider,
-  replyItemOf,
   type StatementItem,
   type StatementTarget,
   useOutlineWriter,
-} from "./outline-writer";
+} from "./outline-writer-context";
 import { publishedTree } from "./projection-fixture";
 
 /**

@@ -848,8 +848,8 @@ html:has([data-issue-page]) {
 
      Measured in Chromium at 390px with DejaVu Sans, whose text box is 19px at 16px, 18px at
      15px and 14px at 12px (padding / clearance from the lower link's padded box to the upper
-     link's text): a message turn, 16px on 24px lines, 2.4px / 2.6px; an Inbox ask card
-     (`AskCard.tsx`), 15px on 24.375px, 3.2px / 3.2px; an agent-view message body (`text-sm`),
+     link's text): a message turn, 16px on 24px lines, 2.4px / 2.6px; an ask card's question
+     (`AskBody.tsx`), 14px on 20px, 1.6px / 2.4px; an agent-view message body (`text-sm`),
      14px on 20px, 1.6px / 2.4px; a document in the editor (`.milkdown p` in proof-editor's
      `lib.css`, line height 1.6), 16px on 25.6px, 3.2px / 3.4px; an agent turn's reasoning
      (`AgentThread.tsx`, `text-xs`), 12px on 16px, 0.8px / 1.2px. A fixed 3px there measured
@@ -863,9 +863,9 @@ html:has([data-issue-page]) {
      (2r - 1.2) * font-size > line-height. Segoe UI (`system-ui` on Windows, in a window
      narrower than 80rem) has r = 1.33 by its published metrics, ascent 2210 plus descent 514
      of 2048 units per em, not measured here; at each pitch above that gives: reasoning,
-     12px on 16px, -0.76px (overlaps); an agent-view message body, 14px on 20px, -0.22px
-     (overlaps); a message turn, 16px on 24px, 0.32px; a document, 16px on 25.6px, 1.12px; an
-     Inbox ask card, 15px on 24.375px, 1.24px. */
+     12px on 16px, -0.76px (overlaps); an agent-view message body and an ask card's question,
+     14px on 20px, -0.22px (overlaps); a message turn, 16px on 24px, 0.32px; a document, 16px on
+     25.6px, 1.12px. */
   .prose a {
     padding-block: calc((1lh - 1.2em) / 2);
   }

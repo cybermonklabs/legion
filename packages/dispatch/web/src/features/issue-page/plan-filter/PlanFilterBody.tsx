@@ -23,6 +23,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
+import { authorText, pageChrome } from "../../issue/text-marks";
 import {
   type KnownReferences,
   namesBlockByLine,
@@ -40,7 +41,6 @@ import { heldBy, type NodeChip, type TreeNode } from "../issue-tree";
 import { useRowOnScreen } from "../NodeRow";
 import { lineOrKindWord, useNodeLine } from "../node-line";
 import type { FailedRead, OutlineReads } from "../outline-reads";
-import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
 import { moveToRow, treeEnterKey } from "../useTreeKeymap";

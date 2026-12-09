@@ -677,6 +677,11 @@ test("live: a fresh page load opens the socket at the current head and stays wit
     // The Conversation's list of the issue's phase handoffs, which it shows beside the
     // messages.
     `/api/v1/issues/${issue.key}/handoffs`,
+    // The header's waiting-on-you count (`useWhoseTurn` -> `useWaitingItems`), which reads the
+    // issue's coverage, decisions and issue-scoped unread replies.
+    `/api/v1/issues/${issue.key}/coverage`,
+    `/api/v1/issues/${issue.key}/decisions`,
+    `/api/v1/me/replies?issue=${issue.key}&state=unread`,
   ].sort();
   await expect.poll(() => [...apiRequestPaths].sort()).toEqual(firstLoad);
 

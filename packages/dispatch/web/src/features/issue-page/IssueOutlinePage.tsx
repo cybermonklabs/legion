@@ -28,7 +28,7 @@ import { useDrawerPage } from "./drawer-page";
 import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { CONTROL_LABELS } from "./page-words";
 import type { SlotProps } from "./slot-props";
-import { FootSlot } from "./slots/foot";
+import { FootSlot, OutlineEndSlot } from "./slots/foot";
 import { HeaderSlot } from "./slots/header";
 import { ProvidersSlot } from "./slots/providers";
 import { SidebarSlot } from "./slots/sidebar";
@@ -141,11 +141,18 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
     return <p className={`pt-2 ${framePageInset} ${textMutedOnCanvas}`}>Loading issue…</p>;
   }
 
-  // The header and view row span the page. The stage and foot fill the column beside Contents,
-  // if that pane is open. The column is at least as tall as the screen so the foot stays at the
-  // bottom even when the stage is short. The sidebar holds every property (`slots/sidebar.tsx`).
-  // The column carries `data-document-scroll`, so the foot's end room for the floats goes here
-  // (`FOOT_LAYERS` in `hooks/useFootInset.ts` says why).
+  // The header and view row span the page. The stage, the outline's end and the foot fill the
+  // column beside Contents, if that pane is open. The column is at least as tall as the screen so
+  // the foot stays at the bottom even when the stage is short. The sidebar holds every property
+  // (`slots/sidebar.tsx`).
+  // The column carries `data-document-scroll`, so the foot's end room for the floats over the
+  // outline goes here, above the box (`FOOT_LAYERS` in `hooks/useFootInset.ts` says why). At 760
+  // px and below the sidebar and the page's own foot stand after the column, in the body row
+  // (`data-issue-body-row`) that holds the column's frame, so that row carries the attribute too:
+  // the hook's walk up from the outline stops at the column, and its walk up from the sidebar or
+  // the page's foot stops at the row, which takes its room as padding at the document's end. The
+  // row never carries it where the Contents pane stands in it, from 1024 px up: the pane is stuck
+  // in the row, and room at the row's end would carry it off its place at the end of the scroll.
   //
   // Where the sidebar stands (the design's Part 2, 11.2): beside the body from 1280 px up, in a
   // column of its own; from 761 to 1279 px under the header, folded to one line of its group
@@ -182,6 +189,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
       <div
         className="flex min-w-0 flex-col items-stretch lg:flex-row lg:items-start"
         data-issue-body-row=""
+        {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: afterTheBody ? "" : undefined }}
       >
         {/* A plain measurement host, not a frame-query provider: the baseline keeps its
             original P queries, insets, Contents widths and text cut. Include the existing
@@ -204,6 +212,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
               {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
             >
               <StageSlot {...props} />
+              <OutlineEndSlot {...props} />
               {/* What references the issue, at the foot of the page (the design's 11.3), under the
                   body and over the box the reader writes in, which sticks to the screen's foot. The
                   outline's last row already carries 12 px under it (`IssueTree.tsx`'s `mb-3`), so

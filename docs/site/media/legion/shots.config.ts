@@ -6,7 +6,7 @@
 // controller's daily report, which takes the project's next key.
 import type { Page } from "@playwright/test";
 
-import { expect } from "../harness";
+import { expect, reviewGroupSettled } from "../harness";
 import type { ShotSet } from "../shot-runner";
 import {
   accept,
@@ -75,14 +75,15 @@ async function headerOnTop(page: Page): Promise<void> {
   await expect(page.getByTestId("issue-header")).toBeInViewport({ ratio: 1 });
 }
 
-async function pullRequestInDetails(page: Page): Promise<void> {
+/** Brings the header to the top, then waits for the pull request Legion's implementer linked, as
+ *  the header links it (`HeaderPullRequest`): its address, named by its repository and number,
+ *  whole on the screen. */
+async function pullRequestInHeader(page: Page): Promise<void> {
+  await headerOnTop(page);
   const header = page.getByTestId("issue-header");
-  const details = header.getByRole("button", { exact: true, name: "Details" });
-  await expect(details).toHaveAttribute("aria-expanded", "false");
-  await details.click();
-  await expect(details).toHaveAttribute("aria-expanded", "true");
-  const link = header.getByTestId("issue-details").getByText(`#${SAVED_CART.pullRequest.number}`);
-  await link.scrollIntoViewIfNeeded();
+  const link = header.locator('[data-header-pull-request] a[href^="https://"]');
+  await expect(link).toHaveAttribute("href", SAVED_CART.pullRequest.url);
+  await expect(link).toContainText(`acme/storefront#${SAVED_CART.pullRequest.number}`);
   await expect(link).toBeInViewport({ ratio: 1 });
 }
 
@@ -100,6 +101,7 @@ const legion: ShotSet<LegionJourney> = {
       theme: "light",
       ready: async (page) => {
         await titled(page, SAVED_CART.title);
+        await reviewGroupSettled(page);
       },
       steps: async (page) => {
         await page.getByRole("button", { name: "Edit labels" }).click();
@@ -111,16 +113,26 @@ const legion: ShotSet<LegionJourney> = {
     },
     {
       id: "admitted",
-      alt: "The issue after admission: status In progress, claimed by the issue's architect, with the claim on its Activity tab.",
+      alt: "The issue after admission, on its Activity tab: status In progress in the header, the issue's architect under Claimed by in the sidebar, and the architect's claim in the activity.",
       route: activity,
       viewport: "desktop",
       theme: "light",
       prepare: admit,
-      ready: async (page) => {
-        await expect(page.getByTestId("issue-header")).toContainText("SHOP-1 architect");
-        await expect(page.getByRole("list", { name: "Issue activity" })).toContainText(
-          "claimed the issue"
-        );
+      ready: async (page, journey) => {
+        await titled(page, SAVED_CART.title);
+        await expect(statusOf(page)).toHaveAttribute("data-issue-status", "in_progress");
+        // The claim is a property of the issue, so the sidebar's People group draws it, not the
+        // header (`IssueSidebarGroups.tsx`); the Activity tab records who made it.
+        const architect = `${journey.key} architect`;
+        const claim = page.locator('[data-issue-sidebar] [data-sidebar-row="Claimed by"]');
+        const activityList = page.getByRole("list", { name: "Issue activity" });
+        const claimed = activityList.getByRole("listitem").filter({ hasText: "claimed the issue" });
+        for (const fact of [claim, claimed]) {
+          await expect(fact).toContainText(architect);
+          await expect(fact).toBeInViewport();
+        }
+        await expect(statusOf(page)).toBeInViewport();
+        await reviewGroupSettled(page);
       },
     },
     {
@@ -134,6 +146,7 @@ const legion: ShotSet<LegionJourney> = {
         const block = page.locator('[data-dispatch-ask-block="cart-storage"]');
         await expect(block.locator("article[data-testid^=ask-]")).toBeVisible();
         await expect(page.getByRole("status", { name: "connected" })).toBeVisible();
+        await reviewGroupSettled(page);
       },
       steps: async (page) => {
         await page
@@ -143,7 +156,7 @@ const legion: ShotSet<LegionJourney> = {
     },
     {
       id: "spec-approval",
-      alt: "The architect's request to approve the spec, selected in the Inbox's reading column: Approve and Request changes at the head of the column, and the version it asks about below them.",
+      alt: "The architect's request to approve the spec, selected in the Inbox's reading column: its card holds the summary and the version it asks about, with Approve and Request changes below the document.",
       // The column shows the selected question, and an approval request has no card in the
       // list: `?item=` selects its row (`buildInboxPath`), as a link to it would.
       route: (journey) => {
@@ -157,17 +170,27 @@ const legion: ShotSet<LegionJourney> = {
         journey.approval = await requestSpecApproval(journey, SAVED_CART);
       },
       ready: async (page, journey) => {
-        const pane = page.getByTestId("inbox-pane");
         await expect(page.locator(`[data-inbox-row="${journey.approval}"]`)).toHaveAttribute(
           "data-inbox-selected",
           "true"
         );
-        const head = pane.locator("header").first();
-        await expect(head.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
-        await expect(
-          head.getByRole("button", { exact: true, name: "Request changes" })
-        ).toBeVisible();
-        await expect(pane.getByRole("region", { name: /^Document version / })).toBeVisible();
+        // The request's card holds its question, the version it asks about, and under them the
+        // box and the answer controls, pinned at the column's foot (`ReadingPane.tsx`'s
+        // `ApprovalBody`).
+        const pane = page.getByTestId("inbox-pane");
+        const card = pane.locator(`[data-ask-card="${journey.approval}"]`);
+        const question = card.getByTestId("pane-approval-question");
+        await expect(question).toContainText(SAVED_CART.approvalSummary);
+        await expect(question).toBeInViewport();
+        const version = card.getByRole("region", { name: /^Document version / });
+        await expect(version).toContainText("Save a cart for later");
+        await expect(version).toBeInViewport();
+        const controls = card.locator("[data-ask-box-controls]").first();
+        for (const name of ["Approve", "Request changes"]) {
+          const control = controls.getByRole("button", { exact: true, name });
+          await expect(control).toBeInViewport({ ratio: 1 });
+        }
+        await expect(card.getByRole("textbox", { exact: true, name: "Reason" })).toBeVisible();
       },
     },
     {
@@ -188,19 +211,20 @@ const legion: ShotSet<LegionJourney> = {
         await expect(page.getByRole("list", { name: "Issue activity" })).toContainText(
           "updated the issue"
         );
+        await reviewGroupSettled(page);
       },
       steps: headerOnTop,
     },
     {
       id: "pull-request",
-      alt: "The issue header with its Details open, and the pull request Legion opened linked there as #42.",
+      alt: "The issue header, with the pull request Legion opened linked in it as acme/storefront#42.",
       route: (journey) => `/issues/${journey.key}`,
       viewport: "desktop",
       theme: "light",
       ready: async (page) => {
         await titled(page, SAVED_CART.title);
       },
-      steps: pullRequestInDetails,
+      steps: pullRequestInHeader,
       element: (page) => page.getByTestId("issue-header"),
     },
     {
@@ -216,6 +240,7 @@ const legion: ShotSet<LegionJourney> = {
       ready: async (page) => {
         await expect(turns(page)).toContainText("Signed off.");
         await expect(statusOf(page)).toHaveAttribute("data-issue-status", "done");
+        await reviewGroupSettled(page);
       },
       steps: headerOnTop,
     },
@@ -232,6 +257,7 @@ const legion: ShotSet<LegionJourney> = {
         await titled(page, "Legion daily report");
         await expect(statusOf(page)).toHaveAttribute("data-issue-status", "icebox");
         await expect(turns(page)).toContainText("Finished:");
+        await reviewGroupSettled(page);
       },
     },
   ],

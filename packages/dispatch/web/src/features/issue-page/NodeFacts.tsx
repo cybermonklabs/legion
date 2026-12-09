@@ -3,10 +3,10 @@ import { type ReactNode, useRef } from "react";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { pageFailedText, pageMarkBg, pageStateText } from "../../theme/classes";
 import { pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { DispatchPicture } from "../refs/DispatchPicture";
 import { parseNodeReference } from "../refs/routes";
 import type { NodeFact } from "./issue-tree";
-import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, nodeFactLabel } from "./page-words";
 import { useOutOfTabOrder } from "./RowText";
 

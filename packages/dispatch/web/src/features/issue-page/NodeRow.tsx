@@ -34,6 +34,7 @@ import {
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { moveTheScroll, placingPort } from "../doc/readers-place";
 import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -61,14 +62,9 @@ import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
 import { chipWords, documentWord } from "./node-row-chip";
 import { shortDay } from "./node-time";
 import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
-import {
-  answerOf,
-  type OutlineWriter,
-  replyItemOf,
-  takesAnswer,
-  useOutlineWriter,
-} from "./outline-writer";
-import { authorText, freeze, pageChrome } from "./page-structure";
+import { answerOf, replyItemOf, takesAnswer } from "./outline-writer";
+import { type OutlineWriter, useOutlineWriter } from "./outline-writer-context";
+import { freeze } from "./page-structure";
 import {
   ANSWER_LINES,
   type AuthorKind,

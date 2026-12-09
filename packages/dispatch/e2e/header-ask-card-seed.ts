@@ -2043,12 +2043,14 @@ interface SidebarUnitsSeed {
   readonly blocker: { readonly key: string; readonly title: string };
   /** Its parent, with a status of its own and a title the row draws beside the key. */
   readonly parent: { readonly key: string; readonly title: string };
-  /** The pull request's repository and number, as the sidebar's Code group names them. */
+  /** The other pull request's repository and number, as the sidebar's Code group names them. */
   readonly pull: { readonly number: number; readonly repository: string };
+  /** The highest-numbered pull request, owned by the header rather than Code. */
+  readonly primaryPull: { readonly number: number; readonly repository: string };
 }
 
-/** An issue with a parent, a blocker and a pull request, for the units of the sidebar: the
- *  Parent row drew a bare key with no mark and no title, a blocker's key broke inside itself
+/** An issue with a parent, a blocker and two pull requests, for the units of the sidebar:
+ *  the Parent row drew a bare key with no mark and no title, a blocker's key broke inside itself
  *  ("INFRA-" over "4869") and the pull request's number broke after its "#"
  *  (`issue-481-today-1440x900.png`, `sidebar-1196-new-1440x900-whole-2.png`; the triage's
  *  items 25 and 38). Every title here is long, so each wraps in the sidebar's column at every
@@ -2068,19 +2070,30 @@ export async function seedSidebarUnits(): Promise<SidebarUnitsSeed> {
   );
   const repository = `cybermonklabs/hacledger${crypto.randomUUID().replaceAll("-", "")}`;
   const number = 2813;
+  const primaryNumber = 2814;
   await patchIssue(issue.key, {
     blocked_by: [blocker.key],
-    external_links: [{ kind: "github_pr", url: `https://github.com/${repository}/pull/${number}` }],
+    external_links: [
+      { kind: "github_pr", url: `https://github.com/${repository}/pull/${number}` },
+      { kind: "github_pr", url: `https://github.com/${repository}/pull/${primaryNumber}` },
+    ],
   });
   const read = await getIssue(issue.key);
   expect(read.parent, `${issue.key} stands under ${parent.key}`).toBe(parent.key);
   expect(read.blocked_by ?? [], `${blocker.key} blocks ${issue.key}`).toEqual([blocker.key]);
-  expect(read.external_links ?? [], `${issue.key} names its pull request`).toHaveLength(1);
+  expect(read.external_links ?? [], `${issue.key} names both pull requests`).toHaveLength(2);
+  for (const pull of [number, primaryNumber]) {
+    expect(read.external_links ?? [], `${issue.key} names pull request ${pull}`).toContainEqual({
+      kind: "github_pr",
+      url: `https://github.com/${repository}/pull/${pull}`,
+    });
+  }
   return {
     blocker: { key: blocker.key, title: blocker.title },
     issueKey: issue.key,
     parent: { key: parent.key, title: parent.title },
     pull: { number, repository },
+    primaryPull: { number: primaryNumber, repository },
   };
 }
 

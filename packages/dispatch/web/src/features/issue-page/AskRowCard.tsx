@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { artifactQueryOptions, whoAmIQuery } from "../../api/queries";
+import { artifactQueryOptions, issueAskThreadsQuery, whoAmIQuery } from "../../api/queries";
 import type { IssueAskThreadRow } from "../../api/types";
 import { approvalDocuments } from "../doc/form-refusals";
 import { ApprovalState } from "../inbox/ApprovalRequestReview";
@@ -9,8 +9,7 @@ import { AskCard, type AskCardHead } from "../inbox/AskCard";
 import { AskAssignWritesProvider } from "../inbox/AssignToMe";
 import { AskSnoozeWritesProvider } from "../inbox/useAskSnooze";
 import { buildIssuePath } from "../refs/page-routes";
-import { type AnswerTarget, useOutlineWriter } from "./outline-writer";
-import { issueAskThreadsQuery } from "./useIssueTree";
+import { type AnswerTarget, useOutlineWriter } from "./outline-writer-context";
 
 /** An ask a host of the card holds, with its thread, and when the page's read of it answered. */
 export interface RowAsk {

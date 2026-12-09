@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import { dsGhostControlStart } from "../../../components/design-controls";
 import { pageMutedText } from "../../../theme/shell-classes";
-import { authorText, pageChrome } from "../page-structure";
+import { authorText, pageChrome } from "../../issue/text-marks";
 import { DASHBOARD_WORDS } from "../page-words";
 
 /**

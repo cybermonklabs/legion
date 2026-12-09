@@ -36,6 +36,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { dueDateControlName } from "./DueDateControl";
 import { mockHeaderReads } from "./header-fixture";
 import { HeaderWithSidebar } from "./header-host-fixture";
+import { CODE_GROUP_ID } from "./IssueSidebar";
 import { stateForIssue } from "./pins";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -120,7 +121,10 @@ function CachedHeader({ isClosed }: { isClosed: boolean }): ReactNode {
 /** The header of `drawn`, `details` unless a row about another state of the issue hands it, in
  *  the main content, with the page's text after it, and the title writes it makes answered as
  *  Dispatch answers them. The issue is closed where `drawn` has closed (`closed_at`). */
-function header(drawn: IssueDetails = details): {
+function header(
+  drawn: IssueDetails = details,
+  address = "/"
+): {
   patches: Patches;
   unmount: () => void;
   user: UserEvent;
@@ -144,7 +148,7 @@ function header(drawn: IssueDetails = details): {
   }));
   const user = userEvent.setup();
   const view = render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[address]}>
       <QueryClientProvider client={client}>
         <MarginProvider>
           <main>
@@ -935,6 +939,11 @@ test("at 760 px and below the header draws its pull request once, under the titl
         "the column under the title holds an empty item"
       ).toBe(0);
       expect(document.querySelector("[data-header-pull-request]")).toBeNull();
+      expect(
+        within(screen.getByRole("complementary", { name: "Issue properties" }))
+          .getByText("Pull requests")
+          .closest("[data-sidebar-row]")?.textContent
+      ).toContain("None");
     } finally {
       bare.unmount();
     }
@@ -949,11 +958,108 @@ test("at 760 px and below the header draws its pull request once, under the titl
       );
       const pull = document.querySelector("[data-header-pull-request]");
       expect(state.contains(pull), "the pull request stands in the state line").toBe(false);
+      expect(
+        document.querySelectorAll('a[href="https://github.com/acme/widgets/pull/7"]')
+      ).toHaveLength(1);
+      expect(document.querySelector('[data-sidebar-row="Pull requests"]')).toBeNull();
     } finally {
       linked.unmount();
     }
   } finally {
     githubRest.mockRestore();
     widen();
+  }
+});
+
+test.each([
+  ["the attributed pull request", 7, [7, 12, 3], 7],
+  ["the highest-numbered link", undefined, [7, 12, 3], 12],
+  ["an attributed pull request with no stored link", 5, [7, 12, 3], 5],
+  ["the only linked pull request", undefined, [7], 7],
+] as const)(
+  "the header owns %s once and Code holds only the other pull requests",
+  async (_name, attributed, linked, primary) => {
+    const url = (number: number) => `https://github.com/acme/widgets/pull/${number}`;
+    const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
+      const number = path.match(/\/pulls\/(\d+)$/)?.[1];
+      return new Response(JSON.stringify({ state: "open", title: `Live pull ${number}` }), {
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    const view = header({
+      ...details,
+      external_links: [
+        ...linked.map((number) => ({ kind: "url", url: url(number) })),
+        { kind: "url", url: "https://example.com/design" },
+      ],
+      pull_request:
+        attributed === undefined
+          ? undefined
+          : { number: attributed, repo: "acme/widgets", state: "open", url: url(attributed) },
+    });
+    try {
+      const head = screen.getByTestId("issue-header");
+      const sidebar = screen.getByRole("complementary", { name: "Issue properties" });
+      // The nested number span can separate the repository and number in the accessible name.
+      const primaryLink = await within(head).findByRole("link", {
+        name: new RegExp(`acme/widgets\\s*#${primary}\\s+Live pull ${primary}\\b`),
+      });
+      expect(primaryLink.getAttribute("href")).toBe(url(primary));
+      expect(within(primaryLink).getByText(`Live pull ${primary}`, { exact: true })).toBeVisible();
+      expect(within(primaryLink).getByText("open", { exact: true })).toBeVisible();
+      const others = linked.filter((number) => number !== primary);
+      for (const number of new Set([primary, ...linked])) {
+        const links = document.querySelectorAll(`a[href="${url(number)}"]`);
+        expect(links, `pull ${number} has more than one owner`).toHaveLength(1);
+        expect((number === primary ? head : sidebar).contains(links[0] ?? null)).toBe(true);
+      }
+      expect(
+        within(sidebar).getByRole("link", { name: "https://example.com/design" })
+      ).toBeTruthy();
+      const more = within(head).queryByRole("link", { name: `+${others.length} more` });
+      if (others.length === 0) {
+        expect(more).toBeNull();
+        expect(sidebar.querySelector('[data-sidebar-row="Pull requests"]')).toBeNull();
+      } else {
+        expect(more?.getAttribute("href")).toBe(`#${CODE_GROUP_ID}`);
+        for (const number of others) {
+          await within(sidebar).findByRole("link", {
+            name: new RegExp(`acme/widgets\\s*#${number}\\s+Live pull ${number}\\b`),
+          });
+        }
+      }
+    } finally {
+      view.unmount();
+      githubRest.mockRestore();
+    }
+  }
+);
+
+test("the legacy collaborators address leaves the sidebar list closed until its control is pressed", async () => {
+  const read = spyOn(api, "getIssueCollaborators").mockResolvedValue({
+    agents: [],
+    issue_key: details.key,
+    legion_registry: "ok",
+    people: [{ kind: "user", last_at: details.created_at, login: "morgan", reasons: ["posted"] }],
+  });
+  const view = header(details, `/issues/${details.key}/collaborators`);
+  try {
+    const sidebar = screen.getByRole("complementary", { name: "Issue properties" });
+    const control = within(sidebar).getByRole("button", { name: "Count them" });
+    await afterFrameAndTasks();
+    expect(read).not.toHaveBeenCalled();
+    expect(within(sidebar).queryByRole("region", { name: "Collaborators" })).toBeNull();
+    await view.user.click(control);
+    const list = await within(sidebar).findByRole("region", { name: "Collaborators" });
+    expect(within(list).getByText("morgan")).toBeTruthy();
+    expect(control.getAttribute("aria-label")).toBe("Collaborators 1");
+    expect(control.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(control);
+    await view.user.click(control);
+    expect(within(sidebar).queryByRole("region", { name: "Collaborators" })).toBeNull();
+    expect(control.getAttribute("aria-expanded")).toBe("false");
+  } finally {
+    view.unmount();
+    read.mockRestore();
   }
 });

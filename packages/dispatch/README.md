@@ -15,6 +15,12 @@ feed keep the issue, Inbox, documents, and sidebar current.
 
 An Inbox `?item=` link to a row beyond its group's first 50 rows shows that group's rows down to the named row.
 
+Compact Inbox rows keep the start of a writer's name and omit its complete issue-key suffix when it cannot fit.
+The full name remains available to assistive technology and as a pointer tooltip.
+The desktop list starts at 520 px and narrows when needed to leave the reading pane at least 480 px.
+Avatar initials and their kind badge stay separate inside the row's lead.
+An issue in an ungated project shows its primary document's approval state without a step name; project-document asks and Agent rows show no approval mark.
+
 Reply previews use `reply.first_line_tree` when the replies read supplies it.
 An older server's response uses the existing client-rendering path.
 
@@ -31,6 +37,8 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
 
+Conversation's Jump to latest stays fixed inside its column without changing turn spacing when it appears or disappears.
+
 The new issue page keeps its sidebar's groups mounted when the window moves them between the right
 column, the fold under the header, and the phone's foot. Folding and reopening keeps the
 history's "New since you last read" line at the visit's original read mark, even if another tab
@@ -44,12 +52,23 @@ From 761 to 1279 px the properties remain in the expandable group line under the
 The Repository row keeps its complete wrapping value above a separate Edit control, so a long repository name does not increase the control's height.
 In the sidebar's issue lists, a short status word moves below a crowded issue key instead of splitting, and a long custom status wraps inside its entry.
 
+Both issue pages show the primary pull request once, in the header: the attributed pull request, or the highest-numbered linked pull request when none is attributed.
+The Code group holds only the other pull requests, reached by the header's "+N more".
+The legacy page's Collaborators tab owns the list opened by `/collaborators`; its sidebar retains the on-demand count and list.
+On the new page, that address opens the sidebar's list.
+
 Ask cards use the same structure on each page.
 An answered approval request uses its own recorded answer.
 Its head shows "Approved vN" for the reviewed version, or "Changes requested".
 A later document review does not change that result.
 Only an approved choice has a green tick.
 Other recorded choices use the ink.
+The byline of a settled card owns who asked and when; bare records keep their own asker and creation time.
+The record still names who answered or resolved it and when, even if that action shares the creation time.
+
+An untitled agent reads as "An agent" in the card's author and waiting-on lines.
+An approval mark keeps its state when this build does not know the gate step's name.
+Only the unknown step name is omitted.
 
 The priority control uses its page header's P0 mark.
 Today's issue page and the Inbox use the square.

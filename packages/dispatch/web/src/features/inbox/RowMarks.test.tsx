@@ -95,7 +95,7 @@ test("a gate whose steps are all approved names its last step", () => {
   }
 });
 
-test("a row with no gate field or with no gated step draws no approval mark", () => {
+test("a row with no gate field or with an empty gate draws no approval mark", () => {
   const view = render(<RowApprovalMark gate={undefined} />);
   try {
     expect(view.container.textContent).toBe("");

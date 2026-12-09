@@ -30,6 +30,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
+import { authorText, pageChrome } from "../../issue/text-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";
@@ -50,7 +51,6 @@ import { NODE_EDITED_MARKS } from "../NodeRow";
 import { DeletedLine, NodeParentLine } from "../node-line";
 import { shortDay } from "../node-time";
 import type { OutlineReads } from "../outline-reads";
-import { authorText, pageChrome } from "../page-structure";
 import {
   authorKind,
   type CheckState,

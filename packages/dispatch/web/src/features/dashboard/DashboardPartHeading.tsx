@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import { pageQuietText } from "../../theme/shell-classes";
-import { pageChrome } from "../issue-page/page-structure";
+import { pageChrome } from "../issue/text-marks";
 
 /** The heading of one of Dashboard's parts - the phase track, the tiles, the agents at work - in
  *  the page's own words, in sentence case: the design language draws no word in capitals (the

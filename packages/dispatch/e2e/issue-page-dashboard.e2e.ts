@@ -38,7 +38,7 @@
 //   gives them, so the row that reads them runs only where the head holds
 //   part L's `IssueComposer.tsx` (c-dashboard-new (2)).
 // - Dashboard's own region on the new page is `[data-dashboard]` (`slots/view-dashboard.tsx`), and
-//   every text it draws carries one of the page's two marks (`page-structure.ts`): the page's
+//   every text it draws carries one of the page's two marks (`issue/text-marks.ts`): the page's
 //   (`data-page-chrome`) on Dashboard's own words and on the ask body's and the decision card's,
 //   and an author's (`data-author-text`) on every value, every author's words, and what a shared
 //   control draws in words of its own (a writing box, the approval control).
@@ -58,11 +58,8 @@ import {
   DECISION_STATE_WORDS,
 } from "../web/src/features/decision-card/decision-card-words";
 import { URGENCY_LABELS } from "../web/src/features/inbox/ask-urgency";
+import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "../web/src/features/issue/text-marks";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import {
-  AUTHOR_TEXT_ATTRIBUTE,
-  PAGE_CHROME_ATTRIBUTE,
-} from "../web/src/features/issue-page/page-structure";
 import {
   CONTROL_LABELS,
   DASHBOARD_WORDS,
@@ -859,7 +856,7 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
   });
 });
 
-/** How the page divides one text Dashboard draws (`page-structure.ts`): by the mark of the
+/** How the page divides one text Dashboard draws (`issue/text-marks.ts`): by the mark of the
  *  nearest element inside Dashboard that carries one - the page's own words (`chrome`), an
  *  author's words or a value (`author`), or both on one element (`both`) - or by none. */
 type TextMark = "author" | "both" | "chrome" | "none";
@@ -1014,7 +1011,7 @@ async function expectMarked(
   ).toEqual([]);
 }
 
-// R21's two marks on Dashboard (`page-structure.ts`), read on the seeded issue as the new page
+// R21's two marks on Dashboard (`issue/text-marks.ts`), read on the seeded issue as the new page
 // draws it with every part's reads answered - the phase track, the first five items and then all
 // nine, with the approval request, the questions, the decisions, the stale approval and the two
 // threads, the tiles and the agents - at the desktop width and the phone's. Every text carries

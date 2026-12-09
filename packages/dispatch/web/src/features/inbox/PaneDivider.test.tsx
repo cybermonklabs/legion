@@ -59,25 +59,29 @@ test("the arrow keys move the line 24 px, left narrowing the list, and keep the 
   const user = userEvent.setup();
   renderDivider();
   const divider = screen.getByTestId("inbox-pane-divider");
+  const initialWidth = standsAt();
   // The keys are the line's own, so the reader is on it: a press on it would start a drag.
   divider.focus();
   await user.keyboard("{ArrowLeft}");
-  expect(standsAt()).toBe(416);
-  await user.keyboard("{ArrowRight}{ArrowRight}");
-  expect(standsAt()).toBe(464);
-  expect(window.localStorage.getItem(STORAGE_KEY)).toBe("464");
+  expect(standsAt()).toBe(initialWidth - 24);
+  await user.keyboard("{ArrowRight}");
+  expect(standsAt()).toBe(initialWidth);
+  await user.keyboard("{ArrowRight}");
+  expect(standsAt()).toBe(initialWidth + 24);
+  expect(window.localStorage.getItem(STORAGE_KEY)).toBe(String(initialWidth + 24));
   // A key that is not an arrow leaves the line where it stands.
   await user.keyboard("{Enter}");
-  expect(standsAt()).toBe(464);
+  expect(standsAt()).toBe(initialWidth + 24);
 });
 
 test("a double-click puts the line back where it started", async () => {
   const user = userEvent.setup();
   renderDivider();
   const divider = screen.getByTestId("inbox-pane-divider");
+  const initialWidth = standsAt();
   divider.focus();
   await user.keyboard("{ArrowLeft}{ArrowLeft}");
-  expect(standsAt()).toBe(392);
+  expect(standsAt()).toBe(initialWidth - 2 * 24);
   await user.dblClick(divider);
   expect(standsAt()).toBe(DEFAULT_LIST_WIDTH);
   expect(window.localStorage.getItem(STORAGE_KEY)).toBe(String(DEFAULT_LIST_WIDTH));

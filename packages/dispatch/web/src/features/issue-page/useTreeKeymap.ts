@@ -7,7 +7,8 @@ import { quotableSelection } from "../threads/quote-reply";
 import { type RowAction, rowActionSelector } from "./DecisionActions";
 import { bringOnScreen } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
-import { type OutlineWriter, replyItemOf, takesAnswer } from "./outline-writer";
+import { replyItemOf, takesAnswer } from "./outline-writer";
+import type { OutlineWriter } from "./outline-writer-context";
 import { KEY_REPORTS } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import { focusedRowOptions } from "./row-options";
@@ -289,17 +290,17 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     );
     return [...chips, ...rest.filter((link) => !chips.includes(link)), ...controls];
   };
-  /** Moves to the row `index`, clamped to the tree's ends (`moveToRow`), and clears whatever a
-   *  key reported. Where that row is the one holding the focus itself, the key that asked for it
-   *  stands at the tree's end and moved nowhere: it says `atTheEnd` at the row instead, and the
-   *  row is still brought on screen. */
-  const moveTo = (index: number, atTheEnd?: string): void => {
+  /** Moves to the row `index`, clamped to the tree's ends (`moveToRow`), focused with `options`,
+   *  and clears whatever a key reported. Where that row is the one holding the focus itself, the
+   *  key that asked for it stands at the tree's end and moved nowhere: it says `atTheEnd` at the
+   *  row instead, and the row is still brought on screen. */
+  const moveTo = (index: number, atTheEnd?: string, options?: FocusOptions): void => {
     const { elements } = drawn();
     if (elements.length === 0) return;
     const target = elements[Math.min(Math.max(index, 0), elements.length - 1)];
     if (target === undefined) return;
     tree.onReport(atTheEnd !== undefined && target === document.activeElement ? atTheEnd : "");
-    moveToRow(target);
+    moveToRow(target, options);
   };
   /** Takes the reader to `id`, unfolding whatever stands between them and it. */
   const goTo = (id: string): void => {
@@ -353,7 +354,12 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       keys: "End",
       label: "Move to the last row",
       palette: false,
-      run: () => moveTo(END, KEY_REPORTS.last_row),
+      // End focuses the last row with no scroll of the browser's own, and the row places itself
+      // as it takes the focus (`useRowOnScreen`): just above the box at the foot of the screen
+      // (R1). The browser's own scroll can stop with the row in the middle of the screen where
+      // the page goes on past the column - at 760 px and below the sidebar follows it - which
+      // leaves the box resting at the column's end, above the screen's foot.
+      run: () => moveTo(END, KEY_REPORTS.last_row, { preventScroll: true }),
       when: () => inTheTree() && !scrollsABlock(),
     },
     {

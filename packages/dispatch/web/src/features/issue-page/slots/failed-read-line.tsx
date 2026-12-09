@@ -1,7 +1,7 @@
 import { createContext, type ReactNode, useCallback, useContext, useState } from "react";
 
 import { pageFailedText, pageHeaderControl } from "../../../theme/classes";
-import { pageChrome } from "../page-structure";
+import { pageChrome } from "../../issue/text-marks";
 import { CONTROL_LABELS } from "../page-words";
 
 /** The Retry of a failed read's line, the one control the line draws. */

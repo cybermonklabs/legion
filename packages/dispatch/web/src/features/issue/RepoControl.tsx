@@ -30,7 +30,6 @@ import {
   pageQuietText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { CONTROL_LABELS } from "../issue-page/page-words";
 import type { EVENT_FRESH } from "../refs/reference-target";
 import { NOT_OWNER_NAME } from "../settings/classes";
 import { focusOnDocument } from "../shell/roving";
@@ -42,6 +41,7 @@ import {
 } from "./badge-select";
 import { useSidebarRefusal } from "./IssueSidebar";
 import { pickLook } from "./issue-field-looks";
+import { SHARED_CONTROL_LABELS } from "./shared-page-words";
 import { useIssueRepo } from "./useIssueRepo";
 
 /** The option of the shared list that clears the issue's own repository, so it resolves to its
@@ -153,7 +153,7 @@ export function repoTextControlName(
     readonly words: Pick<PageWords, "CONTROL_LABELS">;
   }
 ): string {
-  return `${state.resolvedRepo === null ? state.words.CONTROL_LABELS.none : CONTROL_LABELS.edit}, ${repoControlName(issueKey)}`;
+  return `${state.resolvedRepo === null ? state.words.CONTROL_LABELS.none : SHARED_CONTROL_LABELS.edit}, ${repoControlName(issueKey)}`;
 }
 
 /** What the repository control hands a host that says its failures in a line of its own
@@ -177,8 +177,8 @@ function repositoryOrigin(
   parentKey: string | undefined
 ): string {
   return (defaultRepo !== undefined && resolvedRepo === defaultRepo) || parentKey === undefined
-    ? CONTROL_LABELS.repository_inherited
-    : `${CONTROL_LABELS.repository_from} ${parentKey}`;
+    ? SHARED_CONTROL_LABELS.repository_inherited
+    : `${SHARED_CONTROL_LABELS.repository_from} ${parentKey}`;
 }
 
 /** What a host hands the repository control (`RepoControl`), which hands all of it to `main`'s
@@ -737,7 +737,7 @@ function RepositoryBox({
                 {...opensBox}
                 {...page.pageChrome}
               >
-                {CONTROL_LABELS.edit}
+                {SHARED_CONTROL_LABELS.edit}
               </button>
             </>
           ) : (

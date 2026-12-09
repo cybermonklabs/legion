@@ -144,8 +144,19 @@ test("a resolved candidate is drawn as its title and an unresolved one as its st
     // An issue is drawn as the host's mark of its status, then its key, and named by the host's
     // label; a target that names no status draws no mark and keeps its words as its name.
     const [issue, question] = Array.from(view.dom.querySelectorAll("a.dispatch-reference"));
-    expect(issue?.firstElementChild?.getAttribute("data-status-mark")).toBe("in_progress");
-    expect(issue?.firstChild).toBe(issue?.firstElementChild ?? null);
+    const mark = issue?.querySelector("[data-status-mark]");
+    expect(mark?.getAttribute("data-status-mark")).toBe("in_progress");
+    const text = view.dom.ownerDocument.createTreeWalker(
+      issue as Element,
+      window.NodeFilter.SHOW_TEXT
+    );
+    let keyText = text.nextNode();
+    while (keyText && !keyText.textContent?.includes("CORE-1")) {
+      keyText = text.nextNode();
+    }
+    expect(keyText && mark?.compareDocumentPosition(keyText)).toBe(
+      window.Node.DOCUMENT_POSITION_FOLLOWING
+    );
     expect(issue?.getAttribute("aria-label")).toBe("CORE-1, In progress, Fix the thing");
     expect(issue?.querySelector("strong")).toBeNull();
     expect(question?.querySelector("[data-status-mark]")).toBeNull();

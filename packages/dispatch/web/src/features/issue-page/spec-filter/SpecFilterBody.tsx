@@ -40,6 +40,7 @@ import {
 } from "../../../theme/shell-classes";
 import { moveTheScroll } from "../../doc/readers-place";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
+import { authorText, pageChrome } from "../../issue/text-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
@@ -67,9 +68,9 @@ import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";
 import type { OutlineReads } from "../outline-reads";
 import { useTakeOutlineRequest } from "../outline-request";
-import { useOutlineWriter } from "../outline-writer";
+import { useOutlineWriter } from "../outline-writer-context";
 import { editNote, noteAfterDraw, type OwnAct } from "../own-act";
-import { authorText, KEY_REPORTS, pageChrome } from "../page-structure";
+import { KEY_REPORTS } from "../page-structure";
 import {
   authorKind,
   CONTROL_LABELS,

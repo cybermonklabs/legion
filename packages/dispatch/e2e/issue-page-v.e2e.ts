@@ -211,9 +211,28 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         `two pieces of text are drawn over each other at ${width} px`
       ).toEqual([]);
 
+      if (width === 1440) {
+        // Exercise the uncapped body where the sidebar leaves more than 1180 px, then restore
+        // this width.
+        await page.setViewportSize({ ...DESKTOP, width: 1920 });
+        await expect(async () => {
+          const wide = await verificationFrame(page);
+          expect(
+            wide.body.parent,
+            "the Verification column has less than 1180 px of content room at 1920 px"
+          ).toBeGreaterThanOrEqual(1180);
+          expect(
+            Math.abs(wide.body.width - wide.body.parent),
+            "the Verification body does not fill its column at 1920 px"
+          ).toBeLessThanOrEqual(1);
+        }).toPass({ timeout: 5_000 });
+        await page.setViewportSize(DESKTOP);
+      }
+
       // The document is no wider than the screen. At 1440, 1024 and 800 px the body fills
-      // the window less the 56 px rail and 24 px per side. No Contents pane. At 760 px
-      // and below the body retains its 20 px reduction from the column and the card layout.
+      // the window less the 56 px rail and 24 px per side, and the column it stands in. No
+      // Contents pane. At 760 px and below the body retains its 20 px reduction from the column
+      // and the card layout.
       const frame = await verificationFrame(page);
       expect(frame.page.scroll, `the page scrolls sideways at ${width} px`).toBeLessThanOrEqual(
         frame.page.viewport
@@ -224,6 +243,10 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         expect(
           Math.abs(frame.body.width - measure),
           `the body is ${frame.body.width} px wide, not ${measure} px, at ${width} px`
+        ).toBeLessThanOrEqual(1);
+        expect(
+          Math.abs(frame.body.width - frame.body.parent),
+          `the body is ${frame.body.width} px wide in a column of ${frame.body.parent} px at ${width} px`
         ).toBeLessThanOrEqual(1);
         expect(
           [frame.body.top, frame.body.bottom],

@@ -4,11 +4,12 @@ import type { ArtifactBlock, Decision, DecisionLink, DisplayTree } from "../../.
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { withEntries } from "../../issue/decision-entries";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { type ChangeComment, decisionChanges, inReviewList } from "../decision-review";
+import { decisionChangeComments } from "../decision-review";
 import type { DocumentBlocks, TreeNode } from "../issue-tree";
 import { NODE_TYPE_NAMES } from "../page-words";
 import { presetView } from "../presets";
 import { parentLinkWords } from "../projection-fixture";
+import { type ChangeComment, decisionChanges, inReviewList } from "../review-rules";
 import { nodeIdOf as issueNodeIdOf } from "../statement-rules";
 import {
   AGENT,
@@ -79,9 +80,10 @@ function partsOf(
   comments: readonly ChangeComment[] = []
 ): DecisionsParts {
   const decisions = decisionsRead(made);
+  const placed = decisionChangeComments(decisions, comments, issueDetails(), specBlocks(made));
   return decisionsParts({
     asks,
-    changes: decisionChanges(decisions, comments, issueDetails(), specBlocks(made)),
+    changes: decisionChanges(decisions, comments, issueDetails(), placed),
     decisions,
     issueKey: KEY,
     nodeIdOf,

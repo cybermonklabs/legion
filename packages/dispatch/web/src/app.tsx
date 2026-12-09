@@ -1258,7 +1258,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             own box. The shell reserves open Details' width outside the frame. References in
             the new page open no card on hover (R6). Outside the frame, on a page that does not fill the screen, `main`
             carries `data-document-scroll`, so the foot's end room goes here; in the frame the
-            column beside the Contents pane carries it (`IssueOutlinePage.tsx`; `FOOT_LAYERS` in
+            column beside the Contents pane carries it at every width, and the row that holds
+            the column carries it too at 760 px and below, where the sidebar and the page's own
+            foot stand after the column (`IssueOutlinePage.tsx`; `FOOT_LAYERS` in
             `hooks/useFootInset.ts` says why). */}
         <main
           className={

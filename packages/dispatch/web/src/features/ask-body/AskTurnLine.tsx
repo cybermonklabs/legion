@@ -14,7 +14,7 @@ import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskHandOnWrite } from "../inbox/useAskHandOn";
 import { Timestamp } from "../refs/Timestamp";
 import { AskAgent } from "./ask-agent";
-import { ASK_HAND_ON_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
+import { ASK_CARD_WORDS, ASK_HAND_ON_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
 
 /**
@@ -62,7 +62,14 @@ export function AskTurnLine({
     ) : turnHolder !== "you" ? (
       <>
         {`${ASK_LINE_WORDS.waiting_on} `}
-        <AskAgent actor={turnHolder} agentNames={agentNames} inline marks={marks} oneLine />
+        <AskAgent
+          actor={turnHolder}
+          agentNames={agentNames}
+          inline
+          marks={marks}
+          oneLine
+          unnamedAs={ASK_CARD_WORDS.unnamed_agent}
+        />
       </>
     ) : waitingOnPerson === "" || waitingOnPerson === viewer ? null : (
       <>

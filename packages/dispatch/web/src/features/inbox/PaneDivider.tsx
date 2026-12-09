@@ -21,9 +21,9 @@ import { borderDefault, focusVisibleRing } from "../../theme/shell-classes";
 import { MARGIN_WIDTH_STEP } from "../margin/margin-width";
 import { useUserPreference } from "../shell/userPreference";
 
-/** How wide the list column is to begin with: a row's first line holds a question written as a
- *  sentence, and the pane keeps more than its minimum at the split width, 1024 px. */
-export const DEFAULT_LIST_WIDTH = 440;
+/** How wide the list column is to begin with: room for the row's title beside its marks.
+ *  At the split width, 1024 px, the list gives way so the pane keeps its 480 px minimum. */
+export const DEFAULT_LIST_WIDTH = 520;
 
 /** The narrowest the list and the reading pane may be. */
 export const LIST_MIN_WIDTH = 320;

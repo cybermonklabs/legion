@@ -15,6 +15,7 @@ import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-cla
 import { ActivityLine } from "../activity/ActivityLine";
 import { activityDescription } from "../activity/activity-model";
 import { type SentencePart, SentenceParts } from "../activity/SentenceParts";
+import { authorText, pageChrome } from "../issue/text-marks";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { DETAILS_SHEET_QUERY } from "../margin/details-sheet-query";
 import { KEEPS_DETAILS_ATTRIBUTE } from "../margin/Margin";
@@ -39,8 +40,7 @@ import type {
 } from "./history-model";
 import { useMarginDrawer } from "./margin-slot";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
-import { useOutlineWriter } from "./outline-writer";
-import { authorText, pageChrome } from "./page-structure";
+import { useOutlineWriter } from "./outline-writer-context";
 import { CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { useThreadsOpen } from "./threads-open";
