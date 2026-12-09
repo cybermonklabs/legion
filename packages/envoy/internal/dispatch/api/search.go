@@ -986,10 +986,10 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 //   - hnsw.scan_mem_multiplier: how many times work_mem a relaxed_order scan may hold of the
 //     tuples it has read, pgvector's default 1; 8 lets a walk read that far before memory ends
 //     it. These two are the settings the binary walks were measured and their recall set under
-//     (TestMeaningRecallOnFixedRealModelVectors). ef_search stays at the float arms' 400, the
-//     breadth the release before gave them, where the binary walks were measured at 200: a wider
-//     breadth walks more of the graph before the first window but widens no binary walk's pool,
-//     which is its LIMIT.
+//     (TestMeaningRecallOnFixedRealModelVectors). ef_search stays at 400, the breadth of the float
+//     arms (searchMeaningScans[meaningWalkFloat]), where the binary walks were measured at 200: a
+//     wider breadth walks more of the graph before the first window but widens no binary walk's
+//     pool, which is its LIMIT.
 //
 // Both meaning queries run in a transaction beginMeaningScan opens, and set them there.
 var searchMeaningScans = func() (scans [len(meaningWalks)][]string) {

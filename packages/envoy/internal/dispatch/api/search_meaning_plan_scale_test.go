@@ -32,13 +32,13 @@ const (
 // author runs it, and of the related-item check's joined statement, which a check naming a project
 // runs until the project fill is done. The joined statements hold each window to the project and
 // the filters by a probe below the walk's limit (searchMeaningWindowDocument,
-// searchMeaningCommentArmJoined); with the joins inside the walk instead, the planner sorted every
-// window of both kinds for them. The shape is what production's statistics say of those kinds:
-// every row of them embedded, under one model, and ANALYZEd, and thousands of them, each kind's
-// windows split 60/40 between two projects, the larger being the project searched, and the
-// document windows of real documents (their artifacts and document_search rows), as the document
-// arm's probe reads them. A corpus whose rows mostly hold no vector gives the planner another
-// shape, under which it sorts the kind's few vectors exactly.
+// searchMeaningWindowComment), which keeps the walk ordered by the graph, where joins inside the
+// walk lead the planner to sort every window of the kind. The shape is what production's
+// statistics say of those kinds: every row of them embedded, under one model, and ANALYZEd, and
+// thousands of them, each kind's windows split 60/40 between two projects, the larger being the
+// project searched, and the document windows of real documents (their artifacts and
+// document_search rows), as the document arm's probe reads them. A corpus whose rows mostly hold
+// no vector gives the planner another shape, under which it sorts the kind's few vectors exactly.
 //
 // The control is the same statements explained with both binary graphs dropped: each walk then
 // sorts its kind's rows by the binary key (a Sort under the walk's Limit), so the assertion reads

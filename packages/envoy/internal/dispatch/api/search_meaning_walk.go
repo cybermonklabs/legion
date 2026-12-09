@@ -18,9 +18,8 @@ type meaningWalk int
 
 const (
 	// meaningWalkFloat: the two arms walk embeddings_cosine, the float graph of every kind's
-	// vectors, by `e.embedding <=> $9`. These are the statements of the release before the binary
-	// graphs, word for word, under its settings (searchMeaningScans[meaningWalkFloat]), which a
-	// process runs until both binary graphs are built.
+	// vectors, by `e.embedding <=> $9`, under searchMeaningScans[meaningWalkFloat], which a process
+	// runs until both binary graphs are built.
 	meaningWalkFloat meaningWalk = iota
 	// meaningWalkBinary: the two arms walk their kind's binary graph (store's meaningIndexes) and
 	// rescore the windows it gives by exact cosine (searchMeaningBinaryCandidates), under
@@ -34,9 +33,8 @@ var meaningWalks = [...]meaningWalk{meaningWalkFloat, meaningWalkBinary}
 
 // searchShapeBinary is what a search's shape (noteShape) carries after its meaning statement's
 // name where that statement walked the binary graphs: meaning-every+binary, meaning-scoped+binary
-// and meaning-joined+binary. A meaning shape without it ran the float statements, which the
-// release before named the same way, so one name in the records means one statement whichever
-// release ran it.
+// and meaning-joined+binary. A meaning shape without it ran the float statements
+// (meaningWalkFloat), so each name in the records means one statement.
 const searchShapeBinary = "+binary"
 
 // shape is the search_shape of the meaning statement named shape, run over walk.
@@ -71,15 +69,15 @@ type meaningGraphsRead struct {
 // them, where a flag the building process set would reach no other process and a notification
 // would hold a listening connection in every process for a change each database sees seldom. A
 // process reads it at most once every meaningGraphsRecheck, on the first statement past that time,
-// in both directions: a graph that a repair drops, or a REINDEX that fails leaves INVALID, returns
-// every process to the float statements within the interval, rather than leave each binary walk to
-// sort every window of its kind with no graph to walk. So a search pays one read of the catalog in
-// 30 s per process, and none on nearly every statement. A process restarted while the graphs build
-// reads at its first meaning statement. Of two statements past the interval at once, the one that
-// wins the compare-and-swap reads, and the other keeps the last reading's walk. A read that fails
-// is logged, keeps the last reading's walk, the float walk before any, and is tried again after the
-// interval. Its connection is the pool's own, so the caller holds none (beginMeaningScan opens the
-// statement's transaction after).
+// in both directions: a graph that is dropped, or that an interrupted concurrent build or drop
+// leaves INVALID, returns every process to the float statements within the interval, rather than
+// leave each binary walk to sort every window of its kind with no graph to walk. So a search pays
+// one read of the catalog in 30 s per process, and none on nearly every statement. A process
+// restarted while the graphs build reads at its first meaning statement. Of two statements past
+// the interval at once, the one that wins the compare-and-swap reads, and the other keeps the last
+// reading's walk. A read that fails is logged, keeps the last reading's walk, the float walk before
+// any, and is tried again after the interval. Its connection is the pool's own, so the caller holds
+// none (beginMeaningScan opens the statement's transaction after).
 func (s *server) meaningWalkNow(ctx context.Context) meaningWalk {
 	last := meaningWalkFloat
 	if s.meaningGraphs.built.Load() {

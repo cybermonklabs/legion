@@ -30,7 +30,7 @@ var (
 	// relatedMeaningStatements is the check's stage 2 over each walk (relatedMeaningScopesOver):
 	// search's meaning query, which fuses the same keyword legs with the meaning arms, over the
 	// same lexemes and the text's embedding, its comment and document arms over the binary graphs
-	// or, as the release before ran them, over embeddings_cosine. A check that names a project
+	// or over embeddings_cosine, the float graph (meaningWalkFloat). A check that names a project
 	// runs the scoped one once the embeddings project_key fill has finished, and the joined one
 	// until it has, and one that names none the unscoped one (relatedMeaningStatementFor), each
 	// over the walk the check's process reads.

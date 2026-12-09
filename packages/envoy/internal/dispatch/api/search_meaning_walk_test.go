@@ -72,11 +72,11 @@ func (c *statementCounter) sentSince(mark int) []string {
 // before. Then the graphs are built, and every request within the recheck still runs the float
 // statements: the process has read the catalog once and reads it again only after
 // meaningGraphsRecheck. Once the clock passes the recheck, every request runs the binary
-// statements. Then the document windows' graph is dropped, as a repair or a REINDEX that failed
-// leaves a database, and every request within the recheck still runs the binary statements; once
-// the clock passes it again, every request runs the float statements. A process that read the
-// catalog no more once it had found the graphs built would keep the binary statements, each then
-// sorting every window of its kind.
+// statements. Then the document windows' graph is dropped, as an operator's drop or an interrupted
+// concurrent build leaves a database without a valid graph, and every request within the recheck
+// still runs the binary statements; once the clock passes it again, every request runs the float
+// statements. A process that read the catalog no more once it had found the graphs built would
+// keep the binary statements, each then sorting every window of its kind.
 func TestTheMeaningArmsFollowTheBinaryGraphsWithinTheRecheck(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}

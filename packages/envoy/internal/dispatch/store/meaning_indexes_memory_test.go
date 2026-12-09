@@ -117,9 +117,9 @@ func TestTheBinaryGraphsBuildUnderTheirOwnMaintenanceMemory(t *testing.T) {
 // meaningGraphBuildMemory gives a binary graph of production's size the memory to build in memory
 // at the measured rate, meaningGraphElementBytes a row, with half as much again to spare, and no
 // less than the runner's 1 GB and no more than the ceiling, 8 GB. For production's 1.06 million
-// comment windows and 2.68 million document windows that is 1376 MB and 3478 MB. The control is
-// the fixed 2 GB this sizing replaced, which the same check finds too small for the document
-// windows, whose graph then went on building on disk.
+// comment windows and 2.68 million document windows that is 1376 MB and 3478 MB. The control is a
+// fixed 2 GB, which the same check finds too small for the document windows, whose graph would
+// then go on building on disk.
 func TestTheBinaryGraphsBuildMemoryHoldsTheirRows(t *testing.T) {
 	t.Parallel()
 	bytesOf := func(t *testing.T, memory string) int64 {
