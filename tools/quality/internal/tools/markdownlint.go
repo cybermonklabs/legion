@@ -46,7 +46,7 @@ func (markdownlintTool) Run(ctx context.Context, env run.Env, side run.Side, _ r
 	for _, path := range side.Files {
 		args = append(args, ":"+path)
 	}
-	out, err := command(ctx, root, nil, "bun", args...)
+	out, err := command(run.WithWork(ctx, run.Work{Step: "lint"}), root, nil, "bun", args...)
 	if err != nil {
 		return run.Result{}, err
 	}

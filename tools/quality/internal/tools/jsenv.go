@@ -62,7 +62,7 @@ func NpmTools(ctx context.Context, env run.Env) (string, error) {
 	if err := os.WriteFile(filepath.Join(staging, "bun.lock"), lock, 0o644); err != nil {
 		return "", err
 	}
-	out, err := command(ctx, staging, nil, "bun", "install", "--frozen-lockfile")
+	out, err := command(run.WithWork(ctx, run.Work{Step: "npm-install"}), staging, nil, "bun", "install", "--frozen-lockfile")
 	if err != nil {
 		return "", err
 	}
@@ -133,7 +133,7 @@ func PrepareJS(ctx context.Context, root string) error {
 }
 
 func prepareJSRun(ctx context.Context, root string) error {
-	out, err := command(ctx, root, nil, "bun", "install", "--frozen-lockfile")
+	out, err := command(run.WithWork(ctx, run.Work{Step: "js-install"}), root, nil, "bun", "install", "--frozen-lockfile")
 	if err != nil {
 		return err
 	}
@@ -149,7 +149,7 @@ func prepareJSRun(ctx context.Context, root string) error {
 	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSGeneratedAPI))); err != nil {
 		return &run.Unreadable{Reason: fmt.Sprintf("%s is missing after bun install in %s: its postinstall deletes it when packages/contracts/scripts/gen-api.ts fails", prepareJSGeneratedAPI, root)}
 	}
-	out, err = command(ctx, root, nil, "bun", "run", "--cwd", "packages/contracts", "build")
+	out, err = command(run.WithWork(ctx, run.Work{Step: "contracts-build"}), root, nil, "bun", "run", "--cwd", "packages/contracts", "build")
 	if err != nil {
 		return err
 	}
@@ -162,7 +162,7 @@ func prepareJSRun(ctx context.Context, root string) error {
 // prepareJSToolVersion is what `bun <script> --version` prints in dir, trimmed: the version of a
 // tool installed from npm, which its row must hold at its pin.
 func prepareJSToolVersion(ctx context.Context, dir, script string) (string, error) {
-	out, err := command(ctx, dir, nil, "bun", script, "--version")
+	out, err := command(run.WithWork(ctx, run.Work{Step: "version"}), dir, nil, "bun", script, "--version")
 	if err != nil {
 		return "", err
 	}
