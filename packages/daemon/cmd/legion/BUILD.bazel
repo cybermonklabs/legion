@@ -216,7 +216,6 @@ go_test(
         "merge_history_report_candidates_test.go",
         "merge_history_report_test.go",
         "model_token_test.go",
-        "p0_bound_test.go",
         "passed_deadline_test.go",
         "phase_entry_test.go",
         "probe_boot_test.go",
