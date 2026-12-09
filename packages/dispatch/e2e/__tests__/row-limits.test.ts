@@ -584,6 +584,8 @@ test("the rows of the listing files are read as waiting for their listings", () 
     "__tests__/pull-request-lane.test.ts",
     "__tests__/row-configurations.test.ts",
     "__tests__/row-configurations.test.ts",
+    // The first-load timing project's row: its timing file runs in that project and in no other.
+    "__tests__/row-configurations.test.ts",
     // The bus project's row: the bus files run in that project and in no other.
     "__tests__/row-configurations.test.ts",
   ]);

@@ -497,6 +497,7 @@ Unknown provenance fails the row.
 Details opening permits one complete six-timer `useCatchUp` group registered on mount.
 Its first `/steps` read remains act-caused and must start within 200 ms of the click.
 Only subsequent reads with that group's intact timer provenance are independent; an extra direct read, an incomplete group or a second group fails.
+An attributed row reads its timing record and its fetch provenance in one page turn after network quiet, so both judge the same requests.
 The page's timers and first-load request accounting stay unchanged.
 
 `e2e/inbox-dismissed-timing.e2e.ts` measures the median time to the first drawn row with 5,000 dismissed

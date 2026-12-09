@@ -4,6 +4,7 @@ import { attributeActGets, installScheduledReadTracker } from "./act-read-attrib
 import {
   type ActArm,
   type ActPaint,
+  type ActSnapshot,
   armAct,
   installActTiming,
   judgeActTiming,
@@ -1177,13 +1178,23 @@ export async function runFirstLoadAct(
       .map(({ path }) => path);
     let actGets = recordedGets;
     let independentSteps = 0;
+    // The timing record ends where the attribution's does: both are read in one page turn, so a
+    // scheduled read that starts after network quiet is in neither, never judged by one alone.
+    let timed: ActSnapshot | undefined;
     if (act.attributeScheduledReads === true) {
       // Read the completed act's recorded fetch provenance after network quiet; every request has already settled.
-      const tracker = await page.evaluate(() => {
+      const read = await page.evaluate((withTiming) => {
         if (window.__dispatchScheduledReads === undefined)
           throw new Error("Scheduled read tracker was not installed");
-        return window.__dispatchScheduledReads.read();
-      });
+        if (withTiming && window.__dispatchActTiming === undefined)
+          throw new Error("Act Timing observers were not installed");
+        return {
+          timed: withTiming ? window.__dispatchActTiming?.read() : undefined,
+          tracker: window.__dispatchScheduledReads.read(),
+        };
+      }, timing);
+      const tracker = read.tracker;
+      timed = read.timed;
       const attributed = attributeActGets(
         recordedGets,
         initial,
@@ -1219,7 +1230,7 @@ export async function runFirstLoadAct(
       independentSteps = attributed.independentlyScheduled.length;
     }
     if (timing) {
-      const snapshot = await readAct(page);
+      const snapshot = timed ?? (await readAct(page));
       const verdict = judgeActTiming(snapshot, 200, {
         allowExtraPaths: [{ path: `/api/v1/issues/${start.key}/steps`, count: independentSteps }],
       });
