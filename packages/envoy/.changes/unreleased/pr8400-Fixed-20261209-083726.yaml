@@ -3,4 +3,4 @@ body: |-
   Inserting an issue's primary-document version takes the issue row lock before its embedding and search-coverage state, preventing a deadlock with a concurrent issue update that already holds that row.
 time: 2026-12-09T08:37:26Z
 custom:
-  Issue: primary-version-issue-lock-order
+  Issue: pr8400
