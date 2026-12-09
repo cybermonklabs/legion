@@ -453,6 +453,7 @@ function writeEvidence(
     live: published,
     replay,
   }
+  // fixture-secret-next-line: this file holds the host's published frames as evidence, not credentials
   writeFileSync(file, `${JSON.stringify(evidence, null, 2)}\n`, { flag: "wx", mode: 0o600 })
   process.stderr.write(
     `codex-conversation-kinds: wrote what ${producer.root}'s host published to ${file}\n`,
