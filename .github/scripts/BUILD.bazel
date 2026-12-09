@@ -602,6 +602,7 @@ harness_test(
         "go_legs_groups.py",
         "test-lib.sh",
     ],
+    tags = ["no-sandbox"],
 )
 
 # Job test: ci-ok's verdict. A case reads every workflow of this repository, and the cases

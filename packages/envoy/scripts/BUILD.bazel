@@ -234,6 +234,7 @@ harness_test(
 # every package they import, test-only helpers among them (database_skips_go_srcs), and each
 # package's own files, its testdata among them; and bazel_patterns.py, which
 # database-skips-targets.py, run by control 7, imports.
+# The Envoy tree also supplies the counter's wildcard ./internal/cipher/... listing/test sources.
 harness_test(
     name = "database_skips_test",
     timeout = "long",
@@ -244,6 +245,7 @@ harness_test(
         ":files",
         "//:go_work",
         "//bazel:bazel_patterns.py",
+        "//packages/envoy:tree",
         "//packages/envoy/cmd/cipherd:all_files",
         "//packages/envoy/internal/cipher/api:all_files",
         "//packages/envoy/internal/dispatch/api:all_files",
@@ -457,6 +459,12 @@ exports_files(
         "//packages/envoy/internal/cipher/natscallout:__pkg__",
         "//packages/envoy/pgdsn:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["excerpt-writes.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
 )
 
 # The forced-order runs of daemon-go (legs) and envoy-go-race (its forced-order unit):
