@@ -77,10 +77,12 @@ def go_environment() -> dict:
 
 def go(module: Path, args: list, **env) -> str:
     """The output of a go command run in the module, so with its own toolchain, under
-    go_environment() with `env` added (GOOS and GOARCH, for a listing of another platform).
-    Dropping the caller's GOTOOLCHAIN lets go select the version go.work or go.mod names.
-    If that version needs downloading, go's standard error stays live so a stalled download
-    is visible; only standard output is kept."""
+    go_environment() with `env` added (GOOS and GOARCH, for a listing of another platform): a
+    caller's GOTOOLCHAIN=local with an older go first on PATH, or a caller's GOFLAGS, then changes
+    no set. go_environment() drops setup-go's GOTOOLCHAIN=local too, so where go.work or go.mod
+    asks for a newer go than the one installed, the first go command here downloads that
+    toolchain. go's standard error therefore goes to this script's as go writes it, so a download
+    that stalls is named while it waits; standard output is kept."""
     result = subprocess.run(["go", *args], cwd=module, env={**go_environment(), **env},
                             stdout=subprocess.PIPE, text=True)
     if result.returncode != 0:
