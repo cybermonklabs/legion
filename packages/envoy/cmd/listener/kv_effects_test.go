@@ -511,14 +511,14 @@ func (result kvEffects) requireStableNonKV(t *testing.T) {
 
 func (result kvEffects) requireNoApplicationEffects(t *testing.T) {
 	t.Helper()
+	if len(result.NoReply) != 0 {
+		t.Fatalf("stored side effect: no-reply KV application publications: %v", result.NoReply)
+	}
 	result.requireStableNonKV(t)
 	for _, stream := range slices.Sorted(maps.Keys(result.Writes)) {
 		if len(result.Writes[stream]) != 0 {
 			t.Fatalf("stored side effect: ordinary KV writes in %s: %+v", stream, result.Writes[stream])
 		}
-	}
-	if len(result.NoReply) != 0 {
-		t.Fatalf("stored side effect: no-reply KV application publications: %v", result.NoReply)
 	}
 }
 

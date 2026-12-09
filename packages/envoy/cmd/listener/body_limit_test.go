@@ -20,9 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -40,20 +44,34 @@ const (
 // stores of one NATS account, each built as main builds it (registerV1Routes, webhookRoutes,
 // openWebhooks). logs is what the /v1 routes log.
 type bodyLimitRig struct {
-	client       *bus.Client
-	sessions     *session.SessionRegistry
-	slackClock   *clocktest.Fake
-	v1           *http.ServeMux
-	webhooks     http.Handler
-	webhookPaths []string
-	logs         *cmdtest.LockedBuffer
-	requestID    int
+	client         *bus.Client
+	consumerClient *bus.Client
+	observer       *kvEffectObserver
+	registry       *store.Registry
+	ciStore        *cistore.Store
+	sessions       *session.SessionRegistry
+	slackClock     *clocktest.Fake
+	v1             *http.ServeMux
+	webhooks       http.Handler
+	webhookPaths   []string
+	logs           *cmdtest.LockedBuffer
+	requestID      int
 }
 
-func newBodyLimitRig(t *testing.T) *bodyLimitRig {
+// roleWatch exposes the watcher's existing read timers to forcing overlays without changing
+// their intervals or the clocks of the normal body-limit fixture.
+func newBodyLimitRig(t *testing.T, roleWatch ...kvwatch.Option) *bodyLimitRig {
 	t.Helper()
+	observer := newKVEffectObserver(t, testnats.URL(t), bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.CIStateBucket)
 	client := setupPublishTestClient(t)
-	registry, sessions := openRouteTestRegistries(t, client)
+	var consumerClient *bus.Client
+	consumers := setupSessionConsumersWithOptions(t, client, bus.WithStartCheck(func(client *bus.Client) error {
+		consumerClient = client
+		return nil
+	}))
+	observer.addPublisher(t, "stores and webhook publishers", client)
+	observer.addPublisher(t, "session consumers", consumerClient)
+	registry, sessions := openRouteTestRegistries(t, client, store.WithRoleClaimWatch(roleWatch...))
 	ctx := testwait.Context(t)
 	legionAgents, err := legionagents.Open(ctx, client.Conn, legionagents.WithReplicas(1))
 	if err != nil {
@@ -67,7 +85,6 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	logs := &cmdtest.LockedBuffer{}
 	v1 := http.NewServeMux()
 	fake := clocktest.New(time.Unix(1_700_000_000, 0))
-	consumers := setupSessionConsumers(t, client)
 	consumers.clock = fake
 	registerV1Routes(v1, withPublishRoute(t, &listenerDeps{
 		client:       client,
@@ -88,7 +105,7 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	for _, hook := range hooks {
 		webhookPaths = append(webhookPaths, hook.path)
 	}
-	return &bodyLimitRig{client: client, sessions: sessions, slackClock: fake, v1: v1, webhooks: gate, webhookPaths: webhookPaths, logs: logs}
+	return &bodyLimitRig{client: client, consumerClient: consumerClient, observer: observer, registry: registry, ciStore: ciStore, sessions: sessions, slackClock: fake, v1: v1, webhooks: gate, webhookPaths: webhookPaths, logs: logs}
 }
 
 func (rig *bodyLimitRig) next(prefix string) string {
@@ -118,29 +135,6 @@ func (rig *bodyLimitRig) serve(t *testing.T, request *http.Request) *httptest.Re
 		handler.ServeHTTP(recorder, request)
 	})
 	return recorder
-}
-
-// storedState is every stream of the rig's account, KV buckets included, by its last sequence, and
-// the notification stream's consumer count. A store write, a publish the stream keeps and the
-// creation of a session consumer each change it.
-func (rig *bodyLimitRig) storedState(t *testing.T) map[string]uint64 {
-	t.Helper()
-	state := map[string]uint64{}
-	option := natsgo.Context(testwait.Context(t))
-	for name := range rig.client.JS().StreamNames(option) {
-		info, err := rig.client.JS().StreamInfo(name, option)
-		if err != nil {
-			t.Fatalf("read stream %s: %v", name, err)
-		}
-		state[name] = info.State.LastSeq
-		if name == bus.Stream {
-			state[name+" consumers"] = uint64(info.State.Consumers)
-		}
-	}
-	if len(state) == 0 {
-		t.Fatal("the rig's account holds no stream")
-	}
-	return state
 }
 
 // v1Request is a request to a /v1 route, as a client sends it.
@@ -174,8 +168,21 @@ type bodyLimitRow struct {
 	webhook bool
 	// record names the line the route writes for each request (requestRecord), when it writes one.
 	record string
-	build  func(t *testing.T, rig *bodyLimitRig, size int) *http.Request
-	real   func(t *testing.T, rig *bodyLimitRig) *http.Request
+	build  func(t *testing.T, rig *bodyLimitRig, size int) bodyLimitRequest
+	real   func(t *testing.T, rig *bodyLimitRig) bodyLimitRequest
+}
+
+// bodyLimitRequest keeps the request's identity when its bytes are built, before serve consumes
+// its body. No witness is inferred from unrelated stream progress or a watcher marker.
+type bodyLimitRequest struct {
+	*http.Request
+	effect bodyLimitEffect
+}
+
+type bodyLimitEffect struct {
+	sessionID, role, title, dir                               string
+	topics                                                    []string
+	topic, source, message, payload, sourceEventID, dedupeKey string
 }
 
 // Every listener route that reads a request body reads it to a limit, set above the largest real
@@ -282,126 +289,150 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 		{
 			name: "send", path: "/v1/messages/send", limit: v1BodyLimit, record: "listener send",
 			registerSendTarget: true,
-			build: func(t *testing.T, _ *bodyLimitRig, size int) *http.Request {
-				return v1Request(http.MethodPost, "/v1/messages/send", padded(t, marshalled(t, map[string]any{
+			build: func(t *testing.T, _ *bodyLimitRig, size int) bodyLimitRequest {
+				return bodyLimitRequest{v1Request(http.MethodPost, "/v1/messages/send", padded(t, marshalled(t, map[string]any{
 					"target_session": sendTarget, "source": "agent", "message": "a send of its size",
-				}), size))
+				}), size)), bodyLimitEffect{topic: contracts.LegacyAgentSubject(sendTarget), source: "agent", message: "a send of its size"}}
 			},
-			real: func(t *testing.T, _ *bodyLimitRig) *http.Request {
+			real: func(t *testing.T, _ *bodyLimitRig) bodyLimitRequest {
 				body := maps.Clone(realMessage)
 				body["target_session"] = sendTarget
-				return v1Request(http.MethodPost, "/v1/messages/send", marshalled(t, body))
+				return bodyLimitRequest{v1Request(http.MethodPost, "/v1/messages/send", marshalled(t, body)),
+					bodyLimitEffect{topic: contracts.LegacyAgentSubject(sendTarget), source: "agent", payload: body["payload"].(string)}}
 			},
 		},
 		{
 			name: "publish", path: "/v1/messages/publish", limit: v1BodyLimit, record: "listener publish",
-			build: func(t *testing.T, _ *bodyLimitRig, size int) *http.Request {
-				return v1Request(http.MethodPost, "/v1/messages/publish", padded(t, marshalled(t, map[string]any{
+			build: func(t *testing.T, _ *bodyLimitRig, size int) bodyLimitRequest {
+				return bodyLimitRequest{v1Request(http.MethodPost, "/v1/messages/publish", padded(t, marshalled(t, map[string]any{
 					"topic": teamTopic, "source": "agent", "message": "a publish of its size",
-				}), size))
+				}), size)), bodyLimitEffect{topic: teamTopic, source: "agent", message: "a publish of its size"}}
 			},
-			real: func(t *testing.T, _ *bodyLimitRig) *http.Request {
+			real: func(t *testing.T, _ *bodyLimitRig) bodyLimitRequest {
 				body := maps.Clone(realMessage)
 				body["topic"] = teamTopic
-				return v1Request(http.MethodPost, "/v1/messages/publish", marshalled(t, body))
+				return bodyLimitRequest{v1Request(http.MethodPost, "/v1/messages/publish", marshalled(t, body)),
+					bodyLimitEffect{topic: teamTopic, source: "agent", payload: body["payload"].(string)}}
 			},
 		},
 		{
 			name: "subscribe", path: "/v1/interests/subscribe", limit: v1BodyLimit,
-			build: func(t *testing.T, rig *bodyLimitRig, size int) *http.Request {
+			build: func(t *testing.T, rig *bodyLimitRig, size int) bodyLimitRequest {
 				id := rig.next("ses_body_limit_subscribe")
-				return v1Request(http.MethodPost, "/v1/interests/subscribe", padded(t, registration(t, id, []string{teamTopic}, "Body limit", "/test/"+id), size))
+				return bodyLimitRequest{v1Request(http.MethodPost, "/v1/interests/subscribe", padded(t, registration(t, id, []string{teamTopic}, "Body limit", "/test/"+id), size)),
+					bodyLimitEffect{sessionID: id, topics: []string{teamTopic}, title: "Body limit", dir: "/test/" + id}}
 			},
-			real: func(t *testing.T, _ *bodyLimitRig) *http.Request {
-				return v1Request(http.MethodPost, "/v1/interests/subscribe", realRegistration)
+			real: func(t *testing.T, _ *bodyLimitRig) bodyLimitRequest {
+				return bodyLimitRequest{v1Request(http.MethodPost, "/v1/interests/subscribe", realRegistration),
+					bodyLimitEffect{sessionID: realSubscriber, topics: realTopics, title: realTitle, dir: realDir}}
 			},
 		},
 		{
 			name: "unsubscribe", path: "/v1/interests/unsubscribe", limit: v1BodyLimit,
-			build: func(t *testing.T, rig *bodyLimitRig, size int) *http.Request {
+			build: func(t *testing.T, rig *bodyLimitRig, size int) bodyLimitRequest {
 				id := rig.next("ses_body_limit_unsubscribe")
 				subscribed(t, rig, id, registration(t, id, []string{teamTopic}, "Body limit", "/test/"+id))
-				return v1Request(http.MethodPost, "/v1/interests/unsubscribe", padded(t, marshalled(t, map[string]any{
+				return bodyLimitRequest{v1Request(http.MethodPost, "/v1/interests/unsubscribe", padded(t, marshalled(t, map[string]any{
 					"session_id": id, "topics": []string{teamTopic}, "client_instance_id": id + "-instance",
-				}), size))
+				}), size)), bodyLimitEffect{sessionID: id, topics: []string{teamTopic}}}
 			},
 			// An unsubscribe of every topic of the largest registration.
-			real: func(t *testing.T, rig *bodyLimitRig) *http.Request {
+			real: func(t *testing.T, rig *bodyLimitRig) bodyLimitRequest {
 				subscribed(t, rig, realSubscriber, realRegistration)
-				return v1Request(http.MethodPost, "/v1/interests/unsubscribe", marshalled(t, map[string]any{
+				return bodyLimitRequest{v1Request(http.MethodPost, "/v1/interests/unsubscribe", marshalled(t, map[string]any{
 					"session_id": realSubscriber, "topics": realTopics, "client_instance_id": realSubscriber + "-instance",
-				}))
+				})), bodyLimitEffect{sessionID: realSubscriber, topics: realTopics}}
 			},
 		},
 		{
 			name: "role claim", path: "/v1/roles/set", limit: v1BodyLimit,
-			build: func(t *testing.T, rig *bodyLimitRig, size int) *http.Request {
+			build: func(t *testing.T, rig *bodyLimitRig, size int) bodyLimitRequest {
 				id := rig.next("ses_body_limit_claimant")
 				rig.register(t, id)
-				return v1Request(http.MethodPost, "/v1/roles/set", padded(t, marshalled(t, map[string]any{
-					"session_id": id, "role": rig.next("body-limit-role"),
-				}), size))
+				role := rig.next("body-limit-role")
+				return bodyLimitRequest{v1Request(http.MethodPost, "/v1/roles/set", padded(t, marshalled(t, map[string]any{
+					"session_id": id, "role": role,
+				}), size)), bodyLimitEffect{sessionID: id, role: role}}
 			},
 			// A soft claim naming every field envoy-client's setRole sends, its ids as long as a
 			// session id is.
-			real: func(t *testing.T, rig *bodyLimitRig) *http.Request {
+			real: func(t *testing.T, rig *bodyLimitRig) bodyLimitRequest {
 				id := longID(rig.next("ses_body_limit_real_claimant"))[:36]
 				rig.register(t, id)
-				return v1Request(http.MethodPost, "/v1/roles/set", marshalled(t, map[string]any{
-					"session_id": id, "role": fmt.Sprintf("legion-infra-infra-%d-implementer", 3589+rig.requestID), "soft": true,
+				role := fmt.Sprintf("legion-infra-infra-%d-implementer", 3589+rig.requestID)
+				return bodyLimitRequest{v1Request(http.MethodPost, "/v1/roles/set", marshalled(t, map[string]any{
+					"session_id": id, "role": role, "soft": true,
 					"previous_session_id": strings.Repeat("p", 36), "client_instance_id": strings.Repeat("c", 36),
-				}))
+				})), bodyLimitEffect{sessionID: id, role: role}}
 			},
 		},
 		{
 			name: "legion agent batch", path: "/v1/legion/agents", limit: v1BodyLimit,
-			build: func(t *testing.T, rig *bodyLimitRig, size int) *http.Request {
-				return v1Request(http.MethodPut, "/v1/legion/agents", padded(t, `{"entries":[`+legionEntry(rig.next("ses-body-limit-batch"), "INFRA-3589", "tester", started)+`]}`, size))
+			build: func(t *testing.T, rig *bodyLimitRig, size int) bodyLimitRequest {
+				id := rig.next("ses-body-limit-batch")
+				return bodyLimitRequest{v1Request(http.MethodPut, "/v1/legion/agents", padded(t, `{"entries":[`+legionEntry(id, "INFRA-3589", "tester", started)+`]}`, size)),
+					bodyLimitEffect{sessionID: id, role: "tester"}}
 			},
 			// The largest batch the registry takes: legionagents.MaxBatch entries, each the largest
 			// entry.
-			real: func(t *testing.T, rig *bodyLimitRig) *http.Request {
+			real: func(t *testing.T, rig *bodyLimitRig) bodyLimitRequest {
 				entries := make([]string, legionagents.MaxBatch)
+				var firstID string
 				for i := range entries {
-					entries[i] = largestEntry(longID(rig.next("ses-body-limit-real-batch")))
+					id := longID(rig.next("ses-body-limit-real-batch"))
+					if i == 0 {
+						firstID = id
+					}
+					entries[i] = largestEntry(id)
 				}
-				return v1Request(http.MethodPut, "/v1/legion/agents", `{"entries":[`+strings.Join(entries, ",")+`]}`)
+				return bodyLimitRequest{v1Request(http.MethodPut, "/v1/legion/agents", `{"entries":[`+strings.Join(entries, ",")+`]}`),
+					bodyLimitEffect{sessionID: firstID, role: "tester"}}
 			},
 		},
 		{
 			name: "legion agent entry", path: "/v1/legion/agents/sessions/", limit: v1BodyLimit,
-			build: func(t *testing.T, rig *bodyLimitRig, size int) *http.Request {
+			build: func(t *testing.T, rig *bodyLimitRig, size int) bodyLimitRequest {
 				id := rig.next("ses-body-limit-entry")
-				return v1Request(http.MethodPut, "/v1/legion/agents/sessions/"+id, padded(t, legionEntry(id, "INFRA-3589", "tester", started), size))
+				return bodyLimitRequest{v1Request(http.MethodPut, "/v1/legion/agents/sessions/"+id, padded(t, legionEntry(id, "INFRA-3589", "tester", started), size)),
+					bodyLimitEffect{sessionID: id, role: "tester"}}
 			},
-			real: func(t *testing.T, rig *bodyLimitRig) *http.Request {
+			real: func(t *testing.T, rig *bodyLimitRig) bodyLimitRequest {
 				id := longID(rig.next("ses-body-limit-real-entry"))
-				return v1Request(http.MethodPut, "/v1/legion/agents/sessions/"+id, largestEntry(id))
+				return bodyLimitRequest{v1Request(http.MethodPut, "/v1/legion/agents/sessions/"+id, largestEntry(id)),
+					bodyLimitEffect{sessionID: id, role: "tester"}}
 			},
 		},
 		{
 			name: "github webhook", path: "/webhook/github", limit: githubBodyLimit, webhook: true,
-			build: func(t *testing.T, rig *bodyLimitRig, size int) *http.Request {
+			build: func(t *testing.T, rig *bodyLimitRig, size int) bodyLimitRequest {
 				id := strconv.Itoa(1000 + rig.requestID)
-				return githubDelivery("issue_comment", rig.next("delivery-body-limit"), padded(t, comment(id), size))
+				delivery := rig.next("delivery-body-limit")
+				return bodyLimitRequest{githubDelivery("issue_comment", delivery, padded(t, comment(id), size)),
+					bodyLimitEffect{topic: "notifications.github.acme.widgets.issue.7.comment", source: "github", sourceEventID: delivery, dedupeKey: "github." + delivery}}
 			},
 			// GitHub delivers a payload of up to 25 MB ("Payload cap",
 			// docs.github.com/en/webhooks/webhook-events-and-payloads).
-			real: func(t *testing.T, rig *bodyLimitRig) *http.Request {
+			real: func(t *testing.T, rig *bodyLimitRig) bodyLimitRequest {
 				id := strconv.Itoa(1000 + rig.requestID)
-				return githubDelivery("issue_comment", rig.next("delivery-body-limit-real"), padded(t, comment(id), 25_000_000))
+				delivery := rig.next("delivery-body-limit-real")
+				return bodyLimitRequest{githubDelivery("issue_comment", delivery, padded(t, comment(id), 25_000_000)),
+					bodyLimitEffect{topic: "notifications.github.acme.widgets.issue.7.comment", source: "github", sourceEventID: delivery, dedupeKey: "github." + delivery}}
 			},
 		},
 		{
 			name: "slack webhook", path: "/webhook/slack", limit: slackBodyLimit, webhook: true,
-			build: func(t *testing.T, rig *bodyLimitRig, size int) *http.Request {
-				return slackDelivery(rig.slackClock.Now(), padded(t, slackEvent(rig.next("Ev_body_limit"), "a message of its size"), size))
+			build: func(t *testing.T, rig *bodyLimitRig, size int) bodyLimitRequest {
+				id := rig.next("Ev_body_limit")
+				return bodyLimitRequest{slackDelivery(rig.slackClock.Now(), padded(t, slackEvent(id, "a message of its size"), size)),
+					bodyLimitEffect{topic: "notifications.slack.T01234567.C01234567.message", source: "slack", sourceEventID: id, dedupeKey: "slack." + id}}
 			},
 			// A message at the 40,000 characters Slack cuts a message's text to ("Truncating
 			// content", docs.slack.dev/reference/methods/chat.postMessage), each a six-byte \u
 			// escape, in its text and again in its blocks.
-			real: func(t *testing.T, rig *bodyLimitRig) *http.Request {
-				return slackDelivery(rig.slackClock.Now(), slackEvent(rig.next("Ev_body_limit_real"), strings.Repeat(`\u00e9`, 40_000)))
+			real: func(t *testing.T, rig *bodyLimitRig) bodyLimitRequest {
+				id := rig.next("Ev_body_limit_real")
+				return bodyLimitRequest{slackDelivery(rig.slackClock.Now(), slackEvent(id, strings.Repeat(`\u00e9`, 40_000))),
+					bodyLimitEffect{topic: "notifications.slack.T01234567.C01234567.message", source: "slack", sourceEventID: id, dedupeKey: "slack." + id}}
 			},
 		},
 	}
@@ -410,9 +441,14 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 	// answer 413 naming the limit, having written, published and logged nothing else.
 	refused := func(t *testing.T, rig *bodyLimitRig, row bodyLimitRow, request *http.Request) {
 		t.Helper()
-		before := rig.storedState(t)
 		logged := rig.logs.Len()
-		answer := rig.serve(t, request)
+		var answer *httptest.ResponseRecorder
+		effects := rig.observer.window(t, func() {
+			answer = rig.serve(t, request)
+		})
+		if answer == nil {
+			effects.requireKnown(t)
+		}
 		body := answer.Body.String()
 		if answer.Code != http.StatusRequestEntityTooLarge {
 			t.Fatalf("%s with a body of %d bytes: status %d, body %.300s; want 413", row.path, row.limit+1, answer.Code, body)
@@ -428,9 +464,7 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 		if names := fmt.Sprintf("%d bytes (%d MiB)", row.limit, row.limit>>20); !strings.Contains(refusal, names) {
 			t.Fatalf("%s: the refusal reads %q, want it to name the limit, %s", row.path, refusal, names)
 		}
-		if after := rig.storedState(t); !maps.Equal(before, after) {
-			t.Fatalf("%s refused the body and still wrote, published or made a consumer: the account's streams went from %v to %v", row.path, before, after)
-		}
+		effects.requireNoApplicationEffects(t)
 		if row.record != "" {
 			wantRecord(t, rig.logs.String()[logged:], row.record, map[string]any{
 				"outcome": "too_large", "status": float64(http.StatusRequestEntityTooLarge),
@@ -443,7 +477,7 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 	// Content-Length, so the route learns the body's size only by reading it.
 	notJSON := func(t *testing.T, rig *bodyLimitRig, row bodyLimitRow, chunked bool) *http.Request {
 		t.Helper()
-		request := row.build(t, rig, unpadded)
+		request := row.build(t, rig, unpadded).Request
 		body := padding[:row.limit+1]
 		request.Body = io.NopCloser(strings.NewReader(body))
 		request.ContentLength = int64(len(body))
@@ -461,10 +495,10 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 			if row.registerSendTarget {
 				rig.register(t, sendTarget)
 			}
-			// The five cases share setup, not concurrent writes. The assertions
-			// compare snapshots of the whole account before and after each request.
+			// The five cases share setup, not concurrent writes. Each observation
+			// starts only after its request builder has completed every setup write.
 			t.Run("one byte over the limit", func(t *testing.T) {
-				refused(t, rig, row, row.build(t, rig, row.limit+1))
+				refused(t, rig, row, row.build(t, rig, row.limit+1).Request)
 			})
 			t.Run("one byte over the limit, not JSON, with its Content-Length", func(t *testing.T) {
 				refused(t, rig, row, notJSON(t, rig, row, false))
@@ -491,15 +525,18 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 		// the read's past the first JSON value, not the refusal of a Content-Length past the limit.
 		request.ContentLength = -1
 		request.TransferEncoding = []string{"chunked"}
-		before := rig.storedState(t)
 		logged := rig.logs.Len()
-		answer := rig.serve(t, request)
+		var answer *httptest.ResponseRecorder
+		effects := rig.observer.window(t, func() {
+			answer = rig.serve(t, request)
+		})
+		if answer == nil {
+			effects.requireKnown(t)
+		}
 		if answer.Code != http.StatusRequestEntityTooLarge {
 			t.Fatalf("a send of %d bytes followed by %d spaces: status %d, body %.300s; want 413", len(small), v1BodyLimit, answer.Code, answer.Body.String())
 		}
-		if after := rig.storedState(t); !maps.Equal(before, after) {
-			t.Fatalf("the send refused its body and still wrote or published: the account's streams went from %v to %v", before, after)
-		}
+		effects.requireNoApplicationEffects(t)
 		wantRecord(t, rig.logs.String()[logged:], "listener send", map[string]any{
 			"outcome": "too_large", "status": float64(http.StatusRequestEntityTooLarge),
 		})
@@ -557,18 +594,137 @@ func TestAV1BodyIsJudgedByItsDecodeAndTheReadOfItsRest(t *testing.T) {
 
 // wantServed serves request and asserts the route served it as it serves any request: 200, with
 // the store write or publish the route makes.
-func wantServed(t *testing.T, rig *bodyLimitRig, row bodyLimitRow, request *http.Request) {
+func wantServed(t *testing.T, rig *bodyLimitRig, row bodyLimitRow, request bodyLimitRequest) {
 	t.Helper()
 	size := request.ContentLength
-	before := rig.storedState(t)
-	answer := rig.serve(t, request)
+	var answer *httptest.ResponseRecorder
+	effects := rig.observer.window(t, func() {
+		answer = rig.serve(t, request.Request)
+	})
+	effects.requireKnown(t)
 	if answer.Code != http.StatusOK {
 		t.Fatalf("%s with a body of %d bytes: status %d, body %.300s; want 200", row.path, size, answer.Code, answer.Body.String())
 	}
-	if after := rig.storedState(t); maps.Equal(before, after) {
-		t.Fatalf("%s answered 200 to a body of %d bytes and wrote nothing: the account's streams stayed %v", row.path, size, before)
-	}
+	request.effect.requireStored(t, rig, row.name, effects)
 	t.Logf("%s served %d bytes: 200", row.path, size)
+}
+
+// requireStored reads the request's own stored message or leader record. An accepted request
+// must commit beyond its raw before position; a setup record or unrelated write is not evidence.
+func (want bodyLimitEffect) requireStored(t *testing.T, rig *bodyLimitRig, row string, effects kvEffects) {
+	t.Helper()
+	if want.topic != "" {
+		for seq := effects.Before[bus.Stream]; seq < effects.After[bus.Stream]; {
+			seq++
+			message, err := rig.client.JS().GetMsg(bus.Stream, seq, natsgo.Context(testwait.Context(t)))
+			if errors.Is(err, natsgo.ErrMsgNotFound) {
+				continue
+			}
+			if err != nil {
+				t.Fatalf("read %s's stored notification at %d: %v", row, seq, err)
+			}
+			if message.Subject != want.topic {
+				continue
+			}
+			var item contracts.Envelope
+			if err := json.Unmarshal(message.Data, &item); err != nil {
+				t.Fatalf("decode %s's stored notification at %d: %v", row, seq, err)
+			}
+			if item.Topic == want.topic && item.Source == want.source &&
+				(want.message == "" || item.PayloadSummary == want.message) &&
+				(want.payload == "" || item.Payload == want.payload) &&
+				(want.sourceEventID == "" || item.SourceEventID == want.sourceEventID) &&
+				(want.dedupeKey == "" || item.DedupeKey == want.dedupeKey) {
+				t.Logf("%s request-owned notification on %s committed at %d after %d", row, want.topic, seq, effects.Before[bus.Stream])
+				return
+			}
+		}
+		t.Fatalf("%s answered 200 without its request-owned stored notification on %s after %d (source event %q)", row, want.topic, effects.Before[bus.Stream], want.sourceEventID)
+	}
+	read := func(bucket, key string) natsgo.KeyValueEntry {
+		t.Helper()
+		kv, err := bus.OpenKeyValue(testwait.Context(t), rig.client.Conn, rig.client.JS(), bucket)
+		if err != nil {
+			t.Fatalf("open %s's stored witness bucket %s: %v", row, bucket, err)
+		}
+		entry, err := kv.NewestHeldFromLeader(testwait.Context(t), key)
+		if err != nil {
+			t.Fatalf("%s answered 200 without its request-owned stored record %s/%s: %v", row, bucket, key, err)
+		}
+		stream, subject := "KV_"+bucket, "$KV."+bucket+"."+key
+		operation := ""
+		if entry.Operation() == natsgo.KeyValueDelete {
+			operation = "DEL"
+		} else if entry.Operation() == natsgo.KeyValuePurge {
+			operation = "PURGE"
+		}
+		for _, write := range effects.Writes[stream] {
+			if write.Subject == subject && write.Operation == operation && write.Sequence == entry.Revision() &&
+				entry.Revision() > effects.Before[stream] && entry.Revision() <= effects.After[stream] {
+				return entry
+			}
+		}
+		t.Fatalf("%s answered 200 without its request-owned committed operation on %s in (%d,%d]: stored revision %d, ordinary writes %+v",
+			row, subject, effects.Before[stream], effects.After[stream], entry.Revision(), effects.Writes[stream])
+		return nil
+	}
+	decode := func(entry natsgo.KeyValueEntry, into any) {
+		t.Helper()
+		if entry.Operation() != natsgo.KeyValuePut {
+			t.Fatalf("%s's stored witness %s is operation %v, want PUT", row, entry.Key(), entry.Operation())
+		}
+		if err := json.Unmarshal(entry.Value(), into); err != nil {
+			t.Fatalf("decode %s's stored witness %s: %v", row, entry.Key(), err)
+		}
+	}
+	switch row {
+	case "subscribe":
+		var interest store.Interest
+		decode(read(bus.InterestBucket, want.sessionID), &interest)
+		topics := append(slices.Clone(want.topics), contracts.LegacyAgentSubject(want.sessionID))
+		if interest.SessionID != want.sessionID || interest.MachineID != "test-machine" || interest.Dir != want.dir ||
+			!slices.Equal(slices.Sorted(slices.Values(interest.Topics)), slices.Sorted(slices.Values(topics))) {
+			t.Fatalf("subscribe's request-owned interest does not carry its registration: %+v, want session %s, dir %q, topics %v", interest, want.sessionID, want.dir, topics)
+		}
+		var entry session.SessionEntry
+		decode(read(bus.SessionBucket, want.sessionID), &entry)
+		if entry.SessionID != want.sessionID || entry.MachineID != "test-machine" || entry.Dir != want.dir || entry.Title != want.title ||
+			!entry.SelfSubscribed || entry.ClientInstanceID != want.sessionID+"-instance" || entry.Host != "body-limit-host" ||
+			entry.Delivery != session.DeliveryConsumer || entry.Epoch != "epoch-"+want.sessionID ||
+			entry.Plugin != "@legion/pi-envoy" || entry.PluginVersion != "0.0.0" ||
+			!slices.Equal(entry.Capabilities, []string{"aside", "btw", "steer"}) {
+			t.Fatalf("subscribe's request-owned session does not carry its registration: %+v, want session %s, title %q, dir %q", entry, want.sessionID, want.title, want.dir)
+		}
+	case "unsubscribe":
+		entry := read(bus.InterestBucket, want.sessionID)
+		if entry.Operation() == natsgo.KeyValueDelete {
+			return
+		}
+		var interest store.Interest
+		decode(entry, &interest)
+		if interest.SessionID != want.sessionID {
+			t.Fatalf("unsubscribe's request-owned interest names %s, want %s", interest.SessionID, want.sessionID)
+		}
+		for _, topic := range want.topics {
+			if slices.Contains(interest.Topics, topic) {
+				t.Fatalf("unsubscribe's request-owned interest at revision %d still holds removed topic %s", entry.Revision(), topic)
+			}
+		}
+	case "role claim":
+		var claim store.RoleClaim
+		decode(read(bus.RoleClaimBucket, want.role), &claim)
+		if claim.HolderSessionID != want.sessionID {
+			t.Fatalf("role claim's request-owned role %s names claimant %s, want %s", want.role, claim.HolderSessionID, want.sessionID)
+		}
+	case "legion agent batch", "legion agent entry":
+		var entry legionagents.Entry
+		decode(read(bus.LegionAgentBucket, "session."+want.sessionID), &entry)
+		if entry.SessionID != want.sessionID || entry.LegionProject != "infra" || entry.Role != want.role {
+			t.Fatalf("%s's request-owned agent record does not carry its entry: %+v, want session %s, project infra, role %s", row, entry, want.sessionID, want.role)
+		}
+	default:
+		t.Fatalf("no request-owned stored witness for body-limit row %q", row)
+	}
 }
 
 // wantRecord asserts that logs hold exactly one line named msg, carrying fields.
