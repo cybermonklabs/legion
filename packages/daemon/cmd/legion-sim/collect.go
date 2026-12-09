@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -34,6 +35,7 @@ type collectFlags struct {
 	concurrency   int
 	githubAPI     string
 	githubTokenIn []string
+	adminTokenIn  []string
 	reserve       int
 	rate          float64
 
@@ -81,6 +83,10 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 	set.StringArrayVar(&f.githubTokenIn, "github-token-env", nil,
 		"the environment variable holding a GitHub token, as <owner>=<VARIABLE> for the repositories of that owner "+
 			"or <VARIABLE> for those of every owner no other names (repeatable)")
+	set.StringArrayVar(&f.adminTokenIn, "github-admin-token-env", nil,
+		"the environment variable holding an owner's GitHub admin read token, as <owner>=<VARIABLE>, which the reads "+
+			"of that owner's rulesets, branch protection, grants and audit log carry; an owner no flag names is read of "+
+			"none of them, and the window names what they give unread (repeatable)")
 	set.IntVar(&f.reserve, "github-reserve", collect.DefaultGitHubReserve,
 		"how many requests of GitHub's quota the collection leaves the daemon and the other roles (0 for no reserve)")
 	set.Float64Var(&f.rate, "github-rate", collect.DefaultGitHubRate,
@@ -163,6 +169,9 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 	if cfg.GitHubTokens, err = readGitHubTokens(f.githubTokenIn); err != nil {
 		return collect.Config{}, err
 	}
+	if cfg.GitHubAdminTokens, err = readGitHubAdminTokens(f.adminTokenIn); err != nil {
+		return collect.Config{}, err
+	}
 	if cfg.GitDirs, err = readRepoPaths("--git-dir", "clones", f.gitDirs); err != nil {
 		return collect.Config{}, err
 	}
@@ -236,6 +245,32 @@ func readGitHubTokens(values []string) (map[string]string, error) {
 	return tokens, nil
 }
 
+// readGitHubAdminTokens is the admin read token of each owner the --github-admin-token-env flags
+// name, by owner: <owner>=<VARIABLE>, the owner always named, since an admin read token is one
+// owner's own. It prints no variable's value.
+func readGitHubAdminTokens(values []string) (map[string]string, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	tokens := make(map[string]string, len(values))
+	for _, value := range values {
+		owner, name, found := strings.Cut(value, "=")
+		if !found || owner == "" || name == "" {
+			return nil, usageError{fmt.Errorf("--github-admin-token-env %q is no <owner>=<VARIABLE>", value)}
+		}
+		if _, taken := tokens[owner]; taken {
+			return nil, usageError{fmt.Errorf("--github-admin-token-env names two variables for %s", owner)}
+		}
+		token := os.Getenv(name)
+		if token == "" {
+			return nil, fmt.Errorf("the environment variable %s, which --github-admin-token-env names for %s, holds no "+
+				"GitHub token", name, owner)
+		}
+		tokens[owner] = token
+	}
+	return tokens, nil
+}
+
 // readParts is the parts the --part flags name: each one's start, release, commit and rule.
 func readParts(values []string) ([]raw.RawPart, error) {
 	parts := make([]raw.RawPart, 0, len(values))
@@ -271,9 +306,14 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 		Use:   "collect",
 		Short: "read a recorded window from Dispatch, GitHub, the gathered logs and the given clones into a raw directory",
 		Long: "Read a recorded window into a raw directory, which `legion-sim build` turns into a window file.\n" +
-			"Every request it sends Dispatch and GitHub is a GET, and every git command reads a clone the caller gives\n" +
-			"with no transport at all, so the collection only reads. The daemon's and the launcher's lines, the\n" +
-			"provider's minutes and git's objects are gathered outside it, which the simulator's page says how to do.",
+			"Every request it sends Dispatch and GitHub is a GET, but the POST of a GraphQL query to GitHub's\n" +
+			"/graphql, whose body it refuses to send where it holds a mutation or a subscription; and every git\n" +
+			"command reads a clone the caller gives with no transport at all, so the collection only reads. The\n" +
+			"daemon's and the launcher's lines, the provider's minutes and git's objects are gathered outside it,\n" +
+			"which the simulator's page says how to do.\n" +
+			"It spends at most half of any GitHub rate limit in one hour: before a request that would spend more it\n" +
+			"stops, names the limit, what it spent and the reset, and exits 3, and --resume after that reset\n" +
+			"carries the collection on.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := flags.config(true)
 			if err != nil {
@@ -282,7 +322,7 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			cfg.Stderr = cmd.ErrOrStderr()
 			collected, err := collect.Collect(cmd.Context(), cfg)
 			if err != nil {
-				return err
+				return budgetStopped(cmd.ErrOrStderr(), err)
 			}
 			printCollected(stdout, cfg.Out, collected)
 			return nil
@@ -341,7 +381,7 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			cfg.Stderr = cmd.ErrOrStderr()
 			wanted, err := collect.GitWants(cmd.Context(), cfg)
 			if err != nil {
-				return err
+				return budgetStopped(cmd.ErrOrStderr(), err)
 			}
 			for _, want := range wanted {
 				switch {
@@ -399,11 +439,63 @@ func printCollected(stdout io.Writer, out string, collected collect.Collected) {
 		fmt.Fprintf(stdout, "skipped: %s (%s)\n", skipped.Repo, named)
 	}
 	for _, unread := range collected.Unread {
-		if unread.Reason == collect.ReasonNoToken {
+		switch unread.Reason {
+		case collect.ReasonNoToken:
 			fmt.Fprintf(stdout, "not read: %s (%s)\n", unread.Subject, unread.Detail)
+		case collect.ReasonNoAdminGrant:
+			fmt.Fprintf(stdout, "not read: %s of %s (%s)\n", unread.Kind, cmp.Or(unread.Repo, unread.Owner), unread.Detail)
 		}
 	}
 	fmt.Fprintf(stdout, "inputs the window lacks: %d\n", len(collected.Unread))
-	fmt.Fprintf(stdout, "reads: %d of Dispatch, %d of GitHub; git held at most %d bytes\n",
-		collected.DispatchReads, collected.GitHubReads, collected.PeakMemory)
+	for _, recorded := range collected.Recorded {
+		fmt.Fprintf(stdout, "recorded: %s of %s, %s to %s\n", recorded.Kind, cmp.Or(recorded.Repo, recorded.Owner),
+			recorded.From.UTC().Format(time.RFC3339), recorded.To.UTC().Format(time.RFC3339))
+	}
+	fmt.Fprintf(stdout, "reads: %d of Dispatch; git held at most %d bytes\n", collected.DispatchReads, collected.PeakMemory)
+	printSpending(stdout, collected.GitHubSpend)
+}
+
+// printSpending tells what a collection spent of each GitHub rate limit: the requests of each
+// kind it sent with each token, and the units it counts against the limit in the window of the
+// last answer, with that limit and its reset where GitHub named them.
+func printSpending(out io.Writer, spending []collect.GitHubSpend) {
+	if len(spending) == 0 {
+		fmt.Fprintln(out, "GitHub reads: none")
+	}
+	for _, spent := range spending {
+		kind := spent.Kind
+		if spent.Resource != "" && spent.Resource != spent.Kind {
+			kind += " (" + spent.Resource + ")"
+		}
+		units := "requests"
+		if spent.Kind == collect.SpendGraphQL {
+			units = "points"
+		}
+		if spent.Limit <= 0 || spent.Reset.IsZero() {
+			fmt.Fprintf(out, "GitHub reads, %s with %s: %d requests; GitHub named no rate limit of them\n",
+				kind, spent.Grant, spent.Requests)
+			continue
+		}
+		fmt.Fprintf(out, "GitHub reads, %s with %s: %d requests; %d of the %d %s an hour until %s, of which a collection "+
+			"spends at most %d\n", kind, spent.Grant, spent.Requests, spent.Spent, spent.Limit, units,
+			spent.Reset.UTC().Format(time.RFC3339), spent.Limit/2)
+	}
+}
+
+// budgetStopStatus is the exit status of a collection that stopped before it spent more than half
+// of a GitHub rate limit in one hour: neither a failure (1) nor a usage error (2), since a resume
+// after the limit's reset carries it on.
+const budgetStopStatus = 3
+
+// budgetStopped is err, where it is no stop of the collection's GitHub budget; a stop it prints
+// on stderr, with what the collection spent of each limit, and ends with budgetStopStatus.
+func budgetStopped(stderr io.Writer, err error) error {
+	var stop *collect.BudgetStop
+	if !errors.As(err, &stop) {
+		return err
+	}
+	fmt.Fprintf(stderr, "legion-sim collect: %v\n", stop)
+	printSpending(stderr, stop.Spending)
+	fmt.Fprintf(stderr, "legion-sim collect: exit status %d\n", budgetStopStatus)
+	return exitCode(budgetStopStatus)
 }

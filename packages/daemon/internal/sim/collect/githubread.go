@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -67,14 +68,19 @@ const (
 // nextPage is the next page's URL in a Link header GitHub writes on a listing's page.
 var nextPage = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
 
-// githubReader reads GitHub's REST API with a token an owner, GET alone: the token of the owner
-// whose repositories a read names goes in the Authorization header of that request and nowhere
-// else. The installation's quota is shared with the daemon and the other roles, so where reserve
-// is set the reader leaves them part of it and where rate is set it spaces its own requests; a
-// read the rate limit refuses waits out the time GitHub names, which it tells on stderr.
+// githubReader reads GitHub's REST API with a token an owner, GET alone, and its GraphQL endpoint
+// with a POST of a query alone (query): the token of the owner whose repositories a read names
+// goes in the Authorization header of that request and nowhere else, and the reads of an owner's
+// grants, rulesets, branch protection and audit log carry that owner's admin read token. The
+// installation's quota is shared with the daemon and the other roles, so where reserve is set the
+// reader leaves them part of it and where rate is set it spaces its own requests; a read the rate
+// limit refuses waits out the time GitHub names, which it tells on stderr. budget counts the
+// collection's own spending of each limit and stops it before half of one (BudgetStop).
 type githubReader struct {
 	api     *url.URL
+	graphql *url.URL
 	tokens  map[string]string
+	admin   map[string]string
 	client  *http.Client
 	wait    func(ctx context.Context, d time.Duration) error
 	stderr  io.Writer
@@ -82,6 +88,8 @@ type githubReader struct {
 	reserve int
 	rate    float64
 	share   *githubShare
+	budget  *githubBudget
+	probed  map[string]bool
 	reads   *int
 	mu      *sync.Mutex
 }
@@ -110,9 +118,37 @@ func newGitHubReader(cfg Config, reads *int, mu *sync.Mutex) (*githubReader, err
 			cfg.Rate)
 	}
 	return &githubReader{
-		api: api, tokens: maps.Clone(cfg.GitHubTokens), client: &http.Client{Timeout: time.Minute}, wait: waitOf(cfg),
-		stderr: stderrOf(cfg), now: cfg.Now, reserve: cfg.Reserve, rate: cfg.Rate, share: &githubShare{}, reads: reads, mu: mu,
+		api: api, graphql: graphqlEndpoint(api), tokens: maps.Clone(cfg.GitHubTokens), admin: maps.Clone(cfg.GitHubAdminTokens),
+		client: &http.Client{Timeout: time.Minute}, wait: waitOf(cfg), stderr: stderrOf(cfg), now: cfg.Now,
+		reserve: cfg.Reserve, rate: cfg.Rate, share: &githubShare{}, budget: newBudget(cfg.GitHubTokens, cfg.GitHubAdminTokens),
+		reads: reads, mu: mu,
 	}, nil
+}
+
+// graphqlEndpoint is GitHub's GraphQL endpoint beside its REST API api: /graphql on GitHub's own
+// host, and /api/graphql beside a GitHub Enterprise server's /api/v3.
+func graphqlEndpoint(api *url.URL) *url.URL {
+	endpoint := *api
+	if base, enterprise := strings.CutSuffix(api.Path, "/api/v3"); enterprise {
+		endpoint.Path = base + "/api/graphql"
+		return &endpoint
+	}
+	return api.JoinPath("graphql")
+}
+
+// grant is the token a request carries: the read token of an owner's repositories, or, where
+// admin is set, that owner's admin read token.
+type grant struct {
+	owner string
+	admin bool
+}
+
+// String names the grant as a refusal names it.
+func (g grant) String() string {
+	if g.admin {
+		return "the admin read token of " + g.owner
+	}
+	return "the GitHub token of " + g.owner
 }
 
 // tokenFor is the token the reads of the owner's repositories carry: the owner's own, else the
@@ -126,6 +162,16 @@ func (r *githubReader) tokenFor(owner string) (token string, held bool) {
 	return token, held
 }
 
+// tokenOf is the token a request of the grant carries, and whether the collection holds one: an
+// admin read token is the owner's own, never one given for every owner.
+func (r *githubReader) tokenOf(g grant) (string, bool) {
+	if g.admin {
+		token, held := r.admin[g.owner]
+		return token, held
+	}
+	return r.tokenFor(g.owner)
+}
+
 // clock is the reader's time now.
 func (r *githubReader) clock() time.Time {
 	if r.now != nil {
@@ -134,10 +180,31 @@ func (r *githubReader) clock() time.Time {
 	return time.Now()
 }
 
-// hold waits, before page is requested, while the reserve holds the next request, telling each
+// githubCall is one request of GitHub: the grant whose token it carries, its method, its page,
+// the body a POST sends, and the kind of rate limit it spends (SpendREST, SpendAuditLog or
+// SpendGraphQL).
+type githubCall struct {
+	grant  grant
+	method string
+	page   *url.URL
+	body   []byte
+	kind   string
+	bound  int
+}
+
+// restKind is the kind of limit a REST read of page spends: an organization's audit log has a
+// limit of its own, and every other REST read spends GitHub's core limit.
+func restKind(page *url.URL) string {
+	if strings.HasSuffix(page.Path, "/audit-log") {
+		return SpendAuditLog
+	}
+	return SpendREST
+}
+
+// hold waits, before the call is sent, while the reserve holds the next request, telling each
 // such wait on stderr, then until the pace lets the request go. The lock is never held across a
 // wait.
-func (r *githubReader) hold(ctx context.Context, page *url.URL) error {
+func (r *githubReader) hold(ctx context.Context, call githubCall) error {
 	s := r.share
 	for {
 		s.mu.Lock()
@@ -152,8 +219,8 @@ func (r *githubReader) hold(ctx context.Context, page *url.URL) error {
 				"past the %s one wait lasts at most", remaining, r.reserve, stamp(until), wait.Round(time.Second), rateLimitLongestWait)
 		}
 		fmt.Fprintf(r.stderr, "collect: GitHub's quota left %s of its %s requests, at or below the reserve of %d this collection "+
-			"leaves the daemon and the other roles that share it; waiting %s, until %s, before GET %s\n",
-			remaining, cmp.Or(limit, "?"), r.reserve, wait.Round(time.Second), stamp(until), page.Redacted())
+			"leaves the daemon and the other roles that share it; waiting %s, until %s, before %s %s\n",
+			remaining, cmp.Or(limit, "?"), r.reserve, wait.Round(time.Second), stamp(until), call.method, call.page.Redacted())
 		if err := r.wait(ctx, wait); err != nil {
 			return err
 		}
@@ -212,20 +279,34 @@ func (r *githubReader) spent(header http.Header) {
 // of owner. A next page on another scheme or host than the API's is refused, so the token goes
 // nowhere else.
 func (r *githubReader) pages(ctx context.Context, owner string, first *url.URL) ([]json.RawMessage, error) {
+	return r.pagesAs(ctx, grant{owner: owner}, first, nil)
+}
+
+// pagesAs is pages carrying the grant's token. Where more is given it is handed each page as it
+// is read in place of the pages answered, which hold none of them, and no page is read after one
+// more says holds the last item the caller reads: a listing in an order whose rest the caller
+// reads nothing of.
+func (r *githubReader) pagesAs(ctx context.Context, g grant, first *url.URL, more func(page []byte) (bool, error)) (
+	[]json.RawMessage, error,
+) {
 	var pages []json.RawMessage
-	for next := first; next != nil; {
-		if len(pages) == pageLimit {
+	for read, next := 0, first; next != nil; read++ {
+		if read == pageLimit {
 			return nil, fmt.Errorf("collect: the listing %s runs past %d pages", first.Path, pageLimit)
 		}
 		if next.Scheme != r.api.Scheme || next.Host != r.api.Host {
 			return nil, fmt.Errorf("collect: the next page is at %s://%s, not at the API's %s://%s",
 				next.Scheme, next.Host, r.api.Scheme, r.api.Host)
 		}
-		body, link, err := r.read(ctx, owner, next)
+		body, link, err := r.readAs(ctx, g, next)
 		if err != nil {
 			return nil, err
 		}
-		pages = append(pages, body)
+		if more == nil {
+			pages = append(pages, body)
+		} else if goOn, err := more(body); err != nil || !goOn {
+			return nil, err
+		}
 		next = nil
 		if match := nextPage.FindStringSubmatch(link); match != nil {
 			if next, err = url.Parse(match[1]); err != nil {
@@ -240,77 +321,154 @@ func (r *githubReader) pages(ctx context.Context, owner string, first *url.URL) 
 // answer) is tried again with a growing wait, and one GitHub's rate limit refuses is tried again
 // after the wait GitHub names, each wait told on stderr, at most rateLimitWaits times.
 func (r *githubReader) read(ctx context.Context, owner string, page *url.URL) (json.RawMessage, string, error) {
+	return r.readAs(ctx, grant{owner: owner}, page)
+}
+
+// readAs is read carrying the grant's token: the page's body and its Link header.
+func (r *githubReader) readAs(ctx context.Context, g grant, page *url.URL) (json.RawMessage, string, error) {
+	body, header, err := r.send(ctx, githubCall{grant: g, method: http.MethodGet, page: page, kind: restKind(page)})
+	if err != nil {
+		return nil, "", err
+	}
+	return body, header.Get("Link"), nil
+}
+
+// send sends the call until GitHub answers it: a refusal for now (a 5xx, no answer) is sent again
+// with a growing wait, and one GitHub's rate limit refuses is sent again after the wait GitHub
+// names, each wait told on stderr, at most rateLimitWaits times.
+func (r *githubReader) send(ctx context.Context, call githubCall) ([]byte, http.Header, error) {
 	for waited := 0; ; waited++ {
 		var body []byte
-		var link string
+		var header http.Header
 		err := retry(ctx, r.wait, retryableGitHub, func() (err error) {
-			body, link, err = r.get(ctx, owner, page)
+			body, header, err = r.get(ctx, call)
 			return err
 		})
 		var refusal *serverRefusal
 		if !errors.As(err, &refusal) || !rateLimited(refusal) {
-			return body, link, err
+			return body, header, err
 		}
-		now := r.clock()
-		at, wait := rateLimitWait(refusal, now, waited)
-		switch {
-		case waited == rateLimitWaits:
-			return nil, "", fmt.Errorf("collect: GitHub's rate limit refuses the read again after %d waits, the most one read makes, "+
-				"and names %s to try again: %w", rateLimitWaits, stamp(at), err)
-		case wait > rateLimitLongestWait:
-			return nil, "", fmt.Errorf("collect: GitHub's rate limit refuses the read until %s, %s from now, past the %s one wait "+
-				"lasts at most: %w", stamp(at), at.Sub(now).Round(time.Second), rateLimitLongestWait, err)
+		if err := r.waitOut(ctx, call, refusal, err, waited); err != nil {
+			return nil, nil, err
 		}
-		fmt.Fprintf(r.stderr, "collect: GitHub's rate limit refused GET %s (%v); waiting %s, until %s, wait %d of at most %d "+
-			"for this read\n", page.Redacted(), err, wait.Round(time.Second), stamp(now.Add(wait)), waited+1, rateLimitWaits)
-		if err := r.wait(ctx, wait); err != nil {
-			return nil, "", err
-		}
-		// The wait for the rate limit's reset is the reserve's wait too, which is not made twice.
-		r.release(now.Add(wait))
 	}
 }
 
-// get sends one GET to GitHub, carrying the token of the owner whose repositories it reads: its
-// body and its Link header. It sends the request once the reader's share of the quota lets it
-// (hold), and reads the quota the answer leaves (spent).
-func (r *githubReader) get(ctx context.Context, owner string, page *url.URL) ([]byte, string, error) {
-	token, held := r.tokenFor(owner)
+// waitOut waits, before the call is sent again, the time GitHub's rate limit names of a refusal
+// it gave the call after waited waits, telling the wait on stderr; it answers an error where the
+// read has waited rateLimitWaits times already, or where the wait would pass rateLimitLongestWait.
+func (r *githubReader) waitOut(ctx context.Context, call githubCall, refusal *serverRefusal, err error, waited int) error {
+	now := r.clock()
+	at, wait := rateLimitWait(refusal, now, waited)
+	switch {
+	case waited == rateLimitWaits:
+		return fmt.Errorf("collect: GitHub's rate limit refuses the read again after %d waits, the most one read makes, "+
+			"and names %s to try again: %w", rateLimitWaits, stamp(at), err)
+	case wait > rateLimitLongestWait:
+		return fmt.Errorf("collect: GitHub's rate limit refuses the read until %s, %s from now, past the %s one wait "+
+			"lasts at most: %w", stamp(at), at.Sub(now).Round(time.Second), rateLimitLongestWait, err)
+	}
+	fmt.Fprintf(r.stderr, "collect: GitHub's rate limit refused %s %s (%v); waiting %s, until %s, wait %d of at most %d "+
+		"for this read\n", call.method, call.page.Redacted(), err, wait.Round(time.Second), stamp(now.Add(wait)), waited+1,
+		rateLimitWaits)
+	if err := r.wait(ctx, wait); err != nil {
+		return err
+	}
+	// The wait for the rate limit's reset is the reserve's wait too, which is not made twice.
+	r.release(now.Add(wait))
+	return nil
+}
+
+// get sends the call once, carrying the token of its grant: its body and its headers. It sends
+// the request once the reader's share of the quota lets it (hold) and the collection's budget
+// holds it within half of its limit (BudgetStop), reads the quota the answer leaves (spent), and
+// counts the answer against its limit: a REST answer by its rate limit headers, and a GraphQL
+// query that GitHub answered by the cost its answer reports, which query counts.
+func (r *githubReader) get(ctx context.Context, call githubCall) ([]byte, http.Header, error) {
+	token, held := r.tokenOf(call.grant)
 	if !held {
-		return nil, "", fmt.Errorf("collect: GET %s: no GitHub token of %s is given", page.Path, owner)
+		return nil, nil, fmt.Errorf("collect: %s %s: no %s is given", call.method, call.page.Path, call.grant)
 	}
-	if err := r.hold(ctx, page); err != nil {
-		return nil, "", err
+	if call.method != http.MethodGet {
+		if call.method != http.MethodPost || call.page.String() != r.graphql.String() {
+			return nil, nil, &RefusedQuery{Query: string(call.body), Reason: "only GET or POST of a query to /graphql is allowed"}
+		}
+		var posted struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		if err := json.Unmarshal(call.body, &posted); err != nil {
+			return nil, nil, &RefusedQuery{Query: string(call.body), Reason: "the body is not {query, variables}"}
+		}
+		if err := queryOnly(posted.Query); err != nil {
+			return nil, nil, err
+		}
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, page.String(), nil)
+	if err := r.budget.checkCost(token, call.kind, r.clock(), call.bound); err != nil {
+		return nil, nil, err
+	}
+	if err := r.hold(ctx, call); err != nil {
+		return nil, nil, err
+	}
+	if err := r.budget.checkCost(token, call.kind, r.clock(), call.bound); err != nil {
+		return nil, nil, err
+	}
+	var content io.Reader
+	if call.body != nil {
+		content = bytes.NewReader(call.body)
+	}
+	request, err := http.NewRequestWithContext(ctx, call.method, call.page.String(), content)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	request.Header.Set("Accept", "application/vnd.github+json")
 	request.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	request.Header.Set("Authorization", "Bearer "+token)
+	if call.body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
 	r.mu.Lock()
 	*r.reads++
 	r.mu.Unlock()
 	response, err := r.client.Do(request)
 	if err != nil {
-		return nil, "", fmt.Errorf("collect: GET %s: %w: %w", page.Path, errUnanswered, err)
+		return nil, nil, fmt.Errorf("collect: %s %s: %w: %w", call.method, call.page.Path, errUnanswered, err)
 	}
 	defer response.Body.Close()
-	r.spent(response.Header)
+	if call.kind == SpendREST {
+		r.spent(response.Header)
+	}
+	if call.kind != SpendGraphQL || response.StatusCode/100 != 2 {
+		if err := r.budget.spendREST(token, call.kind, response.Header, r.clock()); err != nil {
+			return nil, nil, err
+		}
+	}
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return nil, "", fmt.Errorf("collect: GET %s: %w: %w", page.Path, errUnanswered, err)
+		return nil, nil, fmt.Errorf("collect: %s %s: %w: %w", call.method, call.page.Path, errUnanswered, err)
 	}
 	if response.StatusCode == http.StatusNotFound {
-		return nil, "", fmt.Errorf("collect: GET %s: %w", page.Path, errNotFound)
+		return nil, nil, &notFound{method: call.method, path: call.page.Path, body: string(trimBody(body))}
 	}
 	if response.StatusCode/100 != 2 {
-		return nil, "", &serverRefusal{what: "GitHub", target: page.Path, status: response.StatusCode,
+		return nil, nil, &serverRefusal{what: "GitHub", target: call.page.Path, status: response.StatusCode,
 			body: string(trimBody(body)), header: response.Header.Clone()}
 	}
-	return body, response.Header.Get("Link"), nil
+	return body, response.Header, nil
 }
+
+// notFound is GitHub's 404 of a read, with the start of what GitHub said, which a read that tells
+// a branch GitHub holds no protection of from a branch it does not have reads; it is errNotFound.
+type notFound struct {
+	method, path, body string
+}
+
+func (e *notFound) Error() string {
+	return fmt.Sprintf("collect: %s %s: %v", e.method, e.path, errNotFound)
+}
+
+// Is says that the 404 is errNotFound, which every read of GitHub tells an answer of none by.
+func (e *notFound) Is(target error) bool { return target == errNotFound }
 
 // rateLimited says whether GitHub's rate limit refused the read, as the daemon reads every answer
 // of GitHub's (githubrest.RateLimited): a 429, or a 403 with x-ratelimit-remaining 0, a
@@ -379,20 +537,29 @@ const ReasonNoToken = "no-token"
 // merge state the window's log holds of it. unread is each pull request GitHub gave it none of,
 // and commitPulls the pull requests GitHub lists of each commit it has read: both are read once
 // however many walks ask for them. walks is the walk of each branch a resume replays
-// (replayWalk), which this collection asks GitHub for no more.
+// (replayWalk), which this collection asks GitHub for no more. week is each pull request of the
+// week beside numbers (readWeek), whose recorded facts alone are read. id and defaultBranch are
+// what GitHub answered of the repository itself, facts the GraphQL facts of each pull request read
+// whole, and rules and grants the reads of its admin snapshots, held for its owner's audit read.
 type repoReads struct {
-	name        string
-	owner       string
-	numbers     []int
-	pulls       map[int]raw.PullRequest
-	unread      map[int]bool
-	timelines   map[int][]raw.TimelineEvent
-	commitPulls map[string]commitPullsRead
-	walks       map[string][]raw.Merge
-	branches    []string
-	merges      []raw.RawMerge
-	runs        []raw.Run
-	reads       []mergeStateRead
+	name          string
+	owner         string
+	id            int64
+	defaultBranch string
+	numbers       []int
+	week          []int
+	pulls         map[int]raw.PullRequest
+	unread        map[int]bool
+	timelines     map[int][]raw.TimelineEvent
+	commitPulls   map[string]commitPullsRead
+	walks         map[string][]raw.Merge
+	branches      []string
+	merges        []raw.RawMerge
+	runs          []raw.Run
+	reads         []mergeStateRead
+	facts         map[int]raw.RawPullFacts
+	rules         *raw.RulesFacts
+	grants        *raw.GrantsFacts
 }
 
 // commitPullsRead is what GitHub lists of the pull requests of one commit as a collection read
@@ -471,7 +638,8 @@ func (c *collection) chooseRepositories(ctx context.Context) error {
 		if !held {
 			reads = &repoReads{name: canonical, owner: ownerOf(canonical), pulls: map[int]raw.PullRequest{},
 				unread: map[int]bool{}, timelines: map[int][]raw.TimelineEvent{},
-				commitPulls: map[string]commitPullsRead{}, walks: map[string][]raw.Merge{}}
+				commitPulls: map[string]commitPullsRead{}, walks: map[string][]raw.Merge{}, facts: map[int]raw.RawPullFacts{}}
+			reads.id, reads.defaultBranch = c.repositories[canonical].id, c.repositories[canonical].defaultBranch
 			byName[canonical] = reads
 			c.repos = append(c.repos, reads)
 		}
@@ -510,7 +678,22 @@ func (c *collection) resolveName(ctx context.Context, repo string) (canonical st
 		c.cannotRead("repository", canonical, ReasonNoToken, fmt.Sprintf("no GitHub token of %s was given", ownerOf(canonical)))
 		return "", false, nil
 	}
+	// The rules snapshot names the repository's id and default branch, which a ruleset's
+	// conditions are read by; the answer that names the repository holds both.
+	var fields struct {
+		ID            int64  `json:"id"`
+		DefaultBranch string `json:"default_branch"`
+	}
+	if json.Unmarshal(body, &fields) == nil {
+		c.repositories[canonical] = repositoryRead{id: fields.ID, defaultBranch: fields.DefaultBranch}
+	}
 	return canonical, true, nil
+}
+
+// repositoryRead is what GitHub answered of a repository itself beside its name.
+type repositoryRead struct {
+	id            int64
+	defaultBranch string
 }
 
 // canonicalRepo is the name the collection reads the repository under: the name GitHub renamed
@@ -523,8 +706,13 @@ func (c *collection) canonicalRepo(repo string) string {
 }
 
 // readGitHub reads each repository the window's inputs name: its Actions runs, each pull request
-// of the window's issues and of the queue's other entries with its timeline, each base branch's
-// commits with the pull request GitHub records as merged as each, and each queue's settings.
+// of the window's issues and of the queue's other entries, with its timeline, each base branch's
+// commits with the pull request GitHub records as merged as each, and each queue's settings;
+// then, for the recorded facts, each other pull request of the week with its timeline, each pull
+// request's GraphQL facts, each head's check runs and statuses and, with the owner's admin read
+// token, the repository's rules and grants; and last each such owner's audit log. A command that
+// writes no raw directory (GitWants) reads none of the recorded facts: no reading of git rests on
+// them.
 func (c *collection) readGitHub(ctx context.Context) error {
 	if err := c.chooseRepositories(ctx); err != nil {
 		return err
@@ -542,8 +730,11 @@ func (c *collection) readGitHub(ctx context.Context) error {
 		if err := c.readSettings(ctx, repo); err != nil {
 			return err
 		}
+		if err := c.readRecorded(ctx, repo); err != nil {
+			return err
+		}
 	}
-	return nil
+	return c.readAudits(ctx)
 }
 
 // readRuns reads the Actions runs of the window's reach, of the merge groups and of the pull
@@ -673,49 +864,157 @@ func (c *collection) readPullRequests(ctx context.Context, r *repoReads) error {
 	}
 	r.numbers = slices.Sorted(maps.Keys(numbers))
 	for _, number := range r.numbers {
-		body, held, err := c.readPull(ctx, r, number)
-		if err != nil {
-			return err
-		}
-		if !held {
-			continue
-		}
-		if body != nil {
-			if err := c.put(rawPath(raw.RawPullsDir, raw.RepoDir(r.name), strconv.Itoa(number)+".json"), body); err != nil {
-				return err
-			}
-		}
-		timeline := rawPath(raw.RawTimelinesDir, raw.RepoDir(r.name), strconv.Itoa(number)+".jsonl")
-		pages, reused, err := c.reuseLines(timeline)
-		if err != nil {
-			return err
-		}
-		if !reused {
-			subject := fmt.Sprintf("%s#%d", r.name, number)
-			c.tried("timeline", subject)
-			pages, err = c.github.pages(ctx, r.owner, c.timelineURL(r.name, number))
-			if errors.Is(err, errNotFound) {
-				c.cannotRead("timeline", subject, "http-404", "GitHub has no timeline of it")
-				continue
-			}
-			if err != nil {
-				return fmt.Errorf("collect: the timeline of %s#%d: %w", r.name, number, err)
-			}
-		}
-		events, err := raw.ParseTimeline(bytesOf(pages)...)
-		if err != nil {
-			return fmt.Errorf("collect: the timeline of %s#%d: %w", r.name, number, err)
-		}
-		r.timelines[number] = events
-		if reused {
-			continue
-		}
-		if err := c.putLines(timeline, pages, true); err != nil {
+		if err := c.readPullAndTimeline(ctx, r, number, nil); err != nil {
 			return err
 		}
 	}
 	r.numbers = slices.DeleteFunc(r.numbers, func(number int) bool { _, held := r.pulls[number]; return !held })
 	return nil
+}
+
+// readWeek reads each pull request of the week that the window's own pull requests (numbers)
+// leave out, taken from GitHub's listing (readWeekPulls), with its timeline, and keeps their
+// numbers apart (week): only the recorded facts are read of them, after every read the git phase
+// and git-wants rest on, so neither the walks of the base branches nor the merges of git name
+// them, and a resume sends the reads before the walk it carries on as an uninterrupted
+// collection sent them.
+func (c *collection) readWeek(ctx context.Context, r *repoReads) error {
+	listed, err := c.readWeekPulls(ctx, r)
+	if err != nil {
+		return err
+	}
+	for _, number := range slices.Sorted(maps.Keys(listed)) {
+		if slices.Contains(r.numbers, number) {
+			continue
+		}
+		if err := c.readPullAndTimeline(ctx, r, number, listed[number]); err != nil {
+			return err
+		}
+		r.week = append(r.week, number)
+	}
+	return nil
+}
+
+// factPulls is each pull request whose recorded facts the collection reads, in order: the
+// window's own and the week's beside them.
+func (r *repoReads) factPulls() []int {
+	return slices.Sorted(slices.Values(slices.Concat(r.numbers, r.week)))
+}
+
+// readPullAndTimeline reads one pull request whole, or takes the item GitHub's listing gave of
+// it where listed is set, and its timeline, writing each as an input of the raw directory.
+func (c *collection) readPullAndTimeline(ctx context.Context, r *repoReads, number int, listed json.RawMessage) error {
+	var body json.RawMessage
+	var held bool
+	var err error
+	if listed != nil {
+		body, held, err = c.takeListed(r, number, listed)
+	} else {
+		body, held, err = c.readPull(ctx, r, number)
+	}
+	if err != nil || !held {
+		return err
+	}
+	if body != nil {
+		if err := c.put(rawPath(raw.RawPullsDir, raw.RepoDir(r.name), strconv.Itoa(number)+".json"), body); err != nil {
+			return err
+		}
+	}
+	timeline := rawPath(raw.RawTimelinesDir, raw.RepoDir(r.name), strconv.Itoa(number)+".jsonl")
+	pages, reused, err := c.reuseLines(timeline)
+	if err != nil {
+		return err
+	}
+	if !reused {
+		subject := fmt.Sprintf("%s#%d", r.name, number)
+		c.tried("timeline", subject)
+		pages, err = c.github.pages(ctx, r.owner, c.timelineURL(r.name, number))
+		if errors.Is(err, errNotFound) {
+			c.cannotRead("timeline", subject, "http-404", "GitHub has no timeline of it")
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("collect: the timeline of %s#%d: %w", r.name, number, err)
+		}
+	}
+	events, err := raw.ParseTimeline(bytesOf(pages)...)
+	if err != nil {
+		return fmt.Errorf("collect: the timeline of %s#%d: %w", r.name, number, err)
+	}
+	r.timelines[number] = events
+	if reused {
+		return nil
+	}
+	return c.putLines(timeline, pages, true)
+}
+
+// readWeekPulls is each pull request of the week, by its number, with the item GitHub's listing
+// gave of it: GitHub's listing of every pull request of the repository, the most lately updated
+// first, read a page at a time until a page holds one last updated before the window's start,
+// each updated at or after that start and created at or before the window's end. An item of the
+// listing holds every member of a pull request the reader takes (raw.ParsePullRequest), so the
+// collection sends no read of its own for one of them.
+func (c *collection) readWeekPulls(ctx context.Context, r *repoReads) (map[int]json.RawMessage, error) {
+	first := c.repository(r.name).JoinPath("pulls")
+	first.RawQuery = url.Values{
+		"state": {"all"}, "sort": {"updated"}, "direction": {"desc"}, "per_page": {strconv.Itoa(pageSize)},
+	}.Encode()
+	week := map[int]json.RawMessage{}
+	_, err := c.github.pagesAs(ctx, grant{owner: r.owner}, first, func(page []byte) (bool, error) {
+		var items []json.RawMessage
+		if err := json.Unmarshal(page, &items); err != nil {
+			return false, fmt.Errorf("a page of the listing is no JSON array: %w", err)
+		}
+		goOn := len(items) > 0
+		for _, item := range items {
+			var fields struct {
+				Number  int       `json:"number"`
+				Created time.Time `json:"created_at"`
+				Updated time.Time `json:"updated_at"`
+			}
+			if err := json.Unmarshal(item, &fields); err != nil || fields.Number < 1 || fields.Created.IsZero() || fields.Updated.IsZero() {
+				return false, errors.New("an item of the listing names no number, created_at or updated_at")
+			}
+			if fields.Updated.Before(c.cfg.From) {
+				goOn = false
+				continue
+			}
+			if !fields.Created.After(c.cfg.To) {
+				week[fields.Number] = item
+			}
+		}
+		return goOn, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("collect: the pull requests of %s: %w", r.name, err)
+	}
+	return week, nil
+}
+
+// takeListed takes the item GitHub's listing gave of a pull request as its read, unless a file
+// the collection before this one wrote whole holds it, which it takes instead. A pull request the
+// walk of a base branch read keeps that read, and its file is the item, since the walk writes
+// none. The body is the caller's to write, and is nil where a file holds it.
+func (c *collection) takeListed(r *repoReads, number int, item json.RawMessage) (json.RawMessage, bool, error) {
+	subject := fmt.Sprintf("%s#%d", r.name, number)
+	body, reused, err := c.reuse(rawPath(raw.RawPullsDir, raw.RepoDir(r.name), strconv.Itoa(number)+".json"))
+	if err != nil {
+		return nil, false, err
+	}
+	if !reused {
+		body = item
+	}
+	pull, err := raw.ParsePullRequest(body)
+	if err != nil {
+		return nil, false, fmt.Errorf("collect: the pull request %s: %w", subject, err)
+	}
+	if _, held := r.pulls[number]; !held {
+		r.pulls[number] = pull
+	}
+	if reused {
+		return nil, true, nil
+	}
+	return body, true, nil
 }
 
 // timelineURL is the first page of a pull request's timeline.

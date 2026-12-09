@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -75,6 +76,12 @@ type Config struct {
 	// A repository whose owner no entry holds is read of nothing, and the window lists it among
 	// the inputs it lacks.
 	GitHubTokens map[string]string
+	// GitHubAdminTokens is the admin read token of each owner, by owner, which the reads of that
+	// owner's repositories' rulesets, branch protection and grants and of its audit log carry,
+	// and which is written nowhere: those reads need a grant no ordinary read token holds. An
+	// owner no entry names is read of none of them, and the manifest names the facts they give
+	// as unread for want of the grant (ReasonNoAdminGrant).
+	GitHubAdminTokens map[string]string
 	// Reserve and Rate are the collection's share of the GitHub quota the daemon and the other
 	// roles share: the requests it leaves them, and the most requests a second it sends; 0 turns
 	// either off.
@@ -216,7 +223,13 @@ type Collected struct {
 	Files                      map[string]string
 	Reused                     int
 	PeakMemory                 int64
+	// DispatchReads and GitHubReads are how many requests the collection sent each system, and
+	// GitHubSpend what it spent of each GitHub rate limit, by the token's owner and the kind of
+	// request, with the limit and the reset GitHub named.
 	DispatchReads, GitHubReads int
+	GitHubSpend                []GitHubSpend
+	// Recorded is each recorded fact the collection read in full, as the manifest names it.
+	Recorded []raw.RawRecorded
 }
 
 // Want is what a window needs of git that the clones given do not answer, one line of
@@ -237,20 +250,29 @@ type Want struct {
 // layout internal/sim/raw documents and its Build reads: the daemon's and the launcher's lines
 // and the provider's minutes of the inputs' reach, from the files an operator gathered; from
 // Dispatch, with GET alone, the project's settings events, the events of every issue the lines,
-// the listing or the event log names, of every blocker and child those name, and of every issue
-// on the Dispatch parent chain of each of those, in any project, up to 32 levels above it; from
-// GitHub's REST API, with GET alone, the canonical name of each repository those name, under
-// which it reads each repository once, each pull request of those issues and of the queue's
-// other entries with its timeline, each base branch's commits with the pull request GitHub
-// records as merged as each, the Actions runs of the window, and each queue's settings; and from
-// the clones cfg.GitDirs names, with no transport at all, git's verdict of each head against the
-// base commits it meets and of each pair of pull requests whose stretches and paths meet.
+// the listing or the event log names, of every issue of any project whose events link a pull
+// request of the window's repositories, of every blocker and child those name, and of every
+// issue on the Dispatch parent chain of each of those, in any project, up to 32 levels above it;
+// from GitHub's REST API, with GET alone, the canonical name of each repository those name, under
+// which it reads each repository once, each pull request of those issues, of the queue's other
+// entries and of the week with its timeline, each base branch's commits with the pull request
+// GitHub records as merged as each, the Actions runs of the window, each queue's settings, each
+// head's check runs and statuses, and, with an owner's admin read token, each repository's
+// rulesets, branch protection and grants and the owner's audit log; from GitHub's GraphQL
+// endpoint, with a POST of a query alone (a body holding a mutation or a subscription is refused
+// before it is sent, RefusedQuery), each pull request's draft, head, base and stack facts; and
+// from the clones cfg.GitDirs names, with no transport at all, git's verdict of each head against
+// the base commits it meets and of each pair of pull requests whose stretches and paths meet.
 //
 // It writes that directory and nothing else: no file of a clone, and no write of any kind to
 // Dispatch or GitHub. An input it could not read is a line of the manifest rather than a
 // failure: a head no clone holds, a pull request GitHub answers 404 for, a ruleset history GitHub
-// refuses, an issue Dispatch does not have, and each repository cfg.SkipRepositories names, with
-// the issues whose inputs name it.
+// refuses, an issue Dispatch does not have, a recorded fact GitHub refused or the collection held
+// no admin read token for, and each repository cfg.SkipRepositories names, with the issues whose
+// inputs name it. The manifest names each recorded fact it read in full beside them.
+//
+// It spends no more than half of any GitHub rate limit in one hour of its own: before a request
+// that would, it stops with a BudgetStop, leaving every file it finished for a resume.
 //
 // A repository GitHub renamed is read once, under the name it has now: a read of a name an input
 // gives it answers, its redirect followed, with the repository under its canonical name, and the
@@ -345,14 +367,20 @@ type collection struct {
 	// read, as its manifest names them, which a resume of such a directory carries into the
 	// manifest it writes: the reads this collection does not make again are the ones whose
 	// answers it holds whole, and some of those inputs are a walk's, whose own answers went with
-	// the collection that finished (readFinished). retried is each of those inputs, by its kind
-	// and subject, whose read this collection sent itself, which stands no more (tried).
+	// the collection that finished (readFinished). retried is each of those inputs, by its kind,
+	// subject and scope, whose read this collection sent itself, which stands no more (tried).
 	unreadBefore []window.UnreadableInput
 	retried      map[inputKey]bool
 	// renames is the canonical name of each repository GitHub renamed, by the name an input of
 	// the window gives it, and renamed is each of those renames as the manifest records it.
-	renames map[string]string
-	renamed []raw.RawRenamed
+	// repositories is what GitHub answered of each repository itself, by its canonical name.
+	renames      map[string]string
+	renamed      []raw.RawRenamed
+	repositories map[string]repositoryRead
+	// recorded is each recorded fact read in full (record), and orgs what the collection read of
+	// each owner's organization for its repositories' grants (readOrgGrants).
+	recorded []raw.RawRecorded
+	orgs     map[string]*orgGrants
 	// earlier is what the collection before this one left in the output directory, which a
 	// resume reuses (resume.go), and verdicts is git's verdict of each pair of commits this one
 	// has merged or took from the collections beside it, so a merge two readings share is made
@@ -425,15 +453,16 @@ func newCollection(cfg Config) (*collection, error) {
 		return nil, err
 	}
 	c := &collection{
-		cfg:      cfg,
-		reach:    cfg.From.Add(-cfg.Before).UTC(),
-		end:      cfg.To.Add(cfg.After).UTC(),
-		out:      cfg.Out,
-		guard:    &gitGuard{limit: cmp.Or(cfg.MemoryCap, DefaultMemoryCap)},
-		issues:   map[string]*issueFacts{},
-		renames:  map[string]string{},
-		verdicts: map[commitPair]mergeVerdict{},
-		files:    map[string]string{},
+		cfg:          cfg,
+		reach:        cfg.From.Add(-cfg.Before).UTC(),
+		end:          cfg.To.Add(cfg.After).UTC(),
+		out:          cfg.Out,
+		guard:        &gitGuard{limit: cmp.Or(cfg.MemoryCap, DefaultMemoryCap)},
+		issues:       map[string]*issueFacts{},
+		renames:      map[string]string{},
+		repositories: map[string]repositoryRead{},
+		verdicts:     map[commitPair]mergeVerdict{},
+		files:        map[string]string{},
 		// A directory this collection writes from nothing was written by this collector alone; a
 		// resume reads the commits that wrote the one it carries on (readEarlier).
 		collectors: []string{cfg.Collector},
@@ -448,6 +477,14 @@ func newCollection(cfg Config) (*collection, error) {
 		return nil, err
 	}
 	c.github = reader
+	// A resume takes on the count of each rate limit's window the collection before it spent,
+	// so that two runs in one hour spend no more than half of a limit together.
+	if c.resumes() {
+		if err := reader.budget.load(c.in()); err != nil {
+			return nil, err
+		}
+	}
+	c.keepBudget()
 	return c, nil
 }
 
@@ -523,6 +560,12 @@ func (cfg Config) check() error {
 	for _, owner := range slices.Sorted(maps.Keys(cfg.GitHubTokens)) {
 		if cfg.GitHubTokens[owner] == "" {
 			return fmt.Errorf("collect: the GitHub token of %s is empty", cmp.Or(owner, "every owner no entry names"))
+		}
+	}
+	for _, owner := range slices.Sorted(maps.Keys(cfg.GitHubAdminTokens)) {
+		if owner == "" || cfg.GitHubAdminTokens[owner] == "" {
+			return fmt.Errorf("collect: the admin read token of %q is empty or names no owner; an admin read token is "+
+				"one owner's own", owner)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.GitDirs)) {
@@ -706,6 +749,11 @@ func (c *collection) cannotRead(kind, subject, reason, detail string) {
 // the entry of it the collection that finished before this one left (unreadBefore) is that
 // collection's reading, which stands no more, and where this read fails too it names its own.
 func (c *collection) tried(kind, subject string) {
+	c.triedIn(window.UnreadableInput{Kind: kind, Subject: subject})
+}
+
+// triedIn is tried of an input a repository or an owner scopes.
+func (c *collection) triedIn(input window.UnreadableInput) {
 	if len(c.unreadBefore) == 0 {
 		return
 	}
@@ -714,23 +762,43 @@ func (c *collection) tried(kind, subject string) {
 	if c.retried == nil {
 		c.retried = map[inputKey]bool{}
 	}
-	c.retried[inputKey{kind: kind, subject: subject}] = true
+	c.retried[keyOf(input)] = true
+}
+
+// cannotReadIn keeps an input the collection could not read that a repository or an owner
+// scopes, which the window lists among the inputs it lacks or, for a recorded fact, among the
+// spans it holds unread.
+func (c *collection) cannotReadIn(input window.UnreadableInput) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.unread = append(c.unread, input)
 }
 
 // inputKey is an input of the window as an entry of the inputs it lacks names it.
-type inputKey struct{ kind, subject string }
+type inputKey struct{ kind, subject, repo, owner string }
+
+// keyOf is the key an entry of the inputs the window lacks is named by.
+func keyOf(input window.UnreadableInput) inputKey {
+	return inputKey{kind: input.Kind, subject: input.Subject, repo: input.Repo, owner: input.Owner}
+}
 
 // unreadInputs is each input the window lacks: those this collection could not read, and those
 // the collection that finished before it named that this one did not read again, since it read
-// no file it holds whole (readFinished).
+// no file it holds whole (readFinished), in a stable order, so one window's manifest is the same
+// bytes whichever runs collected it.
 func (c *collection) unreadInputs() []window.UnreadableInput {
 	inputs := slices.Clone(c.unread)
 	for _, input := range c.unreadBefore {
-		if !c.retried[inputKey{kind: input.Kind, subject: input.Subject}] && !slices.Contains(inputs, input) {
+		if !c.retried[keyOf(input)] && !slices.Contains(inputs, input) {
 			inputs = append(inputs, input)
 		}
 	}
-	return inputs
+	slices.SortStableFunc(inputs, func(a, b window.UnreadableInput) int {
+		return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.Repo, b.Repo), strings.Compare(a.Owner, b.Owner),
+			strings.Compare(a.Subject, b.Subject), strings.Compare(a.Reason, b.Reason), strings.Compare(a.Detail, b.Detail),
+			a.From.Compare(b.From), a.To.Compare(b.To))
+	})
+	return slices.Compact(inputs)
 }
 
 // manifest is the configuration the collection reads the window under, as the raw directory's
@@ -773,6 +841,7 @@ func (c *collection) writeManifest() error {
 	manifest.MissingAncestors = c.ancestors
 	manifest.Skipped = c.skipped
 	manifest.Unread = c.unreadInputs()
+	manifest.Recorded = c.recordedFacts()
 	manifest.Files = maps.Clone(c.files)
 	if len(c.collectors) > 1 {
 		manifest.Collectors = slices.Clone(c.collectors)
@@ -795,11 +864,13 @@ func (c *collection) collected() Collected {
 	counted.MissingAncestors = c.ancestors
 	counted.Skipped = c.skipped
 	counted.Unread = c.unreadInputs()
+	counted.Recorded = c.recordedFacts()
+	counted.GitHubSpend = c.github.budget.spending()
 	counted.Files = maps.Clone(c.files)
 	counted.PeakMemory = c.guard.mostMemory()
 	for _, repo := range c.repos {
 		counted.Repositories = append(counted.Repositories, repo.name)
-		counted.PullRequests += len(repo.numbers)
+		counted.PullRequests += len(repo.numbers) + len(repo.week)
 	}
 	slices.Sort(counted.Repositories)
 	return counted

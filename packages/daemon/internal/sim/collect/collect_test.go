@@ -17,16 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
-// The collector reads the record and writes nothing anywhere but its own raw directory: every
-// request it sends to Dispatch and to GitHub is a GET, of a route the one table of them names
-// (raw.Routes, which step 2's inventory holds to the shapes captured from the real systems).
-// Both fakes refuse a request that carries another credential than the collection's, so a read
-// that sent none would fail the collect, and a fake that served no request fails the test: the
-// check means nothing where nothing was read.
+// The collector sends GET, plus POST of a query to GitHub's /graphql. Both fakes require the
+// expected credential, and every request must match raw.Routes, including its method. The
+// GraphQL body is checked too, so a POST to the right path is not sufficient.
 func TestTheCollectorSendsGetAlone(t *testing.T) {
 	t.Parallel()
 	out := filepath.Join(t.TempDir(), "raw")
-	fixture := newFixture(t, out)
+	fixture := (&fixture{recorded: &recordedFixture{}}).build(t, out)
+	fixture.cfg.GitHubAdminTokens = map[string]string{"acme": fixtureAdminToken}
 	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
 		t.Fatalf("Collect: %v", err)
 	}
@@ -43,7 +41,17 @@ func TestTheCollectorSendsGetAlone(t *testing.T) {
 		}
 		for _, sent := range server.seen {
 			if sent.method != http.MethodGet {
-				t.Errorf("the collector sent %s %s to %s; it reads with GET alone", sent.method, sent.path, server.name)
+				if server.system != raw.GitHub || sent.method != http.MethodPost || sent.path != "/graphql" {
+					t.Errorf("unexpected request: %s %s to %s", sent.method, sent.path, server.name)
+				}
+				var body struct {
+					Query string `json:"query"`
+				}
+				if err := json.Unmarshal([]byte(sent.body), &body); err != nil {
+					t.Errorf("GraphQL body: %v", err)
+				} else if err := queryOnly(body.Query); err != nil {
+					t.Errorf("non-query GraphQL body: %v", err)
+				}
 			}
 			if !routed(server.system, sent) {
 				t.Errorf("the collector read %s?%s of %s, which no route of raw.Routes names", sent.path, sent.query,
@@ -59,7 +67,7 @@ func TestTheCollectorSendsGetAlone(t *testing.T) {
 // A request may carry a query the route does not name, as the page size of a listing is.
 func routed(system raw.System, sent request) bool {
 	for _, route := range raw.Routes {
-		if route.System != system {
+		if route.System != system || route.Method != sent.method {
 			continue
 		}
 		path, query, _ := strings.Cut(route.Pattern, "?")

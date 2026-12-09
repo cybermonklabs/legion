@@ -33,11 +33,14 @@ type issueRead struct {
 
 // issueDiscovery is the first listing's and project log's seed set, with the log's issue keys.
 // Saving it before reading issues keeps a later listing from changing an interrupted walk.
+// Linked is each issue of another project whose events in the log link a pull request, with the
+// repositories of those pull requests, of which readLinked reads those the window names.
 type issueDiscovery struct {
-	Lines    []string `json:"lines"`
-	Listed   []string `json:"listed"`
-	Logged   []string `json:"logged"`
-	Settings bool     `json:"settings"`
+	Lines    []string            `json:"lines"`
+	Listed   []string            `json:"listed"`
+	Logged   []string            `json:"logged"`
+	Settings bool                `json:"settings"`
+	Linked   map[string][]string `json:"linked,omitempty"`
 }
 
 // dispatchClosure marks a completed Dispatch phase, even if GitHub or git later stops. Its
@@ -304,7 +307,7 @@ func (c *collection) restoreDispatch(ctx context.Context) error {
 		if _, reused, err := c.reuseDispatch(raw.RawSettingsFile); err != nil {
 			return err
 		} else if !reused {
-			settings, _, err := c.readProjectLog(ctx)
+			settings, _, _, err := c.readProjectLog(ctx)
 			if err != nil {
 				return err
 			}
@@ -375,13 +378,13 @@ func (c *collection) discoverIssues(ctx context.Context) error {
 		if _, reused, err := c.reuseDispatch(raw.RawSettingsFile); err != nil || reused {
 			return err
 		}
-		settings, _, err := c.readProjectLog(ctx)
+		settings, _, _, err := c.readProjectLog(ctx)
 		if err != nil {
 			return err
 		}
 		return c.putLines(raw.RawSettingsFile, settings, true)
 	}
-	settings, logged, err := c.readProjectLog(ctx)
+	settings, logged, linked, err := c.readProjectLog(ctx)
 	if err != nil {
 		return err
 	}
@@ -395,7 +398,7 @@ func (c *collection) discoverIssues(ctx context.Context) error {
 		return err
 	}
 	discovery := &issueDiscovery{
-		Lines: sortedKeys(c.lines.issues), Listed: listed, Logged: logged, Settings: len(settings) > 0,
+		Lines: sortedKeys(c.lines.issues), Listed: listed, Logged: logged, Settings: len(settings) > 0, Linked: linked,
 	}
 	if err := c.keepIssueRecord(issueRecord{Discovery: discovery}); err != nil {
 		return err

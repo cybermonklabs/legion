@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net"
@@ -12,7 +13,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/sim/collect"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
@@ -240,5 +243,51 @@ func TestLegionSimCollectGitWantsTakesNoResume(t *testing.T) {
 		if fields := strings.Fields(line); len(fields) > 0 && fields[0] == "--resume" {
 			t.Errorf("`legion-sim collect git-wants --help` lists --resume, which git-wants refuses:\n%s", help)
 		}
+	}
+}
+
+func TestCollectAdminTokenVariablesRequireOwnersAndStaySecret(t *testing.T) {
+	const variable = "LEGION_SIM_TEST_ADMIN_TOKEN"
+	const token = "synthetic-admin-token-not-for-output"
+	t.Setenv(variable, token)
+	got, err := readGitHubAdminTokens([]string{"acme=" + variable})
+	if err != nil || got["acme"] != token {
+		t.Fatalf("owner admin grant: %v, %v", got, err)
+	}
+	for _, values := range [][]string{
+		{variable}, {"=" + variable}, {"acme="}, {"acme=" + variable, "acme=" + variable},
+		{"acme=LEGION_SIM_MISSING_ADMIN_TOKEN"},
+	} {
+		_, err := readGitHubAdminTokens(values)
+		if err == nil {
+			t.Errorf("accepted invalid admin variables %q", values)
+		} else if strings.Contains(err.Error(), token) {
+			t.Errorf("error disclosed token: %v", err)
+		}
+	}
+}
+
+func TestCollectBudgetStopPrintsReasonCountsResetAndExitStatus(t *testing.T) {
+	t.Parallel()
+	reset := time.Date(2001, 3, 5, 14, 0, 0, 0, time.UTC)
+	stop := &collect.BudgetStop{Kind: collect.SpendREST, Resource: "core", Grant: "acme's read token",
+		Spent: 50, Next: 1, Limit: 100, Reset: reset,
+		Spending: []collect.GitHubSpend{{Kind: collect.SpendREST, Resource: "core", Grant: "acme's read token",
+			Requests: 50, Spent: 50, Limit: 100, Reset: reset}}}
+	var stderr bytes.Buffer
+	err := budgetStopped(&stderr, fmt.Errorf("repository read: %w", stop))
+	var status exitCode
+	if !errors.As(err, &status) || status != 3 {
+		t.Fatalf("budget stop exit: %v", err)
+	}
+	for _, text := range []string{"rest-core", "core", "50", "100", "2001-03-05T14:00:00Z", "--resume", "exit status 3"} {
+		if !strings.Contains(stderr.String(), text) {
+			t.Errorf("budget stop output omits %q:\n%s", text, stderr.String())
+		}
+	}
+	var stdout bytes.Buffer
+	printCollected(&stdout, "synthetic-raw", collect.Collected{GitHubSpend: stop.Spending})
+	if !strings.Contains(stdout.String(), "rest-core (core)") || strings.Contains(stdout.String(), "of GitHub;") {
+		t.Errorf("summary does not report reads by kind:\n%s", stdout.String())
 	}
 }

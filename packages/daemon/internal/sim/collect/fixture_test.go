@@ -1,9 +1,11 @@
 package collect
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -83,7 +85,7 @@ const fixtureWalkPull = 55
 
 // request is one request a fixture's server served, with the bearer it carried.
 type request struct {
-	method, path, query, bearer string
+	method, path, query, bearer, body string
 }
 
 // served is what a fixture's server served, which the server's own goroutine writes and a test
@@ -95,10 +97,15 @@ type served struct {
 
 // record keeps r, as githubtest.Spec's Record takes it.
 func (s *served) record(r *http.Request) {
+	var body []byte
+	if r.Body != nil {
+		body, _ = io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.list = append(s.list, request{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery,
-		bearer: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")})
+		bearer: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), body: string(body)})
 }
 
 // all is every request served so far.
@@ -183,6 +190,7 @@ type fixture struct {
 	// theirs change, so the repository holds three pairs of pull requests, of three pairs of
 	// heads, whose verdicts git gives.
 	approved77 bool
+	recorded   *recordedFixture
 	// refuseAt, where above zero, is the request of the fake GitHub past which it refuses every
 	// read, as a deployment's broker refuses the reads of a collection whose grant has ended.
 	refuseAt int
@@ -653,7 +661,7 @@ func (f *fixture) serveDispatch(t *testing.T, w http.ResponseWriter, r *http.Req
 			`"actor":{"kind":"person","id":"person-1"},"created_at":"2001-03-05T08:00:00Z","payload":{"assignee":"person-1"}},`+
 			`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created",`+
 			`"actor":{"kind":"person","id":"person-1"},"created_at":"2001-03-05T09:10:00Z","payload":{"status":"triage"}}`+
-			`]`)
+			f.linkedEvent()+`]`)
 	case path == "/api/v1/issues":
 		if r.URL.Query().Get("offset") != "0" {
 			fmt.Fprint(w, `{"issues":[],"limit":250,"offset":1,"total":1}`)
@@ -744,6 +752,9 @@ func (f *fixture) otherIssues() map[string]string {
 // own (acmeOneEvents), those of issueEvents, and the creation of the issue of each repository of
 // another owner, which names that repository.
 func (f *fixture) eventsOf(key string) (string, bool) {
+	if key == "OTHERB-1" && f.recorded != nil {
+		return "[" + otherLinkedEvent + "]", true
+	}
 	if repo, held := f.otherIssues()[key]; held {
 		return fmt.Sprintf(`[{"id":301,"seq":1,"issue_key":%q,"project":"ACME","type":"issue.created",`+
 			`"actor":{"kind":"person","id":"person-3"},"created_at":"2001-03-05T09:20:00Z",`+
@@ -760,6 +771,11 @@ func (f *fixture) eventsOf(key string) (string, bool) {
 // detailOf is the issue as Dispatch's detail serves it: issueDetail's, and the issue of each
 // repository of another owner.
 func (f *fixture) detailOf(key string) string {
+	if key == "OTHERB-1" && f.recorded != nil {
+		return `{"key":"OTHERB-1","project":"OTHERB","status":"in_progress","parent":"","priority":1,"resolved_priority":1,` +
+			`"rank":"b","blocked_by":[],"labels":[],"created_at":"2001-03-05T09:20:00Z","updated_at":"2001-03-05T09:20:00Z",` +
+			`"closed_at":null,"last_seq":1}`
+	}
 	if _, held := f.otherIssues()[key]; held {
 		return fmt.Sprintf(`{"key":%q,"project":"ACME","status":"in_progress","priority":2,"resolved_priority":2,`+
 			`"rank":"n","blocked_by":[],"labels":["legion"],"created_at":"2001-03-05T09:20:00Z",`+
@@ -777,13 +793,17 @@ func (f *fixture) detailOf(key string) string {
 func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	t.Helper()
 	path := r.URL.Path
+	f.recordedHeaders(w, r)
+	if f.refuses() {
+		http.Error(w, `{"message":"Bad credentials: the request carries no live grant"}`, http.StatusUnauthorized)
+		return
+	}
+	if f.serveRecorded(t, w, r) {
+		return
+	}
 	owner, _, _ := strings.Cut(strings.TrimPrefix(path, "/repos/"), "/")
 	if token, taken := f.tokens[owner]; !taken || r.Header.Get("Authorization") != "Bearer "+token {
 		http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
-		return
-	}
-	if f.refuses() {
-		http.Error(w, `{"message":"Bad credentials: the request carries no live grant"}`, http.StatusUnauthorized)
 		return
 	}
 	if f.serveOther(w, path) {
@@ -792,7 +812,7 @@ func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Reque
 	const repo = "/repos/acme/repo-1"
 	switch {
 	case path == repo, f.renamed != "" && path == "/repos/"+f.renamed:
-		fmt.Fprint(w, `{"full_name":"acme/repo-1"}`)
+		fmt.Fprint(w, `{"full_name":"acme/repo-1","id":1,"default_branch":"main"}`)
 	case path == repo+"/pulls/10":
 		fmt.Fprint(w, f.pull10())
 	case path == repo+"/pulls/20":

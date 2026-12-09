@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -145,10 +146,11 @@ type issueFacts struct {
 }
 
 // readDispatch reads, with GET alone, the project's settings events and the events of every
-// issue the window's lines, the project's listing or Dispatch's event log names, of every blocker
-// and child those name, and of every issue on the Dispatch parent chain of each of those, in any
-// project, up to raw.AncestorLevels above it. It writes each issue's events as an input of the
-// raw directory and keeps each issue Dispatch does not have.
+// issue the window's lines, the project's listing or Dispatch's event log names, of every issue
+// of another project whose events link a pull request of the window's repositories (readLinked),
+// of every blocker and child those name, and of every issue on the Dispatch parent chain of each
+// of those, in any project, up to raw.AncestorLevels above it. It writes each issue's events as
+// an input of the raw directory and keeps each issue Dispatch does not have.
 func (c *collection) readDispatch(ctx context.Context) error {
 	if c.finished != nil || c.cfg.RefreshLogs {
 		return c.restoreDispatch(ctx)
@@ -175,29 +177,102 @@ func (c *collection) readDispatch(ctx context.Context) error {
 	if err := c.readIssues(ctx, sortedKeys(rest)); err != nil {
 		return err
 	}
+	if err := c.readLinked(ctx); err != nil {
+		return err
+	}
 	if err := c.readAncestors(ctx, slices.Collect(maps.Keys(c.issues))); err != nil {
 		return err
 	}
 	return c.finishIssueReads()
 }
 
+// readLinked reads each issue of another project whose events, as Dispatch's event log holds
+// them, link a pull request of a repository the issues read so far or the window's lines name:
+// the issue such a pull request is linked to, whose priority and board rank the window carries.
+// The links are the discovery's (issueDiscovery.Linked), so a resume reads the issues the first
+// read of the log named.
+func (c *collection) readLinked(ctx context.Context) error {
+	if len(c.discovered.Linked) == 0 {
+		return nil
+	}
+	named := map[string]bool{}
+	for _, facts := range c.issues {
+		named[strings.ToLower(facts.repo)] = true
+		for _, moved := range facts.attributions {
+			named[strings.ToLower(moved.Repo)] = true
+		}
+	}
+	for _, read := range c.lines.reads {
+		named[strings.ToLower(read.repo)] = true
+	}
+	gone := c.goneKeys()
+	var reads []string
+	for _, key := range sortedKeys(c.discovered.Linked) {
+		if _, held := c.issues[key]; held || gone[key] {
+			continue
+		}
+		if slices.ContainsFunc(c.discovered.Linked[key], func(repo string) bool { return named[repo] }) {
+			reads = append(reads, key)
+		}
+	}
+	return c.readIssues(ctx, reads)
+}
+
+// pullLink is a link to a GitHub pull request, as an issue's external_links name one: the
+// repository and the number.
+var pullLink = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/pull/([0-9]+)/?$`)
+
+// linkedRepos is each repository, in lower case, a pull request the event's external_links name
+// is of: the payload member the window's reader reads an issue's links from, each link a URL or
+// an object holding one.
+func linkedRepos(event json.RawMessage) []string {
+	var named struct {
+		Payload struct {
+			ExternalLinks []json.RawMessage `json:"external_links"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(event, &named) != nil {
+		return nil
+	}
+	var repos []string
+	for _, link := range named.Payload.ExternalLinks {
+		var target string
+		if json.Unmarshal(link, &target) != nil {
+			var object struct {
+				URL string `json:"url"`
+			}
+			if json.Unmarshal(link, &object) != nil {
+				continue
+			}
+			target = object.URL
+		}
+		if match := pullLink.FindStringSubmatch(target); match != nil {
+			repos = append(repos, strings.ToLower(match[1]))
+		}
+	}
+	return repos
+}
+
 // readProjectLog pages Dispatch's whole event log from its first event until a page holds an
 // event created at or after the inputs' end or the log ends, and keeps, of the events created
-// before that end, the project's settings events, verbatim and in the log's order, and the key of
-// each issue of the project an event names. The settings events before the reach are kept too:
-// they set what holds at its start.
-func (c *collection) readProjectLog(ctx context.Context) ([]json.RawMessage, []string, error) {
+// before that end, the project's settings events, verbatim and in the log's order, the key of
+// each issue of the project an event names, and the key of each issue of another project whose
+// event links a pull request, with the repositories, in lower case, of the pull requests its
+// events link. The settings events before the reach are kept too: they set what holds at its
+// start.
+func (c *collection) readProjectLog(ctx context.Context) ([]json.RawMessage, []string, map[string][]string, error) {
 	settings := []json.RawMessage{}
 	keys := map[string]bool{}
+	linked := map[string][]string{}
 	for after := int64(0); ; {
 		query := url.Values{"after": {strconv.FormatInt(after, 10)}, "limit": {strconv.Itoa(eventLogPage)}}
 		var page json.RawMessage
 		if err := c.dispatch.get(ctx, "/api/v1/events/log?"+query.Encode(), &page); err != nil {
-			return nil, nil, fmt.Errorf("collect: read Dispatch's event log after the event %d: %w", after, err)
+			return nil, nil, nil, fmt.Errorf("collect: read Dispatch's event log after the event %d: %w", after, err)
 		}
 		events, err := raw.ParseEventLogPage(page)
 		if err != nil {
-			return nil, nil, fmt.Errorf("collect: Dispatch's event log after the event %d: %w", after, err)
+			return nil, nil, nil, fmt.Errorf("collect: Dispatch's event log after the event %d: %w", after, err)
 		}
 		done := len(events) < eventLogPage
 		for _, event := range events {
@@ -207,18 +282,25 @@ func (c *collection) readProjectLog(ctx context.Context) ([]json.RawMessage, []s
 				CreatedAt *time.Time `json:"created_at"`
 			}
 			if err := json.Unmarshal(event.Event, &head); err != nil || head.CreatedAt == nil {
-				return nil, nil, fmt.Errorf("collect: the event %d of Dispatch's event log carries no created_at", event.ID)
+				return nil, nil, nil, fmt.Errorf("collect: the event %d of Dispatch's event log carries no created_at", event.ID)
 			}
 			if !head.CreatedAt.Before(c.end) {
 				done = true
 				continue
 			}
 			if event.Project != c.cfg.Project {
+				if head.IssueKey != nil && *head.IssueKey != "" {
+					for _, repo := range linkedRepos(event.Event) {
+						if !slices.Contains(linked[*head.IssueKey], repo) {
+							linked[*head.IssueKey] = append(linked[*head.IssueKey], repo)
+						}
+					}
+				}
 				continue
 			}
 			if strings.HasPrefix(event.Type, "settings.") {
 				if _, err := raw.ParseSettingsEvent(event.Event); err != nil {
-					return nil, nil, fmt.Errorf("collect: %w", err)
+					return nil, nil, nil, fmt.Errorf("collect: %w", err)
 				}
 				settings = append(settings, event.Event)
 			}
@@ -227,7 +309,10 @@ func (c *collection) readProjectLog(ctx context.Context) ([]json.RawMessage, []s
 			}
 		}
 		if done {
-			return settings, sortedKeys(keys), nil
+			for key := range linked {
+				slices.Sort(linked[key])
+			}
+			return settings, sortedKeys(keys), linked, nil
 		}
 	}
 }

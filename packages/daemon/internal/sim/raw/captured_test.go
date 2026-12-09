@@ -26,6 +26,7 @@ const capturedDir = "testdata/captured"
 // hand from the file.
 type capturedRow struct {
 	route string
+	also  []string
 	read  func(data []byte) (any, error)
 	want  any
 }
@@ -73,15 +74,17 @@ func TestEveryCapturedShapeHasItsReading(t *testing.T) {
 			continue
 		}
 		if !strings.HasPrefix(name, "log/") {
-			if row.route == "" {
-				continue
+			for _, pattern := range append(slices.Clone(row.also), row.route) {
+				if pattern == "" {
+					continue
+				}
+				i := slices.IndexFunc(Routes, func(r Route) bool { return r.Pattern == pattern })
+				if i < 0 {
+					t.Errorf("%s/%s is read as of the route %s, which Routes does not hold", capturedDir, name, pattern)
+					continue
+				}
+				held[Routes[i]] = true
 			}
-			i := slices.IndexFunc(Routes, func(r Route) bool { return r.Pattern == row.route })
-			if i < 0 {
-				t.Errorf("%s/%s is read as of the route %s, which Routes does not hold", capturedDir, name, row.route)
-				continue
-			}
-			held[Routes[i]] = true
 			continue
 		}
 		msg := capturedMsg(t, name)
@@ -149,6 +152,34 @@ func capturedRows(t *testing.T) map[string]capturedRow {
 	}
 	for name, row := range capturedRecordedRows(t) {
 		rows["recorded/"+name] = row
+	}
+	// Recorded wrappers join these routes. Their parser rows check the retained REST members
+	// and selected GraphQL fields; they are synthetic examples of the observed shapes, not
+	// additional network captures.
+	for name, patterns := range map[string][]string{
+		"github/commit-pulls.json": {"/repos/{owner}/{repo}/pulls?state=all&sort=updated&direction=desc"},
+		"recorded/pull-facts.json": {"/graphql"},
+		"recorded/check-runs.json": {"/repos/{owner}/{repo}/commits/{sha}/check-runs?filter=all"},
+		"recorded/statuses.json":   {"/repos/{owner}/{repo}/commits/{sha}/statuses"},
+		"recorded/rules.json": {
+			"/repos/{owner}/{repo}/rulesets?includes_parents=true",
+			"/orgs/{owner}/rulesets/{id}",
+			"/repos/{owner}/{repo}/branches/{branch}/protection",
+		},
+		"recorded/grants.json": {
+			"/repos/{owner}/{repo}/collaborators?affiliation=direct",
+			"/repos/{owner}/{repo}/teams",
+			"/orgs/{owner}/teams/{slug}",
+			"/orgs/{owner}/teams/{slug}/members",
+			"/orgs/{owner}",
+			"/orgs/{owner}/members?role={role}",
+			"/orgs/{owner}/installations",
+		},
+		"recorded/audit.json": {"/orgs/{owner}/audit-log?phrase={phrase}&order=asc"},
+	} {
+		row := rows[name]
+		row.also = patterns
+		rows[name] = row
 	}
 	rows["launcher/memory-guard.json"] = capturedRow{route: memoryGuardPrefix, read: readLauncherFile, want: launcherReadings(t)}
 	rows["provider/minutes.jsonl"] = capturedRow{read: readProviderFile, want: providerReadings(t)}

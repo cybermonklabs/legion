@@ -34,7 +34,15 @@ func TestEachGitHubReadCarriesTheTokenOfItsRepositorysOwner(t *testing.T) {
 	}
 	owners := map[string]bool{}
 	for _, sent := range fixture.github.all() {
-		owner, _, _ := strings.Cut(strings.TrimPrefix(sent.path, "/repos/"), "/")
+		owner := sentOwner(sent)
+		if sent.path == "/graphql" && owner == "" {
+			for candidate, token := range fixture.tokens {
+				if token == sent.bearer {
+					owner = candidate
+					break
+				}
+			}
+		}
 		owners[owner] = true
 		if sent.bearer != fixture.tokens[owner] {
 			t.Errorf("the collector read %s carrying another token than %s's", sent.path, owner)

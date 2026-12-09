@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+	"github.com/sjawhar/legion/daemon/internal/sim/recon"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -96,6 +97,9 @@ type marker struct {
 	Manifests    []string `json:"manifests"`
 	CarriedGates string   `json:"carriedGates,omitempty"`
 	CarriedSlots string   `json:"carriedSlots,omitempty"`
+	// AdminGrants is each owner an admin read token was given for, by name alone, whose rules,
+	// grants and audit log the collection reads.
+	AdminGrants []string `json:"adminGrants,omitempty"`
 }
 
 // markerOf is the marker of the configuration cfg.
@@ -114,6 +118,7 @@ func markerOf(cfg Config) marker {
 		LauncherLogs:     slices.Clone(cfg.LauncherLogs),
 		Provider:         cfg.Provider,
 		Manifests:        slices.Clone(cfg.Manifests),
+		AdminGrants:      sortedKeys(cfg.GitHubAdminTokens),
 	}
 }
 
@@ -126,7 +131,9 @@ func markerOf(cfg Config) marker {
 // repository it names again rather than leaving every head of it an input the window lacks
 // (gitread.go's gitHadClone). A clone the directory was collected with and this collection was
 // given none of is refused all the same: the readings it gave are ones this collection cannot
-// make again.
+// make again. The admin read grants are held the same way: a resume may be given an owner's
+// grant the directory was collected without, and reads what it gives, and one given none of an
+// owner's grant the directory was collected with is refused.
 //
 // A refresh of the gathered logs (refresh, Config.RefreshLogs) reads the daemon's and the
 // launcher's lines again from the files it is given, each held to the manifests it is given, so
@@ -157,6 +164,17 @@ func (m marker) differences(held marker, refresh bool) []string {
 		differ = append(differ, fmt.Sprintf("clones (the directory was collected with a clone of %s, and this "+
 			"collection was given none of it; it holds %v, and this collection %v)",
 			strings.Join(lacking, ", "), held.Clones, m.Clones))
+	}
+	var ungranted []string
+	for _, owner := range held.AdminGrants {
+		if !slices.Contains(m.AdminGrants, owner) {
+			ungranted = append(ungranted, owner)
+		}
+	}
+	if len(ungranted) > 0 {
+		differ = append(differ, fmt.Sprintf("adminGrants (the directory was collected with the admin read grant of %s, "+
+			"and this collection was given none of it; it holds %v, and this collection %v)",
+			strings.Join(ungranted, ", "), held.AdminGrants, m.AdminGrants))
 	}
 	if !refresh {
 		named("logs", held.Logs, m.Logs)
@@ -435,7 +453,7 @@ func scanEarlier(dir string, marked bool) (*earlier, error) {
 			return err
 		}
 		name := filepath.ToSlash(rel)
-		if name == collectMarkerFile || name == collectWalkFile || name == collectIssuesFile ||
+		if name == collectMarkerFile || name == collectWalkFile || name == collectIssuesFile || name == collectBudgetFile ||
 			slices.ContainsFunc(collectRecordDirs, func(dir string) bool { return strings.HasPrefix(name, dir+"/") }) {
 			// The collector's own records of the collection, which are no inputs of the window.
 			return nil
@@ -586,6 +604,18 @@ func kindOf(name string) (rawKind, bool) {
 		return rawKind{parse: func(body []byte) error { _, err := raw.ParsePullRequest(body); return err }}, true
 	case dir == raw.RawRulesetsDir:
 		return rawKind{parse: func(body []byte) error { return json.Unmarshal(body, &raw.RawRuleset{}) }}, true
+	case dir == raw.RawPullFactsDir:
+		return rawKind{parse: func(body []byte) error { _, err := raw.ParsePullFacts(body); return err }}, true
+	case dir == raw.RawChecksDir:
+		return ofLines(func(page []byte) error { _, err := raw.ParseCheckRuns(page); return err })
+	case dir == raw.RawStatusesDir:
+		return ofLines(func(page []byte) error { _, err := raw.ParseStatuses(page); return err })
+	case dir == raw.RawRulesDir:
+		return rawKind{parse: func(body []byte) error { _, err := raw.ParseRules(body); return err }}, true
+	case dir == raw.RawGrantsDir:
+		return rawKind{parse: func(body []byte) error { _, err := raw.ParseGrants(body); return err }}, true
+	case dir == raw.RawAuditDir:
+		return ofLines(func(line []byte) error { _, err := recon.ParseAuditEntry(line); return err })
 	}
 	return rawKind{}, false
 }
@@ -886,16 +916,19 @@ func (c *collection) replayWalk(r *repoReads) {
 	}
 }
 
-// dropRecords removes the collector's own records of the collection: the walk's file, the blocks
-// of each repository's git file, the lines of its pair verdicts and the verdicts this collection
-// merged. The collection has finished, its own files hold what those records carry, and no
-// resume of the directory and no collection beside it follows.
+// dropRecords removes the collector's own records of the collection: the walk's file, the count
+// of its spending of GitHub's rate limits, the blocks of each repository's git file, the lines of
+// its pair verdicts and the verdicts this collection merged. The collection has finished, its own
+// files hold what those records carry, and no resume of the directory and no collection beside
+// it follows.
 func (c *collection) dropRecords() error {
 	if c.out == "" {
 		return nil
 	}
-	if err := os.Remove(filepath.Join(c.out, collectWalkFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("collect: remove %s: %w", collectWalkFile, err)
+	for _, name := range []string{collectWalkFile, collectBudgetFile} {
+		if err := os.Remove(filepath.Join(c.out, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("collect: remove %s: %w", name, err)
+		}
 	}
 	for _, dir := range collectRecordDirs {
 		if err := os.RemoveAll(filepath.Join(c.out, dir)); err != nil {
