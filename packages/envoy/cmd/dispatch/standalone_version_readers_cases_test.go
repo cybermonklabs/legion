@@ -102,7 +102,7 @@ func (arm *standaloneReaderArm) checkCensus(t *testing.T) {
 		standaloneWriteFile(t, file, []byte(standaloneFileText+"\n"))
 		guard := arm.run(t, "census/guard", "bun", program, "--check-no-stored-text", file, "--corpus", corpus, "--work", work)
 		return standaloneReaderObservation{
-			positive: guard.Code == 0 && strings.HasSuffix(strings.TrimSpace(guard.Stdout), ": no stored text"),
+			positive: guard.Code == 0 && strings.HasSuffix(strings.TrimSuffix(guard.Stdout, "\n"), ": no stored text"),
 			fault:    guard.Code == 1 && strings.Contains(guard.Stdout, "hits") && strings.Contains(guard.Stderr, "holds a paragraph of the stored text version/"+arm.fixture.specs[0].id+"/1"),
 			detail:   fmt.Sprintf("exit=%d stdout=%q stderr=%q", guard.Code, guard.Stdout, guard.Stderr),
 		}
@@ -290,7 +290,7 @@ func (arm *standaloneReaderArm) exportVersion(t *testing.T, name, id string, num
 
 func standaloneExportRefusal(command standaloneReaderCommand, file, id string) bool {
 	line := "GET /artifacts/" + id + "/versions/1 answered 200 with a stored file's bytes (Content-Disposition: attachment), not JSON"
-	return command.Code == 1 && standaloneAbsent(file) && strings.TrimSpace(command.Stderr) == line
+	return command.Code == 1 && standaloneAbsent(file) && strings.TrimSuffix(command.Stderr, "\n") == line
 }
 
 func (arm *standaloneReaderArm) checkExport(t *testing.T) {

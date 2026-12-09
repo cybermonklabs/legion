@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -456,7 +457,7 @@ func standaloneSymlink(t *testing.T, target, path string) {
 func standaloneJSON[T any](t *testing.T, data []byte) T {
 	t.Helper()
 	var value T
-	if err := json.Unmarshal(data, &value); err != nil {
+	if err := jsonv2.Unmarshal(data, &value); err != nil {
 		t.Fatalf("decode reader JSON: %v: %s", err, data)
 	}
 	return value
@@ -465,7 +466,7 @@ func standaloneJSON[T any](t *testing.T, data []byte) T {
 func standaloneJSONLines[T any](t *testing.T, data []byte) []T {
 	t.Helper()
 	var values []T
-	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte{'\n'}) {
+	for _, line := range bytes.Split(bytes.Trim(data, " \t\r\n"), []byte{'\n'}) {
 		if len(line) != 0 {
 			values = append(values, standaloneJSON[T](t, line))
 		}
