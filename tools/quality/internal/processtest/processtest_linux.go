@@ -93,16 +93,17 @@ func (f *Fixture) Wait(t *testing.T) (parent, child Member) {
 		if r.PID <= 1 || (r.Role != "parent" && r.Role != "child") || seen[r.Role] {
 			t.Fatalf("unexpected readiness: %+v", r)
 		}
-		handle, err := os.FindProcess(r.PID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		m := Member{PID: r.PID, handle: handle}
-		f.members = append(f.members, m)
 		fields, _, err := process.StatAfterComm("/proc", r.PID)
 		if err != nil || len(fields) < 20 {
 			t.Fatalf("read ready pid %d: %v, fields %v", r.PID, err, fields)
 		}
+		handle, err := os.FindProcess(r.PID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Keep the identity before parsing readiness can fail, so Close can clean up safely.
+		m := Member{PID: r.PID, start: fields[19], handle: handle}
+		f.members = append(f.members, m)
 		m.Group, err = strconv.Atoi(fields[2])
 		if err != nil {
 			t.Fatal(err)
@@ -111,7 +112,6 @@ func (f *Fixture) Wait(t *testing.T) (parent, child Member) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		m.start = fields[19]
 		f.members[len(f.members)-1] = m
 		seen[r.Role] = true
 		if r.Role == "parent" {

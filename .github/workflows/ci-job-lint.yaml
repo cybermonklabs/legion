@@ -526,7 +526,7 @@ jobs:
           mkdir -p "$quality_cache"
           staging=$(mktemp -d "$quality_cache/golangci-lint-install-XXXXXX")
           trap 'rm -rf "$staging"' EXIT
-          go_version=$(cd "$staging" && GOBIN="$staging" GOWORK=off GOFLAGS= go env GOVERSION)
+          go_version=$(cd "$staging" && GOBIN="$staging" GOWORK=off GOFLAGS= go env GOVERSION) || true
           [ -n "$go_version" ] || { echo "::error::go env GOVERSION printed nothing"; exit 1; }
           golangci_dir="$quality_cache/golangci-lint-$version-$go_version"
           golangci="$golangci_dir/golangci-lint"

@@ -38,10 +38,6 @@ type failed struct{}
 
 func (failed) Error() string { return "failed" }
 
-func execute(args []string, stdout, stderr io.Writer) int {
-	return executeContext(context.Background(), args, stdout, stderr)
-}
-
 func executeContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	root := newRoot(stdout, stderr)
 	root.SetArgs(args)

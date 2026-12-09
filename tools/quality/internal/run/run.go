@@ -139,6 +139,9 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	}
 	baseFiles, headFiles, whole, err := Select(t, env, changes)
 	if err != nil {
+		if ctx.Err() != nil {
+			err = context.Cause(ctx)
+		}
 		return failed(err.Error())
 	}
 	if len(baseFiles) == 0 && len(headFiles) == 0 && !whole {
@@ -149,6 +152,9 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	for _, name := range t.Configs() {
 		_, headCopy, err := env.ConfigSource(name)
 		if err != nil {
+			if ctx.Err() != nil {
+				err = context.Cause(ctx)
+			}
 			return failed(err.Error())
 		}
 		if headCopy {

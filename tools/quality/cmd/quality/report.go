@@ -37,6 +37,10 @@ var toolSet = tools.All
 // upload and the check) and the job's own end.
 const jobMargin = 3 * time.Minute
 
+// reportCleanupTimeout is one shared budget for deferred worktree removals, independent of the
+// report's context. An expired removal then uses the command helper's session and pipe bounds.
+const reportCleanupTimeout = 3 * time.Second
+
 // nowFunc is the clock the job's time left is read by. A test replaces it.
 var nowFunc = time.Now
 
@@ -111,7 +115,7 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	// A GitHub runner is thrown away after its job, so there the report removes nothing it made
 	// and spends none of the step's limit on it.
 	cleanup := &cleanups{skip: getenv("GITHUB_ACTIONS") == "true"}
-	defer cleanup.run()
+	defer cleanup.run(ctx)
 
 	out, err := outputDir(f.out)
 	if err != nil {
@@ -130,7 +134,7 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	if temp, err = filepath.Abs(temp); err != nil {
 		return false, err
 	}
-	cleanup.add("report directory "+temp, func() error { return os.RemoveAll(temp) })
+	cleanup.add("report directory "+temp, func(context.Context) error { return os.RemoveAll(temp) })
 	headRoot, err := headTree(ctx, repo, head, temp, cleanup)
 	if err != nil {
 		return false, err
@@ -169,27 +173,32 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	return report.Failed(r), nil
 }
 
-// cleanups removes what the report made, the last made first, logging a removal that fails. On a
-// runner it removes nothing.
+// cleanups removes what the report made, the last made first, logging a removal that fails.
+// External removals share a fresh bounded context; on a runner it removes nothing.
 type cleanups struct {
 	skip bool
-	list []func()
+	list []func(context.Context)
 }
 
-func (c *cleanups) add(what string, remove func() error) {
+func (c *cleanups) add(what string, remove func(context.Context) error) {
 	if c.skip {
 		return
 	}
-	c.list = append(c.list, func() {
-		if err := remove(); err != nil {
+	c.list = append(c.list, func(ctx context.Context) {
+		if err := remove(ctx); err != nil {
 			log.Printf("quality: remove %s: %v", what, err)
 		}
 	})
 }
 
-func (c *cleanups) run() {
+func (c *cleanups) run(ctx context.Context) {
+	if len(c.list) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reportCleanupTimeout)
+	defer cancel()
 	for i := len(c.list) - 1; i >= 0; i-- {
-		c.list[i]()
+		c.list[i](ctx)
 	}
 }
 
@@ -243,7 +252,7 @@ func headTree(ctx context.Context, repo, head, temp string, cleanup *cleanups) (
 	if err := gitx.AddWorktree(ctx, repo, head, root); err != nil {
 		return "", err
 	}
-	cleanup.add("head worktree "+root, func() error { return gitx.RemoveWorktree(repo, root) })
+	cleanup.add("head worktree "+root, func(ctx context.Context) error { return gitx.RemoveWorktree(ctx, repo, root) })
 	return root, nil
 }
 
@@ -356,7 +365,7 @@ func baseTree(ctx context.Context, env *run.Env, all []run.Tool, selected map[st
 		return fmt.Sprintf("the base worktree could not be made: %v", err)
 	}
 	env.BaseRoot = root
-	cleanup.add("base worktree "+root, func() error { return gitx.RemoveWorktree(env.Repo, root) })
+	cleanup.add("base worktree "+root, func(ctx context.Context) error { return gitx.RemoveWorktree(ctx, env.Repo, root) })
 	return ""
 }
 

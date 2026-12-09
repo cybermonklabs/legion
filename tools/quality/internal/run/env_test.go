@@ -2,6 +2,7 @@ package run
 
 import (
 	"context"
+	"errors"
 	"os"
 	"reflect"
 	"strings"
@@ -228,5 +229,68 @@ func TestConfigSourceStopsWhenTheReportIsCanceled(t *testing.T) {
 	}
 	if path != "" || headCopy {
 		t.Fatalf("ConfigSource after report cancellation = %q, %v; want no configuration copy", path, headCopy)
+	}
+}
+
+func TestSelectionReadCancellationNamesTheReportCause(t *testing.T) {
+	repo := testgit.Init(t, map[string]string{
+		".gitattributes": "*.sh quality-class=shell\n",
+		"a.sh":           "echo\n",
+	})
+	rev := testgit.Git(t, repo, "rev-parse", "HEAD")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	env, err := NewEnv(ctx, repo, rev, rev, t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := shellTool()
+	cause := errors.New("the job's deadline left no time for the quality report")
+	cancel(cause)
+	row := Execute(ctx, tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
+	requireStatus(t, row, StatusFailed)
+	if row.Reason != cause.Error() {
+		t.Fatalf("selection failure = %q, want the report cause %q", row.Reason, cause.Error())
+	}
+	if len(tool.calls) != 0 {
+		t.Fatalf("the tool was called after selection cancellation: %v", tool.calls)
+	}
+}
+
+func TestConfigurationReadCancellationNamesTheReportCause(t *testing.T) {
+	repo := testgit.Init(t, map[string]string{
+		".gitattributes": yamlClass,
+		".ryl.toml":      truthyOn,
+		"a.yaml":         "a: 1\n",
+	})
+	rev := testgit.Git(t, repo, "rev-parse", "HEAD")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	env, err := NewEnv(ctx, repo, rev, rev, t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := fakeRyl(t)
+	changes := []gitx.Change{{Status: 'M', Path: "a.yaml"}}
+	// Selection has already read these classes when the report reaches configuration.
+	if _, _, _, err := Select(tool, env, changes); err != nil {
+		t.Fatal(err)
+	}
+	cause := errors.New("the job's deadline left no time for the quality report")
+	cancel(cause)
+	row := Execute(ctx, tool, env, changes)
+	requireStatus(t, row, StatusFailed)
+	if row.Reason != cause.Error() {
+		t.Fatalf("configuration failure = %q, want the report cause %q", row.Reason, cause.Error())
+	}
+	if len(tool.calls) != 0 {
+		t.Fatalf("the tool was called after configuration cancellation: %v", tool.calls)
+	}
+	path, headCopy, readErr := env.ConfigSource(".ryl.toml")
+	if path != "" || headCopy || !errors.Is(readErr, context.Canceled) {
+		t.Fatalf("ConfigSource = %q, %v, %v; want no copy and the Git cancellation error", path, headCopy, readErr)
+	}
+	if _, _, err := env.ConfigSource(".ryl.toml"); err != readErr {
+		t.Fatalf("memoized configuration error = %v, want the same error %v", err, readErr)
 	}
 }

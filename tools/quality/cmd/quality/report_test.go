@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -311,6 +312,28 @@ func TestReportRemovesTheBaseWorktree(t *testing.T) {
 	}
 }
 
+func TestReportRemovesTheBaseWorktreeAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopReport := func(ctx context.Context, _ run.Env, _ run.Side, _ run.Plan) (run.Result, error) {
+		cancel()
+		return run.Result{}, ctx.Err()
+	}
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}, run: stopReport})
+	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
+	var stdout bytes.Buffer
+	f := reportFlags{repo: repo, head: "HEAD", out: t.TempDir(), deadline: time.Minute}
+	if failedRow, err := runReport(ctx, f, &stdout, noEnv, nil); err != nil || !failedRow {
+		t.Fatalf("cancelled report = failed %v, %v; want a failed row and no output error", failedRow, err)
+	}
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf("report context ended with %v, want context.Canceled", ctx.Err())
+	}
+	if list := testgit.Git(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
+		t.Fatalf("worktree list after cancellation %q, want the repository's own worktree alone", list)
+	}
+}
+
 // TestReportKeepsTheWorktreesOnARunner: a GitHub runner is thrown away after the job, so the
 // report spends none of its step's limit removing its worktrees there.
 func TestReportKeepsTheWorktreesOnARunner(t *testing.T) {
@@ -329,6 +352,71 @@ func TestReportKeepsTheWorktreesOnARunner(t *testing.T) {
 	if list := testgit.Git(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 2 {
 		t.Fatalf("worktree list %q, want the base worktree kept beside the repository's own", list)
 	}
+}
+
+func TestReportCleanupsBoundBlockedRemovalAfterCancellation(t *testing.T) {
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+
+	type cleanupKey struct{}
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), cleanupKey{}, "kept"))
+	cancel()
+	cleanup := &cleanups{}
+	var order []string
+	var removalCtx context.Context
+	cleanupErr := errors.New("next removal failed")
+	cleanup.add("earlier removal", func(ctx context.Context) error {
+		order = append(order, "earlier")
+		if ctx != removalCtx || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			t.Errorf("later cleanup did not share the exhausted context: %v", ctx.Err())
+		}
+		return cleanupErr
+	})
+	cleanup.add("blocked removal", func(ctx context.Context) error {
+		order = append(order, "blocked")
+		removalCtx = ctx
+		if ctx.Err() != nil || ctx.Value(cleanupKey{}) != "kept" {
+			t.Errorf("cleanup inherited cancellation or lost context values: %v", ctx.Err())
+		}
+		if deadline, ok := ctx.Deadline(); !ok || deadline.After(time.Now().Add(reportCleanupTimeout)) {
+			t.Errorf("cleanup deadline = %v, %v; want its own bounded deadline", deadline, ok)
+		}
+		guard := time.NewTimer(reportCleanupTimeout + 2*time.Second)
+		defer guard.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-guard.C:
+			t.Error("blocked cleanup did not end within its independent budget")
+			return errors.New("cleanup test guard expired")
+		}
+	})
+	cleanup.run(ctx)
+	if !slices.Equal(order, []string{"blocked", "earlier"}) {
+		t.Fatalf("cleanup order = %v, want last-made first and continuation after failure", order)
+	}
+	for _, want := range []string{
+		"quality: remove blocked removal: context deadline exceeded",
+		"quality: remove earlier removal: next removal failed",
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("cleanup log %q lacks %q", logs.String(), want)
+		}
+	}
+}
+
+func TestReportCleanupsSkipRunnerRemovals(t *testing.T) {
+	cleanup := &cleanups{skip: true}
+	cleanup.add("runner worktree", func(context.Context) error {
+		t.Error("runner cleanup ran")
+		return errors.New("runner cleanup must be skipped")
+	})
+	if len(cleanup.list) != 0 {
+		t.Fatal("runner cleanup was registered")
+	}
+	cleanup.run(context.Background())
 }
 
 // TestReportDeadlineCoversTheQueueRead: the deadline starts when the report does, so a queue read
