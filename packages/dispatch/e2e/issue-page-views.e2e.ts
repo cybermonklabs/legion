@@ -6821,7 +6821,13 @@ async function decisionsGone(copy: ViewsSeed, size: ViewSize): Promise<readonly 
       null
     )
   );
-  const endLast = ownRows(() => writeDecisions(copy, [`Decision ${endWord} last ${filler}`], null));
+  // At 1440 px the column's screen-height minimum and the view's 120 px foot room leave spare
+  // scroll for the short predecessor. R's whole heading and body need several screens of words
+  // to put its recorded top beyond the range once R is gone.
+  const endFiller = Array.from({ length: 2400 }, (_unused, at) => `word${at}`).join(" ");
+  const endLast = ownRows(() =>
+    writeDecisions(copy, [`Decision ${endWord} last ${endFiller}`], null)
+  );
   const endBefore = ownRows(() => writeDecisions(copy, [`Decision ${endWord} preceding`], null));
   const [among, only] = size.touch ? [90, 100] : [91, 101];
   const question = (part: number) => `Which way does part ${part} of the views go?`;
