@@ -137,7 +137,7 @@ jobs:
       # why: .github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane
       dispatch_browser_pr: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && !(steps.event.outputs.pull_request && contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_browser') && steps.select.outputs.dispatch_browser == 'true') && 'true' || 'false' }}
       claude_envoy: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.claude_envoy }}
-      envoy_go: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go')) && 'true' || 'false' }}
+      envoy_go: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go')) && steps.select.outputs.envoy_go || 'false' }}
       # why: .github/ci-notes/ci.md#why-envoy-gos-build-and-checks-come-back-on-every-push
       envoy_go_build: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_go_build }}
       envoy_go_checks: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_checks')) && steps.select.outputs.envoy_go_checks || 'false' }}
@@ -149,7 +149,7 @@ jobs:
       envoy_go_race: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race')) && steps.select.outputs.envoy_go_race || 'false' }}
       envoy_go_race_api: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race_api')) && steps.select.outputs.envoy_go_race_api || 'false' }}
       envoy_go_claim_model: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_claim_model')) && steps.select.outputs.envoy_go_claim_model || 'false' }}
-      envoy_go_race_docs: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race_docs')) && 'true' || 'false' }}
+      envoy_go_race_docs: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race_docs')) && steps.select.outputs.envoy_go_race_docs || 'false' }}
       dispatch_memory: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_memory')) && steps.select.outputs.dispatch_memory || 'false' }}
       dispatch_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_multiprocess')) && steps.select.outputs.dispatch_multiprocess || 'false' }}
       # why: .github/ci-notes/ci.md#the-two-build-job-builds-the-previous-release-and-runs-both-halves-against

@@ -206,9 +206,9 @@ trap 'rm -rf "$work"' EXIT
 
 six=(46040397906 46040403701 46040410283 46040421210 46040426159 46040431439)
 sha=09bf0bc6aa0aaa1a1d208260d5d6447196db1d38
-leg1="envoy-go / envoy-go (leg 1)"
-leg2="envoy-go / envoy-go (leg 2)"
-leg4="envoy-go / envoy-go (leg 4)"
+leg1="envoy-go / envoy-go (share 1)"
+leg2="envoy-go / envoy-go (share 2)"
+leg4="envoy-go / envoy-go (share 4)"
 checks="envoy-go-checks / envoy-go-checks-share"
 skips="envoy-go / envoy-go (skip counter share)"
 
@@ -302,7 +302,9 @@ fixture() {
 }
 
 # leg2_of <run id>: the job id of leg 2 in that run's jobs fixture.
-leg2_of() { jq -r --arg name "$leg2" '.jobs[] | select(.name == $name) | .id' "$fixtures/jobs-$1"-p*.json; }
+# These captured jobs predate Bazel shares. Match their historical "(leg 2)" name, not today's
+# "(share 2)" display name, so the lookup continues to read the unchanged fixtures.
+leg2_of() { jq -r '.jobs[] | select(.name == "envoy-go / envoy-go (leg 2)") | .id' "$fixtures/jobs-$1"-p*.json; }
 
 # fixture_wall <job id>: completed_at − started_at of that job in the jobs fixtures, in seconds.
 fixture_wall() {
@@ -320,7 +322,7 @@ miss=$(leg2_of 46040410283)
 fixture "$work/fixture"
 
 run1=46131638614
-leg5="envoy-go / envoy-go (leg 5)"
+leg5="envoy-go / envoy-go (share 5)"
 alone="envoy-go / envoy-go (alone share)"
 leg5_job=140938293835
 leg2_job=140938293813
@@ -967,7 +969,7 @@ rt="$work/roundtrips"
 captured="$work/roundtrips-captured"
 mkdir "$captured"
 python3 -m tarfile --filter data -e "$fixtures/roundtrips-captured.tar.xz" "$captured"
-rt_names=("envoy-go (leg 1)" "envoy-go (leg 2)" "envoy-go (leg 3)" "envoy-go (leg 4)" "envoy-go (leg 5)"
+rt_names=("envoy-go (share 1)" "envoy-go (share 2)" "envoy-go (share 3)" "envoy-go (share 4)" "envoy-go (share 5)"
   "envoy-go (alone share)" "envoy-go (race-impossible share)" "envoy-go (skip counter share)" "envoy-go (natslive share)")
 race="envoy-go / envoy-go (race-impossible share)"
 helper="$leg2:half-bound:internal/cipher/helper"

@@ -1,40 +1,39 @@
-# Native package and test-group assignments retained for envoy-go's five unit legs and the
-# document service's three race legs. Other jobs' entries document the original partition that
-# go_legs.py validates; their current execution is declared in their workflows.
-# ci-ok reads every native leg through the caller's result.
+# Native package and test-group assignments retained for .github/scripts/go_legs.py.
+# CI now runs envoy-go/legs[5] and envoy-go-race-docs/legs[3] through Bazel, over each unit's
+# reached targets. BAZEL_UNIT and BAZEL_TARGETS in the workflows declare execution.
+# No job of ci.yaml runs this native lister or reads these assignments.
 #
-# Each package of a module is in exactly one place here: one leg of one job, or `elsewhere`, a
-# job that runs it outside these legs. A package too long for one leg is in several legs of one
-# job, each `- <package>: <group>`, a group of its top-level tests from
-# .github/go-legs/<module>/<package>.yaml, and those places are its one place. A package two jobs
-# each run in a mode of their own (a plain leg and a race leg) is named under the module's `twice`,
-# with why, and is then in the legs of exactly those two jobs, once in each. Every module names
-# under `unlisted` its plain job, whose last leg runs each package `go list ./...` prints and no
-# place here names, with a warning in every leg, so a pull request that adds a package and no line
-# here neither fails the merge group nor runs the package nowhere.
-# .github/scripts/go_legs.py rejects duplicate placement and mismatched native matrix sizes
-# before running tests. It lists the current tests of a split package under the native build
-# flags, rejects duplicate group membership, and assigns unlisted tests with a warning.
-# Prepared Bazel declarations and test_groups.bzl remain independent of these native assignments.
+# Keep these native data files for the existing readers listed in
+# .github/ci-notes/ci-job-envoy-go.md#how-the-native-package-assignments-are-validated.
+# The assignments and measured times below describe the original native partition.
+# They do not select Bazel targets or balance their legs.
 #
-# The legs are balanced from measured times: a leg takes as long as its longest package, or as
-# its packages' sum over the runner's four cores when that is longer, and go test starts its
-# packages in the order they are given, so each leg lists its longest first.
-# Rebalance from the times the native legs' own runs print.
+# In the native helper's model, each package has one place: one job's leg, all groups of one
+# split-package job, or `elsewhere`. A package run by two jobs in different modes belongs under
+# `twice`, with its reason. Split groups are .github/go-legs/<module>/<package>.yaml.
+# `unlisted` names the native job whose last leg receives packages no placement names.
+# go_legs.py validates placement and matrix sizes before printing arguments.
+# For a split package, it also validates group membership under the requested native build flags.
+# These rules apply when that helper runs, not to the Bazel units.
+#
+# The native balance model used the greater of the longest package and the package-time sum
+# over four cores. Native go test started packages in listed order, so these legs put the longest
+# first. Their measured times remain below.
+# Bazel declarations and test_groups.bzl are independent of these native assignments.
 # why: .github/ci-notes/ci-job-envoy-go.md#how-the-native-package-assignments-are-validated
 packages/envoy:
-  # envoy-go (.github/workflows/ci-job-envoy-go.yaml, job envoy-go-legs): plain, through
-  # packages/envoy/scripts/database-skips.sh, which counts the skips of the broker's packages among
-  # a leg's packages; every package of the module but the race lane's, the text checks, the
-  # integration suite and envoy-go-build's. Every native call runs all five legs:
-  # legs 1-2 the broker, 3-4 Dispatch, 5 the rest. Each leg lists its
-  # longest package first. The times beside the packages are each package's `Elapsed` in throwaway
+  # Original envoy-go plain partition: packages/envoy/scripts/database-skips.sh counted skips
+  # among each leg's broker packages. It ran every package of the module but the race lane's,
+  # the text checks, the integration suite and envoy-go-build's.
+  # A native run used all five legs: 1-2 the broker, 3-4 Dispatch, 5 the rest.
+  # Each leg lists its longest package first.
+  # The times beside the packages are each package's `Elapsed` in throwaway
   # run 45676312472 (2026-11-25, main at 7102278681e2), which ran these legs, each on an
   # ubuntu-24.04-arm runner of its own with this job's setup (unit legs 1-5: jobs 139424681543,
   # 139424681329, 139424680750, 139424681174, 139424681322; race legs 3-5: 139424681558,
   # 139424681328, 139424681325, and cmd/listener alone, which legs 1-2 split, 139424681394).
-  # Rebalance from the times the legs' own runs print,
-  # `pass <package> <seconds>s` in the unit legs and `ok <package> <seconds>s` in the race legs.
+  # Native runs printed `pass <package> <seconds>s` in the unit legs and
+  # `ok <package> <seconds>s` in the race legs.
   # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
   envoy-go:
     # The broker's command, whose time sets the leg's, beside the writer hold's client and the NATS
@@ -349,7 +348,7 @@ packages/envoy:
       - internal/dispatch/legion/legionbench
       - internal/dispatch/legion/legionbench/cmd
       - modelreplay
-  # Original envoy race partition, retained for validation of the native plain partition.
+  # Original envoy race partition, retained for the native helper's placement validation.
   envoy-go-race:
     # The listener, in two legs, a group of its tests each (modelled 442 s a group):
     # alone in one leg it took 902 s, the lane's time.
@@ -392,9 +391,9 @@ packages/envoy:
       - internal/dispatch/store: 1
     6:
       - internal/dispatch/store: 2
-  # envoy-go-race-api (.github/workflows/ci-job-envoy-go-race-api.yaml, job
-  # envoy-go-race-api-legs): one package, internal/dispatch/api, in three legs, a group of its
-  # tests each. The whole package took
+  # Original envoy-go-race-api partition: internal/dispatch/api in three native groups.
+  # Current execution is declared in .github/workflows/ci-job-envoy-go-race-api.yaml.
+  # The whole package took
   # 999-1,043 s alone at main 3ebc542c, its 2,900 tests 8 at a time (run 45782644966), and the
   # groups are dealt from that run to model 357 s each.
   # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs
@@ -405,8 +404,9 @@ packages/envoy:
       - internal/dispatch/api: 2                # 939 tests, 364 s modelled (one at its issue pod time, the groups file says)
     3:
       - internal/dispatch/api: 3                # 1,028 tests, 357 s modelled
-  # envoy-go-race-docs (job envoy-go-race-docs-legs): one package, internal/dispatch/docs, in
-  # three legs, a group of its tests each; 1,430 s alone, and its longest test 491.6 s.
+  # Original envoy-go-race-docs partition: internal/dispatch/docs in three native groups.
+  # Current execution uses its Bazel test_groups.bzl. The package took 1,430 s alone,
+  # and its longest test took 491.6 s.
   # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#why-the-document-services-tests-run-in-three-legs
   envoy-go-race-docs:
     1:
@@ -415,14 +415,15 @@ packages/envoy:
       - internal/dispatch/docs: 2               # 444 s modelled
     3:
       - internal/dispatch/docs: 3               # 444 s modelled
-  # The NATS auth service runs in a plain leg and a race leg: its hold rows read the broker's hold
-  # row from Postgres and skip without it, and the plain leg's database-skips.sh counts those skips,
-  # where the race leg's go test counts none. The test NATS servers run in both as well: their
-  # reload tests fail only under the detector, while the natslive unit runs the tagged rows.
+  # This native partition put the NATS auth service in a plain leg and a race leg.
+  # Its hold rows read the broker's hold row from Postgres and skip without it.
+  # The plain leg's database-skips.sh counted those skips, where the race leg's go test counted none.
+  # The test NATS servers ran in both as well: their reload tests fail only under the detector,
+  # while the natslive unit runs the tagged rows.
   twice:
     internal/cipher/natscallout: the plain leg counts its hold rows' skips, the race leg runs it under the detector
     internal/testnats: the natslive step's -run leans on the plain leg's untagged run, the race leg runs its reload tests under the detector
-  # Packages of the module no leg runs, each with the job that does.
+  # Packages outside this native partition's legs, each with the job that runs it.
   elsewhere:
     internal/integration: envoy-go-natslive
     internal/textcheck: text-checks
@@ -436,5 +437,5 @@ packages/envoy:
     internal/wirecheck: envoy-go-build
     cmd/dispatch-route-adopt: envoy-go-skips
     modelreplay/fixturelock: formal-models
-  # The leg that runs a package no place names: envoy-go's last, the rest of the module.
+  # The native helper assigns an unlisted package to envoy-go's last leg.
   unlisted: envoy-go

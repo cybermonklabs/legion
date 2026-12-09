@@ -1,11 +1,14 @@
 name: CI job envoy-go
 
 # The steps of `.github/workflows/ci.yaml#envoy-go` job, in a file of its own.
-# The caller retains the non-path event, label and draft rules. Its five native unit legs run
-# whole on every admitted call; the other, modelled units still read their Bazel selection.
+# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
+# whole `if:` that decides whether these steps run. With successful changes, each job's own
+# `if:` reads its units' presence in `bazel_units`. The plain legs also run all five shares when
+# changes did not succeed (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
 #
-# Five native unit legs and four modelled jobs run beside one another. ci-ok reads them through
-# the caller's result: any failed or cancelled job fails the call.
+# The unit's legs, at most five, and four other jobs run beside one another, and each leg counts
+# the database skips of its own targets. ci-ok reads them through the caller's result: any failed
+# or cancelled job fails the call.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -40,20 +43,21 @@ env:
   GOFLAGS: -exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py
 
 jobs:
-  # The native unit legs, each over the packages .github/go-legs.yaml gives its number.
+  # The unit's legs, each over its share of the unit's reached targets.
   # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
   envoy-go-legs:
-    name: envoy-go (leg ${{ matrix.leg }})
+    name: envoy-go (share ${{ matrix.leg }})
+    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['legs'] != null
     runs-on: ubuntu-24.04-arm
     strategy:
       # One leg's failure leaves the others running, so each reports its own packages.
       fail-fast: false
       matrix:
-        leg: [1, 2, 3, 4, 5]
-    # The unit step's -timeout must fire before the runner cancels the job, so a hung test prints
-    # the dump that names it: about 2 minutes of setup, then the unit step's own timeout-minutes of
-    # 30 (its comment below says why 30), then the connections report's own 1, and the CPU
-    # record's 3 (its start's 1 and its report's 2), then the round-trip probe's 7 (5+2), within 45.
+        leg: ${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3, 4, 5]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['legs'] }}
+    # --test_timeout=1200 bounds each test binary at 20 minutes. The 30-minute unit step
+    # includes build and analysis. The 45-minute job also holds setup and reports:
+    # the connections report's 1, the CPU record's 3 (start 1, report 2), and the round-trip
+    # probe's 7 (5+2) minutes.
     timeout-minutes: 45
     services:
       postgres:
@@ -79,6 +83,65 @@ jobs:
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
       # clean up, and its image would be one more registry pull a test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
+      BAZEL_UNIT: envoy-go/legs[5]
+      BAZEL_TARGETS: >-
+        //packages/envoy/...
+        -//packages/envoy/infra/...
+        -//packages/envoy/cmd/listener:all
+        -//packages/envoy/internal/bus:all
+        -//packages/envoy/internal/store:all
+        -//packages/envoy/internal/session:all
+        -//packages/envoy/internal/kvwatch:all
+        -//packages/envoy/internal/kvwatch/kvwatchtest:all
+        -//packages/envoy/natscred:all
+        -//packages/envoy/internal/oidc:all
+        -//packages/envoy/internal/dispatch/delivery/...
+        -//packages/envoy/internal/dispatch/store/...
+        -//packages/envoy/internal/dispatch/api:all
+        -//packages/envoy/internal/dispatch/docs:all
+        -//packages/envoy/internal/integration:all
+        -//packages/envoy/internal/textcheck:all
+        -//packages/envoy/internal/dispatch/architecture/notes:all
+        -//packages/envoy/internal/runnerlog:all
+        -//packages/envoy/internal/dispatch/specgraph:all
+        -//packages/envoy/cmd/architecture-check:all
+        -//packages/envoy/cmd/spec-check:all
+        -//packages/envoy/cmd/ci-report:all
+        -//packages/envoy/listenerwire:all
+        -//packages/envoy/internal/wirecheck:all
+        -//packages/envoy/cmd/dispatch-route-adopt:all
+        -//packages/envoy/cmd/cipher:cipher_alone_test
+        -//packages/envoy/cmd/cipher:cipher_backend_count_test
+        -//packages/envoy/internal/cipher/api:api_backend_count_test
+        -//packages/envoy/internal/cipher/secretstore/gcp:gcp_alone_test
+        -//packages/envoy/cmd/dispatch:dispatch_alone_test
+        -//packages/envoy/internal/dispatch/duty:duty_alone_test
+        -//packages/envoy/internal/dispatch/architecture:architecture_alone_test
+        -//packages/envoy/internal/dispatch/outbox:outbox_alone_test
+        -//packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test
+        -//packages/envoy/internal/dispatch/textversions:textversions_alone_test
+        -//packages/envoy/loadtest:loadtest_alone_test
+        -//packages/envoy/internal/cistore:cistore_alone_test
+        -//packages/envoy/internal/pglisten:pglisten_alone_test
+        -//packages/envoy/internal/legionagents:legionagents_alone_test
+        -//packages/envoy/internal/cipher/natscallout:natscallout_alone_test
+        -//packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test
+        -//packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test
+        -//packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test
+        -//packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test
+        -//packages/envoy/internal/cipher/proxyrules:airlock_model
+        -//packages/envoy/modelreplay/fixturelock:fixturelock_test
+        -//packages/envoy/internal/smoke:all
+        -//packages/envoy/scripts/...
+        -//packages/envoy/deploy/scripts:all
+        -//packages/envoy/internal/dispatch/pmdoc/gen:all
+        -//packages/envoy/loadtest:common_test
+        -//packages/envoy/loadtest:run_step_test
+        -//packages/envoy/loadtest:cluster_test
+        -//packages/envoy/loadtest:vm_test
+        -//packages/envoy/loadtest:sample_test
+        -//packages/envoy:all
+        //.github/ci/jobs:envoy-go_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,7 +153,11 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # Restore the native test binaries' objects and modules, including the builds tests start.
+      # go-envoy-test: the envoy module's modules and objects, the test binary of every package
+      # among them, which ci-caches.yaml fills. This job's tests are Bazel runs, whose test
+      # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step,
+      # the builds its tests start (cmdtest, counted test binaries, go list -export) and the skip
+      # count's go list.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -130,10 +197,24 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
-      # modelreplay remains in native leg 5.
-      # why: .github/ci-notes/ci.md#why-envoy-go-leg-5-installs-quint
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: envoy-go
+          export-go-env: 'true'
+      - name: List the leg's targets
+        id: leg
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-go
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: legs
+          leg: ${{ matrix.leg }}
+          list-only: 'true'
+      # The unit step consumes this retained list, so only modelreplay's share needs Quint.
+      # why: .github/ci-notes/ci.md#why-only-the-modelreplay-share-installs-quint
       - name: Install pinned Quint for model replay
-        if: matrix.leg == 5
+        if: contains(fromJSON(steps.leg.outputs.labels), '//packages/envoy/modelreplay:modelreplay_test')
         uses: ./.github/actions/install-model-tools
         with:
           java: 'false'
@@ -142,17 +223,64 @@ jobs:
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
-      # Native package membership and skip accounting stay together: database-skips.sh counts
-      # every package assigned to this leg, and the anchored skip names the rows run elsewhere.
-      # why: .github/ci-notes/ci-job-envoy-go.md#what-the-unit-step-counts-and-skips
+      # Runs this leg's share of envoy's plain Go test targets. GO_TEST_WRAP_TESTV=1 (.bazelrc's
+      # ci configuration) records every test's events in test.log, which the next step reads.
+      # go-cpu-exec runs each test under that wrapper (--run_under), which writes the CPU row of
+      # each Go test binary.
+      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Unit test envoy Go package
         timeout-minutes: 30
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-go
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: legs
+          leg: ${{ matrix.leg }}
+          go-cpu-exec: .github/scripts/go-cpu-exec.py
+          flags: --test_timeout=1200 --test_env=TESTCONTAINERS_RYUK_DISABLED --test_env=DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1 --test_env=QUINT --test_env=QUINT_HOME --test_env=QUINT_VERSION --test_env=QUINT_EVALUATOR_VERSION
+      # The database skips of this leg's targets in database-skips.sh's default table, read from
+      # its --table-packages metadata. Each table target must have left its test.log, and
+      # database-skips-targets.py reads it with the target's own -test.run and -test.skip.
+      # why: .github/ci-notes/ci-job-envoy-go.md#what-the-unit-step-counts-and-skips
+      - name: Count database skips of this leg
         run: |
-          set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r scripts/database-skips.sh --timeout 20m --skip '^(TestABatchCutOffInFlightKeepsItsOrder|TestAClaimLeftByAnotherProcessIsTakenWhenItLapses|TestADeletedBucketFailsAWriteWithinTheBudget|TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal|TestAProcessReportsASilentNATSCutWithinSeconds|TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce|TestAStalledListingFailsWithinTheReadTimeout|TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites|TestAStandbyTakesAFreeHoldWithNoNotification|TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce|TestAWriteIsEmbeddedOnItsNotification|TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded|TestAnOutboxThatLosesNATSReleasesThePublisher|TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther|TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering|TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown|TestEverySecretFormNamesTheSourceItUses|TestExecLearnsOfAGrantAfterAFullHold|TestExecLearnsOfTheGrantWithinASecond|TestGcloudLoginListAtItsDeadlineKillsGcloudsChild|TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline|TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild|TestGcloudSettingsReadIsBestEffort|TestGcloudThatExitsLeavingAChildTakesTheChildWithIt|TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild|TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline|TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering|TestHealthzAnswersWhilePostgresStopsAnswering|TestHoldExpiryMatchesTheDatabaseClock|TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail|TestIdentity|TestNoSecretFormAsksTheBrokerForACredential|TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds|TestOnlyOneOutboxPublishesAtATime|TestReserveTokensSharesItsBudgetAcrossConnections|TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument|TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument|TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget|TestSamplerHeapReadDelaysNoSample|TestScanPassReturnsWhenThePendingRowsFallDue|TestSettingsNameTheGoogleExchangeAudienceOnEitherStore|TestSyncDeadlineIsRecordedOnTheRow|TestTheChainSkipsAbsenceAndStopsOnABrokenSource|TestTheIdentityStepsRunOnceTheQueueFirstEmbeds|TestTheListenerReplacesAHalfOpenConnection|TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop|TestTheMetadataServerIsPresentWhenItYieldsAToken|TestTheOutboxDoesNotScanWhileIdle|TestTheWebFixtureFindsItsFilesFromAnyDirectory|TestUseCommandOutsideASessionReachesTheMachineSource|TestWebDisplayFixture|TestWithNoSourceTheRefusalNamesEverySource)$' --count-table
-        working-directory: packages/envoy
-        env:
-          DISPATCH_XID_REQUIRE_GAP_JUDGMENT: "1"
+          OUT="$RUNNER_TEMP/bazel-test/envoy-go-legs-${{ matrix.leg }}"
+          if [ ! -f "$OUT/targets.txt" ]; then
+            echo "::error::database-skips: missing targets.txt at $OUT/targets.txt" >&2
+            exit 1
+          fi
+          table=$(packages/envoy/scripts/database-skips.sh --table-packages) || exit 1
+          declare -A table_packages=()
+          while IFS= read -r pkg; do
+            table_packages["$pkg"]=1
+          done <<< "$table"
+          status=0
+          packages=()
+          while IFS= read -r label || [ -n "$label" ]; do
+            label=${label#"${label%%[!@]*}"}
+            case "$label" in
+              //packages/envoy/*:*) ;;
+              *) continue ;;
+            esac
+            rest=${label#//packages/envoy/}
+            pkg=${rest%%:*}
+            name=${rest#*:}
+            [ -n "${table_packages[$pkg]:-}" ] || continue
+            packages+=("$pkg")
+            if [ ! -f "$OUT/testlogs/packages/envoy/$pkg/$name/test.log" ]; then
+              echo "::error::database-skips: missing test.log for //packages/envoy/$pkg:$name" >&2
+              status=1
+            fi
+          done < "$OUT/targets.txt"
+          if [ "${#packages[@]}" -eq 0 ]; then
+            echo "database_skips=NONE"
+            exit 0
+          fi
+          mapfile -t unique < <(printf '%s\n' "${packages[@]}" | LC_ALL=C sort -u)
+          for pkg in "${unique[@]}"; do
+            packages/envoy/scripts/database-skips-targets.py "$OUT" "$pkg" || status=1
+          done
+          exit "$status"
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()

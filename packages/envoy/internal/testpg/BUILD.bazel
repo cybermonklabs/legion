@@ -29,6 +29,11 @@ go_test(
     name = "testpg_test",
     srcs = ["textsearch_test.go"],
     embed = [":testpg"],
+    # TestTheTestPostgresLoadsPgTextsearch starts Postgres containers through testcontainers.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
