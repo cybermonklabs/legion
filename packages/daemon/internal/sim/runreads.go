@@ -239,6 +239,11 @@ func (r *run) turnsOf(iss *issueRun) []time.Time {
 	for _, each := range in.Status {
 		out = append(out, each.At)
 	}
+	if r.shaped && r.rule.rootWaitKeepsSlot {
+		for _, each := range in.Labels {
+			out = append(out, each.At)
+		}
+	}
 	for _, link := range in.Parents {
 		out = append(out, link.From, link.To)
 	}
@@ -250,6 +255,9 @@ func (r *run) turnsOf(iss *issueRun) []time.Time {
 	}
 	for _, gate := range in.Gates {
 		out = append(out, gate.At)
+	}
+	for _, handover := range in.Timeline.Handovers {
+		out = append(out, handover.At)
 	}
 	out = append(out, entryFacts(in)...)
 	out = append(out, iss.recordedExits()...)
@@ -512,6 +520,7 @@ func (r *run) cross() {
 func (r *run) changed(readers []*issueRun) {
 	for _, each := range readers {
 		each.heldRead, each.stateRead, each.recorded = false, false, false
+		each.rootQueueRead = false
 		r.linesRead, r.recordsRead, r.stopsRead = false, false, false
 		if each.measuresWaits {
 			r.active.add(each.place)
@@ -583,7 +592,7 @@ func (r *run) readLine() {
 	for _, iss := range r.lineDirty {
 		r.lineMarked.drop(iss.place)
 		in := false
-		if r.active.has(iss.place) && (r.due(iss) || iss.worksWithoutSlot()) {
+		if r.active.has(iss.place) && (r.due(iss) || iss.worksWithoutSlot() || r.carriedRootQueued(iss)) {
 			waiting, _ := r.heldOf(iss)
 			in = waiting == "" && !r.treeStopped(r.treeOf(iss))
 		}
@@ -683,6 +692,7 @@ func sameState(a, b IssueState) bool {
 		a.Returned == b.Returned && a.Waiting == b.Waiting && a.WaitKind == b.WaitKind &&
 		a.Ready == b.Ready && a.Slot == b.Slot && a.Since == b.Since && a.TreeStopped == b.TreeStopped &&
 		a.Bound == b.Bound && a.HeldForChildren == b.HeldForChildren &&
+		a.WaitKeepsSlot == b.WaitKeepsSlot &&
 		slices.EqualFunc(a.Blocking, b.Blocking, sameState)
 }
 

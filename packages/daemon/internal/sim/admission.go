@@ -166,6 +166,11 @@ type slotRule struct {
 	// waits on its open children does.
 	linkWaitGivesBack     bool
 	childrenWaitGivesBack bool
+	// rootWaitKeepsSlot preserves the exclusions before waitsOf gathers links or children:
+	// a person resume, the own-root architect before every required gate has ever opened,
+	// and a queued root carrying its old tree's row. Release 19.57.3 had no waitsOf and
+	// gave no slot back for either wait; its hypothetical waits override keeps that distinction.
+	rootWaitKeepsSlot bool
 	// childrenWaitStopsPhase says whether a started parent's wait on its open children stops
 	// the work under way: where it does, the parent moves out of its phase and what is left of
 	// its work starts again from where it stopped when it comes back. It is also what makes an
@@ -294,6 +299,25 @@ func (r slotRule) Pass(p Pass) Decision {
 			capped++
 		}
 	}
+	return r.offerLine(p, capped, urgent, decision)
+}
+
+// promote offers another native promotion round after a tree opens. Releases run once before
+// all rounds, so every row still held counts here even if the newly opened work waits on a link.
+func (r slotRule) promote(p Pass) Decision {
+	capped, urgent := 0, 0
+	for _, state := range p.Holding {
+		if r.startsOutsideCap(state) {
+			urgent++
+		} else {
+			capped++
+		}
+	}
+	return r.offerLine(p, capped, urgent, Decision{})
+}
+
+// offerLine shares the cap, P0 and signal judgement across the initial and later native rounds.
+func (r slotRule) offerLine(p Pass, capped, urgent int, decision Decision) Decision {
 	ceiling := r.ceiling(p)
 	if ceiling <= 0 {
 		return decision
@@ -371,14 +395,18 @@ func (r slotRule) NextDeadline(p Pass) time.Time {
 	return earliest.At
 }
 
-// givesBack says whether the slot of the holder state comes back at the pass. A link wait gives
-// none back where no such wait stands under r (linkWaitHolds), whatever the run read.
+// givesBack says whether the slot of the holder state comes back at the pass. Tree and phase
+// releases take precedence over the native wait exclusions. Those exclusions keep a row for
+// either kind of issue wait, without changing start eligibility or slot demand. A link wait
+// gives none back where no such wait stands under r (linkWaitHolds), whatever the run read.
 func (r slotRule) givesBack(state IssueState) bool {
 	switch {
 	case state.TreeStopped, !r.keepsSlotAt(state):
 		return true
 	case r.releaseAtReady && state.Phase == phase.Merging && state.Ready:
 		return true
+	case r.rootWaitKeepsSlot && state.WaitKeepsSlot:
+		return false
 	case state.WaitKind == WaitLink:
 		return r.linkWaitGivesBack && r.linkWaitHolds(state.Phase)
 	case state.WaitKind == WaitChildren:
@@ -524,6 +552,7 @@ func windowOneRule() slotRule {
 		bindsPastReview:          false,
 		linkWaitGivesBack:        true,
 		childrenWaitGivesBack:    true,
+		rootWaitKeepsSlot:        true,
 		childrenWaitStopsPhase:   false,
 		criteriaJoinsGate:        false,
 		openChildHoldsAcceptance: false,
@@ -552,6 +581,7 @@ func windowThreeRule() slotRule {
 		bindsPastReview:          false,
 		linkWaitGivesBack:        true,
 		childrenWaitGivesBack:    true,
+		rootWaitKeepsSlot:        true,
 		childrenWaitStopsPhase:   false,
 		criteriaJoinsGate:        false,
 		openChildHoldsAcceptance: false,
@@ -587,6 +617,7 @@ func mainRuleFrom(main record.SlotRule) slotRule {
 		bindsPastReview:          main.BindsPastReview,
 		linkWaitGivesBack:        main.LinkWaitGivesBack,
 		childrenWaitGivesBack:    alwaysChildrenWaitGivesBack,
+		rootWaitKeepsSlot:        true,
 		childrenWaitStopsPhase:   alwaysChildrenWaitStopsPhase,
 		criteriaJoinsGate:        alwaysCriteriaJoinsGate,
 		openChildHoldsAcceptance: alwaysOpenChildHoldsAcceptance,

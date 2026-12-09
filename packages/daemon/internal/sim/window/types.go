@@ -283,6 +283,7 @@ type IssueTimeline struct {
 	MergeStateReads []MergeStateRead    `json:"mergeStateReads,omitempty"`
 	QueueDrops      []QueueDrop         `json:"queueDrops,omitempty"`
 	FreshRetries    []FreshRetry        `json:"freshRetries,omitempty"`
+	Handovers       []RootHandover      `json:"handovers,omitempty"`
 }
 
 // Entry is one entry (or reopen) of an issue into the workflow at admitted: Tree is the tree root
@@ -316,6 +317,18 @@ func (e Entry) TreeAt(at time.Time) string {
 		tree = moved.Tree
 	}
 	return tree
+}
+
+// RootHandover is a native readmission from another tree into the issue's own tree. It sets the
+// HandedOverFrom mark at At; a root re-admitting itself keeps it, and only promotion clears it.
+// RunningBy is the first later native own-tree phase move, which proves that promotion cleared
+// the mark. It is an upper bound, not the promotion time. Zero means no such proof.
+// A pre-window handover needs initial evidence: an earlier RunningBy bound or a native
+// queued-root grant. Missing proof is unknown, not a root assumed to have waited since.
+type RootHandover struct {
+	At        time.Time `json:"at"`
+	From      string    `json:"from"`
+	RunningBy time.Time `json:"runningBy,omitzero"`
 }
 
 // SlotSpan is one admission slot held by an issue from Start to End (zero while still held).

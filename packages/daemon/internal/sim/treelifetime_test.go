@@ -364,6 +364,7 @@ func handedOverFixture(t *testing.T) window.Window {
 		work(t, phase.Planning, "10:00", "11:30"), work(t, phase.Implementing, "11:30", "14:00"))
 	member.Timeline.Entries = []window.Entry{{At: at(t, "10:00"), Tree: "ACME-1", Generation: 1,
 		Trees: []window.TreeAt{{At: at(t, "12:00"), Tree: "ACME-2"}}}}
+	member.Timeline.Handovers = []window.RootHandover{{At: at(t, "12:00"), From: root.Key}}
 	return fixtureWindow(t, 2, root, member)
 }
 

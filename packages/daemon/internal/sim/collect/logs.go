@@ -262,6 +262,8 @@ func issuesOfLine(line raw.LogLine) []string {
 		return []string{l.Issue, l.Tree}
 	case raw.WaitsOnPerson:
 		return []string{l.Issue, l.Tree}
+	case raw.RootHandedOver:
+		return []string{l.Issue, l.From}
 	case raw.GateOpened:
 		return []string{l.Issue}
 	case raw.GateClosed:

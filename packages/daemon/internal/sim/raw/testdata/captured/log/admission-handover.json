@@ -1,0 +1,12 @@
+[
+  {
+    "jsonPayload": {
+      "time": "2001-03-05T10:00:00Z",
+      "level": "INFO",
+      "msg": "admission hand-over",
+      "issue": "ACME-1",
+      "tree": "ACME-9",
+      "linger": 1
+    }
+  }
+]

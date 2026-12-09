@@ -35,6 +35,22 @@ body: |-
     implementing. Links still hold an issue at admitted before its first worker phase, even
     after its architect has run. Opaque caller rules, recorded due offsets and measured link
     waits keep their existing behavior.
+    Native wait-release exclusions keep a person's resume row, the admitted own-root architect's
+    row before every required step has ever opened in its generation, and a queued root's carried
+    row. They apply before both link and children waits, without making design work slot-free or
+    changing ordinary start eligibility or measured waits. Gate closure and re-registration cannot
+    erase an earlier opening; readmission resets that gate history. Tree and phase releases still
+    take precedence. A carried running root is also a native promotion candidate under a full cap.
+    Its promotion clears the handover mark, writes its active status and opens its own tree without
+    another slot grant, phase piece, work base, due-time change or filing re-anchor.
+    Optional `timeline.handovers` facts preserve each native readmission from another tree and a
+    later own-tree phase move proving the mark was already cleared. That bound is not a promotion
+    timestamp. A fresh orphan root and a root re-admitting itself write no mark, and a re-admitted
+    root keeps an earlier unpromoted one. A simulated promotion clears the mark in its own pass,
+    not at a recorded Dispatch echo. Existing saved files remain readable. Ownership alone cannot
+    establish whether a starting carried root was promoted. Unresolved input is reported as
+    unreadable, and a run or multi-seed report needing that state returns an incomplete-input
+    error rather than a numeric projection.
     A holder with no active work still reads `issue`, not `idle`, while an unfinished link
     stands, even when it holds no later start; work, hold and person-wait precedence are unchanged.
     Link eligibility and holder readings use the same blocker completion as measured link waits.

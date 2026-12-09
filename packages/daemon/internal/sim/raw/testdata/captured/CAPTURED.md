@@ -97,6 +97,12 @@ The idle release's line carries `issue`, `tree`, `generation` and `bundle`, the 
 The other two carry `issue`, `tree`, `generation`, `sandbox`, the Sandbox the teardown deleted, and `claims`, each claim's role and state as the text `store.ClaimStates` marshals to (`role=state`, space separated).
 Each is a one-entry array of `{jsonPayload}` with no timestamp, as the lines above that no log store took in are.
 
+The handover samples are also written from the frozen releases' native calls, not captured from a log store.
+`log/admission-handover.json` follows `admit/admit.go:1171` and `log/admission-orphan.json` follows `:1187` at `legion-v22.14.1` (`bafd3618eb58722419c77f34174c1b77525c891b`).
+They retain the messages, attribute names and types, with neutral issue keys and a fixture timestamp.
+The handover sets `Issue.HandedOverFrom` in `readmit`; promotion clears it without necessarily logging a fresh slot grant.
+A later own-tree phase move establishes only that promotion has already occurred, not its exact time.
+
 The following eleven samples were also written from the tags' own log calls, not read from a log store.
 They retain each call's message and attribute names and types, with neutral UIDs and a moment of the fixtures' day.
 The supervisor calls are in `packages/daemon/internal/daemon/podupdate.go`; the runtime calls are in `packages/daemon/internal/runtime/sandbox/drift.go`.

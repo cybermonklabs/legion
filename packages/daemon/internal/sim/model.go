@@ -336,6 +336,20 @@ type issueRun struct {
 	version   uint64
 	recorded  bool
 	holding   int
+	// gate is this root's design-gate reading at gateReadAt. Gate facts keep absolute times,
+	// so every reader at that instant can share the open and ever-opened judgement.
+	gate       gateState
+	gateReadAt time.Time
+	// rootPromotedFor is the handover whose tree this run has promoted. Promotion clears
+	// HandedOverFrom independently of phase work, so it neither restarts a piece nor moves due.
+	rootPromotedFor time.Time
+	// rootActiveAt is the native in_progress write and movement at a promotion or person
+	// resume. A queued-root promotion also opens its own lifecycle. An own-tree root has
+	// no ancestry hold in this model; its Dispatch parent is not ancestry.
+	rootActiveAt time.Time
+	// The queued-root predicate shares the same dependency invalidation as held and state.
+	rootQueueRead bool
+	rootQueued    bool
 	// podUntil is the end of the idle period of the issue's pod after its workers' last turn,
 	// where the run takes the pod away unless another turn starts first (run.podIdle,
 	// assumption 11); the zero time for an issue none of whose turns has ended.
@@ -689,6 +703,21 @@ func (iss *issueRun) standsAtAdmitted() bool {
 	return true
 }
 
+// awaitingPersonResume says the last piece this stage started is its explicit person wait:
+// unanswered while it runs, or answered while the next piece still waits to resume. A future
+// person piece is not a wait yet, and a standing ask alone establishes no person wait.
+func (iss *issueRun) awaitingPersonResume() bool {
+	stage := iss.current()
+	if stage == nil {
+		return false
+	}
+	started := iss.piece
+	if iss.running || iss.ran > 0 {
+		started++
+	}
+	return started > 0 && stage.pieces[min(started, len(stage.pieces))-1].phase == phase.AwaitingPerson
+}
+
 // standsInMerging says whether the daemon's record of the issue stands in merging at the run's
 // moment (workflow's awaitsMerge): in the stage it stands at, the last piece the run has started
 // that is not a retro is of merging. The start of that piece is the move into merging, and the
@@ -975,16 +1004,25 @@ const (
 
 // gateRow is one required step's row of a tree's design gate as gateAt reads it: whether its
 // root's architect registered it in the generation read, the document and version it stands
-// at, and whether it stands open.
+// at, whether it stands open, and whether it has ever stood open in this generation.
 type gateRow struct {
 	registered bool
 	artifact   string
 	version    int
 	open       bool
+	everOpened bool
 }
 
-// gateAt says whether the design gate of the tree whose root is in stands open at at, and since
-// when it has stood so, as the daemon reads a tree's gate (record.TreeGate.Open): every step the
+// gateState is the joint reading of a tree's current gate and its per-step opening history.
+// Every required step must have opened, not necessarily at the same time (TreeGate.EverOpened).
+type gateState struct {
+	open       bool
+	since      time.Time
+	everOpened bool
+}
+
+// gateAt reads the design gate of the tree whose root is in at at: whether it stands open,
+// since when, and whether every required step has ever opened in this generation. Every step the
 // deployment gates, steps, or the step spec alone where it gates none (TreeGate.Required), needs
 // a row the root's architect registered, and each such row must stand open. A step the record
 // shows no registration of holds the gate closed: the daemon reads a step with no row as closed
@@ -1003,7 +1041,7 @@ type gateRow struct {
 // closes it, as the reader reads the gate of such a record (raw's gateReader). A closed gate's
 // since is the fact that closed it, or the start of its generation where it never stood open in
 // it.
-func gateAt(in *window.Issue, steps []string, criteriaJoins bool, at time.Time) (bool, time.Time) {
+func gateAt(in *window.Issue, steps []string, criteriaJoins bool, at time.Time) gateState {
 	joins := criteriaJoins && slices.Contains(steps, gateStepSpec) && !slices.Contains(steps, gateStepCriteria)
 	var stepsHeld [4]string
 	required := append(stepsHeld[:0], steps...)
@@ -1041,21 +1079,27 @@ func gateAt(in *window.Issue, steps []string, criteriaJoins bool, at time.Time) 
 			place := slices.Index(required, step)
 			if place < 0 && joins && step == gateStepCriteria {
 				place = len(required)
-				required, rows = append(required, step), append(rows, gateRow{})
+				// A newly joined row did not hold an earlier release of this tree.
+				ever := !slices.ContainsFunc(rows, func(row gateRow) bool { return !row.registered || !row.everOpened })
+				required, rows = append(required, step), append(rows, gateRow{everOpened: ever})
 			}
 			if place >= 0 {
-				rows[place] = gateRow{registered: true, artifact: event.Artifact, version: event.Version, open: event.Open}
+				ever := rows[place].everOpened
+				rows[place] = gateRow{registered: true, artifact: event.Artifact, version: event.Version,
+					open: event.Open, everOpened: ever || event.Open}
 			}
 		case "opened", "closed":
 			for place := range rows {
 				if rows[place].registered && rows[place].artifact == event.Artifact {
 					rows[place].open, rows[place].version = event.Kind == "opened", max(rows[place].version, event.Version)
+					rows[place].everOpened = rows[place].everOpened || rows[place].open
 				}
 			}
 		case "approved", "changes_requested":
 			for place := range rows {
 				if !lines && rows[place].registered && rows[place].artifact == event.Artifact && event.Version >= rows[place].version {
 					rows[place].open, rows[place].version = event.Kind == "approved", event.Version
+					rows[place].everOpened = rows[place].everOpened || rows[place].open
 				}
 			}
 		}
@@ -1064,7 +1108,8 @@ func gateAt(in *window.Issue, steps []string, criteriaJoins bool, at time.Time) 
 			open, since = now, event.At
 		}
 	}
-	return open, since
+	ever := !slices.ContainsFunc(rows, func(row gateRow) bool { return !row.registered || !row.everOpened })
+	return gateState{open: open, since: since, everOpened: ever}
 }
 
 // leftByRecord says whether the record shows in out of the workflow at at, or its tree lingering

@@ -192,6 +192,13 @@ type WaitsOnPerson struct {
 	SinceSeq    int64
 }
 
+// RootHandedOver is a native root-admission notice. The orphan wording is shared by first
+// admission and readmission; only an earlier membership in another tree sets HandedOverFrom.
+type RootHandedOver struct {
+	LineHead
+	Issue, From string
+}
+
 // GateOpened is a `workflow: design gate opened` line: an issue's design gate opened at an event
 // of kind Event (approved, version, …) of its document's artifact, at Version.
 type GateOpened struct {
@@ -638,6 +645,12 @@ var logKinds = []logKind{
 	}},
 	{msg: "workflow: root waits on a person and keeps its admission slot", read: func(h LineHead, a *lineAttrs) LogLine {
 		return WaitsOnPerson{LineHead: h, Issue: a.str("issue"), Tree: a.str("tree"), Reason: a.str("reason"), SinceSeq: a.seq("since_seq")}
+	}},
+	{msg: "admission hand-over", read: func(h LineHead, a *lineAttrs) LogLine {
+		return RootHandedOver{LineHead: h, Issue: a.str("issue"), From: a.str("tree")}
+	}},
+	{msg: "admission orphan", read: func(h LineHead, a *lineAttrs) LogLine {
+		return RootHandedOver{LineHead: h, Issue: a.str("issue")}
 	}},
 	{msg: gateOpenedMsg, read: func(h LineHead, a *lineAttrs) LogLine {
 		return GateOpened{LineHead: h, Issue: a.str("issue"), Artifact: a.str("artifact"), Event: a.str("event"), Version: a.count("version")}

@@ -85,7 +85,7 @@ func TestEachRecordedRuleHoldsItsReleasesChoices(t *testing.T) {
 			name: "legion-v20.42.5",
 			want: slotRule{
 				name: "legion-v20.42.5", order: lineByRank, keepsSlotIn: beforeStep,
-				linkWaitGivesBack: true, childrenWaitGivesBack: true, conflict: conflictMovesBack,
+				linkWaitGivesBack: true, childrenWaitGivesBack: true, rootWaitKeepsSlot: true, conflict: conflictMovesBack,
 			},
 		},
 		{
@@ -94,7 +94,7 @@ func TestEachRecordedRuleHoldsItsReleasesChoices(t *testing.T) {
 			name: "legion-v22.14.1",
 			want: slotRule{
 				name: "legion-v22.14.1", order: lineByRank, keepsSlotIn: beforeStep,
-				linkWaitGivesBack: true, childrenWaitGivesBack: true, conflict: conflictImplementerMergesForward,
+				linkWaitGivesBack: true, childrenWaitGivesBack: true, rootWaitKeepsSlot: true, conflict: conflictImplementerMergesForward,
 			},
 		},
 		{
@@ -103,7 +103,7 @@ func TestEachRecordedRuleHoldsItsReleasesChoices(t *testing.T) {
 			name: "main",
 			want: slotRule{
 				name: "main", order: lineByPriorityFirst, keepsSlotIn: today, bindsPastReview: true,
-				linkWaitGivesBack: true, childrenWaitGivesBack: true, childrenWaitStopsPhase: true,
+				linkWaitGivesBack: true, childrenWaitGivesBack: true, rootWaitKeepsSlot: true, childrenWaitStopsPhase: true,
 				criteriaJoinsGate: true, openChildHoldsAcceptance: true, conflict: conflictMergeForward,
 				startsNow: true, retroAfterClose: true, retroBesideMerge: true, conflictDefersForRound: true,
 				readmissionReleasesTree: true, verifyingChildClosed: true,

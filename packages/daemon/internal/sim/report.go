@@ -156,6 +156,9 @@ func RunSeeds(w window.Window, opts Options) (Report, error) {
 	if err != nil {
 		return Report{}, fmt.Errorf("sim: %w", err)
 	}
+	if err := admissionInputError(w, admission); err != nil {
+		return Report{}, err
+	}
 	runContext := AssumptionContext{Drawn: opts.Lengths != nil, Load: opts.Load != nil}
 	if rule, own := admission.(slotRule); own {
 		report.RecordedChoices = rule.recordedChoices()
@@ -231,7 +234,10 @@ func runEach(w window.Window, opts Options, seeds []uint64) (Result, []seedRun, 
 					errs[at] = err
 					continue
 				}
-				r.loop()
+				if err := r.loop(); err != nil {
+					errs[at] = err
+					continue
+				}
 				if at > 0 {
 					runs[at] = r.seedRun()
 					continue

@@ -6,11 +6,16 @@
 // path sets and git verdicts, signals series, unreadable inputs, raw input digests, and a
 // validation section that no simulation run reads.
 //
-// The one field Format 3 gained after its first files were written, a review's dismissal
-// (Review.Dismissed), is optional. A file written before it reads as it stands: each review
+// Optional fields added to Format 3 remain absent in older saved files. A review's dismissal
+// (Review.Dismissed) is optional. A file written before it reads as it stands: each review
 // GitHub called dismissed is dismissed from its submission, and the base branch is the one its
 // reader gave, the branch of the earliest merge it read, where this reader gives the
 // repository's default branch (Repository.BaseBranch).
+//
+// IssueTimeline.Handovers preserves native handover evidence and a later bound proving that
+// its own-tree run had begun. An absent handover list supplies no missing handover history:
+// ownership changes alone cannot establish whether a carried row's root was promoted.
+// A release judgement that needs that unknown initial state reports incomplete input.
 //
 // Write encodes a Window as deterministic gzip-compressed JSON and returns its sha256
 // and byte size. Read verifies the format number and expected sha256 (when supplied),

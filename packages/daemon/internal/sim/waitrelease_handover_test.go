@@ -1,0 +1,396 @@
+package sim
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// The native handover sets HandedOverFrom while this already-running member keeps its old
+// row. Its own promotion has not happened at the window boundary, which is the handover itself.
+func carriedRootReleaseFixture(t *testing.T) window.Window {
+	t.Helper()
+	root := fixtureIssue(t, "ACME-1", "08:00", work(t, phase.Planning, "09:00", "13:00"))
+	root.Status = append(root.Status, window.StatusAt{At: at(t, "09:00"), Status: "in_progress"})
+	root.Timeline.Entries = []window.Entry{{At: at(t, "08:00"), Tree: "ACME-9", Generation: 1,
+		Trees: []window.TreeAt{{At: at(t, "10:00"), Tree: root.Key}}}}
+	putNativeHandover(t, root, "10:00", "ACME-9", "")
+	root.Timeline.Slots = []window.SlotSpan{{Start: at(t, "09:00")}}
+	root.BlockedBy = []window.BlockLink{{Blocker: "ACME-2", From: at(t, "09:15")}}
+	next := fixtureIssue(t, "ACME-3", "10:00", work(t, phase.Planning, "10:00", "11:00"))
+	rank(t, root, "P1", "a")
+	rank(t, next, "P1", "b")
+	w := fixtureWindow(t, 1, root, waitFactIssue(t, "ACME-2", ""), next, fixtureIssue(t, "ACME-9", "08:00"))
+	w.From, w.To = at(t, "10:00"), at(t, "12:00")
+	return w
+}
+
+func TestNativeQueuedRootKeepsItsCarriedRowForEitherWait(t *testing.T) {
+	t.Parallel()
+	for _, admission := range []string{"legion-v20.42.5", "legion-v22.14.1", "main"} {
+		for _, wait := range []string{WaitLink, WaitChildren} {
+			t.Run(admission+"/"+wait, func(t *testing.T) {
+				t.Parallel()
+				w := carriedRootReleaseFixture(t)
+				r, err := prepare(w, Options{Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				holder := r.issues["ACME-1"]
+				if !holder.running || !holder.slot {
+					t.Fatal("fixture did not carry running work and its row")
+				}
+				got := r.admission.Pass(Pass{At: w.From, Kind: PassTree, Cap: 1,
+					Holding: []IssueState{r.stateOf(holder, wait)},
+					Line:    []IssueState{{Key: "ACME-3", Phase: phase.Planning}}})
+				if !reflect.DeepEqual(got, Decision{}) {
+					t.Errorf("queued holder's row was available to another issue: %+v", got)
+				}
+			})
+		}
+	}
+}
+
+// A queued carried holder belongs in the native line even while its work runs on a row.
+// Promotion opens its own tree; another pass then treats it as ordinary started work.
+func TestNativeQueuedRootPromotionDoesNotRestartCarriedWork(t *testing.T) {
+	t.Parallel()
+	for _, admission := range []string{"legion-v20.42.5", "legion-v22.14.1", "main"} {
+		t.Run(admission, func(t *testing.T) {
+			t.Parallel()
+			w := carriedRootReleaseFixture(t)
+			r, err := prepare(w, Options{Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, next := r.issues["ACME-1"], r.issues["ACME-3"]
+			piece, ran, left, gen := root.piece, root.ran, root.left, root.gen
+			base, due, since, first, flight := root.base, root.dueAt, root.since, root.firstStart, root.flight
+			pieces := len(root.current().pieces)
+			observed := &nativeWaitReleaseObserver{AdmissionRule: r.admission}
+			r.admission = observed
+			r.pass(PassTree)
+			if observed.offersOf(root.key) != 1 {
+				t.Fatalf("running holder was not promoted exactly once: %+v", observed.offered)
+			}
+			if !root.slot || len(root.slots) != 1 || !root.slots[0].Given.IsZero() || !next.firstStart.IsZero() {
+				t.Fatalf("promotion lost or duplicated capacity: root slots %+v, next start %s", root.slots, next.firstStart)
+			}
+			// The next pass sees the cleared mark. Its unchanged link gives the row back,
+			// and another candidate takes it; the running work neither restarts nor promotes again.
+			r.pass(PassTick)
+			if observed.offersOf(root.key) != 1 || root.slot || !next.firstStart.Equal(r.now) || len(root.slots) != 1 ||
+				!root.slots[0].Given.Equal(r.now) {
+				t.Errorf("second pass = offers %+v, root slots %+v, next start %s", observed.offered, root.slots, next.firstStart)
+			}
+			if root.piece != piece || root.ran != ran || root.left != left || root.gen != gen || root.base != base ||
+				root.dueAt != due || root.since != since || root.firstStart != first || root.flight != flight ||
+				len(root.current().pieces) != pieces || !root.running {
+				t.Error("promotion or its next pass changed the carried piece, remaining work, due, flight or filing base")
+			}
+		})
+	}
+}
+
+func TestNativeUnknownHistoricalQueuedRootRefusesANumericProjection(t *testing.T) {
+	t.Parallel()
+	for _, history := range []string{"handover without clear", "future proof is not initial evidence", "legacy ownership only"} {
+		t.Run(history, func(t *testing.T) {
+			t.Parallel()
+			w := carriedRootReleaseFixture(t)
+			w.From = at(t, "10:30")
+			root := w.Issues["ACME-1"]
+			switch history {
+			case "future proof is not initial evidence":
+				putNativeHandover(t, root, "10:00", "ACME-9", "11:00")
+			case "legacy ownership only":
+				putNativeHandover(t, root, "", "", "")
+			}
+			for _, seeds := range []bool{false, true} {
+				opts := Options{Admission: "legion-v22.14.1", Merge: "recorded", Priority: "rank", Seed: 1, Seeds: []uint64{1, 2}}
+				var err error
+				if seeds {
+					var got Report
+					got, err = RunSeeds(w, opts)
+					if err != nil && !reflect.DeepEqual(got, Report{}) {
+						t.Error("incomplete multi-seed run returned a numeric report")
+					}
+				} else {
+					var got Result
+					got, err = Run(w, opts)
+					if err != nil && !reflect.DeepEqual(got, Result{}) {
+						t.Error("incomplete run returned a numeric result")
+					}
+				}
+				if err == nil || !strings.Contains(err.Error(), "unknown-initial-handover") ||
+					!strings.Contains(err.Error(), "HandedOverFrom") || !strings.Contains(err.Error(), "10:00:00") ||
+					!strings.Contains(err.Error(), "10:30:00") {
+					t.Errorf("incomplete error (seeds=%v) = %v; want missing field and exact initial interval", seeds, err)
+				}
+			}
+		})
+	}
+}
+
+func TestNativeInitialHandoverProofClearsBeforeTheWindow(t *testing.T) {
+	t.Parallel()
+	w := carriedRootReleaseFixture(t)
+	w.From = at(t, "10:30")
+	putNativeHandover(t, w.Issues["ACME-1"], "10:00", "ACME-9", "10:15")
+	w.Issues["ACME-3"] = fixtureIssue(t, "ACME-3", "10:30", work(t, phase.Planning, "10:30", "11:30"))
+	got := runFixture(t, w, Options{Admission: "legion-v22.14.1", Merge: "recorded", Priority: "rank", Seed: 1})
+	root := got.Issues["ACME-1"]
+	if len(root.Slots) != 1 || !root.Slots[0].Given.Equal(w.From) || !got.Issues["ACME-3"].FirstStart.Equal(w.From) {
+		t.Errorf("proved-running root retained a queued-root exclusion: root %+v, next %+v", root, got.Issues["ACME-3"])
+	}
+}
+
+func TestNativeQueuedRootStillRequiresItsLabelStatusAndOwnTree(t *testing.T) {
+	t.Parallel()
+	for _, boundary := range []string{"label removed", "not todo", "another tree"} {
+		t.Run(boundary, func(t *testing.T) {
+			t.Parallel()
+			w := carriedRootReleaseFixture(t)
+			w.From = at(t, "10:01")
+			root := w.Issues["ACME-1"]
+			switch boundary {
+			case "label removed":
+				root.Labels = append(root.Labels, window.LabelsAt{At: w.From})
+			case "not todo":
+				root.Status = append(root.Status, window.StatusAt{At: w.From, Status: "in_progress"})
+			case "another tree":
+				root.Timeline.Entries[0].Trees = append(root.Timeline.Entries[0].Trees,
+					window.TreeAt{At: w.From, Tree: "ACME-9"})
+			}
+			got := runFixture(t, w, Options{Admission: "legion-v22.14.1", Merge: "recorded", Priority: "rank", Seed: 1})
+			if slots := got.Issues[root.Key].Slots; len(slots) != 1 || !slots[0].Given.Equal(w.From) {
+				t.Errorf("non-queued holder kept its row: %+v", slots)
+			}
+		})
+	}
+}
+
+func TestNativeHandoverOpeningProofDoesNotBecomeANewGenerationsExemption(t *testing.T) {
+	t.Parallel()
+	w := carriedRootReleaseFixture(t)
+	delete(w.Issues, "ACME-3")
+	w.From, w.To = at(t, "12:00"), at(t, "15:00")
+	root := w.Issues["ACME-1"]
+	putNativeHandover(t, root, "10:00", "ACME-9", "10:10")
+	root.Timeline.Entries = append(root.Timeline.Entries,
+		window.Entry{At: at(t, "11:00"), Tree: root.Key, Generation: 2, Reopen: true})
+	root.Timeline.Segments = []window.WorkSegment{
+		work(t, phase.Planning, "09:00", "10:15"), work(t, phase.Planning, "11:00", "14:00"),
+	}
+	root.Timeline.Leaves = []window.Leave{
+		{At: at(t, "10:15"), Status: "backlog"}, {At: at(t, "14:00"), Status: "done"},
+	}
+	root.Timeline.Slots = []window.SlotSpan{
+		{Start: at(t, "09:00"), End: at(t, "10:15")}, {Start: at(t, "11:00")},
+	}
+	root.Status = append(root.Status,
+		window.StatusAt{At: at(t, "10:15"), Status: "backlog"},
+		window.StatusAt{At: at(t, "11:00"), Status: "todo"})
+	got := runFixture(t, w, Options{Admission: "legion-v22.14.1", Merge: "recorded", Priority: "rank", Seed: 1})
+	if slots := got.Issues[root.Key].Slots; len(slots) != 1 || !slots[0].Given.Equal(w.From) {
+		t.Errorf("old handover retained the new generation's slot: %+v", slots)
+	}
+}
+
+// A live queued tree is not yet a running workflow tree. Its member cannot be offered before
+// promotion, but starts in that same pass once promotion opens the lifecycle and its gate.
+func TestNativeQueuedRootPromotionOpensMembersWithoutASecondRelease(t *testing.T) {
+	t.Parallel()
+	for _, admission := range []string{"legion-v20.42.5", "legion-v22.14.1", "main"} {
+		t.Run(admission, func(t *testing.T) {
+			t.Parallel()
+			w := carriedRootReleaseFixture(t)
+			delete(w.Issues, "ACME-3")
+			root := w.Issues["ACME-1"]
+			root.Gates = openedGate(t, "08:00")
+			child := fixtureIssue(t, "ACME-4", "10:00", work(t, phase.Planning, "10:00", "11:00"))
+			child.Timeline.Entries = entered(t, root.Key, "10:00")
+			child.Parents = []window.ParentLink{{Parent: root.Key, From: at(t, "10:00")}}
+			w.Issues[child.Key] = child
+			w.Caps[0].Cap = 2
+			rank(t, child, "P1", "c")
+			if admission == "main" {
+				w.Caps[0].Cap = 1
+				rank(t, child, "P0", "c")
+			}
+			r, err := prepare(w, Options{Admission: admission, Merge: "recorded", Priority: "priority-first", Seed: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.readLine()
+			for _, state := range r.line {
+				if state.Key == child.Key {
+					t.Fatal("member was offered before its own tree's queued promotion")
+				}
+			}
+			r.pass(PassTree)
+			holder, member := r.issues[root.Key], r.issues[child.Key]
+			if !member.firstStart.Equal(w.From) || !member.slot || !holder.slot || len(holder.slots) != 1 ||
+				!holder.slots[0].Given.IsZero() {
+				t.Errorf("same-pass opening = root slots %+v, member start %s slot %v",
+					holder.slots, member.firstStart, member.slot)
+			}
+		})
+	}
+}
+
+func TestNativePersonResumeDoesNotQueueACarriedRootAgain(t *testing.T) {
+	t.Parallel()
+	for _, admission := range []string{"legion-v20.42.5", "legion-v22.14.1", "main"} {
+		t.Run(admission, func(t *testing.T) {
+			t.Parallel()
+			w := carriedRootReleaseFixture(t)
+			w.To = at(t, "14:00")
+			root := w.Issues["ACME-1"]
+			root.Gates = openedGate(t, "08:00")
+			root.Timeline.Segments = []window.WorkSegment{
+				work(t, phase.AwaitingPerson, "09:00", "11:00"),
+				work(t, phase.Admitted, "11:00", "12:00"), work(t, phase.Planning, "12:00", "13:00"),
+			}
+			root.BlockedBy = []window.BlockLink{
+				{Blocker: "ACME-2", From: at(t, "09:15"), To: at(t, "10:30")},
+				{Blocker: "ACME-2", From: at(t, "11:30"), To: at(t, "12:30")},
+			}
+			opts := Options{Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1}
+			got := runFixture(t, w, opts)
+			want := []SlotSpan{
+				{Taken: w.From, Given: at(t, "11:30")},
+				{Taken: at(t, "12:30"), Given: at(t, "13:30")},
+			}
+			if !reflect.DeepEqual(got.Issues[root.Key].Slots, want) || !got.Issues["ACME-3"].FirstStart.Equal(at(t, "11:30")) {
+				t.Errorf("resume capacity = root %+v, next %+v; want root slots %+v", got.Issues[root.Key], got.Issues["ACME-3"], want)
+			}
+		})
+	}
+}
+
+func TestNativeUnreadableHandoverInputRefusesEvenWithoutAWorkPiece(t *testing.T) {
+	t.Parallel()
+	w := fixtureWindow(t, 1, waitFactIssue(t, "ACME-1", ""))
+	w.Unreadable = []window.UnreadableInput{{
+		Kind: "queued-root", Subject: "ACME-1", Reason: "unknown-initial-handover",
+		Detail: "HandedOverFrom clear/promotion is unestablished between 09:00 and 10:00",
+	}}
+	opts := Options{Admission: "legion-v22.14.1", Merge: "recorded", Priority: "rank", Seed: 1, Seeds: []uint64{1, 2}}
+	if result, err := Run(w, opts); err == nil || !reflect.DeepEqual(result, Result{}) {
+		t.Errorf("missing work hid unreadable handover: result %+v error %v", result, err)
+	}
+	if report, err := RunSeeds(w, opts); err == nil || !reflect.DeepEqual(report, Report{}) {
+		t.Errorf("missing work hid unreadable multi-seed input: report %+v error %v", report, err)
+	}
+	opts.Admission = "test-cap+cap=1"
+	if _, err := Run(w, opts); err != nil {
+		t.Errorf("native-only unreadable state changed an opaque caller: %v", err)
+	}
+}
+
+// Encode the optional source extension through the window's public JSON shape. These tests
+// also compile on the prior schema, which ignores the field, for a tests-only negative control.
+func putNativeHandover(t *testing.T, in *window.Issue, when, from, running string) {
+	t.Helper()
+	var facts []map[string]any
+	if when != "" {
+		fact := map[string]any{"at": at(t, when), "from": from}
+		if running != "" {
+			fact["runningBy"] = at(t, running)
+		}
+		facts = append(facts, fact)
+	}
+	data, err := json.Marshal(map[string]any{"handovers": facts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &in.Timeline); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type nativeWaitReleaseObserver struct {
+	AdmissionRule
+	offered []Start
+}
+
+func (o *nativeWaitReleaseObserver) Pass(p Pass) Decision {
+	decision := o.AdmissionRule.Pass(p)
+	o.offered = append(o.offered, decision.Start...)
+	return decision
+}
+
+func (o *nativeWaitReleaseObserver) offersOf(key string) int {
+	count := 0
+	for _, start := range o.offered {
+		if start.Key == key {
+			count++
+		}
+	}
+	return count
+}
+
+// Exercise Build through Run: both a correctly inferred own tree and a live-parent guess
+// must admit a fresh orphan without inventing an old-tree mark or refusing the projection.
+func TestNativeFreshOrphanAdmissionBuildsAndRunsWithoutAHandover(t *testing.T) {
+	t.Parallel()
+	for _, parentStatus := range []string{"todo", "backlog"} {
+		t.Run(parentStatus, func(t *testing.T) {
+			t.Parallel()
+			manifest := raw.RawManifest{
+				Format: raw.RawFormat, Project: "ACME", From: at(t, "10:00"), To: at(t, "12:00"),
+				Before: window.Duration(at(t, "10:00").Sub(at(t, "09:00"))),
+				Parts: []raw.RawPart{{Start: at(t, "09:00"), Release: "legion-v22.14.1",
+					Rule: "legion-v22.14.1", Commit: strings.Repeat("a", 40)}},
+				Files: map[string]string{},
+			}
+			files := map[string]string{
+				raw.RawLogFile: `{"time":"2001-03-05T09:00:05Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":1}` + "\n" +
+					`{"time":"2001-03-05T09:45:00Z","level":"INFO","msg":"admission orphan","issue":"ACME-1","parent":"ACME-9"}` + "\n" +
+					`{"time":"2001-03-05T09:50:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":1}` + "\n",
+				raw.RawEventsDir + "/ACME-9.jsonl": strings.ReplaceAll(
+					`{"id":1,"seq":1,"issue_key":"ACME-9","project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:00:00Z","payload":{"key":"ACME-9","project":"ACME","status":"PARENT_STATUS","rank":"a0","priority":1,"labels":["legion"],"parent":"","blocked_by":[],"changed":["status"]}}`+"\n",
+					"PARENT_STATUS", parentStatus),
+				raw.RawEventsDir + "/ACME-1.jsonl": `{"id":2,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:40:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"b0","priority":1,"labels":["legion"],"parent":"ACME-9","blocked_by":[],"changed":["status"]}}` + "\n",
+			}
+			dir := t.TempDir()
+			for name, content := range files {
+				path := filepath.Join(dir, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				sum := sha256.Sum256([]byte(content))
+				manifest.Files[name] = hex.EncodeToString(sum[:])
+			}
+			data, err := json.Marshal(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, raw.RawManifestFile), data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			w, err := raw.Build(dir, raw.BuildOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, admission := range []string{"legion-v20.42.5", "legion-v22.14.1", "main"} {
+				if _, err := Run(w, Options{Admission: admission, Merge: "recorded", Priority: "rank", Seed: 1}); err != nil {
+					t.Errorf("fresh orphan refused under %s: %v", admission, err)
+				}
+			}
+		})
+	}
+}

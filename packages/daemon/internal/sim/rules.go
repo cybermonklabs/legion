@@ -116,6 +116,11 @@ type IssueState struct {
 	// WaitKind is what it waits on (WaitHeld, WaitGate, WaitLink, WaitChildren or, under a
 	// built-in rule, WaitAcceptedAncestor), "" where it waits on nothing.
 	WaitKind string
+	// WaitKeepsSlot says a native slot-release exclusion applies: the issue awaits its
+	// person resume, is its tree's admitted architect before every required gate has ever
+	// opened in this generation, or is a queued root carrying another tree's row.
+	// It exempts neither slot demand nor start eligibility and changes no measured wait.
+	WaitKeepsSlot bool
 	// Ready says the merger has marked the work the issue runs in merging ready: its own work
 	// is over and the issue waits in merging for the merge itself. A rule that gives the slot
 	// back at that mark reads it.
