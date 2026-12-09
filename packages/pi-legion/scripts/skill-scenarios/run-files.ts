@@ -108,14 +108,15 @@ const HOST_NAMES: Record<(typeof REACH_HOSTS)[number], RegExp> = {
   "storage.googleapis.com": /(?<![A-Za-z0-9-])storage\.googleapis\.com(?![A-Za-z0-9-])/i,
 };
 /**
- * The run's reach: each tool call of its agent and its subagents (every transcript under sessions/)
- * whose arguments name a host of REACH_HOSTS, once for each host it names. `session` is the
- * transcript's session id (its header's; the transcript's path under sessions/ when it has no
- * header), `message` the call's message's index among that transcript's `message` entries, from 0,
- * and `tool` the tool's name. An assistant's text, its thinking and a tool's result are no tool
- * argument, so a host they name is no reach. A host a call reaches without naming it (through a
- * variable, an encoding or a file) is not seen. The reach changes no verdict and leaves no run
- * out: it is a record for the reader of the scores. `run` names the run in an error.
+ * The run's reach: each tool call of its owner, its sub-owners and their subagents (every
+ * transcript transcriptFiles lists) whose arguments name a host of REACH_HOSTS, once for each host
+ * it names. `session` is the transcript's session id (its header's; the transcript's path from the
+ * owner's sessions/ when it has no header), `message` the call's message's index among that
+ * transcript's `message` entries, from 0, and `tool` the tool's name. An assistant's text, its
+ * thinking and a tool's result are no tool argument, so a host they name is no reach. A host a call
+ * reaches without naming it (through a variable, an encoding or a file) is not seen. The reach
+ * changes no verdict and leaves no run out: it is a record for the reader of the scores. `run`
+ * names the run in an error.
  */
 export function reachOf(dir: string, run: string): Reach[] {
   function* parsed(): Generator<Transcript> {
@@ -152,13 +153,15 @@ export function reachIn(dir: string, transcripts: Iterable<Transcript>): Reach[]
   return reach;
 }
 
-/** A transcript under the run's sessions/, by its file, parsed. */
+/** A transcript of the run's owner, one of its sub-owners or one of their subagents
+ * (transcriptFiles), by its file, parsed. */
 export interface Transcript {
   readonly file: string;
   readonly entries: SessionEntry[];
 }
 
-/** Every transcript under the run's sessions/ (transcriptFiles), each parsed. */
+/** Every transcript of the run's owner, its sub-owners and their subagents (transcriptFiles), each
+ * parsed. */
 export function transcriptsOf(dir: string): Transcript[] {
   return transcriptFiles(dir).map((file) => ({ file, entries: parsedSession(file) }));
 }

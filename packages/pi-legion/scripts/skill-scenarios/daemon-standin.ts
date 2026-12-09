@@ -131,6 +131,7 @@ import { taskId } from "./record-values";
 import {
   PlanAnswer,
   PlanRequest,
+  positive,
   type StandinIssue,
   StandinIssues,
   type StandinLogLine,
@@ -259,7 +260,7 @@ function subOwnerToken(file: string): string | Response {
 /** The label's plugin as far as the stand-in reads it: the contract its manifest states, which a
  *  manifest in a checkout leaves out from the daemon API contract cutover on. */
 const LabelPlugin = z.object({
-  legion: z.object({ daemonApiVersion: z.number().int().positive().optional() }).optional(),
+  legion: z.object({ daemonApiVersion: positive.optional() }).optional(),
 });
 
 /** The contract the `Legion-Daemon-Contract` header states: the label's plugin's, or this

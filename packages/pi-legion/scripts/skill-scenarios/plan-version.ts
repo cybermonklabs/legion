@@ -6,13 +6,13 @@
  */
 import { z } from "zod";
 import { parsedJson } from "./json-text";
-import { PlanRequest } from "./scored-runs-contracts";
+import { PlanRequest, positive } from "./scored-runs-contracts";
 
 /** What Dispatch's document read answers (`GET /api/v1/artifacts/{id}`), as far as it is read here:
  * the issue the document is on, null for a document on no issue, and its latest version. */
 export const DispatchDocument = z.object({
   issue_key: z.string().nullable(),
-  approval: z.object({ latest_version: z.number().int().positive() }),
+  approval: z.object({ latest_version: positive }),
 });
 
 /** What Dispatch's version read answers (`GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`):

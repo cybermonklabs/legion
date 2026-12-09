@@ -1,10 +1,12 @@
 /** Label-owned evidence, and the original head's record that decides applicability, copied into
  * each owner-cases record. */
 import { z } from "zod";
+import { NAME_WORD } from "./plan-refusal";
 import { commitId, nonEmpty } from "./record-values";
 
-/** The name of a step role, as packages/daemon's plan.ParseSteps reads a role (its nameWord). */
-export const stepRole = z.string().regex(/^[a-z][a-z0-9-]*$/);
+/** The name of a step role, as packages/daemon's plan.ParseSteps reads a role (its nameWord,
+ * NAME_WORD). */
+export const stepRole = z.string().regex(NAME_WORD);
 const Feature = z.strictObject({ present: z.boolean(), evidence: nonEmpty });
 export const Features = z.strictObject({
   stepAgents: Feature,

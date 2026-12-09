@@ -1,7 +1,7 @@
 /**
  * What the stage (rebuild.ts `rebuild`) captures of a planning case beside the case's own reads,
- * and the plans read it serves at the case's time: the fixed reads every owner may make before its
- * first plan, followed through the answers captured so far, with the companion reads of each issue
+ * and the plans read it serves at the case's time: the fixed reads every owner may make at the
+ * turn's start, followed through the answers captured so far, with the companion reads of each issue
  * and document the case's reads and those answers name (`caseWorldReads`); the captured answers
  * a run's judge input quotes (`capturedReads`); and a plans read's answer as Dispatch would have
  * given it at the case's time (`plansAtTheCut`). Dispatch's answer that is no read at the case's
@@ -25,7 +25,7 @@ import { isJson } from "./replay-values";
  * capture leaves Dispatch unavailable. */
 export class DispatchRefusal extends Error {}
 
-/** A case's keys: the issues whose first plan its turn wrote (`world.plans`, else the case's
+/** A case's keys: its planned issues (`world.plans`, else the case's
  * issue), the owner's issue (`world.owner`, else the case's issue: a case that names no owner is
  * planned by its own issue's owner), and the issues its turn wrote to (`world.wrote`, which only a
  * planning world takes, else none). */
@@ -151,7 +151,7 @@ function carriedBodyReads(read: CapturedRead | undefined): string[] {
 
 /**
  * The fixed reads of a planning case (dispatch-capture.ts `FollowReads`): what every owner may read
- * before its first plan, at the case's cut, for each planned issue, for each issue its turn wrote
+ * at the case's cut, for each planned issue, for each issue its turn wrote
  * to and for the owner's issue (caseKeys), each path as the dispatch CLI of this repository sends
  * it, from the answers captured so far, by path (`byPath`).
  *

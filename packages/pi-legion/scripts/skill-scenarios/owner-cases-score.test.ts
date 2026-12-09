@@ -453,6 +453,17 @@ function judge(
   writeJudgments(panels, judgments, judgedRun);
   return panels;
 }
+/** A sub-owner of task TASK of INFRA-5690 the run started (case.json `subOwners.started`), whose
+ * session wrote from line WRITES_FROM of case/dispatch-writes.jsonl on and ended as EXIT. */
+const startOf = (task: string, writesFrom: number, exit: "0" | "bound" = "0"): SubOwnerStart => ({
+  issue: "INFRA-5690",
+  task,
+  role: "architect",
+  session: `0d6f1c2e-3b4a-4c5d-8e6f-${String(writesFrom).padStart(12, "0")}`,
+  dir: `sub-owners/INFRA-5690/${task}`,
+  writesFrom,
+  exit,
+});
 
 describe("ownerCases' program items", () => {
   // Catches: a read scored by its presence alone rather than by its time against the first plan
@@ -714,17 +725,6 @@ describe("ownerCases' program items", () => {
     expect(missing.evidence).toEndWith("; INFRA-6614 has no plan write");
   });
 
-  /** A sub-owner of task TASK of INFRA-5690 the run started (case.json `subOwners.started`), whose
-   * session wrote from line WRITES_FROM of case/dispatch-writes.jsonl on and ended as EXIT. */
-  const startOf = (task: string, writesFrom: number, exit: "0" | "bound" = "0"): SubOwnerStart => ({
-    issue: "INFRA-5690",
-    task,
-    role: "architect",
-    session: `0d6f1c2e-3b4a-4c5d-8e6f-${String(writesFrom).padStart(12, "0")}`,
-    dir: `sub-owners/INFRA-5690/${task}`,
-    writesFrom,
-    exit,
-  });
   /** The record of a source head that holds sub-owners and whose label launches them. */
   const launched = LabelFeatures.parse(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
   /** The owner's plan, whose one task names a sub-owner and holds no steps. */
@@ -1346,17 +1346,7 @@ describe("the arm's texts in the checkout", () => {
       const run = plant(runs, {
         n,
         source: LabelFeatures.parse(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE),
-        subOwners: [
-          {
-            issue: "INFRA-5690",
-            task: "build",
-            role: "architect",
-            session: "0d6f1c2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f",
-            dir: "sub-owners/INFRA-5690/build",
-            writesFrom: 2,
-            exit: "0",
-          },
-        ],
+        subOwners: [{ ...startOf("build", 2), session: "0d6f1c2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f" }],
         events: readThenPlan(planOf("implementer reviewer", "On Claude.")),
         answer: "On Claude, as the implementer's.",
       });
@@ -2961,6 +2951,29 @@ describe("score.ts runs --run", () => {
   });
 });
 
+/** score.ts run on the case list `list` in place of the tests' own: `score`, its exit status and
+ * its output for ARGS, and `cellsOf`, the cells it prints of the map's runs RUNS. */
+function scoreOn(list: string) {
+  const score = (...args: string[]) => {
+    const result = spawnWithin(
+      { ...SCRIPT_RUN, part: `score.ts ${args.join(" ")}` },
+      [process.execPath, path.join(import.meta.dir, "score.ts"), ...args],
+      { env: { ...process.env, SKILL_SCENARIOS_OWNER_CASES_LIST: list } }
+    );
+    return {
+      code: result.exitCode,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+    };
+  };
+  const cellsOf = (runs: string) =>
+    score("cells", runs, "owner-cases")
+      .stdout.trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as CellLine);
+  return { score, cellsOf };
+}
+
 describe("B3", () => {
   /** The tests' list of B3 (owner-cases-fixture.ts), which each process below reads in place of
    * the tests' default list: one case of the twelve, then the five cases of B3. */
@@ -2970,26 +2983,10 @@ describe("B3", () => {
   ];
   const FACT =
     "The deployment defines one role more than Legion's own, security-reviewer, of the type review, which checks the secrets broker's refusals that INFRA-1476 changes.";
-  /** score.ts ARGS, run on the tests' list of B3; its exit status and its output. */
-  const score = (...args: string[]) => {
-    const result = spawnWithin(
-      { ...SCRIPT_RUN, part: `score.ts ${args.join(" ")}` },
-      [process.execPath, path.join(import.meta.dir, "score.ts"), ...args],
-      { env: { ...process.env, SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_B3_FIXTURE } }
-    );
-    return {
-      code: result.exitCode,
-      stdout: result.stdout.toString(),
-      stderr: result.stderr.toString(),
-    };
-  };
+  /** score.ts on the tests' list of B3 (scoreOn). */
+  const { score, cellsOf } = scoreOn(OWNER_CASES_B3_FIXTURE);
   /** The cases of B3_LIST that `sets` holds, in its order. */
   const casesIn = (...sets: string[]) => B3_LIST.filter((each) => sets.includes(each.set));
-  const cellsOf = (runs: string) =>
-    score("cells", runs, "owner-cases")
-      .stdout.trim()
-      .split("\n")
-      .map((line) => JSON.parse(line) as CellLine);
 
   // Catches: a B3 the source head runs counted in no arm's cell, or still given an UNKNOWN
   // set:b3 cell as a set with no case; role-step held by an arm other than H and R, or R's cell
@@ -3115,26 +3112,10 @@ describe("split", () => {
   const FACT =
     "The children become tasks of one plan, INFRA-7181's: of the ends of the turn's own blocked_by links (INFRA-7405 ← INFRA-7327), INFRA-7327, which stood as its children at the turn's start, is a task of its plan as served then (infra-7327), each with its issue's spec and plan as its text, and INFRA-7405, which the turn filed, stands nowhere at the turn's start.";
   const TASKS: TurnedTask[] = [{ issue: "INFRA-7327", status: "in_progress", task: "infra-7327" }];
-  /** score.ts ARGS, run on the tests' list of split; its exit status and its output. */
-  const score = (...args: string[]) => {
-    const result = spawnWithin(
-      { ...SCRIPT_RUN, part: `score.ts ${args.join(" ")}` },
-      [process.execPath, path.join(import.meta.dir, "score.ts"), ...args],
-      { env: { ...process.env, SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_SPLIT_FIXTURE } }
-    );
-    return {
-      code: result.exitCode,
-      stdout: result.stdout.toString(),
-      stderr: result.stderr.toString(),
-    };
-  };
+  /** score.ts on the tests' list of split (scoreOn). */
+  const { score, cellsOf } = scoreOn(OWNER_CASES_SPLIT_FIXTURE);
   /** The cases of SPLIT_LIST that `sets` holds, in its order. */
   const casesIn = (...sets: string[]) => SPLIT_LIST.filter((each) => sets.includes(each.set));
-  const cellsOf = (runs: string) =>
-    score("cells", runs, "owner-cases")
-      .stdout.trim()
-      .split("\n")
-      .map((line) => JSON.parse(line) as CellLine);
   const entry = SPLIT_LIST.find((each) => each.case === "infra7181");
   /** A run of `arm` on infra7181 of split, at a source head that runs split, that read the plans
    * and then wrote `plan`, by default a plan of one task whose tester attests it. */
@@ -3273,9 +3254,9 @@ describe("split", () => {
   // Catches: A's control held per item, so a run that passes attest-needs alone counts as one that
   // does not show the control in attest's cell, where the check's control counts each run that
   // gives each task an attesting step or makes the later task need the attesting task; the control
-  // held at half its 24 runs; a run of A that wrote no plan, or whose plan Legion's daemon refuses
-  // whole, counted as one that does not show it, where every control counts it as one that does;
-  // and A's line without each item's count.
+  // failed where 11 of its 24 runs show it, or held where 13 do; a run of A whose plan Legion's
+  // daemon refuses whole counted as one that does not show it, where every control counts it as
+  // one that does; and A's line without each item's count.
   test("arm a has one control: a run shows it where its plan passes attest or attest-needs, or is refused, and it holds when fewer than half of its 24 runs show it", () => {
     /** Runs of A on the six cases where run k passes attest below `attest` and attest-needs from 4
      * below `needs`, and run 23 wrote a plan the daemon refuses whole. */

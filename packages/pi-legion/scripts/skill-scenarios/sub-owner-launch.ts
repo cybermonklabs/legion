@@ -44,10 +44,10 @@ export const SubOwnerLaunchRequest = OwnerCasesLaunchRequest.extend({
 export type SubOwnerLaunchRequest = z.infer<typeof SubOwnerLaunchRequest>;
 
 /** The answer to a sub-owner's launch request: the owner's launch answer, `agent`, the name of the
- * agent the claim is of, the last part of its token, as the label's daemon names the agent of the
- * task's sub-owner (Part E: `plan.SubOwnerAgent`), which the daemon stand-in serves the claim under
- * (owner-cases.sh owner_cases_launch writes it to the stand-in's `--agent-file`), and `task`, the
- * text the label's daemon starts the sub-owner with, its first prompt. A sub-owner's session whose
+ * agent the claim is of, the last part of its token: the name the label's daemon gives the agent of
+ * the task's sub-owner, under which the daemon stand-in serves the claim (owner-cases.sh
+ * owner_cases_launch writes it to the stand-in's `--agent-file`); and `task`, the text the label's
+ * daemon starts the sub-owner with, its first prompt. A sub-owner's session whose
  * answer names no `task` is refused as a rig error (owner-cases.sh owner_cases_session): the rig
  * sends no notice to start a turn later. */
 export const SubOwnerLaunchAnswer = LaunchAnswer.extend({

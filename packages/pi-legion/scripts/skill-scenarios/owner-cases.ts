@@ -1,9 +1,11 @@
 #!/usr/bin/env bun
 /**
  * The owner-cases scenario: the check `v-guidance-judge` of the slice's verification on real
- * cases. A case is the turn of a real Legion owner (a root architect or a child's architect) just
- * before it wrote the first version of its issue's plan, rebuilt by rebuild.ts; a run is one owner
- * agent in one arm on one model family. The cases are `worlds/owner-cases/cases.json`, or the
+ * cases. A case is the turn of a real Legion owner (a root architect or a child's architect),
+ * rebuilt by rebuild.ts: for the twelve, B2 and B3 its turn just before it wrote the first version
+ * of its issue's plan, and for split its turn just before it filed or linked children of one
+ * issue's work, while the owner's issue already had a plan. A run is one owner agent in one arm on
+ * one model family. The cases are `worlds/owner-cases/cases.json`, or the
  * list SKILL_SCENARIOS_OWNER_CASES_LIST names (run-names.ts OWNER_CASES): twelve owners' planning
  * turns, the five cases of B2, the five of B3 and the six of split, whose world split-world.ts
  * builds. This module holds the arms (ARMS) and the texts

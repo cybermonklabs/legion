@@ -5828,17 +5828,17 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     const cases: [string, string, string][] = [
       [
         "a symlink to run 1, then a file under it",
-        String.raw`mkdir -p "$1/a" "$1/b/${run(3)}" && ln -s ${run(1)} "$1/a/${run(3)}" && echo planted >"$1/b/${run(3)}/world.json" && tar -cf "$1/p.tar" -C "$1/a" ${run(3)} && tar -rf "$1/p.tar" -C "$1/b" ${run(3)}/world.json && gzip -c "$1/p.tar" >"$2"`,
+        `mkdir -p "$1/a" "$1/b/${run(3)}" && ln -s ${run(1)} "$1/a/${run(3)}" && echo planted >"$1/b/${run(3)}/world.json" && tar -cf "$1/p.tar" -C "$1/a" ${run(3)} && tar -rf "$1/p.tar" -C "$1/b" ${run(3)}/world.json && gzip -c "$1/p.tar" >"$2"`,
         `holds '${run(3)}', a symlink`,
       ],
       [
         "a hard link",
-        String.raw`mkdir -p "$1/${run(3)}" && echo x >"$1/${run(3)}/a" && ln "$1/${run(3)}/a" "$1/${run(3)}/b" && tar --sort=name -czf "$2" -C "$1" ${run(3)}`,
+        `mkdir -p "$1/${run(3)}" && echo x >"$1/${run(3)}/a" && ln "$1/${run(3)}/a" "$1/${run(3)}/b" && tar --sort=name -czf "$2" -C "$1" ${run(3)}`,
         `holds '${run(3)}/b', a hard link`,
       ],
       [
         "a member beside its run",
-        String.raw`mkdir -p "$1/${run(3)}" "$1/${run(1)}" && echo planted >"$1/${run(1)}/world.json" && tar -czf "$2" -C "$1" ${run(3)} ${run(1)}/world.json`,
+        `mkdir -p "$1/${run(3)}" "$1/${run(1)}" && echo planted >"$1/${run(1)}/world.json" && tar -czf "$2" -C "$1" ${run(3)} ${run(1)}/world.json`,
         `holds '${run(1)}/world.json', which is not under ${run(3)}/`,
       ],
     ];
@@ -6232,17 +6232,17 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     const planted: [string, string, string][] = [
       [
         "a symlink to run 1, then a file under it",
-        String.raw`mkdir -p "$1/a" "$1/b/${run(3)}" && ln -s ${run(1)} "$1/a/${run(3)}" && echo planted >"$1/b/${run(3)}/world.json" && tar -cf "$1/p.tar" -C "$1/a" ${run(3)} && tar -rf "$1/p.tar" -C "$1/b" ${run(3)}/world.json && gzip -c "$1/p.tar" >"$2"`,
+        `mkdir -p "$1/a" "$1/b/${run(3)}" && ln -s ${run(1)} "$1/a/${run(3)}" && echo planted >"$1/b/${run(3)}/world.json" && tar -cf "$1/p.tar" -C "$1/a" ${run(3)} && tar -rf "$1/p.tar" -C "$1/b" ${run(3)}/world.json && gzip -c "$1/p.tar" >"$2"`,
         `holds '${run(3)}', a symlink`,
       ],
       [
         "a row.json that is an absolute symlink",
-        String.raw`mkdir -p "$1/${run(3)}" && ln -s ${outside} "$1/${run(3)}/row.json" && tar -czf "$2" -C "$1" ${run(3)}`,
+        `mkdir -p "$1/${run(3)}" && ln -s ${outside} "$1/${run(3)}/row.json" && tar -czf "$2" -C "$1" ${run(3)}`,
         `holds '${run(3)}/row.json', a symlink`,
       ],
       [
         "a hard link",
-        String.raw`mkdir -p "$1/${run(3)}" && echo x >"$1/${run(3)}/a" && ln "$1/${run(3)}/a" "$1/${run(3)}/b" && tar --sort=name -czf "$2" -C "$1" ${run(3)}`,
+        `mkdir -p "$1/${run(3)}" && echo x >"$1/${run(3)}/a" && ln "$1/${run(3)}/a" "$1/${run(3)}/b" && tar --sort=name -czf "$2" -C "$1" ${run(3)}`,
         `holds '${run(3)}/b', a hard link`,
       ],
     ];
@@ -7002,7 +7002,7 @@ controller_session "$3" "$R/fixed"
               "controller_profile_plugin",
               "controller_plugin_inventory"
             ),
-            String.raw`
+            `
 work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps R=$1 bound=$3
 load_label "$2"
 mkdir -p "$R/cwd"
@@ -9124,7 +9124,7 @@ esac
    * `omp models --json` does not print, and whether its key is the profile's (`stand-in-key`).
    * It writes the rows before it reads the keys, so a key read that the 2-second budget of
    * `session_shutdown` cuts short leaves each row's key `unread`, never a row missing. */
-  const routeProbe = String.raw`import { writeFileSync } from "node:fs";
+  const routeProbe = `import { writeFileSync } from "node:fs";
 const out = process.env.ROUTE_PROBE_OUT;
 const provider = process.env.ROUTE_PROBE_PROVIDER;
 export default function routeProbe(pi) {

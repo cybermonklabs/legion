@@ -88,11 +88,12 @@
 #
 # In order: with RT_STORE, the runs an earlier pod of the Job stored (rig.sh restore-stored); `bun
 # install --frozen-lockfile`; the pod's own Postgres and NATS (LEGION_TEST_PG_DSN,
-# LEGION_TEST_NATS_URL) as the rig's SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL, so
-# the batch starts no container, and its Oh My Pi (LEGION_TEST_OMP) as SKILL_SCENARIOS_OMP, each
-# unless the variable of the rig's own is set; for owner-walk, the capture of a real plans read at
-# the label checkout (rig.sh plans-capture), whose answer every owner-walk proxy serves, its keys
-# mapped to the run's, and for owner-cases, the label checkout's objects, then head's tree and its
+# LEGION_TEST_NATS_URL) as the rig's SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL,
+# both, only where the pod names both and neither of the rig's own is set, so the batch starts no
+# container, and its Oh My Pi (LEGION_TEST_OMP) as SKILL_SCENARIOS_OMP unless that is set; for
+# owner-walk, the capture of a real plans read at the label checkout (rig.sh plans-capture), whose
+# answer every owner-walk proxy serves, its keys mapped to the run's, and for owner-cases, the
+# label checkout's objects, then head's tree and its
 # feature record (rig.sh source-features), read before any control's tree exists and given to every
 # arm as SKILL_SCENARIOS_SOURCE_FEATURES, in a Job of controls alone too; each label's tree (none
 # for separate-pod's or controller-p0's head, the checkout itself), its `bun install

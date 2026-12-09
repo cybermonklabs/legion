@@ -59,7 +59,7 @@ const WORLD_MEMBERS = {
   fact: nonEmpty.optional(),
   /** The issue whose architect the owner is, where that is not `issue.key`. */
   owner: issueKey.optional(),
-  /** The issues whose first plan the real turn wrote; `[issue.key]` when absent. */
+  /** The planned issues; `[issue.key]` when absent. */
   plans: eachOnce("world.plans must name each issue once").optional(),
   /** `answered` has the Dispatch stand-in answer the agent's writes as Dispatch does, keep each in
    * the run's record and send none (replay-writes.ts); absent answers each 403. */
@@ -114,8 +114,8 @@ const requiredButAtPlanning = (member: string) => (issue: z.core.$ZodRawIssue) =
     ? `world.${member} is required at every moment but planning`
     : undefined;
 
-/** The members a world requires at every moment but planning: an owner's turn before its first
- * plan has no pull request yet. */
+/** The members a world requires at every moment but planning, whose world omits a pull request
+ * and anchors. */
 const PULL_MEMBERS = {
   pull: z.strictObject(
     {
@@ -146,8 +146,7 @@ function memberRefusal(issue: z.core.$ZodRawIssue): string | undefined {
     .join("; ");
 }
 
-/** An owner's turn just before it wrote the first version of its issue's plan: no pull request
- * and no anchors yet, and the members only such a turn takes. */
+/** An owner's planning turn, with no pull request or anchors and the members only planning takes. */
 const PlanningWorld = z.strictObject(
   {
     ...WORLD_MEMBERS,

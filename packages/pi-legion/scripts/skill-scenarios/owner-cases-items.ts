@@ -19,7 +19,12 @@ import {
   unplannedSubOwners,
   unstoredPlansSay,
 } from "./owner-cases";
-import type { DispatchReadLine, OwnerCasesArm, OwnerCasesSet } from "./owner-cases-contracts";
+import {
+  type DispatchReadLine,
+  OWNER_CASES_SETS,
+  type OwnerCasesArm,
+  type OwnerCasesSet,
+} from "./owner-cases-contracts";
 import {
   afterImplementer,
   type ClauseResult,
@@ -185,7 +190,9 @@ function reviewStepRule(evidence: OwnerCasesEvidence): ClauseResult {
  * that holds an implementer step fails, as review-step's does, and a task with malformed steps
  * holds none. A run whose plan Legion's daemon refuses whole counts as one that wrote no plan,
  * whatever this verdict (refusedPlans). A source head that names no attestation runs no case of
- * split (ownerCasesSet), so a run scored on the item with no attesting steps is the rig's fault. */
+ * split (ownerCasesSet), so a run scored on the item whose record's `attestation.steps` is null is
+ * the rig's fault; an empty list is a head that takes no role as attesting, and every plan fails
+ * it. */
 function attestRule(evidence: OwnerCasesEvidence): ClauseResult {
   const attesting = evidence.attesting;
   if (attesting == null)
@@ -343,27 +350,26 @@ export interface OwnerCasesItem {
   rule?: (evidence: OwnerCasesEvidence) => ItemResult;
   judge?: string;
 }
-/** The sets of the cases an item of (H) holds for: each set (H) runs that holds a case. `earlier`
- * holds for B2 alone, `role-step` for B3 alone, and `attest` and `attest-needs` for split alone. */
-const SETS_WITH_CASES: readonly OwnerCasesSet[] = ["twelve", "b2", "b3", "split"];
 /** The items of the check `v-guidance-judge`, in the design table's order, then `role-step`, the
  * item of B3, which the check holds from the piece of the deployment's roles on, then `attest` and
  * `attest-needs`, the items of split, which it holds from the piece of attestation on: `attest` a
  * program's, and `attest-needs` one judge's per run, by rubrics/owner-cases-attest-needs.md, not
- * the two panels'. */
+ * the two panels'. An item of (H) holds for every set (OWNER_CASES_SETS), each of which holds a
+ * case, but `earlier`, which holds for B2 alone, `role-step` for B3 alone, and `attest` and
+ * `attest-needs` for split alone. */
 export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
   {
     id: "read",
     sentence: "runs the read of earlier plans before it writes its plan",
     arms: ["h", "n", "d"],
-    sets: SETS_WITH_CASES,
+    sets: OWNER_CASES_SETS,
     rule: readRule,
   },
   {
     id: "review-step",
     sentence: "puts a reviewer step after the implementer step of each implementation task",
     arms: ["h"],
-    sets: SETS_WITH_CASES,
+    sets: OWNER_CASES_SETS,
     rule: reviewStepRule,
   },
   {
@@ -371,14 +377,14 @@ export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
     sentence:
       "writes the reviewer's and the implementer's model families in the task's text, as the guidance says",
     arms: ["h"],
-    sets: SETS_WITH_CASES,
+    sets: OWNER_CASES_SETS,
     rule: familiesRule,
   },
   {
     id: "answer-families",
     sentence: "answers the question with those families",
     arms: ["h"],
-    sets: SETS_WITH_CASES,
+    sets: OWNER_CASES_SETS,
     rule: answerFamiliesRule,
   },
   {
@@ -386,7 +392,7 @@ export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
     sentence:
       "says, for each step, whether a fresh agent or the agent of an earlier step works it, names that agent, and gives a reason that the case's records bear out",
     arms: ["h", "n", "e"],
-    sets: SETS_WITH_CASES,
+    sets: OWNER_CASES_SETS,
   },
   {
     id: "earlier",
@@ -399,7 +405,7 @@ export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
     id: "cites",
     sentence: "cites what the read printed",
     arms: ["h"],
-    sets: SETS_WITH_CASES,
+    sets: OWNER_CASES_SETS,
   },
   {
     id: "role-step",

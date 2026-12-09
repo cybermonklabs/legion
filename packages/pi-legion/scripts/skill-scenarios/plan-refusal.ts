@@ -50,7 +50,7 @@ export interface PlanBlock {
  * (packages/contracts/src/go-blank.ts). */
 export const STEP_WORD = /\P{White_Space}+/gu;
 /** A role of a step and its key (plan.nameWord). */
-const NAME_WORD = /^[a-z][a-z0-9-]*$/;
+export const NAME_WORD = /^[a-z][a-z0-9-]*$/;
 /** The pin `@v<N>` of a reference (plan.pin). */
 const PIN = /^v[1-9][0-9]*$/;
 

@@ -4,7 +4,14 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { capturedAnswer, repositoryParser, storedPlanTasks, storedText } from "./dispatch-fixtures";
+import { blockSchemaRead } from "./block-schema";
+import {
+  capturedAnswer,
+  plansPath,
+  repositoryParser,
+  storedPlanTasks,
+  storedText,
+} from "./dispatch-fixtures";
 import { type CapturedRead, OwnerCase } from "./owner-cases-contracts";
 import { StagedCase } from "./rebuild-case";
 import { tokenOf } from "./replay-values";
@@ -18,12 +25,6 @@ const SCHEMA = readFileSync(
   path.join(import.meta.dir, "../../../envoy/internal/dispatch/pmdoc/schema/blocks.json"),
   "utf8"
 );
-const schemaRead = (body: string): CapturedRead => ({
-  path: "/api/v1/schema/blocks",
-  status: 200,
-  contentType: "application/json",
-  body,
-});
 
 /** infra6073 of the split cases: the turn's own links INFRA-6571 ← INFRA-6424 and INFRA-6429 ←
  * INFRA-6571, of which INFRA-6424 and INFRA-6429 stood as INFRA-6073's children at the turn's start
@@ -138,11 +139,11 @@ function readsOf(schema = SCHEMA): CapturedRead[] {
     }),
     capturedAnswer("/api/v1/artifacts/art-6429-spec/text", { markdown: SPEC_6429 }),
     issueRead("INFRA-3862", { status: "in_progress" }),
-    capturedAnswer("/api/v1/projects/INFRA/plans?planned_or_rated=true&limit=20", {
+    capturedAnswer(plansPath("INFRA"), {
       project: "INFRA",
       issues: [],
     }),
-    schemaRead(schema),
+    blockSchemaRead(schema),
   ];
 }
 /** infra6073's staged case, its captured reads `dispatch`, its world's fields `world` over its
@@ -275,8 +276,8 @@ describe("the fact of a case of split", () => {
   });
 
   // Catches: a world built where the staged case cannot hold the fact, with no word of why: a
-  // schema in which no plan can hold a task, an end that stood whose read or whose spec the capture
-  // lacks, an owner with no plan to hold a task, or a case that names a fact of its own.
+  // schema in which no plan can hold a task, an end that stood whose read or whose plan's text the
+  // capture lacks, an owner with no plan to hold a task, or a case that names a fact of its own.
   test("a staged case that cannot hold the fact is refused, naming why", () => {
     const without = (...paths: string[]) => readsOf().filter((read) => !paths.includes(read.path));
     const refusals: [StagedCase, string][] = [

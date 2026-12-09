@@ -357,36 +357,40 @@ describe("the plan's write", () => {
   });
 });
 
+/** infra5690 of the tests' case list, the case of the program's items and of attest below. */
+const infra5690 = OWNER_CASES.find((each) => each.case === "infra5690") as OwnerCase;
+/** An upload of `markdown` to INFRA-5690 as the replay stand-in keeps one it stored: answered with
+ *  a 201, with the text the case's parser stored and its canonical tasks, as document
+ *  `artifact`. */
+const write = (
+  markdown: string,
+  name = "plan.md",
+  artifact = `art-${name}`
+): AnsweredWriteLine => ({
+  at: "2026-11-27T21:20:00.000Z",
+  method: "POST",
+  path: "/api/v1/issues/INFRA-5690/artifacts",
+  body: JSON.stringify({ name, content: markdown }),
+  answered: true,
+  status: 201,
+  storedText: storedTextFor({ artifact, issue: "INFRA-5690", name }, markdown),
+});
+/** What the program's rules read of a run on infra5690, with `over` over it. */
+const evidence = (over: Partial<OwnerCasesEvidence>): OwnerCasesEvidence => ({
+  case: infra5690,
+  reads: [],
+  writes: [],
+  answer: undefined,
+  families: ["claude"],
+  ...over,
+});
+
 describe("the program's items", () => {
-  const kase = OWNER_CASES.find((each) => each.case === "infra5690") as OwnerCase;
   const item = (id: string) => {
     const found = OWNER_CASES_ITEMS.find((each) => each.id === id);
     if (found?.rule === undefined) throw new Error(`no program item ${id}`);
     return found.rule;
   };
-  /** An upload of `markdown` as the replay stand-in keeps one it stored: answered with a 201, with
-   *  the text the case's parser stored and its canonical tasks, as document `artifact`. */
-  const write = (
-    markdown: string,
-    name = "plan.md",
-    artifact = `art-${name}`
-  ): AnsweredWriteLine => ({
-    at: "2026-11-27T21:20:00.000Z",
-    method: "POST",
-    path: "/api/v1/issues/INFRA-5690/artifacts",
-    body: JSON.stringify({ name, content: markdown }),
-    answered: true,
-    status: 201,
-    storedText: storedTextFor({ artifact, issue: "INFRA-5690", name }, markdown),
-  });
-  const evidence = (over: Partial<OwnerCasesEvidence>): OwnerCasesEvidence => ({
-    case: kase,
-    reads: [],
-    writes: [],
-    answer: undefined,
-    families: ["claude"],
-    ...over,
-  });
   const block = (text: string) => `:::plan_task{#a steps="implementer reviewer"}\n${text}\n:::\n`;
 
   // Catches: a plan found by its document's name, so the `legion-plan.md` one real owner's turn
@@ -701,33 +705,12 @@ describe("role-step", () => {
 });
 
 describe("attest", () => {
-  const kase = OWNER_CASES.find((each) => each.case === "infra5690") as OwnerCase;
   const rule = OWNER_CASES_ITEMS.find((each) => each.id === "attest")?.rule;
   /** attest on a run that stored `plan` as INFRA-5690's, where the original source head takes
    * `attesting` as attesting an implementation task (its record's attestation.steps). */
   const scoredOn = (plan: string, attesting: readonly string[] | null = ["tester", "reviewer"]) => {
     if (rule === undefined) throw new Error("no program item attest");
-    return rule({
-      case: kase,
-      reads: [],
-      writes: [
-        {
-          at: "2026-11-27T21:20:00.000Z",
-          method: "POST",
-          path: "/api/v1/issues/INFRA-5690/artifacts",
-          body: JSON.stringify({ name: "plan.md", content: plan }),
-          answered: true,
-          status: 201,
-          storedText: storedTextFor(
-            { artifact: "art-plan", issue: "INFRA-5690", name: "plan.md" },
-            plan
-          ),
-        },
-      ],
-      answer: undefined,
-      families: ["claude"],
-      attesting,
-    });
+    return rule(evidence({ writes: [write(plan, "plan.md", "art-plan")], attesting }));
   };
   const task = (id: string, steps: string) =>
     `:::plan_task{#${id} steps="${steps}"}\nBuild it.\n:::\n`;

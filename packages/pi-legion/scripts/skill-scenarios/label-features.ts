@@ -1,10 +1,11 @@
 #!/usr/bin/env bun
 /** Reads a built label through its own entry; only the declaration questions use go/ast.
  * Where the plan-check takes a task's owner, it also asks the label's launch for a sub-owner's
- * launch (subOwnerLaunch). Where the composed owner prompts, or the prompts of the sub-owners the
- * label launches, name attestation, it also reads the step roles the label's daemon declares
- * (label-features.go -step-roles) and asks its plan-check which of them attest an implementation
- * task as the step after it (attestPlan).
+ * launch (subOwnerLaunch). Where the composed owner prompts name attestation, or the label launches
+ * a sub-owner, it also reads the step roles the label's daemon declares (label-features.go
+ * -step-roles). Where the owner prompts, or the prompts of the sub-owners the label launches, name
+ * attestation, it asks its plan-check which of those roles attest an implementation task as the
+ * step after it (attestPlan).
  * `label-features.ts <checkout> <cache>` prints the cached LabelFeatures file's absolute path.
  * The caller builds label-texts.sh first and supplies RIG_TEXTS_BIN. No case starts here. */
 import {
@@ -23,7 +24,13 @@ import { z } from "zod";
 import { parsedJson } from "./json-text";
 import { LabelFeatures, stepRole } from "./label-features-contracts";
 import type { Environment } from "./rebuild";
-import { LaunchAnswer, LaunchRequest, PlanAnswer, PlanRequest } from "./scored-runs-contracts";
+import {
+  LaunchAnswer,
+  LaunchRequest,
+  PlanAnswer,
+  PlanRequest,
+  positive,
+} from "./scored-runs-contracts";
 import { SubOwnerLaunchAnswer, SubOwnerLaunchRequest } from "./sub-owner-launch";
 
 const ENTRY = "packages/pi-legion/scripts/skill-scenarios/label-texts.sh";
@@ -91,7 +98,7 @@ export function attestPlan(role: string): PlanRequest {
  * plan package's builtinRoles: where, and each role's name in their order. */
 const StepRoles = z.strictObject({
   file: z.string(),
-  line: z.number().int().positive(),
+  line: positive,
   names: z.array(stepRole).min(1),
 });
 /** A refusal of a plan by the head's plan-check: its 409's body. */
@@ -203,9 +210,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
     const declarations = z
       .record(
         z.string(),
-        z.array(
-          z.strictObject({ name: z.string(), file: z.string(), line: z.number().int().positive() })
-        )
+        z.array(z.strictObject({ name: z.string(), file: z.string(), line: positive }))
       )
       .parse(
         JSON.parse(
@@ -370,6 +375,12 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         ? ""
         : ` and the sub-owner of ${subOwnerPrompts.map(({ role }) => role).join(", ")}`
     } -> exit 0${refusedSubOwners.length === 0 ? "" : `; ${refusedSubOwners.join("; ")}`}`;
+    // The step roles' declaration as read, for the attestation probes or for the sub-owners'
+    // launches alone, or that it was not read: reading it probes no plan.
+    const rolesRead =
+      stepRoles === undefined
+        ? "the step roles were not read"
+        : `${stepRoles.file}:${stepRoles.line}: builtinRoles ${stepRoles.names.join(", ")}`;
     const roles = declared("daemon", "DeploymentRolesFragment");
     const offered = entry("launch", { ...request, roles: [] });
     let launchable = false;
@@ -416,9 +427,9 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
           stepRoles: sentences.length === 0 ? null : (stepRoles?.names ?? null),
           steps: attesting?.filter((probe) => probe.attests).map((probe) => probe.role) ?? null,
           evidence: `${composed}; ${
-            stepRoles === undefined || attesting === undefined
-              ? "no sentence matches /\\battest/i; the step roles and the attesting steps were not probed"
-              : `${sentences.join(" | ")}; ${stepRoles.file}:${stepRoles.line}: builtinRoles ${stepRoles.names.join(", ")}; ${attesting.map((probe) => probe.evidence).join("; ")}`
+            attesting === undefined
+              ? `no sentence matches /\\battest/i; ${rolesRead}; no attestation plan was probed`
+              : `${sentences.join(" | ")}; ${rolesRead}; ${attesting.map((probe) => probe.evidence).join("; ")}`
           }`,
         },
       },

@@ -20,6 +20,7 @@ import { LegionPlanRegisterRequest } from "@legion/contracts/legion-api";
 import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { BLOCK_SCHEMA_FILE, blockSchemaRead } from "./block-schema";
 import { PROJECT, post, REPO, refused, register, withStandin } from "./daemon-standin-harness";
 import { type LaunchRole, OwnerCasesLaunchRequest } from "./deployment-roles";
 import { environmentOf } from "./dispatch-blocks-environment";
@@ -290,6 +291,27 @@ describe("label-tree", () => {
   });
 });
 
+/** A planted rig.sh, in a directory of its own, whose label-tree is rig.sh's own cmd_label_tree on
+ * REPO (a test's repository is not the rig's), followed by the shell lines AFTER; its path. */
+function labelTreeRig(repo: { dir: string }, ...after: string[]): string {
+  const rig = path.join(fresh("rig"), "rig.sh");
+  writeFileSync(
+    rig,
+    [
+      "#!/usr/bin/env bash",
+      "set -euo pipefail",
+      defs("fail", "label_dir", "cmd_label_tree", "label_tree_apply", "label_tree_text"),
+      `root=${repo.dir} here=${scenarios} rig_files=${scenarios} work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps`,
+      '[ "$1" = label-tree ] || fail "the planted rig has no command $1"',
+      "shift",
+      'cmd_label_tree "$@"',
+      ...after,
+      "",
+    ].join("\n")
+  );
+  return rig;
+}
+
 describe("roles-line-tree.sh", () => {
   /** The test's own temporary directory and the caller's Go caches, for label-features.go's
    * `go run`, which the run() helper's environment holds none of. */
@@ -319,20 +341,7 @@ describe("roles-line-tree.sh", () => {
    * is rig.sh's own cmd_label_tree on REPO (a test's repository is not the rig's). */
   function rolesLineTree(repo: { dir: string; commit: string }) {
     const work = fresh("work");
-    const rig = path.join(fresh("rig"), "rig.sh");
-    writeFileSync(
-      rig,
-      [
-        "#!/usr/bin/env bash",
-        "set -euo pipefail",
-        defs("fail", "label_dir", "cmd_label_tree", "label_tree_apply", "label_tree_text"),
-        `root=${repo.dir} here=${scenarios} rig_files=${scenarios} work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps`,
-        '[ "$1" = label-tree ] || fail "the planted rig has no command $1"',
-        "shift",
-        'cmd_label_tree "$@"',
-        "",
-      ].join("\n")
-    );
+    const rig = labelTreeRig(repo);
     const result = run(
       { ...RIG_STEP, part: "roles-line-tree.sh" },
       ["bash", path.join(scenarios, "roles-line-tree.sh"), "ctl-r", repo.commit, repo.dir],
@@ -460,21 +469,7 @@ describe("attestation-tree.sh", () => {
     variables: Record<string, string> = { SKILL_SCENARIOS_WORK: fresh("work") }
   ) {
     const work = variables.SKILL_SCENARIOS_WORK ?? "";
-    const rig = path.join(fresh("rig"), "rig.sh");
-    writeFileSync(
-      rig,
-      [
-        "#!/usr/bin/env bash",
-        "set -euo pipefail",
-        defs("fail", "label_dir", "cmd_label_tree", "label_tree_apply", "label_tree_text"),
-        `root=${repo.dir} here=${scenarios} rig_files=${scenarios} work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps`,
-        '[ "$1" = label-tree ] || fail "the planted rig has no command $1"',
-        "shift",
-        'cmd_label_tree "$@"',
-        after,
-        "",
-      ].join("\n")
-    );
+    const rig = labelTreeRig(repo, after);
     const result = run(
       { ...RIG_STEP, part: "attestation-tree.sh" },
       ["bash", path.join(scenarios, "attestation-tree.sh"), "ctl-a", repo.commit, repo.dir, record],
@@ -1108,9 +1103,8 @@ describe("owner_cases_session", () => {
 
   // Catches: a sub-owner's session that waits to its bound for a notice no code sends, where the
   // label's launch answer names no task, or whose stand-in serves no agent's claim, where it names
-  // no agent; and a refusal that prints the answer's values, which can hold the batch's NATS URL
-  // with its credential. Each is a rig error before the RPC session starts, naming the answer's
-  // file and its fields. The control is the sub-owner's session above, whose answer names both.
+  // no agent. Each is a rig error before the RPC session starts, naming the answer's file and the
+  // names of its fields. The control is the sub-owner's session above, whose answer names both.
   test.each([
     ["task", "NO_LAUNCH_TASK", "agent, env, published, systemPromptFile"],
     ["agent", "NO_LAUNCH_AGENT", "env, published, systemPromptFile, task"],
@@ -1866,15 +1860,7 @@ describe("owner-cases-run.ts", () => {
       capturedAnswer("/api/v1/artifacts/art-7000/text", { markdown: "# The sibling\n\nMARK-7000" }),
       capturedAnswer("/api/v1/issues/INFRA-7000/comments", []),
       issueRead("INFRA-4896", null),
-      {
-        path: "/api/v1/schema/blocks",
-        status: 200,
-        contentType: "application/json",
-        body: readFileSync(
-          path.join(root, "packages/envoy/internal/dispatch/pmdoc/schema/blocks.json"),
-          "utf8"
-        ),
-      },
+      blockSchemaRead(readFileSync(path.join(root, BLOCK_SCHEMA_FILE), "utf8")),
     ];
     // A turn before the first deploy record: neither the entry nor the bundle names a served
     // commit, so the run builds its parser at the case's own.
@@ -2102,20 +2088,14 @@ cell) echo "cell owner-cases $3 $4: 1 launches, 1 of them ended on a gateway 429
 esac
 `
     );
-    writeFileSync(
-      path.join(here, "roles-line-tree.sh"),
-      String.raw`#!/usr/bin/env bash
-printf 'roles-line-tree %s\n' "$*" >>"$SKILL_SCENARIOS_WORK/rig-calls"
+    for (const script of ["roles-line-tree", "attestation-tree"])
+      writeFileSync(
+        path.join(here, `${script}.sh`),
+        String.raw`#!/usr/bin/env bash
+printf '${script} %s\n' "$*" >>"$SKILL_SCENARIOS_WORK/rig-calls"
 mkdir -p "$SKILL_SCENARIOS_WORK/label-trees/$1/tree"
 `
-    );
-    writeFileSync(
-      path.join(here, "attestation-tree.sh"),
-      String.raw`#!/usr/bin/env bash
-printf 'attestation-tree %s\n' "$*" >>"$SKILL_SCENARIOS_WORK/rig-calls"
-mkdir -p "$SKILL_SCENARIOS_WORK/label-trees/$1/tree"
-`
-    );
+      );
     git(repo, "init", "-q");
     git(repo, "add", "-A");
     git(repo, "commit", "-qm", "the job");

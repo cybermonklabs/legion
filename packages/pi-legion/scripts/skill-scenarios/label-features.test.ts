@@ -68,9 +68,8 @@ const refused = (reasons: PlanReason[]) => ({
   status: 409,
   body: JSON.stringify({ code: "PLAN_REFUSED", error: "planted feature refusal", reasons }),
 });
-/** A planted head's refusal of an implementation task that no step attests. No head holds the
- * attestation code yet, so its words are the planted label's own; the reader takes any reason
- * that names attestation. */
+/** A planted head's refusal of an implementation task that no step attests, in the planted
+ * label's own words: the reader takes any reason that names attestation. */
 const UNATTESTED: PlanReason = {
   task: "rig-a",
   reason: "task rig-a has an implementation step that no step attests.",
@@ -519,7 +518,6 @@ test("a label whose composed owner prompts name no attestation gives steps null,
     stepRoles: attestation.stepRoles,
     steps: attestation.steps,
   }).toEqual({ present: false, stepRoles: null, steps: null });
-  expect(attestation.evidence).toContain("the step roles and the attesting steps were not probed");
   const seen = requestsSeen(fixture.entryDir);
   for (const role of PLAN_ROLES) expect(seen).not.toContainEqual(attestPlan(role));
 });

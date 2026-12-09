@@ -30,7 +30,8 @@ owner_cases_case() {
 # owner_cases_entry CASE prints the case CASE's entry of the case list, the file
 # SKILL_SCENARIOS_OWNER_CASES_LIST names, else worlds/owner-cases/cases.json (run-names.ts
 # OWNER_CASES reads the same), as one line of JSON, {case, issue, owner, tree, plans, kind, set,
-# served}, and fails when the list holds none.
+# served, links}, and fails when the list holds none. Only a case of split names links, and a case
+# of split whose turn started before the first deploy record names no served.
 owner_cases_entry() {
   local list=${SKILL_SCENARIOS_OWNER_CASES_LIST:-$here/worlds/owner-cases/cases.json}
   jq -ce --arg case "$1" 'first(.[] | select(.case == $case))' "$list" ||

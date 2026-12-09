@@ -2178,7 +2178,7 @@ test("rebuild hands the stored task text to the launcher of a case that asks for
   expect(absent).toEqual({ file: undefined });
 });
 
-// Catches: a planning case staged without a read an owner makes before its first plan (an
+// Catches: a planning case staged without a read an owner makes at the captured turn's start (an
 // ancestor, a document, the plans read, the documents list an upload reads, a comment an event
 // carries in part), the plans read sent on the token with the cut, which Dispatch refuses, or
 // without until, its answer filed under another path than the CLI's, a world staged without its
@@ -2536,7 +2536,7 @@ async function readRows(run: string): Promise<DispatchReadLine[]> {
 }
 
 // Catches: a fixed read whose path is not the one this repository's dispatch CLI sends, or a read
-// an owner makes before its first plan that the stage leaves out, so the agent's CLI meets
+// an owner makes at the captured turn's start that the stage leaves out, so the agent's CLI meets
 // REBUILD_NOT_CAPTURED; or a CLI read at the cut the stand-in does not answer from the capture.
 test("rebuild answers the real dispatch CLI's reads of a planning case from its capture", async () => {
   const commands = [

@@ -19,6 +19,7 @@ import {
   instant,
   OWNER_WALK_KINDS,
   ParserBuilt,
+  positive,
 } from "./scored-runs-contracts";
 
 /** The arms of owner-cases, `h`, `n`, `d`, `e`, `r` and `a`: owner-cases.ts ARMS gives each its
@@ -37,8 +38,8 @@ const ownerCaseName = (key: string, set: OwnerCasesSet) =>
 
 /** One case of `worlds/owner-cases/cases.json`: its name, its first planned issue, the issue the
  * owner is the architect of (the one its session's title names, "Legion architect · <key>"), the
- * root of the owner's tree, every issue whose first plan the turn wrote (the first planned issue
- * first), the kind of owner, the set, what production Dispatch served at the turn's start
+ * root of the owner's tree, every planned issue (the first planned issue first), the kind of owner,
+ * the set, what production Dispatch served at the turn's start
  * (`served`), and for a case of split the turn's own links (`links`). A root owner's tree is its
  * own issue.
  *
@@ -161,7 +162,7 @@ export const SubOwnerStart = z
     role: nonEmpty,
     session: z.uuid(),
     dir: nonEmpty,
-    writesFrom: z.number().int().positive(),
+    writesFrom: positive,
     exit: z.enum(["0", "bound"]),
   })
   .refine((start) => start.dir === `sub-owners/${start.issue}/${start.task}`, {
@@ -201,7 +202,8 @@ export type SubOwners = z.infer<typeof SubOwners>;
  * planned issue, its kind and set, the run's arm and family, the turn's start (`at`), the commit
  * the case is rebuilt at, the commit the replay's Dispatch parser was built from (`parser`,
  * dispatch-blocks.ts), which a run builds at the commit production Dispatch served at the turn's
- * start (OwnerCase `served`), the one its block schema is staged from, with the form of the glue it
+ * start (OwnerCase `served`), or at the case's own commit where the case names none, the one its
+ * block schema is staged from, with the form of the glue it
  * was built with (`glue`), the form of its docs glue (`docsGlue`) and what that commit's api and
  * model packages declare (`declares`, ParserDeclarations), the run's label's commit, tree and
  * features and the original source head's record before any control, from which alone the sets
@@ -483,5 +485,5 @@ export type CapturedRead = z.infer<typeof CapturedRead>;
  * their comments, the plans read), as the staged case holds them. */
 export const CapturedReads = z.array(CapturedRead);
 /** A document's text or one of its versions as Dispatch answers either in JSON, as far as
- * owner-cases.ts and rebuild.ts read it: its `markdown`. The rest is Dispatch's. */
+ * owner-cases.ts, rebuild.ts and split-world.ts read it: its `markdown`. The rest is Dispatch's. */
 export const DocumentText = z.looseObject({ markdown: z.string() });

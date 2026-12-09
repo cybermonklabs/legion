@@ -31,14 +31,18 @@
  * that names a fact of its own, since the fact is this one.
  */
 import { z } from "zod";
+import { BLOCK_SCHEMA_ROUTE } from "./block-schema";
 import { parsedJson } from "./json-text";
-import type { CapturedRead, OwnerCase, TurnedTask } from "./owner-cases-contracts";
+import {
+  type CapturedRead,
+  DocumentText,
+  type OwnerCase,
+  type TurnedTask,
+} from "./owner-cases-contracts";
 import type { StagedCase } from "./rebuild-case";
 import { tokenOf } from "./replay-values";
 import { fenced, listed } from "./run-files";
 
-/** The route of the block schema a run's replay serves and parses with (block-schema.ts). */
-const SCHEMA_ROUTE = "/api/v1/schema/blocks";
 /** The block schema, as far as this module reads it: the names of its typed blocks. */
 const BlockSchema = z.looseObject({ types: z.array(z.looseObject({ name: z.string() })) });
 /** An issue read, as far as this module reads it: Dispatch's issue (model.Issue). */
@@ -54,7 +58,6 @@ const IssueRead = z.looseObject({
 });
 type IssueRead = z.infer<typeof IssueRead>;
 const DocumentList = z.array(z.looseObject({ id: z.string() }));
-const DocumentText = z.looseObject({ markdown: z.string() });
 
 /** The world a case of split runs in, the issues its fact turned into tasks, and the ends of the
  * turn's own links that the turn filed, each by its key, in the order of its first link. */
@@ -98,11 +101,11 @@ export function splitWorld(kase: OwnerCase, staged: StagedCase): SplitWorld {
     return text.markdown;
   };
 
-  const schema = parsed(SCHEMA_ROUTE, BlockSchema, "block schema");
-  if (schema === undefined) throw refused(`holds no block schema (GET ${SCHEMA_ROUTE})`);
+  const schema = parsed(BLOCK_SCHEMA_ROUTE, BlockSchema, "block schema");
+  if (schema === undefined) throw refused(`holds no block schema (GET ${BLOCK_SCHEMA_ROUTE})`);
   if (!schema.types.some((type) => type.name === "plan_task"))
     throw refused(
-      `is served a block schema (GET ${SCHEMA_ROUTE}) that declares no plan_task, so no plan of the run can hold a task`
+      `is served a block schema (GET ${BLOCK_SCHEMA_ROUTE}) that declares no plan_task, so no plan of the run can hold a task`
     );
   const owner = parsed(`/api/v1/issues/${kase.owner}`, IssueRead, "issue");
   if (owner === undefined) throw refused(`holds no read of the owner's issue ${kase.owner}`);
@@ -207,8 +210,9 @@ export function splitWorld(kase: OwnerCase, staged: StagedCase): SplitWorld {
     sections.join("\n\n"),
   ].join("\n")}\n`;
   const planRoute = `/api/v1/artifacts/${planId}`;
+  const goneRoutes = [...gone];
   const dispatch = staged.dispatch.flatMap((read): CapturedRead[] => {
-    if ([...gone].some((route) => under(read.path, route))) return [];
+    if (goneRoutes.some((route) => under(read.path, route))) return [];
     if (read.path === `/api/v1/issues/${kase.owner}` && "body" in read) {
       const body = parsedJson(read.body) as IssueRead;
       return [
