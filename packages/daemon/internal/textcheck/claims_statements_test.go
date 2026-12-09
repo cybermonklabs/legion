@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk"
 )
 
@@ -34,7 +35,12 @@ var (
 // EveryClaimOfProject and EveryClaimOfProjectTx, made once for the test binary: the inventory's
 // test and the matcher's read the same walk, and only the inventory's reads its calls.
 var claimsWalk = sync.OnceValues(func() (claimwalk.Result, error) {
-	return claimwalk.Walk(*claimsRoot, "claims", "EveryClaimOfProject", "EveryClaimOfProjectTx")
+	// Under Bazel the runfiles hold links, which go refuses to embed, so go loads the checkout's copy.
+	root, err := testcheckout.Path(*claimsRoot)
+	if err != nil {
+		return claimwalk.Result{}, err
+	}
+	return claimwalk.Walk(root, "claims", "EveryClaimOfProject", "EveryClaimOfProjectTx")
 })
 
 // claimsInventory is the inventory of the statements in packages/daemon that read claims, relative
