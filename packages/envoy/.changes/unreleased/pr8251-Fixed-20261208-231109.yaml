@@ -5,4 +5,4 @@ body: |-
   A publish that fits and whose deadline has expired still returns HTTP 503 and publishes nothing.
 time: 2026-12-08T23:11:09Z
 custom:
-  Issue: payload-refusal-after-budget
+  Issue: pr8251
