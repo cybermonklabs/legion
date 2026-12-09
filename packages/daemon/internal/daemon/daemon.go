@@ -356,6 +356,12 @@ type overrides struct {
 	// on it, so a test reads what the daemon does with an event it missed. nil, in production,
 	// drops nothing.
 	dropConsumedEvent func(intake.Fact) bool
+	// failOutboxFinish answers whether the workflow's outbox's finish of row fails (outbox.finish):
+	// an error is the finish's failure, as a finish whose transaction did not commit fails, so the
+	// row is left leased and runs again once its lease lapses (outbox.settle); nil lets the finish
+	// run. A test fails the finish of the row it names, once, to read what the row's run after it
+	// does. nil, in production, fails nothing.
+	failOutboxFinish func(record.OutboxRow) error
 	// supervising hands a whole-daemon test the supervisor run built and a function that applies
 	// one fact with the workflow's own handlers (intake.ApplyFact over the workflow's pool, as the
 	// daemon's consumers, its API and its own passes apply each fact), once run has built both and
@@ -1762,6 +1768,9 @@ type plan struct {
 	// role's prompt file, which each launch reads again first (writeInstructionsCopies).
 	instructions       string
 	instructionsCopies *instructionsCopies
+	// planGuidance is the path of the daemon's copy of the owners' plan guidance, one of
+	// instructionsCopies, which each launch reads again first; "" when the configuration names none.
+	planGuidance string
 	// dispatchToken is the Dispatch bearer dispatch_token_file names; "" without Dispatch, and
 	// under dispatch_token_broker, whose credential is the daemon's own (dispatchCredential).
 	dispatchToken string
@@ -1847,8 +1856,8 @@ type plan struct {
 	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
 	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
 	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
-	// beforeOutboxStatusWrite and dropConsumedEvent are the overrides of those names; nil holds,
-	// runs, tells and drops nothing.
+	// beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are the overrides of those
+	// names; nil holds, runs, tells, drops and fails nothing.
 	holdOutbox              func(record.OutboxRow) bool
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead    func(ctx context.Context, issue string)
@@ -1856,6 +1865,7 @@ type plan struct {
 	afterSignOffStatusWrite func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
+	failOutboxFinish        func(record.OutboxRow) error
 	// streamWaitBegan is overrides.streamWaitBegan; nil runs nothing.
 	streamWaitBegan func(claim.Token)
 	// beforeDecision is overrides.beforeDecision; nil runs nothing.
@@ -1959,32 +1969,42 @@ func (p plan) writeOnIssue(ctx context.Context, issue string, post record.Messag
 	return p.enqueue(ctx, issue, post)
 }
 
-// adoptionBackgroundStalled queues an architect notice for the running report holding adoption.
-// The holding claim need not own the phase or be owed a prompt.
+// adoptionBackgroundStalled queues an architect notice for a turn, send or running report holding
+// adoption. The holding claim need not own the phase or be owed a prompt.
 func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.Claim, stall supervise.AdoptionBackgroundStall) (bool, error) {
 	if p.enqueueOnce == nil {
 		return false, nil
 	}
-	work := "background work"
-	if len(stall.Kinds) > 0 {
-		work += " (" + strings.Join(stall.Kinds, ", ") + ")"
+	var id, reason string
+	if stall.Turn {
+		// A delivery gets one turn-hold notice, even if its holder changes or a daemon restart
+		// starts its in-memory wait clock again. Background notices keep their report identity.
+		id = fmt.Sprintf("adoption-turn:%s:%s", waiting.Token, stall.DeliveryID)
+		reason = fmt.Sprintf("Phase task %s for %s still cannot adopt after waiting %s. %s currently holds adoption with a turn or send in flight. The task still waits. Let that turn or send finish, or ask the controller to stop or retry the holding claim.",
+			stall.DeliveryID, waiting.Token, stall.Age.Round(time.Second), stall.Holder)
+	} else {
+		work := "background work"
+		if len(stall.Kinds) > 0 {
+			work += " (" + strings.Join(stall.Kinds, ", ") + ")"
+		}
+		id = fmt.Sprintf("adoption-background:%s:%d:%s:%s:%s", stall.Holder, stall.HolderGeneration,
+			stall.Since.UTC().Format(time.RFC3339Nano), waiting.Token, stall.DeliveryID)
+		reason = fmt.Sprintf("Phase task %s for %s cannot adopt. %s reported %s running %s ago. End the job in that session, or ask the controller to stop or retry the claim.",
+			stall.DeliveryID, waiting.Token, stall.Holder, work, stall.Age.Round(time.Second))
 	}
-	id := fmt.Sprintf("adoption-background:%s:%d:%s:%s:%s", stall.Holder, stall.HolderGeneration,
-		stall.Since.UTC().Format(time.RFC3339Nano), waiting.Token, stall.DeliveryID)
 	return p.enqueueOnce(ctx, waiting.Issue, id, record.Notice{
 		Kind: record.WorkerBackgroundStalledNotice, Role: waiting.Role, Phase: stall.Phase,
-		Reason: fmt.Sprintf("Phase task %s for %s cannot adopt. %s reported %s running %s ago. End the job in that session, or ask the controller to stop or retry the claim.",
-			stall.DeliveryID, waiting.Token, stall.Holder, work, stall.Age.Round(time.Second)),
+		Reason: reason,
 	})
 }
 
 // prepare is every refusal that needs nothing but the configuration and the machine (readBoot's,
-// then what writes or runs something: the state directory, the instructions copy, and what the
-// runtime needs) — all before the plugin gate runs and before any agent can launch. It logs the
-// boot's one line on the deployment's private-name rules: privateNameRulesNone before readBoot,
-// the first thing that can stop the boot, where the deployment names no rule file; and the file,
-// its sha256 and its number of rules once readBoot has compiled it where it names one, since a
-// file readBoot cannot use stops the boot with its own message instead.
+// then what writes or runs something: the state directory, the instructions copy, the plan guidance
+// copy, and what the runtime needs) — all before the plugin gate runs and before any agent can
+// launch. It logs the boot's one line on the deployment's private-name rules: privateNameRulesNone
+// before readBoot, the first thing that can stop the boot, where the deployment names no rule
+// file; and the file, its sha256 and its number of rules once readBoot has compiled it where it
+// names one, since a file readBoot cannot use stops the boot with its own message instead.
 func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	getenv := o.getenv
 	if getenv == nil {
@@ -2010,7 +2030,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		return plan{}, fmt.Errorf("construct role prompts: %w", err)
 	}
 
-	copies, instructions, err := writeInstructionsCopies(cfg, reads, log)
+	copies, instructions, planGuidance, err := writeInstructionsCopies(cfg, reads, log)
 	if err != nil {
 		return plan{}, err
 	}
@@ -2043,14 +2063,14 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	}
 	p := plan{
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(), deploymentApps: deploymentApps(cfg.Roles),
-		project: reads.project, operatorToken: reads.operatorToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies,
+		project: reads.project, operatorToken: reads.operatorToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, controllerRetry: controllerRetry, stopBudget: stop,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
-		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite,
+		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		fleetAlerts: o.fleetAlerts,
 		totalsClock: totalsClock,
@@ -2890,7 +2910,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error),
 	mergedHeads func(ctx context.Context, issue string) ([]string, error)) specs {
 	return specs{
-		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, secrets: p.secrets, prompts: p.prompts,
+		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, planGuidance: p.planGuidance, secrets: p.secrets, prompts: p.prompts,
 		roleOf:          cfg.RoleOf,
 		rolePromptFiles: cfg.RolePromptFiles,
 		identity:        p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
@@ -4663,8 +4683,8 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	}
 	// The slots reading names the cap beside the slots in use, and reads each holder's roles
 	// through the statement the tick's own reading reads them through, the one that holds when a
-	// suspended or a retired claim stopped and what start of each role is on its way: each start
-	// row the outbox holds, a role's first included, and a released pod's wake
+	// suspended or a retired claim stopped and what start of each claim is on its way: each start
+	// row the outbox holds that names the claim, and a released pod's wake of it
 	// (record.Store.HolderClaims).
 	holderClaims, err := records.HolderClaims(ctx, tx, s.projectToken)
 	if err != nil {

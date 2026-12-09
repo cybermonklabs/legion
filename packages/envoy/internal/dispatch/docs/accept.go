@@ -83,7 +83,7 @@ func acceptedCode(tree *pmdoc.Node, with string, at pmdoc.TextblockAt, match pmd
 // document-level parser failure can.
 func insideAsk(at pmdoc.TextblockAt) bool {
 	for _, ancestor := range at.Ancestors {
-		if ancestor.Type == "ask" {
+		if pmdoc.TypeWaitsOnPerson(ancestor.Type) {
 			return true
 		}
 	}
@@ -156,7 +156,7 @@ func acceptRefusal(before, after *pmdoc.Node, match pmdoc.Range, at pmdoc.Textbl
 		advice := "reject the suggestion, or delete the " + holder + " in the document"
 		if len(at.Ancestors[0].Children) > 1 {
 			advice = "reject the suggestion, since the rest of the " + holder + " cannot be written without this paragraph"
-			if _, err := pmdoc.DeleteBlock(before, blockID(at.Node)); err == nil {
+			if _, err := pmdoc.DeleteBlock(before, at.Node.ID()); err == nil {
 				advice = "reject the suggestion, or delete the paragraph in the document, which leaves the rest of the " + holder
 			}
 		}
@@ -173,9 +173,11 @@ func acceptRefusal(before, after *pmdoc.Node, match pmdoc.Range, at pmdoc.Textbl
 
 // padCutTables pads each table in the document-level blocks a splice changed, from before to after
 // (matchedBlocks), to its width (pmdoc.PadTables), as the browser editor's table plugin pads a
-// table after any change, spending budget, the accept's or reject's.
-func padCutTables(after *pmdoc.Node, found matchBlocks, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
-	return pmdoc.PadTables(after, found.first, found.lastAfter(after), budget)
+// table after any change, spending budget, the accept's or reject's. cut is what the splice made of
+// the rows it took cells from (pmdoc.SpliceCut), which keep the plugin's placement; every other
+// short row takes its cells at its end.
+func padCutTables(after *pmdoc.Node, found matchBlocks, cut pmdoc.CutRows, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
+	return pmdoc.PadTables(after, found.first, found.lastAfter(after), cut, budget)
 }
 
 // padsLikeTheBrowser reports whether an accept may pad the tables its splice cut: whether the

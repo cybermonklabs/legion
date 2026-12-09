@@ -1,10 +1,12 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 
 import {
+  AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
   AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_LIMITS,
+  AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_SUBJECT_PREFIX,
 } from "../src/agent-stream";
 import {
@@ -1045,10 +1047,10 @@ const DispatchAsOfFilledThroughHeader = ${JSON.stringify(DISPATCH_AS_OF_FILLED_T
 const SessionHeartbeat = ${SESSION_HEARTBEAT_MS} * time.Millisecond
 const SessionLiveWindow = ${SESSION_LIVE_WINDOW_MS} * time.Millisecond
 
-// SessionClaimStale is how long a session's role claim may go unrefreshed before a reader treats
-// the process that wrote it as gone, which allows three missed heartbeats at SessionHeartbeat.
-// Generated from SESSION_CLAIM_STALE_MS in packages/contracts so session.ClaimStaleAfter and the
-// Legion daemon's copy of it, which times its last re-hold of a notice, are one number.
+// SessionClaimStale is the claim-staleness duration the Legion daemon reads through
+// sessiontiming.ClaimStale for noticeReholdDelays to time its last re-hold of a notice. Listener
+// freshness uses the session registry's live/gone windows instead. Generated from
+// SESSION_CLAIM_STALE_MS in packages/contracts.
 const SessionClaimStale = ${SESSION_CLAIM_STALE_MS} * time.Millisecond
 
 // ListenerCallTimeout is how long one attempt of an envoy-client call waits for the listener,
@@ -1259,6 +1261,13 @@ func GhostWisprSubject(sessionId string, kind string) string {
 // "notifications." deliberately: that family is what the notification stream captures, so every
 // frame travels over core NATS and the bus retains none of it.
 const AgentStreamSubjectPrefix = ${JSON.stringify(AGENT_STREAM_SUBJECT_PREFIX)}
+
+const (
+	AgentStreamProtocol = ${AGENT_STREAM_PROTOCOL}
+	AgentStreamHistoryCursorBytes = ${AGENT_STREAM_HISTORY_CURSOR_BYTES}
+	AgentStreamHistoryMessages = ${AGENT_STREAM_LIMITS.historyMessages}
+	AgentStreamHistoryBytes = ${AGENT_STREAM_LIMITS.historyBytes}
+)
 
 // The live stream's stop timeout and limits, shared with the session and the viewer.
 // Turn IDs and reasons are counted as Unicode code points.
@@ -1792,11 +1801,11 @@ const outputs = [
     rendered: renderBlockSchemaGo(blockSchema),
     language: "go",
   },
-  {
-    path: resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_tools_generated.go"),
-    rendered: renderDispatchTools(),
-    language: "go",
-  },
+  ...Object.entries(renderDispatchTools()).map(([name, rendered]) => ({
+    path: resolve(import.meta.dir, "../../envoy/internal/contracts", name),
+    rendered,
+    language: "go" as const,
+  })),
   {
     path: resolve(import.meta.dir, "../src/block-schema.generated.ts"),
     rendered: renderBlockSchemaTypes(blockSchema),
@@ -1831,6 +1840,28 @@ const outputs = [
     language: "go",
   },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
+
+// Removed tools and the old aggregate must not survive a regeneration.
+const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/contracts");
+// The web image starts without Go output directories.
+// Check mode must remain read-only.
+if (!process.argv.includes("--check")) {
+  mkdirSync(toolDirectory, { recursive: true });
+}
+const expectedTools = new Set(
+  Object.keys(renderDispatchTools()).map((name) => resolve(toolDirectory, name))
+);
+const toolRoot = process.env.GEN_GO_CHECK_ROOT
+  ? resolve(process.env.GEN_GO_CHECK_ROOT, "packages/envoy/internal/contracts")
+  : toolDirectory;
+for (const name of new Bun.Glob("dispatch_tool*_generated.go").scanSync(toolRoot)) {
+  if (expectedTools.has(resolve(toolDirectory, name))) continue;
+  const path = resolve(toolRoot, name);
+  if (process.argv.includes("--check")) {
+    throw new Error(`${path} is stale: remove it with bun run gen:go`);
+  }
+  rmSync(path);
+}
 const fmt = Bun.which("gofmt");
 
 // `--check` pipes each Go render through gofmt and compares every render with the committed

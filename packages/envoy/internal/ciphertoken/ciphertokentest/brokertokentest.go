@@ -2,16 +2,17 @@
 // broker-token check's: the secrets broker's introspection route, answering what the test says
 // each token is, and a caller holding one key, whose proofs come from the producer a real caller
 // uses (internal/cipher/helper's DPoP transport) rather than from a second signer written beside
-// the test. Two are a GoogleAccount's: a Compute Engine metadata server, and IAM Service Account
-// Credentials' generateIdToken. It also reads the golden file of the answers to a token narrowed
-// to reading (NarrowedAnswers), which the broker's test and every reader's test hold to. It is an
-// ordinary package rather than a _test.go file so the suites that drive each — internal/ciphertoken's
-// own and internal/dispatch/api's for the check, internal/ciphertoken's own and
-// internal/cipher/judge's for the account, and every reader of a narrowed token for the golden
-// file — read one copy; Go cannot share test-only code across packages.
+// the test. The introspection stand-in also answers the broker's project-repositories read, which
+// an edge listener makes. Two are a GoogleAccount's: a Compute Engine metadata server, and IAM
+// Service Account Credentials' generateIdToken. The broker's token endpoint (TradeBroker) mints a
+// session's token at each trade and introspects it back. It also reads the golden file of the
+// answers to a token narrowed to reading (NarrowedAnswers), which the broker's test and every
+// reader's test hold to. It is an ordinary package rather than a _test.go file so the suites that
+// drive each — internal/ciphertoken's own and internal/dispatch/api's for the check, the listener's
+// for the project-repositories read, internal/ciphertoken's own and internal/cipher/judge's for the
+// account, cmd/natsprobe's for the trade, and every reader of a narrowed token for the golden file
+// — read one copy; Go cannot share test-only code across packages.
 package ciphertokentest
-
-//ci:reads packages/envoy/internal/ciphertoken/testdata/narrowed-answers.json narrowedAnswersFile joins ../testdata/narrowed-answers.json from this file's own path, which NarrowedAnswers reads for every reader's test
 
 import (
 	"crypto/ecdsa"
@@ -35,11 +36,15 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // StubBroker is the secrets broker's introspection route: it answers what the test has said each
 // token is, counts the introspections so a test can prove how many reached it, and keeps every
-// Authorization it was presented so a test can prove Dispatch authenticated as itself.
+// Authorization it was presented so a test can prove Dispatch authenticated as itself. It is also
+// the broker's GET /v1/project-repositories, as an edge listener reads it: the repositories the
+// test has said each project's issues resolve to, 403 PROJECT_NOT_LISTED for a project it has said
+// nothing of, and the refusal the test asks for in place of every answer while it asks for one.
 type StubBroker struct {
 	// Server is the stub's own server. Its URL is the broker URL a verifier is built on, and a
 	// test closes it to prove what a broker that answers nothing is answered with.
@@ -50,15 +55,36 @@ type StubBroker struct {
 	raw     map[string]string
 	written map[string]func(http.ResponseWriter)
 	bearers []string
+	// repositories is each project's answer of the project-repositories read (Repositories), and
+	// repositoriesRefusal the status and code every such read is answered with while it is not
+	// zero (RefusesRepositories).
+	repositories        map[string][]string
+	repositoriesRefusal repositoriesRefusal
 
 	introspections atomic.Int64
 }
 
+// repositoriesRefusal is the answer a StubBroker gives every project-repositories read in place of
+// the repositories: status and the broker's code.
+type repositoriesRefusal struct {
+	status int
+	code   string
+}
+
+// ProjectRepositoriesPath is the broker's route of the repositories a project's issues resolve to,
+// asked as ?project=<KEY> (internal/cipher/api's projectRepositories).
+const ProjectRepositoriesPath = "/v1/project-repositories"
+
 // NewStubBroker serves the stub until the test ends.
 func NewStubBroker(t testing.TB) *StubBroker {
 	t.Helper()
-	broker := &StubBroker{answers: map[string]ciphertoken.Introspection{}, raw: map[string]string{}, written: map[string]func(http.ResponseWriter){}}
+	broker := &StubBroker{answers: map[string]ciphertoken.Introspection{}, raw: map[string]string{}, written: map[string]func(http.ResponseWriter){},
+		repositories: map[string][]string{}}
 	broker.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == ProjectRepositoriesPath {
+			broker.answerRepositories(w, r)
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != ciphertoken.IntrospectPath {
 			http.Error(w, "not the introspection route", http.StatusNotFound)
 			return
@@ -87,6 +113,47 @@ func NewStubBroker(t testing.TB) *StubBroker {
 	}))
 	t.Cleanup(broker.Server.Close)
 	return broker
+}
+
+// answerRepositories answers a project-repositories read as the broker does: the one project
+// ?project= names, {"project", "repositories"} for a project the test gave repositories, [] for
+// none, and the broker's {"code", "error"} for a project it gave nothing (403 PROJECT_NOT_LISTED) or
+// while it asks for a refusal (RefusesRepositories).
+func (b *StubBroker) answerRepositories(w http.ResponseWriter, r *http.Request) {
+	project := r.URL.Query().Get("project")
+	b.mu.Lock()
+	refusal := b.repositoriesRefusal
+	repositories, listed := b.repositories[project]
+	b.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	switch {
+	case refusal.status != 0:
+		w.WriteHeader(refusal.status)
+		_ = json.NewEncoder(w).Encode(map[string]string{"code": refusal.code, "error": "the stub broker refuses every project-repositories read"})
+	case !listed:
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]string{"code": "PROJECT_NOT_LISTED", "error": "the stub broker was given no repositories of this project"})
+	default:
+		_ = json.NewEncoder(w).Encode(map[string]any{"project": project, "repositories": repositories})
+	}
+}
+
+// Repositories makes the broker answer project's project-repositories read with repositories,
+// each as owner/name, from the next read on; none answers [] for a project whose issues resolve
+// to no repository.
+func (b *StubBroker) Repositories(project string, repositories ...string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.repositories[project] = append([]string{}, repositories...)
+}
+
+// RefusesRepositories makes the broker answer every later project-repositories read status with
+// the broker's code, as it answers a read of Dispatch that failed (503 REPOSITORIES_UNKNOWN); a
+// status of 0 answers the repositories again.
+func (b *StubBroker) RefusesRepositories(status int, code string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.repositoriesRefusal = repositoriesRefusal{status: status, code: code}
 }
 
 // Says makes the broker answer answer for token. A token nothing says anything about is answered
@@ -199,7 +266,7 @@ var narrowedAnswersFile = sync.OnceValues(func() ([]byte, error) {
 	if !ok {
 		return nil, errors.New("this test binary carries no path for brokertokentest.go")
 	}
-	return os.ReadFile(filepath.Join(filepath.Dir(file), "..", "testdata", "narrowed-answers.json"))
+	return os.ReadFile(filepath.Join(filepath.Dir(testcheckout.Runfile(file)), "..", "testdata", "narrowed-answers.json"))
 })
 
 // NarrowedAnswers is the broker's answer for a token narrowed to reading, by the kind of trade

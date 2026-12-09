@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -103,7 +104,7 @@ var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{
 // its publish fails it on its flush or its acknowledgement, with no mark, and is counted. What
 // this cannot see is a shutdown path that holds such a forward before its publish, behind a lock
 // say: that forward would carry the mark. A change to the shutdown path or to
-// bus.Client.StartRequestStoredTo is read against this test for that case.
+// bus.Client.StartRequestStoredWithin is read against this test for that case.
 func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 	t.Parallel()
 	binary := heldWindowsListenerBinary(t)
@@ -371,20 +372,11 @@ type listenerProcess struct {
 // to its environment, and kills it when the test ends if it is still running. It serves on a
 // loopback port the kernel chose and the test holds from that moment, which the process inherits
 // as ENVOY_LISTEN_FD and serves on, so no other program can take the port before it serves. PORT
-// names the same port, which the listener checks against the socket.
+// names the same port, which the listener checks against the socket (listenertest.Start).
 func startListenerProcess(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {
 	t.Helper()
-	held := cmdtest.HoldPort(t)
-	cmd := exec.Command(binary)
-	cmd.Env = append([]string{
-		"PORT=" + strconv.Itoa(held.Port),
-		"ENVOY_LISTEN_HOST=127.0.0.1",
-		"ENVOY_MACHINE_ID=" + machineID,
-		"NATS_URLS=" + uri,
-		"ENVOY_API_TOKEN=" + listenerTestToken,
-	}, env...)
-	held.Pass(cmd, "ENVOY_LISTEN_FD")
-	return &listenerProcess{Process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port}
+	listener := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: uri, MachineID: machineID, Token: listenerTestToken, Env: env})
+	return &listenerProcess{Process: listener.Process, port: listener.Port}
 }
 
 // A harness that holds the port hands the listener the listening socket and sets neither

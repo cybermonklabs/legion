@@ -3,14 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -28,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -39,7 +35,7 @@ import (
 const daemonAccount = "system:serviceaccount:example-ns:example-daemon"
 
 // armedAtCall records what fake held armed at a stub's last call, which the auth service makes
-// while a decision is under way. A nil fake records nothing.
+// while a decision is under way: the trade broker's introspection, and the service token's read.
 type armedAtCall struct {
 	fake    *clocktest.Fake
 	mu      sync.Mutex
@@ -62,62 +58,16 @@ func (a *armedAtCall) lastDecision() []time.Time {
 	return a.decided
 }
 
-// broker is a stub token endpoint that mints tok-N for each trade, bound to the key the trade's
-// DPoP proof embeds, for the session the trade names: the binding the auth service's Introspect
-// reads back, which expires an hour past now's present. It records what fake held armed at each
-// introspection (armedAtCall).
-type broker struct {
+// introspection is the trade broker's introspection that records what fake held armed at each
+// call (armedAtCall).
+type introspection struct {
 	armedAtCall
-	mu     sync.Mutex
-	bound  map[string]oauthwire.Introspection
-	server *httptest.Server
-	now    clock.Clock
+	broker *ciphertokentest.TradeBroker
 }
 
-// newBroker is a broker stamping on now, recording fake's armed moments where fake is not nil.
-func newBroker(t *testing.T, now clock.Clock, fake *clocktest.Fake) *broker {
-	t.Helper()
-	b := &broker{armedAtCall: armedAtCall{fake: fake}, bound: map[string]oauthwire.Introspection{}, now: now}
-	b.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		header, _, _ := strings.Cut(r.Header.Get("DPoP"), ".")
-		raw, err := base64.RawURLEncoding.DecodeString(header)
-		if err != nil {
-			http.Error(w, "no proof", http.StatusBadRequest)
-			return
-		}
-		var fields struct {
-			JWK jose.JSONWebKey `json:"jwk"`
-		}
-		if err := json.Unmarshal(raw, &fields); err != nil {
-			http.Error(w, "no key", http.StatusBadRequest)
-			return
-		}
-		sum, err := fields.JWK.Thumbprint(crypto.SHA256)
-		if err != nil {
-			http.Error(w, "no thumbprint", http.StatusBadRequest)
-			return
-		}
-		require.NoError(t, r.ParseForm())
-		b.mu.Lock()
-		token := fmt.Sprintf("tok-%d", len(b.bound)+1)
-		b.bound[token] = oauthwire.Introspection{
-			Active: true, Session: r.PostForm.Get(oauthwire.FormSession), Person: "person@example.com",
-			ClientID: ciphertoken.ExchangeClientID, ProjectScope: ciphertoken.ProjectScopePerson,
-			Thumbprint: base64.RawURLEncoding.EncodeToString(sum), ExpiresAt: b.now.Now().Add(time.Hour).Unix(),
-		}
-		b.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": token, "token_type": "DPoP", "expires_in": 3600})
-	}))
-	t.Cleanup(b.server.Close)
-	return b
-}
-
-func (b *broker) introspect(_ context.Context, token string) (oauthwire.Introspection, error) {
-	b.record()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.bound[token], nil
+func (i *introspection) introspect(ctx context.Context, token string) (oauthwire.Introspection, error) {
+	i.record()
+	return i.broker.Introspect(ctx, token)
 }
 
 // platformToken is an unsigned JWT naming account, issued at and living life, which the stub
@@ -198,7 +148,8 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 	fake := clocktest.New(at)
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
-	stub := newBroker(t, fake, fake)
+	stub := ciphertokentest.NewTradeBroker(t, fake)
+	introspections := &introspection{armedAtCall{fake: fake}, stub}
 	tokens := &serviceTokens{armedAtCall{fake: fake}}
 	dir := t.TempDir()
 	write := func(name, text string) string {
@@ -211,13 +162,13 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 	service, err := natscallout.Start(t.Context(), natscallout.Settings{
 		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
-	}, natscallout.Deps{Introspect: stub.introspect, ServiceToken: tokens.read, Now: fake.Now, Clock: fake, Log: slog.New(slog.DiscardHandler)})
+	}, natscallout.Deps{Introspect: introspections.introspect, ServiceToken: tokens.read, Now: fake.Now, Clock: fake, Log: slog.New(slog.DiscardHandler)})
 	require.NoError(t, err)
 	t.Cleanup(service.Close)
 	require.NoError(t, service.Ready(testwait.Context(t)))
 
 	environment := map[string]string{
-		cipherclient.BrokerURLVar:        stub.server.URL,
+		cipherclient.BrokerURLVar:        stub.Server.URL,
 		cipherclient.IdentityVar:         cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar: write("pod-token", "pod-token"),
 		cipherclient.SessionVar:          "ses_a",
@@ -235,7 +186,7 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 		decided func() []time.Time
 	}{
 		{"a session's own channel", []string{"--subscribe", "notifications.envoy.deliver.ses_a"}, exitServed,
-			[]string{"connected as session/ses_a", "served notifications.envoy.deliver.ses_a"}, stub.lastDecision},
+			[]string{"connected as session/ses_a", "served notifications.envoy.deliver.ses_a"}, introspections.lastDecision},
 		{"another session's channel", []string{"--subscribe", "notifications.envoy.deliver.ses_b"}, exitRefused,
 			[]string{"connected as session/ses_a", `refused: Permissions Violation for Subscription to "notifications.envoy.deliver.ses_b"`}, nil},
 		{"no credential", []string{"--no-credential", "--subscribe", "notifications.envoy.deliver.ses_a"}, exitNotAdmitted,
@@ -314,11 +265,11 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 // refused nothing. The control is the probe printing cipherclient's error without that hint.
 func TestNatsprobeNamesTheCredentialsAHubWithNoAuthServiceTakes(t *testing.T) {
 	_, url := testnats.Start(t)
-	stub := newBroker(t, clock.Real(), nil)
+	stub := ciphertokentest.NewTradeBroker(t, clock.Real())
 	pod := filepath.Join(t.TempDir(), "pod-token")
 	require.NoError(t, os.WriteFile(pod, []byte("pod-token"), 0o600))
 	environment := map[string]string{
-		cipherclient.BrokerURLVar:        stub.server.URL,
+		cipherclient.BrokerURLVar:        stub.Server.URL,
 		cipherclient.IdentityVar:         cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar: pod,
 		cipherclient.SessionVar:          "ses_a",
