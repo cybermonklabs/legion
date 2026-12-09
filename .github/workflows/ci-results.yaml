@@ -89,6 +89,7 @@ jobs:
           cache: false
       # go-envoy-test, the envoy module's test binaries, which ci-caches.yaml fills on main. Restore
       # only: rule 19 (c) admits no save in this file but formal-models' fuzz corpus.
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -193,6 +194,7 @@ jobs:
           cache: false
       # go-envoy-test, the envoy module's test binaries, which ci-caches.yaml fills on main. Restore
       # only: rule 19 (c) admits no save in this file but formal-models' fuzz corpus.
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -236,6 +238,7 @@ jobs:
             exit 1
           fi
       # why: .github/ci-notes/ci-caches.md#the-elan-home
+      # Before any step that writes a path it names: a restore after one replaces what it wrote.
       - id: elan-cache
         if: steps.select.outputs.lean == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -256,6 +259,7 @@ jobs:
       # depths, for a run one of whose models fuzzes. The key holds the run and its attempt, which
       # no entry holds yet, so the restore reads the newest entry of the prefix, and its log names
       # that entry's key and size.
+      # Before any step that writes a path it names: a restore after one replaces what it wrote.
       - id: fuzz-restore
         if: steps.select.outputs.fuzz == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -52,6 +52,8 @@ on:
         options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
         default: default
   workflow_call:
+  # The daily run of every job a merge group can run, at main's tip, with no Bazel selection. The
+  # deployment reads these runs by this file and the event `schedule`, so the trigger stays here.
   schedule:
     # 16:37 UTC: an hour with few merge-group runs and no other daily schedule, and off the
     # hour, since GitHub's load at the start of an hour can delay or drop a scheduled run.

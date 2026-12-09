@@ -89,6 +89,7 @@ jobs:
       # versions, so a run whose module files main has already filled restores an entry built from
       # the same versions. The live step below is a Bazel run, whose test binaries Bazel's caches
       # hold; the host go its tests run reads this entry.
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -168,6 +169,7 @@ jobs:
       # go-envoy-infra, the entry envoy-infra-go restores, under the same key: ci-caches.yaml's
       # envoy-infra job fills it with both vets, the host go builds of the two vet targets below.
       # The race tests are a Bazel run, whose objects Bazel's caches hold.
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

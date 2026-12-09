@@ -382,6 +382,7 @@ jobs:
       # NATS floor test below runs `go build`, whose modules are read-only files tar cannot replace,
       # so a restore after it logged 1,139 `Cannot open: File exists` lines and `Cache not found`
       # (job 138186405808). That build now reads this entry too.
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       #
       # The runner's architecture comes before the OS in this family's key, where the other Go
       # families put it after: the entry holds go-licenses, a program of the runner that built it,

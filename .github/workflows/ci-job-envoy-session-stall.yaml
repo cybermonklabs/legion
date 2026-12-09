@@ -95,6 +95,7 @@ jobs:
           cache: false
       # go-envoy: the listener and natsd build below uses the same cache as envoy-e2e-local's
       # e2e-local.sh.
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

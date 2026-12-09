@@ -177,6 +177,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -208,6 +209,7 @@ jobs:
       # and a pull request's only by that pull request, so such entries filled the repository's
       # cache (25 entries, 12.2 GB on 2026-11-23) and evicted entries other jobs read. A run whose
       # release main has not built yet (a release tagged since the last push to main) builds it below.
+      # Before any step that writes a path it names: a restore after one replaces what it wrote.
       - name: Restore the previous build
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -236,6 +238,7 @@ jobs:
           fi
           echo "commit=$FIRST_ROLLOUT_COMMIT" >> "$GITHUB_OUTPUT"
       # Restored only, as the previous build is: ci-caches.yaml's dispatch-builds job fills it on main.
+      # Before any step that writes a path it names: a restore after one replaces what it wrote.
       - name: Restore the first-rollout build
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -460,6 +463,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

@@ -77,6 +77,7 @@ jobs:
       # The newest entry of the family, which the builds below compile on.
       # why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
       # why: .github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - id: go-daemon
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -156,6 +157,7 @@ jobs:
 
       # The newest entry of the family, which the script below builds on, found as the daemon
       # job's restore finds its own.
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - id: go-notices
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -221,6 +223,7 @@ jobs:
           cache: false
 
       # The newest entry of the family, found as the daemon job's restore finds its own.
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - id: go-envoy
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -288,6 +291,7 @@ jobs:
           cache: false
 
       # The newest entry of the family, found as the daemon job's restore finds its own.
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - id: go-envoy-test
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -387,6 +391,7 @@ jobs:
           cache: false
 
       # The newest entry of the family, found as the daemon job's restore finds its own.
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - id: go-envoy-smoke
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -449,6 +454,7 @@ jobs:
           token: ''
           cache: false
 
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - id: go-envoy-race
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -519,6 +525,7 @@ jobs:
           cache: false
 
       # The module cache the vet reads, from go-envoy's newest entry, as envoy-go-build has it.
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -528,6 +535,7 @@ jobs:
           restore-keys: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
 
       # The newest entry of the family, found as the daemon job's restore finds its own.
+      # Before any step that writes a path it names: a restore after one replaces what it wrote.
       - id: go-envoy-darwin-vet
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -598,6 +606,7 @@ jobs:
           token: ''
           cache: false
 
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - id: go-browser-binaries
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

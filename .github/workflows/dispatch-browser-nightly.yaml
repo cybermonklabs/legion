@@ -143,6 +143,7 @@ jobs:
           cache: false
       # Restored only: the harness builds the Dispatch server, which this job needs and no job
       # of this family saves a cache for.
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

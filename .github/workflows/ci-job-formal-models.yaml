@@ -146,6 +146,7 @@ jobs:
           token: ''
           cache: false
       # why: .github/ci-notes/ci-caches.md#the-elan-home
+      # Before any step that writes a path it names: a restore after one replaces what it wrote.
       - id: elan-cache
         if: matrix.model.lean
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -165,6 +166,7 @@ jobs:
         if: matrix.model.fuzz
         id: fuzz-cache
         run: printf 'path=%s/fuzz\n' "$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+      # Before any step that writes a path it names: a restore after one replaces what it wrote.
       - name: Restore the Go fuzz corpus
         id: fuzz-restore
         if: matrix.model.fuzz

@@ -88,6 +88,7 @@ jobs:
           token: ''
           cache: false
       # Restore the native test binaries' objects and modules, including the builds tests start.
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -257,6 +258,7 @@ jobs:
       # among them, which ci-caches.yaml fills. This job's tests are Bazel runs, whose test
       # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step
       # and the builds its tests start.
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -383,6 +385,7 @@ jobs:
       # among them, which ci-caches.yaml fills. This job's tests are Bazel runs, whose test
       # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step
       # and the builds its tests start (counted test binaries).
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -544,6 +547,7 @@ jobs:
       # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step
       # and the builds its tests start (go vet targets, cmdtest), and the test binaries of the five
       # packages database-skips.test.sh runs a go test on.
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -715,6 +719,7 @@ jobs:
       # among them, which ci-caches.yaml fills. This job's tests are Bazel runs, whose test
       # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step
       # and the builds its tests start (dev-stack.sh's eight commands, cmdtest).
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

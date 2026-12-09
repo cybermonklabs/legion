@@ -93,6 +93,7 @@ jobs:
           token: ''
           cache: false
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -210,6 +211,7 @@ jobs:
           token: ''
           cache: false
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -314,6 +316,7 @@ jobs:
           token: ''
           cache: false
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -419,6 +422,7 @@ jobs:
           token: ''
           cache: false
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

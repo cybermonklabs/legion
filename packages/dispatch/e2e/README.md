@@ -124,8 +124,9 @@ the SPA first, or the Playwright command itself, as in
 which builds nothing. Playwright stops the harness
 when the run ends, a Ctrl-C included, and exits with its own status.
 
-For a spec you add or change, the applicable browser CI checks
-must pass at the head to prove the change.
+For a spec you add or change, the browser CI checks that run it must pass at the head to prove
+the change: `dispatch-browser-pr` on a pull request, and `dispatch-browser` under the
+`lane:dispatch_browser` label and in the merge queue.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a

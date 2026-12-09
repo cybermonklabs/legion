@@ -126,6 +126,7 @@ jobs:
       # it. This step restores go-docs off main by the prefix too, and on main by the exact key
       # alone. The save-cache input names the one caller that writes the entry, and that caller
       # is docs-pages.yaml.
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - id: go-cache
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
