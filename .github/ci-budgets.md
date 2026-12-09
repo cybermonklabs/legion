@@ -48,16 +48,15 @@ The index read carries `-o APT::Update::Error-Mode=any`, which makes a failed in
 without it retry_fetch has nothing to retry.
 A bound is per attempt, so a step's `timeout-minutes` is a sum of them fitted within its job's limit, as the Budgets note of this note sets out.
 .github/workflows/ci-caches.yaml, which fills the families the Caches paragraph of .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs lists, carries the same rule at every download of its own.
-Each `bun install --frozen-lockfile` step is named for the command it runs, which is the handle .github/scripts/ci_job_reads.py's bun_job cites a frozen install by.
+Each surviving native `bun install --frozen-lockfile` step retries through `.github/scripts/ci-retry.sh` at 180 s per attempt.
 Two lanes prove all of it against the fault it answers, rather than by reading, the jobs of .github/workflows/ci-job-download-retry.yaml, which ci.yaml's one download-retry job calls:
 download-retry runs each of those sites — a curl of a release asset, install-omp's curl of its release archive through `retry_fetch` (a `mise install` until main's #4877), `bun add`, `bun install --frozen-lockfile`, `go mod download`, `bunx playwright install` and a `gh api` read
 — behind .github/scripts/ci-fault-proxy.py, once with the proxy refusing for 60 s and then serving, where every site must recover, and once with it accepting the connection and sending nothing, where every site must end at its own bound instead of hanging;
 download-retry-images, download-retry-images-apk and download-retry-images-worker do the same for the inline retries of the four Dockerfiles: download-retry-images builds the Envoy and held-port images and the browser image in its `browser` and `browser-apt` runs, download-retry-images-apk builds the Envoy and held-port images on alpinelinux.org alone as the legs of one matrix (`envoy-apk` and `heldport-apk`), and download-retry-images-worker builds the worker image once for each leg of its matrix.
 The lanes are one ci.yaml job, gated on the download_retry output, and each lane is gated in that file on an input its caller fills from its own output, download_retry_sites or download_retry_images:
 ci.yaml already calls close to as many unique reusable workflows as `.github/scripts/check-workflow-files.sh#CALL_LIMIT` allows, and a separate file for each lane would spend another call under that limit.
-Their gates declare the retry loop, the fault, the rig and the composite actions or Dockerfiles whose own downloads run under that fault, and nothing those downloads read:
-a manifest, a lockfile, a pin or a module file moves what comes down the wire, not whether it survives a faulting host.
-So the download_retry_sites filter holds no bun_install and no go_workspace anchor, no pin and no worker Dockerfile.
+Their step-file declaration (target //.github/ci/jobs:download-retry_steps in .github/ci/jobs/BUILD.bazel) holds the retry loop, the fault proxy, the rig, the composite actions, the four Dockerfiles, and runtime inputs such as packages/envoy/go.mod.
+That declaration records what the jobs read; it does not admit the manual-only caller through Bazel graph reach.
 The job that proves a version is the one that builds with it.
 The lanes, 118.6 minutes at the 90th percentile of the successful runs of dispatch://INFRA-1545's pull request (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), run in a hand-started run alone, since R3 of dispatch://INFRA-4858/spec bars a pull-request job of 45 minutes or more:
 `gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true` starts all four jobs, with ci.yaml and ci-job-download-retry.yaml as they stand at that ref, and off main its ci-ok reports as `ci-ok (dispatch)`.
@@ -154,9 +153,8 @@ a composite action writes that line to the job's log, which no later step reads.
 The tool-fallback job's comment about the Actions cache holds here too:
 the wrapper passes no-cache for every job whose id starts with `tool-fallback`, so no call of it in this job can be served by the cache either, on any event and any ref.
 The npm half takes ~/.bun/bin away before its install all the same, so no Bun the healthy half left behind satisfies it.
-The `tool_fallback` filter selects this job, as it selects that one:
-both drive the same actions over the same manifest through the same helper, so one filter decides both and neither can drift from the other.
-This job's `if:` tests that filter's output and no other, which is where ci-ok reads that the filter selects it (.github/scripts/ci-ok-classes.jq), and .github/ci-gates/tool-fallback-arm.py holds a gate of its own on it for what this job reads.
+The `tool_fallback` output selects this job as it selects `tool-fallback`: both drive the same actions over the same manifest through the same helper, so one output decides both and neither can drift from the other.
+This job's `if:` tests that output and no other, which is where ci-ok reads its class (.github/scripts/ci-ok-classes.jq), and its Bazel unit `tool-fallback-arm/tool-fallback-arm` declares `//.github/ci/jobs:tool-fallback-arm_steps`.
 After the Bun halves it proves the other arm64 rows the same way (main's #4313, and main's #5988 for gotestsum-aarch64): crane-aarch64, changie-aarch64, gotestsum-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once from its release asset and once under the fault, where each must read its ghcr copy and each install's own 504 is read after a probe of its own (the called file's comments say how).
 Those faulted installs read the copies the ci-images job fills, so this job needs that job for order and carries `!cancelled()`, as tool-fallback does and for the reason that job's comment gives.
 

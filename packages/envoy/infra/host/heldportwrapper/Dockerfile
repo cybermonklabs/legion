@@ -43,10 +43,11 @@ RUN permanent='^(WARNING: fetching [^ ]+|ERROR: [^ ]+): HTTP (401|403|404): '; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
     && retry 420 "apk add" apk add --no-cache git
 
-# The module builds in the workspace of packages/envoy/infra/go.work, as the envoy-infra-go job
-# builds it, which settles the two modules' requirements. Both modules are copied whole, so a new
-# import of the wrapper builds with no edit to this file; Dockerfile.dockerignore beside this file
-# leaves out what no build compiles.
+# The module builds in module mode, from its go.mod and go.sum and the Envoy module its replace
+# names: the root go.work, which binds the two in CI, is outside this context, and `go work sync`
+# keeps each module's go.mod at the versions that workspace resolves, so both builds take the same
+# ones. Both modules are copied whole, so a new import of the wrapper builds with no edit to this
+# file; Dockerfile.dockerignore beside this file leaves out what no build compiles.
 COPY packages/envoy /src/packages/envoy
 # The build's modules come down first, under the retry: five attempts, the fifth starting 150 s
 # after the first, each attempt bounded at 600 s, which is what the two modules' zips cost from the

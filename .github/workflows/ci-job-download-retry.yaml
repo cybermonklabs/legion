@@ -536,8 +536,7 @@ jobs:
           --outcome ${{ steps.stall-go.outcome }} --attempts 5 --floor 150 --budget 1155
 
       # The stalled install above left no node_modules, and `bunx playwright install` is the
-      # playwright this workspace locks. So the install is made once, unfaulted, for it: this is
-      # the step .github/scripts/ci_job_reads.py's bun_job cites this job's install by.
+      # playwright this workspace locks, so the install is made once, unfaulted, for it.
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 7310 s (run 47242151038) leaves 158 min.

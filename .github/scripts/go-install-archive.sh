@@ -5,19 +5,15 @@
 # them: what actions/setup-go does with `go-download-base-url: https://go.dev/dl`, `token: ''` and
 # `cache: false`, from the same source.
 #
-# Why not setup-go: ci.yaml's changes job and ci-caches-changes.yaml's fill of its cache entries
-# read the toolchain only in that job, and setup-go spent 4.1 s of its 7 s copying the unpacked
-# tree into the runner's tool cache, which nothing reads after the job (job 139712493810: the
-# unpack ended 2.4 s into the step, "Successfully cached go" came at 6.5 s). This script took 2.1 s
-# on the same runner, the listing, the download, the digest and the unpack together (job
-# 139866053159, 11:07:40.38Z to its `go version` line at 11:07:42.46Z).
-# .github/ci-notes/ci.md#the-changes-job-computes-its-filters-when-it-runs says what the job needs
-# it for.
+# Its caller is the Kubernetes Job that tools/models/internal/buildjob writes (job.go's script): a
+# plain container with no actions/setup-go, which points GITHUB_ENV and GITHUB_PATH at files of its
+# scratch directory and RUNNER_TEMP at that directory, and reads the two files back before it
+# builds the models command with this Go.
 #
 # GOTOOLCHAIN=local is written first, before anything can fail, as setup-go writes it: a failed
 # install then leaves the job either no go at all or the image's own go, which refuses the version
-# go.mod names rather than fetching it, and in both the generation's go commands fail and the
-# filters fall open (ci-filters-generate.sh). The PATH entry is written only once the toolchain
+# go.mod names rather than fetching it, and in both the go commands after it fail. The PATH entry
+# is written only once the toolchain
 # runs.
 #
 # The archive is downloaded to a file and checked against the sha256 go.dev lists for that file
@@ -33,6 +29,8 @@
 # linux-amd64, read the same day. So the listing takes at most 5 x (15 + 5) + 150 = 250 s and the
 # archive 5 x (60 + 5) + 150 = 475 s, 725 s together, which each step that runs this holds in its own
 # limit.
+# The model Job's activeDeadlineSeconds leaves 1,800 s beyond the model's own budget
+# (tools/models/internal/buildjob/job.go), which also contains these fetches.
 set -euo pipefail
 
 echo "GOTOOLCHAIN=local" >>"${GITHUB_ENV:?GITHUB_ENV must name the env file of the runner}"

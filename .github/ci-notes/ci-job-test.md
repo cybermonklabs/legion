@@ -11,25 +11,30 @@ ci.yaml's job of each id calls this workflow and passes its own id as `job`, and
 Each caller keeps `needs: changes` and the whole `if:` that decides whether its job runs, so the called workflow's `if:` only picks which of the two that is.
 The two share a file because ci.yaml already calls as many reusable workflows as .github/scripts/check-workflow-files.sh allows it (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 
-The split is for the filters.
-Each job's filter names this file beside ci.yaml, so a change to these steps selects these two jobs alone, where a change to ci.yaml selects every job.
+On a pull request a change to this file runs the reached targets of `tooling-checks` and, where
+admitted, `test`; `ci-job-test.yaml` keeps these steps out of `ci.yaml` so `ci.yaml` stays within
+its size cap.
 
-The two are the halves of what was one job, and no step of either reads the event or a label: each step runs wherever its job runs, but those gated on their own filter.
-tooling-checks builds and checks this repository's own tooling: the Claude Code plugin build and its build-input list, the changelog fold, the guides' layout, and the lint and typecheck of the script directories that are no workspace.
-Those are build, lint and typecheck checks, which run on a pull request whatever their time.
-test runs the tests: the `*.test.sh` harness of each script under .github/scripts (and of scripts/daemon-contract-order.sh and scripts/red-at-base.sh), the Bun suites of scripts/ and the live proofs' libraries.
-Its `test` output is held back on a pull request without the label lane:test, so it runs in the merge queue (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+The two are the halves of what was one job, and no step of either reads the event or a label:
+`tooling-checks` is a Bazel-selected job whose `tooling-checks/tooling-checks` unit runs its
+reached targets through `.github/actions/bazel-test` (the Claude Code plugin build and build-input
+list, the changelog fold, the guides' semantic line breaks and typecheck, and the lint and
+typecheck of the script directories that are no workspace).
+Those are build, lint and typecheck checks, which run on a pull request when Bazel reaches them.
+`test` is a complete native fallback with no per-step filter gates: on every admitted run (in the
+merge queue, on a branch dispatch, or on a pull request carrying `lane:test`,
+.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), it runs its
+complete set of native harnesses and suites — the `*.test.sh` harnesses under `.github/scripts`,
+`bazel/`, and `scripts/` (`daemon-contract-order.test.sh` and `red-at-base.test.sh`), the Bun
+suites of `scripts/` and `scripts/e2e/lib`, the Python unittest suite in `scripts/search-measure`,
+and `.github/scripts/check-go-work-sum.sh`.
 
-The daemon's Go tests, which the test job used to carry, are .github/workflows/ci-job-daemon-go.yaml's; the session message-wait suite, the one step here that needed a database, is .github/workflows/ci-job-sessions-script.yaml's, and no step of either job needs one now; and check-private-names-port.test.sh, the one harness here that built a binary of this head - so the only one whose reads were a whole Go closure on the test filter - is .github/workflows/ci-job-private-names-port.yaml's.
+The daemon's Go tests are `.github/workflows/ci-job-daemon-go.yaml`'s; the session message-wait
+suite is `.github/workflows/ci-job-sessions-script.yaml`'s; and `check-private-names-port.test.sh`,
+which builds `legion` from this head, is `.github/workflows/ci-job-private-names-port.yaml`'s.
 
-Each harness step of the test job, and tooling-checks' guides step, runs behind a filter of its own, which names that harness and the script it tests: so a change to one script runs one harness instead of all of them.
-A step of a called workflow cannot read `needs.changes.outputs.<name>` - inside a reusable workflow the only context carrying a caller's value is `inputs` - so each calling job of ci.yaml hands this file one input, `matched-filters`: the paths filter's own list of the filters that matched, or `all` on a run that selects every job and on one whose filters fell open.
-Each gated step reads its own filter out of it, `inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"<filter>"')`, the quotes matching one whole name of the list, and `.github/scripts/check-ci-filters.sh` resolves that through the caller's `with:` and holds the step to that shape (its rule 23).
-A gate added here costs ci.yaml nothing (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates).
-
-ci.yaml keeps both jobs running when `changes` did not succeed, "so this buys signal", and the list is empty then.
-So each gated step reads `changes-result` too and runs whenever `changes` failed, which is what the job did before the gates were written; lint spells the same term for its own two steps.
-A gated step added here takes all three terms.
+`ci.yaml` keeps both jobs running when `changes` did not succeed (`needs.changes.result != 'success'`),
+so neither relies on `changes` to run fail-open.
 
 Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of ci.yaml ends.
 `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
@@ -87,23 +92,28 @@ The test job's script harnesses, from its step "Test release scripts" on, are ea
 fakes that mostly waits on its fakes' answers, polls and deadlines rather than computing: as one
 step after another they were 366 s of this job's 638 s median (n=416 green pull-request jobs,
 2026-11-22, when the job held the plugin build, lints and typechecks tooling-checks holds now)
-while the runner's other cores idled. Each step keeps its name and its gate and hands its harness
-to .github/scripts/harness-pool.sh, which queues it and returns; the harnesses run beside each
-other, no more at once than the runner has cores, and beside the Bun steps after them, and "Wait
-for the script harnesses and judge them", the job's last step but the record upload and the ci-ok
-report, is their verdict and prints each one's log. A harness that needs an earlier step is queued
-after it: release-push.test.sh after install-changie, disk_watch.test.sh after the user-namespace
-sysctl, check-ci-filters.test.sh, ci-router-carry.test.sh, go-cache-working-set.test.sh,
-testcontainers_links.test.sh, go-legs.test.sh, check-go-work-sum.test.sh, go-cpu.test.sh and
-red-at-base.test.sh after setup-go.
+while the runner's other cores idled. Three harnesses run directly on the step's shell before the
+pool starts (gh-read.test.sh, dispatch-browser-run-reads.test.sh, and harness-pool.test.sh),
+and ci-retry.test.sh and ci-fault-proxy.test.sh also run directly on the step's shell. Each
+pooled step hands its harness to .github/scripts/harness-pool.sh, which queues it and returns;
+the harnesses run beside each other, no more at once than the runner has cores, and beside the Bun
+steps after them, and "Wait for the script harnesses and judge them", the job's last step before
+the uploads and the ci-ok report, is their verdict and prints each one's log. A harness that needs
+an earlier step is queued after it: release-push.test.sh after install-changie,
+disk_watch.test.sh after the user-namespace sysctl, the Go-using harnesses (red-at-base.test.sh,
+go-cache-working-set.test.sh, testcontainers_links.test.sh, go-legs.test.sh,
+check-go-work-sum.test.sh, go-cpu.test.sh, check-legion-release-paths.test.sh,
+release-build-legion.test.sh, and ci-router-outputs.test.sh) after setup-go and its retried
+Go module download, and the selector and cache harnesses (ci-workflow-rules.test.sh,
+fetch-main-history.test.sh, cache-superseded.test.sh, bazel/bazel-select.test.sh,
+bazel/coverage-list.test.sh, and bazel/cache-fill.test.sh) after setup-bazel.
 
 ## The live proofs' libraries step
 
-The test job's step "Test the live proofs' libraries" (`e2e-lib-tests`) runs after setup-go, since
-held-port.test.ts builds the real envoy-listener and hands it a held socket; and after the
-harnesses above it are queued, so they run beside it rather than after it
-(check-ci-filters.test.sh alone took 100 s in run 45107561644's test job). nats-image.test.ts and
-worker-tar.test.ts are left out: lint runs both on every run, whether or not the test job runs.
+The test job's step "Test the live proofs' libraries" (`e2e-lib-tests`) runs after `setup-go`,
+since `held-port.test.ts` builds the real envoy-listener and hands it a held socket, and after the
+pooled harnesses above it are queued, so they run beside it rather than after it. `nats-image.test.ts` and
+`worker-tar.test.ts` are left out: lint runs both on every run, whether or not the test job runs.
 The root package.json's test:e2e-lib holds the run, so CI and every local or pod runner use one
 command (bun run hands it the --path-ignore-patterns after the script's own words): --timeout
 bounds each row, and each beforeEach or afterEach hook, at 200 s, in place of Bun's default of 5 s

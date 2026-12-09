@@ -3,8 +3,6 @@ name: CI caches
 # why: .github/ci-notes/ci-caches.md#why-a-workflow-of-its-own-fills-the-caches-on-a-push-to-main
 # why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
 
-# A push to main writes the default branch's cache scope; a dispatch fills by hand, or, with
-# `only: dispatch-builds`, the Dispatch builds alone after a release. No `paths:`.
 # why: .github/ci-notes/ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths
 on:
   push:
@@ -12,34 +10,27 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: >-
-          dispatch-builds runs the two Dispatch build jobs alone, as release_publish asks after a
-          release; all runs every job.
+        description: all (every job), dispatch-builds (Dispatch builds only), or bazel (Bazel fill only).
         type: choice
-        options: [all, dispatch-builds]
+        options: [all, dispatch-builds, bazel]
         default: all
 
-# One running fill per ref and `only` value, never cut short: a cancelled run saves nothing.
 # why: .github/ci-notes/ci-caches.md#one-fill-at-a-time-per-ref-and-no-cancellation
 concurrency:
   group: ci-caches-${{ github.ref }}-${{ inputs.only || 'all' }}
   cancel-in-progress: false
 
-# Read-only, but for the four *-superseded jobs, which take `actions: write` to delete entries.
-# why: .github/ci-notes/ci-caches.md#why-four-jobs-alone-may-delete-entries
+# why: .github/ci-notes/ci-caches.md#why-the-superseded-jobs-alone-may-delete-entries
 permissions:
   contents: read
 
-# A go command falls through to the source on ANY error from proxy.golang.org, and checks the
-# bytes against go.sum (each ci-job-*.yaml file's env block says why).
 env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # go-daemon: typecheck's build on both legs, daemon-go's on the x86_64 leg.
   # why: .github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg
   daemon:
-    if: inputs.only != 'dispatch-builds'
+    if: (inputs.only || 'all') == 'all'
     strategy:
       fail-fast: false
       matrix:
@@ -48,8 +39,6 @@ jobs:
     # why: .github/ci-notes/ci-caches.md#the-daemon-jobs-budget
     timeout-minutes: 90
     outputs:
-      # The key each leg saved, under its architecture's name, for refill-superseded: a matrix
-      # job's outputs are combined from its legs, and one both legs set holds the last leg's.
       go-daemon-x64: ${{ steps.saved.outputs.go-daemon-x64 }}
       go-daemon-arm64: ${{ steps.saved.outputs.go-daemon-arm64 }}
     steps:
@@ -65,7 +54,6 @@ jobs:
           token: ''
           cache: false
 
-      # The newest entry of the family, which the builds below compile on.
       # why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
       # why: .github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -78,7 +66,6 @@ jobs:
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
 
-      # The modules the builds below compile, downloaded once and retried before them.
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
         # 5 x (180 + 5) + 150 = 1075 s -> 18 min.
@@ -91,13 +78,11 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-daemon-working-set"
 
-      # Both legs: typecheck is this family's one arm64 reader. Its darwin vet is left out.
       - name: Build what typecheck builds of the daemon module
         run: go vet -tags e2e ./...
         working-directory: packages/daemon
 
-      # The x86_64 leg alone. The race packages are ci_job_reads.py's DAEMON_RACE_PACKAGES, which
-      # check-ci-filters.sh holds this line to; the test binaries are compiled, never run.
+      # x86_64 only: host-go race objects for daemon-go forced-order targets (Bazel caches hold race units).
       - name: Build what daemon-go builds of the daemon module
         if: runner.arch == 'X64'
         run: |
@@ -124,15 +109,13 @@ jobs:
           KEY: ${{ steps.go-daemon.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-daemon-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-notices: lint's notices step, on lint's runner, its key naming the architecture first.
   # why: .github/ci-notes/ci-caches.md#what-the-go-notices-fill-builds
   notices:
-    if: inputs.only != 'dispatch-builds'
+    if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci-caches.md#the-notices-jobs-budget
     timeout-minutes: 90
     outputs:
-      # The key this job saved, named by its architecture as the other fills' outputs are.
       go-notices-arm64: ${{ steps.saved.outputs.go-notices-arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -147,8 +130,6 @@ jobs:
           token: ''
           cache: false
 
-      # The newest entry of the family, which the script below builds on, found as the daemon
-      # job's restore finds its own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-notices
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -160,7 +141,6 @@ jobs:
           key: go-notices-${{ runner.arch }}-${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: go-notices-${{ runner.arch }}-${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}-
 
-      # The modules the notices script builds, downloaded once and retried before it.
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules the notices script builds
         # 3 x (5 x (180 + 5) + 150) = 3225 s -> 54 min.
@@ -171,12 +151,9 @@ jobs:
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
           retry_fetch "packages/envoy/infra's Go modules" 180 -- go -C packages/envoy/infra mod download
 
-      # As the daemon job's step of this name: the script's builds mark what they use.
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-notices-working-set"
 
-      # lint's notices step's own script, not a copy of its loops, so a target lint gains is
-      # warmed here too.
       - name: Write every Go release archive's third-party notices and cross-build the commands
         # why: .github/ci-notes/ci-caches.md#the-notices-step-whose-script-the-gate-does-not-read
         # 674 + 1075 + 3325 = 5074 s -> 85 min (seven syntactic leak_guard call sites charged).
@@ -202,10 +179,9 @@ jobs:
           KEY: ${{ steps.go-notices.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-notices-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy: the listener and natsd, one leg per runner its readers use.
   # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet
   envoy:
-    if: inputs.only != 'dispatch-builds'
+    if: (inputs.only || 'all') == 'all'
     strategy:
       fail-fast: false
       matrix:
@@ -214,7 +190,6 @@ jobs:
     # why: .github/ci-notes/ci-caches.md#the-envoy-and-envoy-test-jobs-budgets
     timeout-minutes: 10
     outputs:
-      # The key each leg saved, named by family and architecture as the daemon job's are.
       go-envoy-x64: ${{ steps.go-envoy-saved.outputs.go-envoy-x64 }}
       go-envoy-arm64: ${{ steps.go-envoy-saved.outputs.go-envoy-arm64 }}
     steps:
@@ -230,7 +205,6 @@ jobs:
           token: ''
           cache: false
 
-      # The newest entry of the family, found as the daemon job's restore finds its own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-envoy
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -241,7 +215,6 @@ jobs:
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
 
-      # The module the build below compiles, downloaded once and retried before it.
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
         # 5 x (180 + 5) + 150 = 1075 s -> 18 min.
@@ -281,7 +254,7 @@ jobs:
   # every build that writes what it restores.
   # why: .github/ci-notes/ci-caches.md#why-go-envoy-test-is-filled-in-a-job-of-its-own
   envoy-test:
-    if: inputs.only != 'dispatch-builds'
+    if: (inputs.only || 'all') == 'all'
     strategy:
       fail-fast: false
       matrix:
@@ -327,23 +300,16 @@ jobs:
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
 
-      # As the daemon job's first step of the script, for the builds below: the entry saved holds
-      # go-envoy's objects too, built here.
       - name: Mark the restored build cache's entries unused until the go-envoy-test builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-test-working-set"
 
-      # The envoy job's build of the same name, so this entry holds those objects too.
       - name: Build the listener and natsd of the envoy module
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
         working-directory: packages/envoy
 
-      # envoy-go's set, its natslive step's five packages among it, each binary built and started
-      # as envoy-go's go test does; `-run '^$'` runs no test, so no Postgres or image is needed.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
-        run: |
-          go test -count=1 -run '^$' ./...
-          go test -count=1 -run '^$' -tags natslive ./internal/testnats/ ./internal/bus/ ./internal/cipher/natscallout/ ./natsgrant/ ./cmd/listener/
+        run: go test -count=1 -run '^$' ./...
         working-directory: packages/envoy
 
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-agent-secrets
@@ -376,17 +342,13 @@ jobs:
           KEY: ${{ steps.go-envoy-test.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-test-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy-smoke: what ci.yaml's envoy-smoke compiles, on ubuntu-24.04, its one runner - the
-  # smoke test in packages/envoy's own workspace, and envoy-infra's host live tests and plugin in
-  # the infra module's go.work.
   # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
   envoy-smoke:
-    if: inputs.only != 'dispatch-builds'
+    if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-jobs-budget
     timeout-minutes: 30
     outputs:
-      # The key this job saved, named by family and architecture as the other fills' are.
       go-envoy-smoke-x64: ${{ steps.saved.outputs.go-envoy-smoke-x64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -401,7 +363,6 @@ jobs:
           token: ''
           cache: false
 
-      # The newest entry of the family, found as the daemon job's restore finds its own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-envoy-smoke
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -412,9 +373,6 @@ jobs:
           key: go-envoy-smoke-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: go-envoy-smoke-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
 
-      # Both workspaces the builds below compile in, the root go.work and packages/envoy/infra's
-      # own, downloaded once and retried before the first, after the restore, which would
-      # otherwise unpack over what the download wrote.
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
         # 2 x (5 x (180 + 5) + 150) = 2150 s -> 36 min.
@@ -427,14 +385,10 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-smoke-working-set"
 
-      # envoy-smoke's three go commands, each in its own directory and workspace: the two test
-      # binaries started as that job's go test starts them, running no test, and the plugin's
-      # packages, built without the job's `-ldflags`.
       # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
-      - name: Build and start the smoke and live test binaries, running no test, and build the plugin
+      - name: Build the systemroots probe and the envoy-infra plugin
         run: |
-          (cd packages/envoy && go test -count=1 -run '^$' -tags smoke ./internal/smoke/)
-          (cd packages/envoy/infra && go test -count=1 -run '^$' -tags pulumilive ./host/)
+          (cd packages/envoy && CGO_ENABLED=0 go build -buildvcs=false -o "$RUNNER_TEMP/systemroots" ./internal/smoke/systemroots)
           (cd packages/envoy/infra && go build -o "$RUNNER_TEMP/pulumi-resource-envoy-infra" ./cmd/pulumi-resource-envoy-infra)
 
       - name: Delete the build cache's entries the builds did not use
@@ -453,11 +407,9 @@ jobs:
           KEY: ${{ steps.go-envoy-smoke.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-smoke-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy-race: the race build of envoy's race lane (ci_job_reads.py's ENVOY_RACE_LANE) and the
-  # program pg-connection-ceiling.sh runs, on ubuntu-24.04-arm, the lane's runner.
   # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
   envoy-race:
-    if: inputs.only != 'dispatch-builds'
+    if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci-caches.md#the-envoy-race-jobs-budget
     timeout-minutes: 20
@@ -486,8 +438,6 @@ jobs:
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
 
-      # The modules the builds below compile, downloaded once and retried before them, after the
-      # restore, which would otherwise unpack over what the download wrote.
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
         # 5 x (180 + 5) + 150 = 1075 s -> 18 min.
@@ -499,8 +449,7 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-race-working-set"
 
-      # The lane's packages in ENVOY_RACE_LANE's order (check-ci-filters.sh holds this line to
-      # it), each test binary built and started as the lane's go test does, running no test.
+      # Host-go race objects for envoy-go-race forced-order targets and sizing program (Bazel holds race units).
       - name: Build what the envoy race lane builds
         run: |
           go test -count=1 -race -run '^$' ./internal/dispatch/delivery/... ./internal/dispatch/store/... ./internal/bus/ ./cmd/listener/ ./internal/store/ ./internal/session/ ./internal/kvwatch/... ./natscred/ ./internal/cipher/natscallout/ ./internal/oidc/ ./internal/testnats/ ./internal/dispatch/api/ ./internal/dispatch/docs/
@@ -523,16 +472,13 @@ jobs:
           KEY: ${{ steps.go-envoy-race.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-race-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy-darwin-vet: envoy-go-build's darwin vet, in a build cache directory of its own, on
-  # ubuntu-24.04, envoy-go-build's runner.
   # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds
   envoy-darwin-vet:
-    if: inputs.only != 'dispatch-builds'
+    if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-caches.md#the-envoy-darwin-vet-jobs-budget
     timeout-minutes: 30
     outputs:
-      # The key this job saved, named by family and architecture as the other fills' are.
       go-envoy-darwin-vet-x64: ${{ steps.saved.outputs.go-envoy-darwin-vet-x64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -547,7 +493,6 @@ jobs:
           token: ''
           cache: false
 
-      # The module cache the vet reads, from go-envoy's newest entry, as envoy-go-build has it.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -557,7 +502,6 @@ jobs:
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
 
-      # The newest entry of the family, found as the daemon job's restore finds its own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-envoy-darwin-vet
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -566,7 +510,6 @@ jobs:
           key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
 
-      # The modules the vet reads, downloaded once and retried before it.
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
         # 5 x (180 + 5) + 150 = 1075 s -> 18 min.
@@ -575,14 +518,11 @@ jobs:
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
 
-      # As the daemon job's first step of the script, over the vet's own build cache.
       - name: Mark the restored darwin build cache's entries unused until the vet uses them
         env:
           GOCACHE: ${{ runner.temp }}/go-build-darwin
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-darwin-vet-working-set"
 
-      # envoy-go-build's vet, env and script as that step has them, so the entry holds each tag set
-      # it vets; check-ci-filters.sh holds that step to ci_job_reads.py's darwin_vet_script.
       - name: Vet the envoy module for darwin, as envoy-go-build does
         env:
           GOCACHE: ${{ runner.temp }}/go-build-darwin
@@ -610,10 +550,9 @@ jobs:
           KEY: ${{ steps.go-envoy-darwin-vet.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-darwin-vet-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-browser-binaries: what dispatch-browser.yaml's binaries job compiles, and nothing else.
   # why: .github/ci-notes/ci-caches.md#the-go-browser-binaries-family
   browser-binaries:
-    if: inputs.only != 'dispatch-builds'
+    if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-caches.md#the-browser-binaries-jobs-budget
     timeout-minutes: 20
@@ -624,11 +563,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # The binaries job's Go: its restore-keys carry no Go version, and of the architecture only
-      # runner.arch, not the one whose Go setup-go installs (that Go's default GOARCH changes the
-      # key of every object), so rule 25 of check-ci-filters.sh holds this step's go-version-file,
-      # go-version, go-download-base-url and architecture to that job's, before each step the two
-      # jobs pair.
+      # Rule 17 holds this setup-go equal to `.github/workflows/dispatch-browser.yaml#binaries`.
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -660,8 +595,8 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-browser-binaries-working-set"
 
-      # The binaries job's two steps' texts, in its directory (rule 25 of check-ci-filters.sh
-      # holds both sides to the texts ci_job_reads.py's BINARIES_FILLS gives).
+      # The binaries job's two steps' texts, in its directory (rule 17 of check-workflow-files.sh
+      # holds both sides to the texts ci_workflow_rules.py's BINARIES_FILLS gives).
       - name: Build the binaries the browser suite runs, as the binaries job does
         run: |
           mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
@@ -692,64 +627,10 @@ jobs:
           KEY: ${{ steps.go-browser-binaries.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-browser-binaries-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # why: .github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores
-  bazel:
-    if: inputs.only != 'dispatch-builds'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30 # Gazelle's 195 s cold build plus a fresh runner's fetches
-    outputs:
-      bazel-repository-arm64: ${{ steps.saved.outputs.bazel-repository-arm64 }}
-      bazel-disk-lint-arm64: ${{ steps.saved.outputs.bazel-disk-lint-arm64 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # why: .github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores
-      - uses: ./.github/actions/setup-bazel
-        with:
-          job: lint
-
-      # why: .github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores
-      - name: Build Gazelle as lint runs it, with no test, and keep what the build used
-        run: |
-          stamp="$RUNNER_TEMP/bazel-fill-stamp"
-          mkdir -p /tmp/legion-bazel/repository-cache /tmp/legion-bazel/disk-cache
-          touch "$stamp"
-          bazel build --config=ci //:gazelle
-          find /tmp/legion-bazel/disk-cache -type f ! -newer "$stamp" -delete
-          find /tmp/legion-bazel/repository-cache -mindepth 3 -maxdepth 3 -type d | while IFS= read -r entry; do
-            [ "$entry/file" -nt "$stamp" ] || rm -rf -- "$entry"
-          done
-          du -sh /tmp/legion-bazel/repository-cache /tmp/legion-bazel/disk-cache | tee -a "$GITHUB_STEP_SUMMARY"
-
-      # why: .github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/legion-bazel/repository-cache
-          key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/legion-bazel/disk-cache
-          key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[lint]-${{ github.sha }}
-
-      - name: Name the keys this job saved by its architecture
-        id: saved
-        env:
-          REPOSITORY: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
-          DISK: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[lint]-${{ github.sha }}
-        run: |
-          echo "bazel-repository-${RUNNER_ARCH,,}=$REPOSITORY" >>"$GITHUB_OUTPUT"
-          echo "bazel-disk-lint-${RUNNER_ARCH,,}=$DISK" >>"$GITHUB_OUTPUT"
-
-  # The entries of go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race,
-  # go-envoy-darwin-vet, go-browser-binaries and lint's two Bazel caches that the fills above replaced,
-  # deleted once each fill has saved its new one, three a leg at most, each read and each delete
-  # through the one retry at 30 s an attempt.
   # why: .github/ci-notes/ci-caches.md#the-refill-superseded-job
   refill-superseded:
-    needs: [daemon, notices, envoy, envoy-test, envoy-smoke, envoy-race, envoy-darwin-vet, browser-binaries, bazel]
-    if: ${{ !cancelled() && inputs.only != 'dispatch-builds' }}
+    needs: [daemon, notices, envoy, envoy-test, envoy-smoke, envoy-race, envoy-darwin-vet, browser-binaries]
+    if: ${{ !cancelled() && (inputs.only || 'all') == 'all' }}
     strategy:
       fail-fast: false
       matrix:
@@ -765,8 +646,6 @@ jobs:
           - { job: envoy-race, family: go-envoy-race, arch: arm64 }
           - { job: envoy-darwin-vet, family: go-envoy-darwin-vet, arch: x64 }
           - { job: browser-binaries, family: go-browser-binaries, arch: x64 }
-          - { job: bazel, family: bazel-repository, arch: arm64 }
-          - { job: bazel, family: bazel-disk-lint, arch: arm64 }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:
@@ -774,8 +653,6 @@ jobs:
     permissions:
       actions: write
     steps:
-      # For .github/scripts/cache-superseded.sh and the ci-retry.sh and gh-read.sh it sources: this
-      # repository is public, so the checkout needs no scope beyond the one the deletes need.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs[matrix.job].outputs[format('{0}-{1}', matrix.family, matrix.arch)] != ''
         with:
@@ -783,9 +660,6 @@ jobs:
           persist-credentials: false
       - name: Delete this ref's entries of the family that the new one supersedes
         if: needs[matrix.job].outputs[format('{0}-{1}', matrix.family, matrix.arch)] != ''
-        # Its own retry arithmetic, which is cache-superseded.sh's: the list and the three deletes
-        # a run makes at most, 325 + 3 x 325 = 1300 s -> 22 min.
-        # Each ladder includes its attempts' five-second kill graces.
         timeout-minutes: 4 # cut: other 10 s (run 47472447812); floor rule: .github/ci-budgets.md#the-budgets-note
         env:
           GH_TOKEN: ${{ github.token }}
@@ -797,30 +671,23 @@ jobs:
           STEP_TIMEOUT_MINUTES: 4 # equals timeout-minutes
         run: .github/scripts/cache-superseded.sh commit "$FAMILY"
 
-  # architecture-check-<os>-<arch>-go<version>-<hash>: the action restores and saves it itself.
   # why: .github/ci-notes/ci-caches.md#the-architecture-check-and-spec-check-families
   architecture-check:
-    if: inputs.only != 'dispatch-builds'
+    if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04
-    # The action takes seconds: 13 s with its own Go download and a cache miss, in ci.yaml's
-    # envoy-go-checks of run 43553309875, the job envoy-go-build was then a part of.
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # Its own retry arithmetic, which is the action's: the Go modules at the module bound,
-      # 5 x (180 + 5) + 150 = 1075 s, beside the 13 s the action measured on a cache miss (the job's
-      # comment above says what that figure holds), 13 + 1075 = 1088 s -> 19 min.
       - name: Fill the architecture-check action's cache and check main's notes
         uses: ./.github/actions/architecture-check
         timeout-minutes: 14 # cut: other 27 s (run 47470383253); floor rule: .github/ci-budgets.md#the-budgets-note
 
-  # spec-check-<os>-<arch>-go<version>-<hash>, filled as architecture-check fills its own.
   # why: .github/ci-notes/ci-caches.md#the-architecture-check-and-spec-check-families
   spec-check:
-    if: inputs.only != 'dispatch-builds'
+    if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -828,20 +695,15 @@ jobs:
         with:
           persist-credentials: false
 
-      # Its own retry arithmetic, which is the action's: the Go modules at the module bound,
-      # 5 x (180 + 5) + 150 = 1075 s, beside the 47 s the fetch and the build took on empty caches in a
-      # 2-CPU pod (.github/scripts/build-envoy-command.sh's header), 47 + 1075 = 1122 s -> 19 min.
       - name: Fill the spec-check action's cache and check main's spec files
         uses: ./.github/actions/spec-check
         timeout-minutes: 14 # cut: other 25 s (run 47472447812); floor rule: .github/ci-budgets.md#the-budgets-note
         with:
           allow-empty: 'true'
 
-  # go-envoy-infra, on the infra module's Go, one leg per runner, its key carrying the hash of the
-  # module files it builds from.
   # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
   envoy-infra:
-    if: inputs.only != 'dispatch-builds'
+    if: (inputs.only || 'all') == 'all'
     strategy:
       fail-fast: false
       matrix:
@@ -849,8 +711,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     outputs:
-      # The key each leg looked up, and whether it filled it, under its architecture's name, for
-      # envoy-infra-superseded.
       key-x64: ${{ steps.leg.outputs.key-x64 }}
       filled-x64: ${{ steps.leg.outputs.filled-x64 }}
       key-arm64: ${{ steps.leg.outputs.key-arm64 }}
@@ -874,11 +734,9 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('packages/envoy/infra/go.work', 'packages/envoy/infra/go.work.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum') }}
+          key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
           lookup-only: true
 
-      # The lookup's key and whether this leg fills it, as the job's outputs name them: RUNNER_ARCH
-      # is X64 or ARM64, lowercased here.
       - name: Name this leg's key by its architecture
         id: leg
         env:
@@ -889,7 +747,6 @@ jobs:
           echo "key-$arch=$KEY" >>"$GITHUB_OUTPUT"
           echo "filled-$arch=$FILLED" >>"$GITHUB_OUTPUT"
 
-      # The infra module's workspace, downloaded once and retried before the vet and the builds.
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
         if: steps.go-envoy-infra.outputs.cache-hit != 'true'
@@ -899,8 +756,7 @@ jobs:
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy/infra's Go modules" 180 -- go -C packages/envoy/infra mod download
 
-      # The readers' builds, compiled and not run. check-ci-filters.sh holds the arm64 leg to
-      # scripts/race-unit.sh compile and to no race build of its own.
+      # Host-go vets and x86_64 test binaries (race and natslive are Bazel runs).
       - name: Build what envoy-infra-build and envoy-infra-go build
         if: steps.go-envoy-infra.outputs.cache-hit != 'true'
         run: |
@@ -909,16 +765,11 @@ jobs:
           while IFS= read -r flag; do
             GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
           done <<< "$flags"
-          if [ "$RUNNER_ARCH" = ARM64 ]; then
-            scripts/race-unit.sh compile
-          else
+          if [ "$RUNNER_ARCH" = X64 ]; then
             go test -c -o /dev/null ./...
           fi
-          go test -c -o /dev/null -tags natslive ./core/ ./seed/ ./gcp/
         working-directory: packages/envoy/infra
 
-      # Under the key the lookup computed, not a hashFiles() taken again: the build above can add
-      # checksums to the module files that key hashes.
       # why: .github/ci-notes/ci-caches.md#why-a-lookups-save-takes-the-lookups-key
       - if: steps.go-envoy-infra.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -928,8 +779,6 @@ jobs:
             ~/.cache/go-build
           key: ${{ steps.go-envoy-infra.outputs.cache-primary-key }}
 
-  # The go-envoy-infra entries the fill above superseded, deleted once it has saved the new one,
-  # three a leg at most, each read and each delete through the one retry at 30 s an attempt.
   # why: .github/ci-notes/ci-caches.md#what-envoy-infra-superseded-deletes
   envoy-infra-superseded:
     needs: envoy-infra
@@ -946,9 +795,6 @@ jobs:
       actions: write
       contents: read
     steps:
-      # For .github/scripts/cache-superseded.sh and the ci-retry.sh and gh-read.sh it sources: this
-      # repository is public, so the checkout needs no scope beyond the one the deletes need, and
-      # it leaves no credential behind.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.envoy-infra.outputs[format('filled-{0}', matrix.arch)] == 'true'
         with:
@@ -956,9 +802,6 @@ jobs:
           persist-credentials: false
       - name: Delete this ref's go-envoy-infra entries the new one supersedes
         if: needs.envoy-infra.outputs[format('filled-{0}', matrix.arch)] == 'true'
-        # Its own retry arithmetic, which is cache-superseded.sh's: the list and the three deletes
-        # a run makes at most, 325 + 3 x 325 = 1300 s -> 22 min.
-        # Each ladder includes its attempts' five-second kill graces.
         timeout-minutes: 5 # unmeasured job: room is job limit (< arithmetic)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -968,12 +811,9 @@ jobs:
           STEP_TIMEOUT_MINUTES: 5 # equals timeout-minutes
         run: .github/scripts/cache-superseded.sh hash go-envoy-infra
 
-  # The two earlier Dispatch builds dispatch-two-builds restores, filled in main's scope.
   # why: .github/ci-notes/ci-caches.md#the-two-dispatch-builds
   dispatch-builds:
-    # Main alone: a dispatched run on another branch would save the builds in that branch's scope,
-    # which only that branch's runs read.
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.only != 'bazel'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-caches.md#the-dispatch-builds-jobs-budget
     timeout-minutes: 30
@@ -1072,13 +912,10 @@ jobs:
             ${{ runner.temp }}/dispatch-first-rollout
           key: ${{ steps.first-rollout-build.outputs.cache-primary-key }}
 
-  # The entries of the two Dispatch builds this repository keeps no more, on main and on every
-  # other ref, deleted once dispatch-builds has looked its keys up, three a leg at most, each read
-  # and each delete through the one retry at 30 s an attempt.
   # why: .github/ci-notes/ci-caches.md#what-dispatch-builds-superseded-deletes
   dispatch-builds-superseded:
     needs: dispatch-builds
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.only != 'bazel' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1111,11 +948,9 @@ jobs:
           STEP_TIMEOUT_MINUTES: 4 # equals timeout-minutes
         run: .github/scripts/cache-superseded.sh build
 
-  # The elan home ci-job-formal-models.yaml's Lean legs and ci-results.yaml's job formal-models
-  # restore, keyed on the airlock model's Lean toolchain pin.
   # why: .github/ci-notes/ci-caches.md#the-elan-home
   elan:
-    if: inputs.only != 'dispatch-builds'
+    if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci-caches.md#the-elan-jobs-budget
     timeout-minutes: 30
@@ -1131,14 +966,10 @@ jobs:
           key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
           lookup-only: true
 
-      # install-elan's own retry arithmetic: one `ci_tools_fetch` of the release tarball,
-      # 1708 s (the Budgets note of .github/ci-budgets.md) -> 29 min.
       - if: steps.elan-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-elan
         timeout-minutes: 29 # fits: other 23 s (run 47470381066) leaves 29m
 
-      # The toolchain lean-toolchain names, retried as ci-job-formal-models.yaml's step of the same
-      # name is and at its bound (.github/ci-notes/ci-job-formal-models.md#the-lean-toolchain-step-and-its-bound).
       - name: Install the Lean toolchain lean-toolchain names
         if: steps.elan-cache.outputs.cache-hit != 'true'
         # why: .github/ci-notes/ci-caches.md#the-elan-jobs-budget
@@ -1149,15 +980,11 @@ jobs:
           toolchain=$(cat packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain)
           retry_fetch "the Lean toolchain $toolchain" 120 -- elan toolchain install "$toolchain" >&2
 
-      # The airlock Lean model, after the toolchain step, as formal-models builds it: the build
-      # reads the toolchain from $RUNNER_TEMP/elan and downloads nothing, so the entry holds the
-      # toolchain formal-models will find there rather than elan alone.
       - name: Build the airlock Lean model
         if: steps.elan-cache.outputs.cache-hit != 'true'
         run: lake build
         working-directory: packages/envoy/internal/cipher/proxyrules/lean
 
-      # Under the key the lookup computed, as every hashed key of this workflow is saved.
       - if: steps.elan-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -1166,49 +993,38 @@ jobs:
 
   # why: .github/ci-notes/ci-caches.md#the-bun-jobs-budget
   bun:
-    if: inputs.only != 'dispatch-builds'
+    if: (inputs.only || 'all') == 'all'
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    # why: .github/ci-notes/ci-caches.md#the-bun-jobs-budget
-    # 45 minutes, the most a new job that runs on a push to main takes (R7 of
-    # dispatch://INFRA-4858/spec; .github/ci-budgets.md#the-budgets-note).
+    # 45 minutes is the approved limit for this new fill.
     timeout-minutes: 45
     outputs:
-      # The key each leg saved or restored, named by its architecture as the Go fills' are.
       bun-x64: ${{ steps.saved.outputs.bun-x64 }}
       bun-arm64: ${{ steps.saved.outputs.bun-arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
       - name: Fill the bun family for this runner's architecture
         id: setup-bun
         uses: ./.github/actions/setup-bun
-        # why: .github/ci-notes/ci-caches.md#the-bun-jobs-budget
-        # 2 x 1708 = 3416 s -> 57 min.
-        timeout-minutes: 45 # unmeasured job: room is job limit (< arithmetic)
+        # 2 x 1708 = 3416 s -> 57 min, cut to the unmeasured job's 45 minutes.
+        timeout-minutes: 45
         with:
           save: 'true'
-
       - name: Name the key this leg saved or restored by its architecture
         id: saved
         env:
           KEY: ${{ steps.setup-bun.outputs.key }}
         run: echo "bun-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # This ref's bun entries of each architecture and variant under any other version, deleted once
-  # the bun job has saved or restored the pinned one, three a leg at most, each read and each
-  # delete through the one retry at 30 s an attempt.
   # why: .github/ci-notes/ci-caches.md#what-bun-superseded-deletes
-  # 26 min, under the 45 a new job takes at most (R7 of dispatch://INFRA-4858/spec;
-  # .github/ci-budgets.md#the-budgets-note).
   bun-superseded:
     needs: bun
-    if: ${{ !cancelled() && inputs.only != 'dispatch-builds' }}
+    if: ${{ !cancelled() && (inputs.only || 'all') == 'all' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1216,12 +1032,10 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 26
     env:
-      JOB_TIMEOUT_MINUTES: 26 # equals timeout-minutes
+      JOB_TIMEOUT_MINUTES: 26
     permissions:
       actions: write
     steps:
-      # For .github/scripts/cache-superseded.sh and the ci-retry.sh and gh-read.sh it sources: this
-      # repository is public, so the checkout needs no scope beyond the one the deletes need.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.bun.outputs[format('bun-{0}', matrix.arch)] != ''
         with:
@@ -1229,14 +1043,145 @@ jobs:
           persist-credentials: false
       - name: Delete this ref's bun entries of this architecture and variant under another version
         if: needs.bun.outputs[format('bun-{0}', matrix.arch)] != ''
-        # Its own retry arithmetic, which is cache-superseded.sh's: the list and the three deletes
-        # a run makes at most, 325 + 3 x 325 = 1300 s -> 22 min.
-        # Each ladder includes its attempts' five-second kill graces.
-        timeout-minutes: 22 # unmeasured job: fits in job limit
+        # One list and three deletes at most: 325 + 3 x 325 = 1300 s -> 22 min.
+        timeout-minutes: 22
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           KEEP: ${{ needs.bun.outputs[format('bun-{0}', matrix.arch)] }}
           REF: ${{ github.ref }}
-          STEP_TIMEOUT_MINUTES: 22 # equals timeout-minutes
+          STEP_TIMEOUT_MINUTES: 22
         run: .github/scripts/cache-superseded.sh version bun
+
+  # why: .github/ci-notes/ci-caches.md#the-bazel-caches
+  bazel-units:
+    if: inputs.only != 'dispatch-builds'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.units.outputs.matrix }}
+      platforms: ${{ steps.units.outputs.platforms }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - id: units
+        run: |
+          echo "matrix=$(bazel/cache-fill.sh matrix)" >> "$GITHUB_OUTPUT"
+          echo "platforms=$(bazel/cache-fill.sh platforms)" >> "$GITHUB_OUTPUT"
+
+  # why: .github/ci-notes/ci-caches.md#the-bazel-caches
+  bazel-repository:
+    needs: bazel-units
+    if: inputs.only != 'dispatch-builds'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.bazel-units.outputs.platforms) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the runner is the OS and architecture the matrix names
+        env:
+          OS: ${{ matrix.os }}
+          ARCH: ${{ matrix.arch }}
+          RUNNER_LABEL: ${{ matrix.runner }}
+        run: |
+          if [ "$RUNNER_OS" != "$OS" ] || [ "$RUNNER_ARCH" != "$ARCH" ]; then
+            echo "::error::bazel/cache-fill.sh platforms names $OS $ARCH for $RUNNER_LABEL, which runs $RUNNER_OS $RUNNER_ARCH" >&2
+            exit 1
+          fi
+      - uses: ./.github/actions/setup-bazel
+        with:
+          restore-disk-cache: 'false'
+      - name: Fetch every external repository jobs on this platform need and keep what this fill used
+        env:
+          OS: ${{ matrix.os }}
+          ARCH: ${{ matrix.arch }}
+          REPOSITORY_CACHE: /tmp/legion-bazel/repository-cache
+        run: bazel/cache-fill.sh repository "$OS" "$ARCH"
+      # why: .github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/repository-cache
+          key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+
+  # why: .github/ci-notes/ci-caches.md#the-bazel-caches
+  bazel:
+    needs: [bazel-units, bazel-repository]
+    if: ${{ !cancelled() && inputs.only != 'dispatch-builds' && needs.bazel-units.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.bazel-units.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the runner is the OS and architecture the matrix names
+        env:
+          OS: ${{ matrix.os }}
+          ARCH: ${{ matrix.arch }}
+          RUNNER_LABEL: ${{ matrix.runner }}
+        run: |
+          if [ "$RUNNER_OS" != "$OS" ] || [ "$RUNNER_ARCH" != "$ARCH" ]; then
+            echo "::error::bazel/cache-fill.sh matrix names $OS $ARCH for $RUNNER_LABEL, which runs $RUNNER_OS $RUNNER_ARCH" >&2
+            exit 1
+          fi
+      - uses: ./.github/actions/setup-bazel
+        with:
+          job: ${{ matrix.job }}
+      - name: Build what the job runs with Bazel, with no test, and keep what the build used
+        env:
+          JOB: ${{ matrix.job }}
+          RUNNER_LABEL: ${{ matrix.runner }}
+          DISK_CACHE: /tmp/legion-bazel/disk-cache
+        run: bazel/cache-fill.sh build "$JOB" "$RUNNER_LABEL"
+      # setup-bazel's path, outside the work directory, as bazel-repository's save says.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/disk-cache
+          key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ matrix.job }}]-${{ github.sha }}
+
+  # The Bazel entries of this ref that the fills above superseded, each deleted once its platform's
+  # or job's new entry is saved, in a job of its own so the token that may delete caches is in no
+  # job that builds code. A platform or pair whose fill saved nothing keeps its old entries
+  # (cache-superseded.sh).
+  bazel-superseded:
+    needs: [bazel-units, bazel-repository, bazel]
+    if: ${{ !cancelled() && needs.bazel-units.result == 'success' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    permissions:
+      actions: write
+    steps:
+      # For .github/scripts/cache-superseded.sh and the gh-read.sh it sources: this repository is
+      # public, so the checkout needs no scope beyond the one the deletes need.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Delete this ref's Bazel entries of each platform and pair that its new ones supersede
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MATRIX: ${{ needs.bazel-units.outputs.matrix }}
+          PLATFORMS: ${{ needs.bazel-units.outputs.platforms }}
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          {
+            jq -r '.[] | "bazel-repository-\(.os)-\(.arch)"' <<<"$PLATFORMS"
+            jq -r '.[] | "bazel-disk-\(.os)-\(.arch)-[\(.job)]"' <<<"$MATRIX"
+          } | .github/scripts/cache-superseded.sh commit-batch bazel-

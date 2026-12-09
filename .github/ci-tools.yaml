@@ -8,13 +8,14 @@
 # the same literal, and a refusal names the source that served the bytes.
 #
 # Each row's `version` agrees with the pin that decides which version a job installs:
-# the crane, changie, gotestsum, elan, pulumi-cli, temurin-jre and bazelisk rows are their own
+# the crane, changie, gotestsum, elan, pulumi-cli, temurin-jre and bazel-diff rows are their own
 # pins. Their installers read the row and hold no version of their own.
 #
 # The other rows read their pins from these files:
 # the Quint rows' evaluator_version and apalache_version fields for the Quint release pairing,
 # `packages/daemon/docker/worker.Dockerfile#ARG MISE_VERSION` for mise,
 # `packages/daemon/docker/worker.Dockerfile#ARG JJ_TOOL` for jj,
+# `packages/daemon/docker/worker.Dockerfile#ARG BAZELISK_VERSION` for the two bazelisk rows,
 # `packages/daemon/docker/worker.Dockerfile#ARG UV_VERSION` for uv, whose `primary_digest` is
 # `packages/daemon/docker/worker.Dockerfile#ARG UV_SHA256`, because the image's own toolchain
 # stage builds uv from those two,
@@ -23,7 +24,8 @@
 # the `packages/envoy/loadtest/cluster/render-nats.sh#HELM=` line for helm, whose render runs
 # an installed helm only where that helm answers the version the line names,
 # .bun-version for the three bun rows,
-# and .bazelversion for the two bazel rows, which .github/actions/setup-bazel hands to bazelisk.
+# and .bazelversion and `packages/daemon/docker/worker.Dockerfile#ARG BAZEL_VERSION` for the two
+# bazel rows, which .github/actions/setup-bazel hands to bazelisk.
 # A row named `<tool>-aarch64` is the arm64 build of the `<tool>` row beside it, for the jobs that
 # run on ubuntu-24.04-arm: its `version` is that row's, so it answers to the same pin, and the
 # install action picks one of the two from `uname -m`. The bun rows name their builds the way
@@ -89,11 +91,11 @@
 # release holds only the .asc signatures of them, read on 2026-11-22: 33 assets at v3.20.2, and
 # the three that name linux-amd64 each end in .asc. So the second source is the copy, filled from
 # get.helm.sh, and `helm-releases` is the word that host is read with.
-# bazelisk and Bazel take a copy, as crane does, and their primary is each one's GitHub release
-# asset. Bazel also serves its release at releases.bazel.build, which bazelisk reads by itself,
-# but no source word of .github/scripts/ci-tools.sh reads that host, and a copy needs none:
-# .github/actions/setup-bazel fetches Bazel through the helper and hands bazelisk the verified
-# binary, so bazelisk downloads nothing on a runner.
+# bazelisk, Bazel and bazel-diff take a copy, as crane does, and their primary is
+# each one's GitHub release asset. Bazel also serves its release at releases.bazel.build, which
+# bazelisk reads by itself, but no source word of .github/scripts/ci-tools.sh reads that
+# host, and a copy needs none: .github/actions/setup-bazel fetches Bazel through the helper and
+# hands bazelisk the verified binary, so bazelisk downloads nothing on a runner.
 #
 # WHY THE BUN AND jj ROWS PIN THE INSTALLED BINARY AND NOT AN ARCHIVE.
 # `oven-sh/setup-bun` at the commit .github/actions/setup-bun pins verifies no checksum at all,
@@ -635,9 +637,8 @@ tools:
     mirror_from: https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-amd64
     mirror_member: ""
 
-  # bazelisk for an arm64 runner, which the lint job and its cache fill run on: the release of
-  # the row above, built for arm64. The digest is the one GitHub records for this release asset,
-  # and the release's own .sha256 file agrees.
+  # bazelisk for an arm64 runner: the release of the row above, built for arm64. The digest is
+  # the one GitHub records for this release asset, and the release's own .sha256 file agrees.
   - name: bazelisk-aarch64
     version: 1.31.0
     digest: 202bd85dfd6b427187ffa0cf4892dbae7796ddd37a66f69c75519260492c4aaf
@@ -684,6 +685,39 @@ tools:
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-arm64
+    mirror_member: ""
+
+  # bazel-diff, which bazel/affected.sh runs in ci.yaml's first job to ask which targets a change
+  # reaches: the Rust binary of Tinder/bazel-diff's release. .github/actions/setup-bazel installs
+  # it where a job asks for it. The digest is the one GitHub records for this release asset.
+  - name: bazel-diff
+    version: 81.1.0
+    digest: 49fcf45491240eb414503f43fda673ffb310b05043dbf52b629f96bb1a57151e
+    digest_of: the release binary bazel-diff-rust-linux-amd64, whole
+    primary_source: github-release
+    primary: https://github.com/Tinder/bazel-diff/releases/download/v81.1.0/bazel-diff-rust-linux-amd64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/Tinder/bazel-diff/releases/download/v81.1.0/bazel-diff-rust-linux-amd64
+    mirror_member: ""
+
+  # bazel-diff for an arm64 runner, which ci.yaml's first job runs on: the release of the row
+  # above, built for arm64. The digest is the one GitHub records for this release asset.
+  - name: bazel-diff-aarch64
+    version: 81.1.0
+    digest: aaf12f7872f4f6bae1c5996364652520b325fc5cd92799a42d90c434890987da
+    digest_of: the release binary bazel-diff-rust-linux-arm64, whole
+    primary_source: github-release
+    primary: https://github.com/Tinder/bazel-diff/releases/download/v81.1.0/bazel-diff-rust-linux-arm64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/Tinder/bazel-diff/releases/download/v81.1.0/bazel-diff-rust-linux-arm64
     mirror_member: ""
 
 # The URLs CI fetches that have no second source anywhere today, one entry per URL. Each is

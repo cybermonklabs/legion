@@ -23,7 +23,7 @@ pool, below.
 
 - `Test loadtest/cluster/cluster.sh … and compare nats.yaml with a fresh render`, a step of the
   envoy-go-checks job, queues the part of `packages/envoy/loadtest/cluster/cluster.test.sh` named
-  `units` in the harness pool (`.github/ci-notes/ci.md#the-harness-pool`): the step returns at once, the
+  `units` in the harness pool (.github/ci-notes/ci.md#the-harness-pool): the step returns at once, the
   part runs beside the job's other entries, and the step "Wait for the script harnesses and
   judge them" waits for it. Main's #6104 split that harness into twelve parts, each a pool entry
   of its own, and `units` is the part that renders nats.yaml: it runs
@@ -195,10 +195,12 @@ own retry arithmetic, which is the action's, through the build script both actio
 "Check the web app's display-tree fixture is up to date": the fixture the web app's view tests
 draw (pmdoc/web_fixtures_test.go). A corpus text whose display reading changed and a fixture
 nobody regenerated fails here rather than leaving a view's test asserting against a stale tree.
-This is the one run of that test, TestWebDisplayFixture, and of
-TestTheWebFixtureFindsItsFilesFromAnyDirectory, which stats the same file: without `--check` the
-first writes the fixture instead of checking it, so envoy-go's unit step skips both by the same
-names, both texts built from WEB_FIXTURE_TESTS in .github/scripts/ci_job_reads.py.
+This is the one run of that test, `TestWebDisplayFixture`, and of
+`TestTheWebFixtureFindsItsFilesFromAnyDirectory`, which stats the same file: without `--check` the
+first writes the fixture instead of checking it. Both names are listed in `WEB_FIXTURE`
+(`packages/envoy/internal/dispatch/pmdoc/BUILD.bazel`, run by
+`//packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test`), and `envoy-go`'s native unit
+leg (`.github/workflows/ci-job-envoy-go.yaml`) skips both names in its `-skip` regex.
 
 "Test pmdoc's tables in a build without inlining": pmdoc's readers on tables in a build made
 without inlining, the mode of every debugger build. The table tests read through the block
@@ -210,13 +212,13 @@ reader that copied a variable of pmdoc there could be handed nil in a build with
 where inlining set the same variable at link time in every other build: each table then failed to
 read in the first build and read in the second. No other step builds pmdoc without inlining.
 
-"Test the listener's wire package, its clients and wirecheck": listenerwire's tests and
-wirecheck's need no database, and listenerwire's clients test type-checks the daemon's listener
-clients, so they run here, their one run, and a change to only those daemon packages starts this
-job rather than envoy-go's: envoy-go's unit legs leave both packages out, .github/go-legs.yaml
-naming them under `elsewhere`, which ci_job_reads.py holds to this step's package list, built from
-LISTENERWIRE_PACKAGES in .github/scripts/ci_job_reads.py. It is queued right after the build entry
-of the services, whose cache entries its clients test reads.
+"Test the listener's wire package, its clients and wirecheck": `listenerwire`'s tests and
+`internal/wirecheck`'s need no database, and `listenerwire`'s clients test type-checks the daemon's
+listener clients, so both run in `envoy-go-build`'s Bazel unit
+(`//packages/envoy/listenerwire:listenerwire_test` and
+`//packages/envoy/internal/wirecheck:wirecheck_test`). `envoy-go`'s native unit legs leave both
+packages out: `.github/go-legs.yaml` lists both under `elsewhere: envoy-go-build`, and
+`.github/scripts/go_legs.py` validates the native package partition in `.github/go-legs.yaml`.
 
 "Check that no CI file of this repository compares the spec files": no CI job compares the spec
 files with the approved spec, since R2 of The Spec gives that comparison at each push to Dispatch.
