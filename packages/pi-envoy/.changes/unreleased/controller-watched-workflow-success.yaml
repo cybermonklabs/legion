@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Legion controllers acknowledge explicit successful completed runs on their role-owned watched
+  default-branch workflow topics before claiming a delivery or creating a card or model turn.
+  The consumer's normal done acknowledgement and resume-point persistence settle these frames.
+  All other conclusions, missing or unreadable payloads, and ordinary subscriptions keep their
+  existing delivery behavior. A summary containing success is not enough to suppress a run.
+time: 2026-12-09T03:15:07Z
+custom:
+  Issue: controller-watched-workflow-success
