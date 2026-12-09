@@ -305,6 +305,18 @@ harness_test(
     ],
 )
 
+# Job test: setup-bazel's runner-tools key. The action's first step runs whole against a stand-in
+# origin on 127.0.0.1; a changed probe or platform changes the key, and an unchanged runner keeps it.
+harness_test(
+    name = "setup_bazel_runner_tools_test",
+    src = "setup-bazel-runner-tools.test.sh",
+    data = [
+        "ci-tools.sh",
+        "test-lib.sh",
+        "//.github/actions/setup-bazel:all_files",
+    ],
+)
+
 # Job test: the tool manifest check. Cases link the model tools' installer into their trees, and
 # one holds rule 6's line reader to tools/bazelci/pins's golden rows.
 harness_test(
