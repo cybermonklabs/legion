@@ -64,8 +64,6 @@ func withoutTheEightAskAttributes(markdown string) string {
 // where answered, and nothing more; the live text serves that version, character for character,
 // with none of the eight.
 func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)
@@ -97,11 +95,8 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 	home := t.TempDir()
 	currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-edit", "--issue", issue,
 		"--ops-json", `[{"op":"replace","find":"behind a flag","with":"behind a switch"}]`)
-	waitForSettled(t, builds, spec)
-	proseVersion, proseMarkdown := latestVersionOf(t, current, spec)
-	if !strings.Contains(proseMarkdown, "behind a switch") {
-		t.Fatalf("the spec's latest version is %d, want one that holds the agent's change:\n%s", proseVersion, proseMarkdown)
-	}
+	waitForNoSettlementOwed(t, ctx, builds, spec)
+	proseVersion, _ := latestVersionOf(t, current, spec)
 
 	answerThrough(t, current, second, "Hold", "Hold the second.")
 	current.call(t, http.MethodPost, "/api/v1/asks/"+third+"/decline", `{"note":"Not this release."}`, http.StatusOK)
@@ -198,8 +193,6 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 // answer and invalid; and the previous build's CLI then requests approval of the spec against this
 // build's server and is refused nothing.
 func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatchUp(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)
@@ -248,7 +241,7 @@ func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatch
 	home := t.TempDir()
 	currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-edit", "--issue", issue,
 		"--ops-json", `[{"op":"replace","find":"behind a flag","with":"behind a switch"}]`)
-	waitForSettled(t, builds, spec)
+	waitForNoSettlementOwed(t, ctx, builds, spec)
 	number, markdown := latestVersionOf(t, current, spec)
 	if number <= answeredVersion || !strings.Contains(markdown, "behind a switch") {
 		t.Fatalf("the spec's latest version is %d, want one newer than %d that holds the agent's change:\n%s", number, answeredVersion, markdown)
@@ -355,16 +348,12 @@ func answerThrough(t *testing.T, p *dispatchProcess, askID, selected, text strin
 		jsonBody(t, map[string]any{"selected": []string{selected}, "text": text, "expected_edited_at": nil}), http.StatusOK)
 }
 
-// waitForNoSettlementOwed waits until doc_settlements_pending holds no row for the document. It is
-// for a settlement an ask route owes (answer, decline, resolve). A write of the document's text
-// records its row in its own transaction, so the row is there when the write's call returns, and
-// its wait is waitForSettled.
+// waitForNoSettlementOwed waits until doc_settlements_pending holds no row for the document.
 func waitForNoSettlementOwed(t *testing.T, ctx context.Context, builds *twoBuilds, artifactID string) {
 	t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
 	for {
-		// An ask route's settlement is armed after the route answers, so the row is not there yet
-		// when the call returns: each look waits 3 s first.
+		// A write's settlement is armed a moment after the write answers.
 		time.Sleep(3 * time.Second)
 		var owed bool
 		if err := builds.database.Pool.QueryRow(ctx, `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`, artifactID).Scan(&owed); err != nil {

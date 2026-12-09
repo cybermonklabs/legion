@@ -6,7 +6,7 @@
 // never a line of a file, which the next edit above that line makes false. A test that does
 // neither runs alone, before every parallel test, for a reason nobody wrote down, and a lane that
 // looks for the cause of a failure of its own then spends a round ruling it out. Require is the
-// rule's check over a package's test files. RequireTag is the same check
+// rule's check, which each such package runs from a test of its own. RequireTag is the same check
 // over the test files of one build tag alone, which a package whose files of other builds do not
 // keep the rule (cmd/dispatch) runs for the build it holds to it.
 //

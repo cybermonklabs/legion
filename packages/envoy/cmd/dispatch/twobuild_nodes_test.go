@@ -86,8 +86,6 @@ import (
 // create (api's storeArtifact): the node then keeps the removed row's live statement, and the
 // census names the new row gone.
 func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
 	builds.startPrevious(t, nil)
 	writesNodes := previousWritesDocumentNodes(t, builds)
