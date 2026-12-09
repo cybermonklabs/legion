@@ -367,7 +367,7 @@ func (rig *relaySocketRig) upgradeHeader(t *testing.T, session, token string) ht
 // answers the socket (nil when the upgrade was refused) with the upgrade's response.
 func (rig *relaySocketRig) dialAs(t *testing.T, session string, header http.Header, subprotocols ...string) (*relaySocketClient, *http.Response, error) {
 	t.Helper()
-	dialer := websocket.Dialer{Subprotocols: subprotocols, HandshakeTimeout: 5 * time.Second}
+	dialer := websocket.Dialer{Subprotocols: subprotocols, HandshakeTimeout: testwait.UntilGiveUp(t)}
 	conn, response, err := dialer.Dial("ws"+strings.TrimPrefix(rig.server.URL, "http")+relaySocketPath(session), header)
 	if err != nil {
 		return nil, response, err
@@ -505,12 +505,13 @@ func (c *relaySocketClient) sub(sid int, subject string) {
 }
 
 // subscribeOwn subscribes session's own relay subject as sid 1, as the client does, and returns
-// once a ping sent after the sub has its pong: once the replica holds the subscription.
+// once a ping sent after the sub has its pong: once the replica holds the subscription. The wait
+// for the pong is the shared one (testwait.Receive), bounded only by the test's give-up.
 func (c *relaySocketClient) subscribeOwn(session string) {
 	c.t.Helper()
 	c.sub(1, bus.DeliverSubject(session))
 	c.ping()
-	<-c.pongs
+	testwait.Receive(c.t, "the pong to the ping sent after the sub of "+bus.DeliverSubject(session)+", which the replica answers once it holds the subscription", c.pongs)
 }
 
 func (c *relaySocketClient) pub(subject, data string) {
@@ -523,7 +524,7 @@ func (c *relaySocketClient) ping() {
 	c.t.Helper()
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	if err := c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)); err != nil {
+	if err := c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(testwait.UntilGiveUp(c.t))); err != nil {
 		c.t.Fatalf("send a ping: %v", err)
 	}
 }
@@ -714,7 +715,7 @@ func publishRelayFrame(t *testing.T, url, session string, header natsgo.Header) 
 	if err := conn.PublishMsg(msg); err != nil {
 		t.Fatalf("publish a frame for %s: %v", session, err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the frame for %s: %v", session, err)
 	}
 	return msg
@@ -725,7 +726,7 @@ func publishRelayFrame(t *testing.T, url, session string, header natsgo.Header) 
 // once the replica holds its subscription.
 func (rig *relaySocketRig) dialStalled(t *testing.T, session, token string) (*websocket.Conn, *relaySocket) {
 	t.Helper()
-	return rig.dialSubscribed(t, session, token, &websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: 5 * time.Second})
+	return rig.dialSubscribed(t, session, token, &websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: testwait.UntilGiveUp(t)})
 }
 
 // dialSubscribed opens session's socket with token through dialer, which the row reads itself,
@@ -784,7 +785,7 @@ func countingDialer(handshake time.Duration) (*websocket.Dialer, func() *counted
 // subscription.
 func (rig *relaySocketRig) dialCounted(t *testing.T, session, token string) (*websocket.Conn, *countedConn, *relaySocket) {
 	t.Helper()
-	dialer, counted := countingDialer(5 * time.Second)
+	dialer, counted := countingDialer(testwait.UntilGiveUp(t))
 	conn, socket := rig.dialSubscribed(t, session, token, dialer)
 	return conn, counted(), socket
 }
@@ -967,12 +968,13 @@ func (rec *controlWrites) write(conn *websocket.Conn, kind int, data []byte, dea
 }
 
 // flood publishes n relay frames of 512 KiB on session's relay subject, far more than a
-// connection's buffers hold when n is in the tens, and returns once the server holds them, within
-// the bound nats.go's Flush sets. Each names an event of relaySocketProject as its stored subject,
-// so each is eligible for forwarding (edgeFrameVerdict). Queue and budget limits can still drop frames.
+// connection's buffers hold when n is in the tens, and returns once the server holds them, a flush
+// bounded only by the test's give-up (testnats.Context). Each names an event of relaySocketProject
+// as its stored subject, so each is eligible for forwarding (edgeFrameVerdict). Queue and budget
+// limits can still drop frames.
 func flood(t *testing.T, url, session string, n int) {
 	t.Helper()
-	if err := publishFlood(t, url, session, n).Flush(); err != nil {
+	if err := publishFlood(t, url, session, n).FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the frames: %v", err)
 	}
 }
