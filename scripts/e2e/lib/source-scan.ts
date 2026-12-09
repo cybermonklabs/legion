@@ -332,6 +332,22 @@ function parse(path: string): Parsed {
   return parsed.get(path) ?? parseText(path, readFileSync(path, "utf8"));
 }
 
+/** The same cached parser for readers that inspect shell syntax rather than execute the source
+ *  walk. A parse error is a refusal, never an empty syntax tree. */
+export { type Node as ShellNode, parse as parseShellFile, parseText as parseShellText };
+
+/** Visits every syntax node, including commands and assignments in every branch and function.
+ *  Unlike the source walk, this visits syntax whether or not the shell would run it. */
+export function walkShell(node: unknown, visit: (node: Node) => void): void {
+  if (Array.isArray(node)) {
+    for (const item of node) walkShell(item, visit);
+  } else if (typeof node === "object" && node !== null) {
+    const each = node as Node;
+    if ("Pos" in each) visit(each);
+    for (const value of Object.values(each)) if (typeof value === "object") walkShell(value, visit);
+  }
+}
+
 /** Whether `path` names a regular file, or a link to one. */
 function regularFile(path: string): boolean {
   try {

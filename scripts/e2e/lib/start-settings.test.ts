@@ -32,7 +32,15 @@ import { dirname, join, relative } from "node:path";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { libRowBoundMs, rowWaits } from "./row-waits";
-import { controlPlantMark, type SourceScan, scanSources } from "./source-scan";
+import {
+  controlPlantMark,
+  parseShellFile,
+  parseShellText,
+  type ShellNode,
+  type SourceScan,
+  scanSources,
+  walkShell,
+} from "./source-scan";
 
 rowWaits(libRowBoundMs);
 
@@ -260,349 +268,235 @@ until_true 30 "the service to write its pid" test -s "$work/pid"`
   });
 });
 
-/** A start that hands a command its settings: the rig's wrappers, held-port.py's exec, or `env`
- *  with whatever options. Each gives them as arguments but for a wrapper's own --setting and a
- *  value written whole in the script's text (settingsHeld, expands). */
-const startsACommand =
-  /(?<![\w-])(?:start_held|start_kept|start_process)\s|held-port\.py["']?\s+exec\b|\$\{?(?:HELD_PORT|held_port)\}?["']?\s+exec\b|(?<![\w-])env\s/;
-/** The rig's wrappers that take --setting among their own options. */
-const settingWrapper = /^start_(?:held|kept)\s/;
-/** A shell word that gives a name a value, `NAME=value` or `"NAME=value"`: its name and value. */
-const assigned = /^["']?([A-Z][A-Z0-9_]*)=(.*)$/s;
-/** A shell word that gives a setting whose name is a variable, `$name=value`, `"$name=value"`,
- *  `"${name}=value"` or `"$name"=value`: which setting it is is known only at run time. */
-const variableNamed = /^"?\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})"?=/;
-/** A name whose value is a credential: a URL carrying a password, a bearer, a key or a seed. A
- *  name ending in _FILE is a path to one, which is why the scripts hand those. */
+/** A name whose expanded value is a credential; _FILE names its path instead. */
 const secretName = /(?:DATABASE_URL|DSN|TOKEN|PASSWORD|SECRET|PEM|PEM_B64|SEED|_KEY)$/;
+const envCommand = /(?:^|\/)env$/;
+const dockerCommand = /(?:^|\/)docker$/;
+const nodes = (node: ShellNode | undefined, key: string): ShellNode[] =>
+  (node?.[key] as ShellNode[] | undefined) ?? [];
+const child = (node: ShellNode | undefined, key: string): ShellNode | undefined =>
+  node?.[key] as ShellNode | undefined;
+const value = (node: ShellNode | undefined): string => (node?.Value as string | undefined) ?? "";
+const sourceOf = (text: Buffer, node: ShellNode): string =>
+  text
+    .subarray(child(node, "Pos")?.Offset as number, child(node, "End")?.Offset as number)
+    .toString();
 
-/** `docker run` or `docker create`: -e and --env give the container a setting, and docker holds
- *  it in its own arguments until the container has it, an image pull included. */
-const dockerStart = /(?<![\w-])docker\s+(?:container\s+)?(?:run|create)\b/;
+type Piece = { text: string; glob?: boolean } | { expansion: ShellNode; quoted: boolean };
 
-/** Whether the shell expands `value`: one written whole in the script's text, with no `$` or
- *  backquote, is in the repository already, and is no secret of the run. */
-const expands = (value: string): boolean => /[$`]/.test(value);
-
-/** An array spliced whole into a command (`"${name[@]}"`), wherever it stands. */
-const spliceOf = /\$\{([A-Za-z_][A-Za-z0-9_]*)\[[@*]\]\}/g;
-/** A word that is one array spliced whole, and nothing else. */
-const spliceWord = /^"?\$\{([A-Za-z_][A-Za-z0-9_]*)\[[@*]\]\}"?$/;
-
-/** The arguments of the first start on one logical line, a docker run or create among them: the
- *  text after its name, and where a wrapper's own options end in it, at the first word that is a
- *  standalone `--`, after which every word is the service's own argument. Every argument of any
- *  other start is its command's, so its options end at 0. */
-function startArguments(text: string): { rest: string; optionsEnd: number } | undefined {
-  if (text.trimStart().startsWith("#")) return undefined;
-  const starts = [startsACommand.exec(text), dockerStart.exec(text)].flatMap((found) =>
-    found === null ? [] : [found]
-  );
-  const first = starts.sort((a, b) => a.index - b.index)[0];
-  if (first === undefined) return undefined;
-  const rest = text.slice(first.index + first[0].length);
-  const dashes = shellWords(rest).find(({ word }) => word === "--");
-  return { rest, optionsEnd: settingWrapper.test(first[0]) ? (dashes?.index ?? rest.length) : 0 };
-}
-
-/** The secret-named settings one logical line gives a command as its arguments, in order: its own
- *  (settingsHeld), docker's -e and --env, those of each array of `arrays` it splices, and those an
- *  `env` reads (readEnv). A value written whole in the script's text is in the repository
- *  already, so only one the shell expands is counted. */
-function secretArgumentNames(text: string, arrays = new Map<string, ArraySettings>()): string[] {
-  const start = startArguments(text);
-  if (start === undefined) return [];
-  const names: string[] = [];
-  const docker = dockerStart.exec(text);
-  if (docker !== null) {
-    const words = shellWords(text.slice(docker.index + docker[0].length)).map(({ word }) => word);
-    for (let at = 0; at < words.length; at++) {
-      const word = words[at] ?? "";
-      const given = /^(?:-e|--env)$/.test(word)
-        ? words[at + 1]
-        : /^(?:-e|--env)=(.*)$/s.exec(word)?.[1];
-      const setting = assigned.exec(given ?? "");
-      if (setting !== null && secretName.test(setting[1] ?? "") && expands(setting[2] ?? ""))
-        names.push(setting[1] ?? "");
-    }
-  }
-  if (startsACommand.test(text)) names.push(...settingsHeld(start.rest, start.optionsEnd));
-  for (const splice of start.rest.matchAll(spliceOf)) {
-    const array = splice[1] ?? "";
-    const held = arrays.get(array);
-    if (held === undefined) continue;
-    const among = splice.index < start.optionsEnd;
-    for (const name of [...held.plain, ...(among ? [] : held.setting)])
-      names.push(`${name} (through \${${array}[@]})`);
-  }
-  names.push(...readEnv(text).names);
-  return [...new Set(names)];
-}
-
-/** Each word of one logical line's start whose settings the shell makes only at run time, with
- *  why, so the start is refused by name and never read as clean: a splice of an array this file
- *  does not write out, or of one it fills with words known only at run time
- *  (ArraySettings.runTime), wherever the splice stands among the start's arguments, and each
- *  expansion outside quotes or setting whose name is a variable among an env's settings
- *  (readEnv). */
-function runTimeWords(text: string, arrays: ReadonlyMap<string, ArraySettings>): string[] {
-  const start = startArguments(text);
-  if (start === undefined) return [];
-  const refused: string[] = [];
-  for (const splice of start.rest.matchAll(spliceOf)) {
-    const array = splice[1] ?? "";
-    const held = arrays.get(array);
-    if (held === undefined)
-      refused.push(
-        `"\${${array}[@]}": an array this file does not write out, whose settings are known only at run time`
-      );
-    else if (held.runTime.length > 0)
-      refused.push(
-        `"\${${array}[@]}": an array whose words come at run time, from ${held.runTime.join(" ")}`
-      );
-  }
-  refused.push(...readEnv(text).refused);
-  return [...new Set(refused)];
-}
-
-/** `env` as a word that runs a program, wherever it stands on a line. */
-const envWord = /(?<![\w-])env\s/g;
-
-/** What each `env` of one logical line reads before its command: the secret-named settings of a
- *  word that gives one only where a variable is set (`${set:+"NAME=$value"}`), whose name is
- *  written in the script, and a refusal for each setting whose name is a variable
- *  (variableNamed), which may be any setting at run time, and for each expansion outside quotes,
- *  which splits into words at run time, after each of which it reads on. An array it splices is
- *  read where the start's splices are (secretArgumentNames, runTimeWords). A quoted expansion
- *  (`"$bin"`) that follows env's options and settings is its command. */
-function readEnv(text: string): { names: string[]; refused: string[] } {
-  const names: string[] = [];
-  const refused: string[] = [];
-  for (const env of text.matchAll(envWord)) {
-    const words = shellWords(text.slice(env.index + env[0].length)).map(({ word }) => word);
-    for (let at = 0; at < words.length; at++) {
-      const word = words[at] ?? "";
-      if (/^(?:-u|-C|--unset|--chdir)$/.test(word)) {
-        at++;
-        continue;
-      }
-      if (word.startsWith("-") || /^["']?[A-Za-z_][A-Za-z0-9_]*=/.test(word)) continue;
-      if (spliceWord.test(word)) continue;
-      if (variableNamed.test(word)) {
-        refused.push(`env ${word}: a setting whose name is a variable, known only at run time`);
-        continue;
-      }
-      const given = /^\$\{[A-Za-z_][A-Za-z0-9_]*:?[-+]["']?([A-Za-z_][A-Za-z0-9_]*)=(.*)\}$/.exec(
-        word
-      );
-      if (given !== null) {
-        if (secretName.test(given[1] ?? "") && expands(given[2] ?? "")) names.push(given[1] ?? "");
-        continue;
-      }
-      if (!unquotedExpansion(word)) break;
-      refused.push(
-        `env ${word}: an expansion outside quotes, which may split into settings known only at run time`
-      );
-    }
-  }
-  return { names, refused };
-}
-
-/** The words of `text` as the shell splits it at blanks, each with where it starts: a quoted run
- *  or a backslash keeps a blank inside its word. */
-function shellWords(text: string): { word: string; index: number }[] {
-  const words: { word: string; index: number }[] = [];
-  let word: string | undefined;
-  let start = 0;
-  let quote = "";
-  for (let at = 0; at < text.length; at++) {
-    const char = text[at] ?? "";
-    if (quote === "" && /\s/.test(char)) {
-      if (word !== undefined) words.push({ word, index: start });
-      word = undefined;
-      continue;
-    }
-    if (word === undefined) start = at;
-    word = (word ?? "") + char;
-    if (char === "\\" && quote !== "'" && at + 1 < text.length) {
-      at++;
-      word += text[at];
-    } else if (quote === "" && (char === '"' || char === "'")) quote = char;
-    else if (char === quote) quote = "";
-  }
-  if (word !== undefined) words.push({ word, index: start });
-  return words;
-}
-
-/** Whether `word` holds a `$` or a backquote outside quotes, so the shell may split what it
- *  expands to into several words. */
-function unquotedExpansion(word: string): boolean {
-  let quote = "";
-  for (let at = 0; at < word.length; at++) {
-    const char = word[at] ?? "";
-    if (char === "\\" && quote !== "'") at++;
-    else if (quote === "" && (char === '"' || char === "'")) quote = char;
-    else if (quote === "" && (char === "$" || char === "`")) return true;
-    else if (char === quote) quote = "";
-  }
-  return false;
-}
-
-/** Each secret-named setting a word of `text` gives (`NAME=value` or `"NAME=value"`, the value
- *  read as the shell reads the word, its quotes and backslashes included) whose value the shell
- *  expands, where the word stands, and whether a --setting gives it. */
-function secretSettings(text: string): { name: string; index: number; setting: boolean }[] {
-  const words = shellWords(text);
-  return words.flatMap(({ word, index }, at) => {
-    const setting = assigned.exec(word);
-    return setting !== null && secretName.test(setting[1] ?? "") && expands(setting[2] ?? "")
-      ? [{ name: setting[1] ?? "", index, setting: words[at - 1]?.word === "--setting" }]
-      : [];
+/** Shell syntax, not characters inside an expansion: an equals sign in ${x:-NAME=value}
+ *  belongs to its alternate word, not to the name of the outer word. */
+function pieces(word: ShellNode, quoted = false): Piece[] {
+  return nodes(word, "Parts").flatMap((part): Piece[] => {
+    if (part.Type === "Lit")
+      return [
+        {
+          text: value(part).replace(quoted ? /\\([$`"\\\n])/g : /\\(.)/gs, "$1"),
+          glob: !quoted && /(^|[^\\])[*?[]/.test(value(part)),
+        },
+      ];
+    if (part.Type === "SglQuoted") return [{ text: value(part) }];
+    if (part.Type === "DblQuoted") return pieces(part, true);
+    return [{ expansion: part, quoted }];
   });
 }
 
-/** The secret-named settings `text` gives as `NAME=value`, but for each --setting that stands
- *  before `exemptBefore`, among a wrapper's own options, which gives its value through the
- *  environment. */
-function settingsHeld(text: string, exemptBefore: number): string[] {
-  return secretSettings(text)
-    .filter((found) => !found.setting || found.index >= exemptBefore)
-    .map((found) => found.name);
+function literalWord(word: ShellNode | undefined): string | undefined {
+  if (word === undefined) return undefined;
+  const parts = pieces(word);
+  return parts.every((part) => "text" in part && !part.glob)
+    ? parts.map((part) => ("text" in part ? part.text : "")).join("")
+    : undefined;
 }
 
-/** What a splice of an array gives as arguments: the secret-named settings it holds, the ones it
- *  writes plain and the ones a --setting gives, and each word of it the shell makes only at run
- *  time, which no reading of the file can know. */
+/** A setting is accepted only when one literal part writes its whole name and equals sign.
+ *  Names in quoted pieces or containing an expansion are refused, not guessed. */
+function settingOf(
+  word: ShellNode
+): { name?: string; variableName: boolean; expands: boolean; splits: boolean } | undefined {
+  const parts = pieces(word);
+  const equals = parts.findIndex((part) => "text" in part && part.text.includes("="));
+  if (equals < 0) return undefined;
+  const part = parts[equals];
+  const name = part !== undefined && "text" in part ? (part.text.split("=")[0] ?? "") : "";
+  if (equals === 0 && name.startsWith("-")) return undefined;
+  return {
+    name: equals === 0 && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : undefined,
+    variableName: parts
+      .slice(0, equals)
+      .some((part) => "expansion" in part && part.expansion.Type === "ParamExp"),
+    expands: parts.slice(equals).some((part) => "expansion" in part || part.glob),
+    splits: parts
+      .slice(equals)
+      .some((part) =>
+        "text" in part
+          ? part.glob
+          : !part.quoted ||
+            (part.expansion.Type === "ParamExp" &&
+              (["@", "*"].includes(value(child(part.expansion, "Param"))) ||
+                ["@", "*"].includes(literalWord(child(part.expansion, "Index")) ?? "")))
+      ),
+  };
+}
+
+/** A whole, unmodified array splice is the only splice this reader reads exactly.
+ *  Every other operator, including slices and transformations, is refused. */
+function spliceOf(part: ShellNode): { name: string; exact: boolean } | undefined {
+  if (part.Type !== "ParamExp" || !["@", "*"].includes(literalWord(child(part, "Index")) ?? ""))
+    return undefined;
+  return {
+    name: value(child(part, "Param")),
+    exact:
+      !part.Excl &&
+      !part.Length &&
+      !part.Width &&
+      !part.Slice &&
+      !part.Repl &&
+      !part.Names &&
+      !part.Exp,
+  };
+}
+
+/** Splices in words and alternate words, but not inside the commands a substitution runs. */
+function splices(word: ShellNode): { node: ShellNode; name: string; exact: boolean }[] {
+  return pieces(word).flatMap((piece) => {
+    if ("text" in piece) return [];
+    const splice = spliceOf(piece.expansion);
+    const alternate = child(child(piece.expansion, "Exp"), "Word");
+    return [
+      ...(splice === undefined ? [] : [{ node: piece.expansion, ...splice }]),
+      ...(alternate === undefined ? [] : splices(alternate)),
+    ];
+  });
+}
+
 interface ArraySettings {
   readonly plain: readonly string[];
   readonly setting: readonly string[];
   readonly runTime: readonly string[];
 }
-
-/** One word of what a file assigns an array: a secret-named setting, a splice of another array,
- *  or a word the shell makes only at run time. */
 type ArrayItem =
-  | { readonly kind: "secret"; readonly name: string; readonly setting: boolean }
-  | { readonly kind: "splice"; readonly of: string; readonly setting: boolean }
-  | { readonly kind: "runTime"; readonly piece: string };
+  | { kind: "secret"; name: string; setting: boolean }
+  | { kind: "splice"; of: string; setting: boolean }
+  | { kind: "runTime"; piece: string };
 
-/** The items of the words an array is assigned, each word after a --setting, or every word where
- *  `allSettings`, given as a --setting. A word is made at run time where, outside single quotes,
- *  it is `"$@"`, holds a command substitution or an array expansion other than a whole splice, or
- *  holds an expansion outside quotes, so it may be any number of words, and where it gives a
- *  setting whose name is a variable (variableNamed), so it may be any setting; a `NAME=value`
- *  word is read whatever its value holds, since its name is written. */
-function arrayItems(words: readonly string[], allSettings: boolean): ArrayItem[] {
+/** Default deny: only literal words, settings with literal names, and exact whole splices.
+ *  In particular a quoted scalar expansion in an array is not assumed to be a harmless word. */
+function arrayItems(words: readonly ShellNode[], allSettings: boolean, text: Buffer): ArrayItem[] {
   const items: ArrayItem[] = [];
   let setting = allSettings;
   for (const word of words) {
-    if (word === "--setting") {
+    if (literalWord(word) === "--setting") {
       setting = true;
       continue;
     }
-    const value = assigned.exec(word);
-    const splice = spliceWord.exec(word);
-    if (value !== null) {
-      if (secretName.test(value[1] ?? "") && expands(value[2] ?? ""))
-        items.push({ kind: "secret", name: value[1] ?? "", setting });
-    } else if (splice !== null) items.push({ kind: "splice", of: splice[1] ?? "", setting });
-    else if (
-      variableNamed.test(word) ||
-      /\$[@*]|\$\(|`|\[[@*]\]/.test(withoutSingleQuotes(word)) ||
-      unquotedExpansion(word)
-    )
-      items.push({ kind: "runTime", piece: word });
+    const assigned = settingOf(word);
+    const parts = pieces(word);
+    const only = parts.length === 1 ? parts[0] : undefined;
+    const splice = only !== undefined && "expansion" in only ? spliceOf(only.expansion) : undefined;
+    if (assigned?.name !== undefined) {
+      if (secretName.test(assigned.name) && assigned.expands)
+        items.push({ kind: "secret", name: assigned.name, setting });
+      if (assigned.splits) items.push({ kind: "runTime", piece: sourceOf(text, word) });
+    } else if (splice?.exact) items.push({ kind: "splice", of: splice.name, setting });
+    else if (assigned !== undefined || literalWord(word) === undefined)
+      items.push({ kind: "runTime", piece: sourceOf(text, word) });
     setting = allSettings;
   }
   return items;
 }
 
-/** `word` without the runs it holds in single quotes, in which the shell expands nothing. */
-function withoutSingleQuotes(word: string): string {
-  let kept = "";
-  let quote = "";
-  for (let at = 0; at < word.length; at++) {
-    const char = word[at] ?? "";
-    if (quote === "'") {
-      if (char === "'") quote = "";
-    } else if (char === "\\" && at + 1 < word.length) {
-      kept += char + (word[at + 1] ?? "");
+/** getopts consumes the remainder of a cluster as an argument, or the next word.
+ *  An option or target not read exactly refuses the fill instead of inventing an array name. */
+function arrayFill(
+  args: readonly ShellNode[]
+): { name?: string; by: string; why?: string } | undefined {
+  const command = literalWord(args[0]);
+  if (command !== "read" && command !== "mapfile" && command !== "readarray") return undefined;
+  const takes = command === "read" ? "adinNptu" : "dnOsuCc";
+  const flags = command === "read" ? "ers" : "t";
+  let name: string | undefined;
+  let at = 1;
+  for (; at < args.length; at++) {
+    const word = literalWord(args[at]);
+    if (word === "--") {
       at++;
-    } else if (quote === "" && char === "'") quote = "'";
-    else {
-      if (char === '"') quote = quote === '"' ? "" : '"';
-      kept += char;
+      break;
     }
-  }
-  return kept;
-}
-
-/** lib/rig.sh's `setting_flags NAME=value…` sets the array setting_flags to a --setting for each
- *  word it is given, so a call of it is read as that assignment. */
-const settingFlagsCall = /^\s*setting_flags\s+(.*)$/s;
-
-/** Each array a command of `text` fills with words known only at run time: `mapfile` and
- *  `readarray` (MAPFILE where they name none), `read -a NAME`, and an assignment of one element
- *  (`name[key]=value`), whose key and value no reading of the file can know. */
-function runTimeFills(text: string): { name: string; by: string }[] {
-  const fills: { name: string; by: string }[] = [];
-  for (const call of text.matchAll(/(?<![\w-])(mapfile|readarray)\s+([^|;&<>]*)/g)) {
-    const words = shellWords(call[2] ?? "").map(({ word }) => word);
-    let name = "MAPFILE";
-    for (let at = 0; at < words.length; at++) {
-      const word = words[at] ?? "";
-      if (/^-[dnOsuCc]$/.test(word)) at++;
-      else if (!word.startsWith("-")) {
-        name = word;
+    if (word === undefined) return { by: command, why: "options not written as literal words" };
+    if (!word.startsWith("-") || word === "-") break;
+    for (let letter = 1; letter < word.length; letter++) {
+      const option = word[letter] ?? "";
+      if (takes.includes(option)) {
+        const glued = word.slice(letter + 1);
+        const argumentWord = glued === "" ? args[++at] : undefined;
+        if (glued === "" && argumentWord === undefined)
+          return { by: command, why: `-${option} has no argument` };
+        if (command === "read" && option === "a") {
+          name = glued || literalWord(argumentWord);
+          if (name === undefined)
+            return { by: command, why: "the array name is not a literal name" };
+        }
         break;
       }
+      if (!flags.includes(option)) return { by: command, why: `option -${option} is not read` };
     }
-    fills.push({ name, by: call[1] ?? "" });
   }
-  for (const call of text.matchAll(/(?<![\w-])read\s+([^|;&<>]*)/g)) {
-    const words = shellWords(call[1] ?? "").map(({ word }) => word);
-    const flag = words.findIndex((word) => /^-[A-Za-z]*a$/.test(word));
-    const name = flag >= 0 ? words[flag + 1] : undefined;
-    if (name !== undefined) fills.push({ name, by: "read -a" });
-  }
-  for (const element of text.matchAll(/(?:^|[\s;&|(])([A-Za-z_][A-Za-z0-9_]*)\[[^\]]*\]\+?=/g))
-    fills.push({ name: element[1] ?? "", by: `${element[1] ?? ""}[…]=` });
-  return fills;
+  if (command !== "read") name = at < args.length ? literalWord(args[at]) : "MAPFILE";
+  if (command === "read" && name === undefined) return undefined;
+  return name !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
+    ? { name, by: command === "read" ? "read -a" : command }
+    : { by: command, why: "the array name is not a literal name" };
 }
 
-/** Each array a script assigns (`name=(…)`, `name+=(…)`, a setting_flags call) or fills at run
- *  time (runTimeFills), with what a splice of it gives (ArraySettings): every assignment the file
- *  writes counts at every splice, whatever order the shell runs them in, and a splice of another
- *  array the file writes is read through that array. A start that splices `"${name[@]}"` gives
- *  each plain setting as an argument, though its own line names none, and each --setting one as
- *  well unless the splice stands among a wrapper's own options, before its first standalone `--`
- *  (secretArgumentNames). */
-function secretArrays(lines: string[]): Map<string, ArraySettings> {
+/** All assignments and calls in the syntax tree count at every splice in their file.
+ *  Branches, compound commands, trailing comments and nested brackets need no line parser. */
+function secretArrays(tree: ShellNode, text: Buffer): Map<string, ArraySettings> {
   const raw = new Map<string, ArrayItem[]>();
+  const assignments: ShellNode[] = [];
   const add = (name: string, items: readonly ArrayItem[]): void => {
     raw.set(name, [...(raw.get(name) ?? []), ...items]);
   };
-  const words = (of: string): string[] => shellWords(of).map(({ word }) => word);
-  for (let index = 0; index < lines.length; index++) {
-    const { text, last } = logicalLine(lines, index);
-    index = last;
-    if (text.trimStart().startsWith("#")) continue;
-    const opened =
-      /^\s*(?:(?:local|declare|typeset)\s+(?:-[a-zA-Z]+\s+)*)?([A-Za-z_][A-Za-z0-9_]*)\+?=\((.*)\)\s*$/s.exec(
-        text
-      );
-    if (opened !== null) add(opened[1] ?? "", arrayItems(words(opened[2] ?? ""), false));
-    const call = settingFlagsCall.exec(text);
-    if (call !== null) add("setting_flags", arrayItems(words(call[1] ?? ""), true));
-    for (const { name, by } of runTimeFills(text)) add(name, [{ kind: "runTime", piece: by }]);
+  walkShell(tree, (node) => {
+    if (
+      node.Name !== undefined &&
+      (node.Array !== undefined || node.Index !== undefined) &&
+      node.Type === undefined
+    ) {
+      const name = value(child(node, "Name"));
+      const array = child(node, "Array");
+      if (array !== undefined)
+        add(
+          name,
+          arrayItems(
+            nodes(array, "Elems").flatMap((elem) =>
+              child(elem, "Value") === undefined ? [] : [child(elem, "Value")!]
+            ),
+            false,
+            text
+          )
+        );
+      else add(name, [{ kind: "runTime", piece: `${name}[…]=` }]);
+    } else if (node.Name !== undefined && node.Value !== undefined && node.Type === undefined)
+      assignments.push(node);
+    if (node.Type !== "CallExpr") return;
+    const args = nodes(node, "Args");
+    if (literalWord(args[0]) === "setting_flags")
+      add("setting_flags", arrayItems(args.slice(1), true, text));
+    const fill = arrayFill(args);
+    if (fill?.name !== undefined) add(fill.name, [{ kind: "runTime", piece: fill.by }]);
+  });
+  for (const assigned of assignments) {
+    const name = value(child(assigned, "Name"));
+    if (raw.has(name)) add(name, arrayItems([child(assigned, "Value")!], false, text));
   }
   const resolved = new Map<string, ArraySettings>();
   const resolve = (name: string, through: ReadonlySet<string>): ArraySettings => {
     const known = resolved.get(name);
     if (known !== undefined) return known;
-    const plain: string[] = [];
-    const setting: string[] = [];
-    const runTime: string[] = [];
+    const plain: string[] = [],
+      setting: string[] = [],
+      runTime: string[] = [];
     for (const item of raw.get(name) ?? []) {
       if (item.kind === "secret") (item.setting ? setting : plain).push(item.name);
       else if (item.kind === "runTime") runTime.push(item.piece);
@@ -627,33 +521,233 @@ function secretArrays(lines: string[]): Map<string, ArraySettings> {
   return resolved;
 }
 
-/** The logical line starting at `lines[from]`: its backslash continuations joined, and, where it
- *  opens a settings array (`name=(`, `local -a name=(`), every line to the one that closes it, so
- *  an array written over several lines is read as the one command it stands for. Answers the text
- *  and the index of its last line. */
-function logicalLine(lines: string[], from: number): { text: string; last: number } {
-  let text = lines[from] ?? "";
-  let index = from;
-  const open = (of: string): number =>
-    (of.match(/\(/g) ?? []).length - (of.match(/\)/g) ?? []).length;
-  const array =
-    /^\s*(?:(?:local|declare|typeset)\s+(?:-[a-zA-Z]+\s+)*)?[A-Za-z_][A-Za-z0-9_]*\+?=\(/.test(
-      text
-    );
-  while (index + 1 < lines.length) {
-    if (text.endsWith("\\")) {
-      index++;
-      text = `${text.slice(0, -1)} ${lines[index]}`;
-      continue;
+type StartReading = { names: string[]; refused: string[] };
+
+/** Docker options whose arity this reader knows. All others are refused before the image. */
+const dockerOptions: Record<string, "boolean" | "value"> = {
+  "--rm": "boolean",
+  "--init": "boolean",
+  "--privileged": "boolean",
+  "--read-only": "boolean",
+  "--quiet": "boolean",
+  "--tty": "boolean",
+  "--interactive": "boolean",
+  "--detach": "boolean",
+  "--publish-all": "boolean",
+  "--name": "value",
+  "--cpus": "value",
+  "--memory": "value",
+  "--network": "value",
+  "--user": "value",
+  "--mount": "value",
+  "--tmpfs": "value",
+  "--volume": "value",
+  "--publish": "value",
+  "--env-file": "value",
+  "--entrypoint": "value",
+  "--workdir": "value",
+  "--hostname": "value",
+  "--label": "value",
+  "--env": "value",
+};
+
+/** The syntax of one command, with a refusal as the default in each setting position. */
+function readStart(
+  args: readonly ShellNode[],
+  text: Buffer,
+  arrays: ReadonlyMap<string, ArraySettings>
+): StartReading {
+  const names: string[] = [],
+    refused: string[] = [];
+  const raw = (word: ShellNode): string => sourceOf(text, word);
+  const literals = args.map(literalWord);
+  const start = args.findIndex(
+    (word, at) =>
+      ["start_held", "start_kept", "start_process"].includes(literals[at] ?? "") ||
+      envCommand.test(literals[at] ?? "") ||
+      (dockerCommand.test(literals[at] ?? "") &&
+        (["run", "create"].includes(literals[at + 1] ?? "") ||
+          (literals[at + 1] === "container" &&
+            ["run", "create"].includes(literals[at + 2] ?? "")))) ||
+      (literals[at + 1] === "exec" && /held-port\.py|HELD_PORT|held_port/.test(raw(word)))
+  );
+  if (start < 0) return { names, refused };
+  const wrapper = ["start_held", "start_kept"].includes(literals[start] ?? "");
+  const end = args.findIndex((_, at) => at > start && literals[at] === "--");
+  const optionsEnd = wrapper ? (end < 0 ? args.length : end) : start;
+  const setting = (word: ShellNode, context: string, required = false): boolean => {
+    const assigned = settingOf(word);
+    if (assigned?.name !== undefined) {
+      if (secretName.test(assigned.name) && assigned.expands) names.push(assigned.name);
+      if (assigned.splits)
+        refused.push(
+          `${context} ${raw(word)}: a setting value whose words this reader does not read exactly`
+        );
+      return true;
     }
-    if (array && open(text) > 0) {
-      index++;
-      text = `${text} ${lines[index]}`;
-      continue;
+    if (assigned !== undefined) {
+      const why = assigned.variableName
+        ? "a setting whose name is a variable, known only at run time"
+        : "a setting whose name this reader does not read exactly";
+      refused.push(`${context} ${raw(word)}: ${why}`);
+      return true;
     }
-    break;
+    if (required && literalWord(word) === undefined)
+      refused.push(`${context} ${raw(word)}: a setting word this reader does not read exactly`);
+    return false;
+  };
+  for (let at = start + 1; at < args.length; at++) {
+    const word = args[at]!;
+    if (
+      !(at < optionsEnd && literals[at - 1] === "--setting") &&
+      settingOf(word)?.name !== undefined
+    )
+      setting(
+        word,
+        literals.slice(start, at).some((word) => envCommand.test(word ?? "")) ? "env" : "start"
+      );
+    for (const splice of splices(word)) {
+      const held = arrays.get(splice.name);
+      if (!splice.exact) {
+        refused.push(
+          `${JSON.stringify(raw(splice.node))}: an array splice whose operator this reader does not read exactly`
+        );
+        continue;
+      }
+      if (held === undefined)
+        refused.push(
+          `"\${${splice.name}[@]}": an array this file does not write out, whose settings are known only at run time`
+        );
+      else {
+        for (const name of [...held.plain, ...(at < optionsEnd ? [] : held.setting)])
+          names.push(`${name} (through \${${splice.name}[@]})`);
+        if (held.runTime.length > 0)
+          refused.push(
+            `"\${${splice.name}[@]}": an array whose words come at run time, from ${held.runTime.join(" ")}`
+          );
+      }
+    }
+    if (literals[at] === "--env" || literals[at] === "--pass") {
+      if (args[at + 1] !== undefined) setting(args[at + 1]!, literals[at]!, true);
+    }
+    const first = pieces(word)[0];
+    if (first !== undefined && "text" in first && /^--(?:env|pass)=/.test(first.text))
+      refused.push(`${raw(word)}: a glued setting option this reader does not read exactly`);
   }
-  return { text, last: index };
+  const docker = literals.findIndex((word, at) => at >= start && dockerCommand.test(word ?? ""));
+  if (docker >= 0) {
+    const gluedSetting = (word: ShellNode, given: string): void => {
+      const name = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(given)?.[1];
+      if (name !== undefined && secretName.test(name) && literalWord(word) === undefined)
+        names.push(name);
+      refused.push(`${raw(word)}: a glued setting option this reader does not read exactly`);
+    };
+    for (let at = docker + (literals[docker + 1] === "container" ? 3 : 2); at < args.length; at++) {
+      const word = args[at]!;
+      const first = pieces(word)[0];
+      const option = first !== undefined && "text" in first ? first.text : "";
+      if (!option.startsWith("-")) break; // The image, then the container's command.
+      if (option.startsWith("--")) {
+        const flag = option.split("=")[0] ?? "";
+        if (dockerOptions[flag] === "boolean" && literalWord(word) === flag) continue;
+        if (dockerOptions[flag] !== "value") {
+          refused.push(`docker ${raw(word)}: an option this reader does not read exactly`);
+          continue;
+        }
+        if (flag === "--env") {
+          if (option.includes("=")) gluedSetting(word, option.slice(flag.length + 1));
+          else if (args[at + 1] !== undefined) setting(args[++at]!, "docker", true);
+        } else if (!option.includes("=")) at++;
+        continue;
+      }
+      for (let letter = 1; letter < option.length; letter++) {
+        const flag = option[letter] ?? "";
+        if ("ditqP".includes(flag)) continue;
+        if ("acehlmpuvw".includes(flag)) {
+          const given = option.slice(letter + 1);
+          if (flag === "e") {
+            if (given !== "") gluedSetting(word, given.replace(/^=/, ""));
+            else if (args[at + 1] !== undefined) setting(args[++at]!, "docker", true);
+          } else if (given === "") at++;
+          break;
+        }
+        refused.push(`docker ${raw(word)}: an option this reader does not read exactly`);
+        break;
+      }
+    }
+  }
+  for (let at = start; at < args.length; at++) {
+    if (!envCommand.test(literals[at] ?? "")) continue;
+    for (let next = at + 1; next < args.length; next++) {
+      const word = args[next]!,
+        literal = literals[next],
+        written = raw(word);
+      if (literal === "-u" || literal === "-C" || literal === "--unset" || literal === "--chdir") {
+        next++;
+        continue;
+      }
+      if (
+        literal !== undefined &&
+        /^(?:-|--|-i|--ignore-environment|--null|--debug|--default-signal(?:=.*)?|--ignore-signal(?:=.*)?|--block-signal(?:=.*)?|--list-signal-handling|-0|-v|--unset=.*|--chdir=.*)$/.test(
+          literal
+        )
+      )
+        continue;
+      const first = pieces(word)[0];
+      if (first !== undefined && "text" in first && first.text.startsWith("-")) {
+        refused.push(`env ${written}: an option this reader does not read exactly`);
+        continue;
+      }
+      if (setting(word, "env")) continue;
+      if (splices(word).length > 0) continue;
+      const parts = pieces(word);
+      const only = parts.length === 1 ? parts[0] : undefined;
+      const parameter = only !== undefined && "expansion" in only ? only.expansion : undefined;
+      const alternate = child(child(parameter, "Exp"), "Word");
+      if (
+        alternate !== undefined &&
+        [":+", "+", ":-", "-"].includes(child(parameter, "Exp")?.Op as string)
+      ) {
+        if (!setting(alternate, "env"))
+          refused.push(`env ${written}: a conditional word this reader does not read exactly`);
+        continue;
+      }
+      if (literal !== undefined) break;
+      if (
+        nodes(word, "Parts").length === 1 &&
+        nodes(word, "Parts")[0]?.Type === "DblQuoted" &&
+        parts.every(
+          (part) =>
+            "text" in part ||
+            (part.expansion.Type === "ParamExp" &&
+              !part.expansion.Exp &&
+              !part.expansion.Slice &&
+              !part.expansion.Index &&
+              !["@", "*"].includes(value(child(part.expansion, "Param"))))
+        )
+      )
+        break;
+      refused.push(
+        parts.some((part) => "expansion" in part && !part.quoted)
+          ? `env ${written}: an expansion outside quotes, which may split into settings known only at run time`
+          : `env ${written}: a word this reader does not read exactly`
+      );
+    }
+  }
+  return { names: [...new Set(names)], refused: [...new Set(refused)] };
+}
+
+/** The shape controls use the same parser and command reader as the file scan. */
+function secretArgumentNames(text: string): string[] {
+  const parsed = parseShellText(`start-settings-control:${text}`, text);
+  if ("error" in parsed) throw new Error(parsed.error);
+  const names: string[] = [];
+  const bytes = Buffer.from(text);
+  walkShell(parsed.tree, (node) => {
+    if (node.Type === "CallExpr")
+      names.push(...readStart(nodes(node, "Args"), bytes, new Map()).names);
+  });
+  return [...new Set(names)];
 }
 
 /** What the scan takes as given about the environment the scripts run in: LEGION_E2E_KIND names
@@ -698,42 +792,53 @@ function unreadable(tree: string = repoRoot): string[] {
   return [...scanOf(tree).refused].sort();
 }
 
-/** One logical line of a scanned file, at `file:line`, with the arrays that file writes out. */
-type ScannedLine = { at: string; text: string; arrays: Map<string, ArraySettings> };
-
-/** Each logical line of each scanned file (ScannedLine). */
-function scannedLines(tree: string): ScannedLine[] {
-  const found: ScannedLine[] = [];
+/** The readings of every command in a scanned file's syntax tree, kept per control tree. */
+const startReadings = new Map<string, { at: string; reading: StartReading }[]>();
+function scannedStarts(tree: string): { at: string; reading: StartReading }[] {
+  const known = startReadings.get(tree);
+  if (known !== undefined) return known;
+  const found: { at: string; reading: StartReading }[] = [];
   for (const path of scanned(tree)) {
     const name = relative(tree, path);
-    const lines = readFileSync(path, "utf8").split("\n");
-    const arrays = secretArrays(lines);
-    for (let index = 0; index < lines.length; index++) {
-      const first = index;
-      const { text, last } = logicalLine(lines, index);
-      index = last;
-      found.push({ at: `${name}:${first + 1}`, text, arrays });
+    const parsed = parseShellFile(path);
+    if ("error" in parsed) {
+      found.push({ at: name, reading: { names: [], refused: [parsed.error] } });
+      continue;
     }
+    const bytes = Buffer.from(parsed.text);
+    const arrays = secretArrays(parsed.tree, bytes);
+    walkShell(parsed.tree, (node) => {
+      if (node.Type !== "CallExpr") return;
+      const args = nodes(node, "Args");
+      const reading = readStart(args, bytes, arrays);
+      const fill = arrayFill(args);
+      if (fill?.why !== undefined)
+        reading.refused.push(
+          `${sourceOf(bytes, node)}: ${fill.by} fills an array this reader cannot name: ${fill.why}`
+        );
+      found.push({ at: `${name}:${child(node, "Pos")?.Line ?? 0}`, reading });
+    });
   }
+  startReadings.set(tree, found);
   return found;
 }
 
-/** Every start among the scanned files whose arguments carry a setting named for a secret, its
- *  own or one an array it splices holds, as `file:line: NAMES`. */
+/** Every start whose arguments carry a secret-named setting, as `file:line: NAMES`. */
 function startsWithSecretArguments(tree: string = repoRoot): string[] {
-  return scannedLines(tree).flatMap(({ at, text, arrays }) => {
-    const names = secretArgumentNames(text, arrays);
-    return names.length > 0 ? [`${at}: ${names.join(" ")}`] : [];
-  });
+  return scannedStarts(tree).flatMap(({ at, reading }) =>
+    reading.names.length > 0 ? [`${at}: ${reading.names.join(" ")}`] : []
+  );
 }
 
-/** Every word of a start among the scanned files whose settings the shell makes only at run time
- *  (runTimeWords), as `file:line: WORD: why`, in the order of their text, whatever order the scan
- *  read the files in. None of them is read as clean: each is refused by name. */
+/** Every unread setting word, by file and line, never an implicit clean reading. */
 function unreadableStarts(tree: string = repoRoot): string[] {
-  return scannedLines(tree)
-    .flatMap(({ at, text, arrays }) => runTimeWords(text, arrays).map((why) => `${at}: ${why}`))
-    .sort();
+  return [
+    ...new Set(
+      scannedStarts(tree).flatMap(({ at, reading }) =>
+        reading.refused.map((why) => `${at}: ${why}`)
+      )
+    ),
+  ].sort();
 }
 
 /** A fresh tree for each control, laid out as the checkout is. A control written in the checkout
@@ -799,39 +904,36 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     expect(startsWithSecretArguments()).toEqual([]);
   });
 
-  // A start that splices an array whose words its own file does not write out, or one that holds
-  // a setting whose name is a variable, is read by no row, so a secret in that array is unseen.
-  // Each such splice is refused by name, every one of a start and not only its first, and these,
-  // exactly as written, are all it may refuse: a new refusal fails this row, and so does a named
-  // refusal that is absent from the tree. Each array here but push_env is written elsewhere:
-  // app_key_unsets (`-u NAME` words) by lib/github-apps.sh; dispatch_identity_listener_env (the listener's OIDC
-  // issuer, audience and principal) and dispatch_identity_dispatch_env (Dispatch's token file) by
-  // lib/dispatch-identity.sh; broker_env and told_env by nats-callout-sessions.sh, which sources
-  // lib/codex-host.sh; and command by the printf %q that writes install-model-gateway.sh's key
-  // command out of its unsets, its HOME and XDG settings and hawk-token's path. push_env, the
-  // environment each measured push of leak-guard-image-probe.sh is made in, is written in that
-  // script itself, and holds "$rules_var=$rule_file", a setting whose name is a variable (rules_var
-  // holds LEGION_PRIVATE_NAME_RULES_FILE, which names the rule file by its path), so each of its
-  // splices in push_in_shape is refused. setting_flags is read through the setting_flags calls of
-  // its file (lib/rig.sh), and every call and every assignment of a file counts at each of its
-  // splices, so in a file where one call is given an array that splices a dispatch_identity array,
-  // every splice of setting_flags is refused: envoy-session-states.sh:784 and :1673 too, whose own
-  // calls are given arrays that splice none.
+  // These are named exceptions, not skips: a new refusal fails this row, as does an exception
+  // absent from the tree. app_key_unsets is lib/github-apps.sh's -u NAME list; the two identity
+  // arrays come from lib/dispatch-identity.sh; broker_env and told_env come from its caller.
+  // push_env is read from all seven case arms and the later plain assignment in its own file.
+  // Its unread words are the rule-variable name and its pairs with three rule-file paths, not
+  // credentials: rules_var holds LEGION_PRIVATE_NAME_RULES_FILE.
+  // setting_flags (lib/rig.sh's function, which fills the array) is read through each call of it
+  // in the file that splices it. Every call counts at each splice, so an identity array in one
+  // call refuses every setting_flags splice in that file, even calls with no identity array.
+  // The local-array exceptions below state why their unread words hold no secret-named setting.
   test("every start's settings can be read, but for the words named here", () => {
     const notWritten =
       "an array this file does not write out, whose settings are known only at run time";
     const identity = `"\${setting_flags[@]}": an array whose words come at run time, from "\${dispatch_identity_listener_env[@]}" "\${dispatch_identity_dispatch_env[@]}"`;
-    const pushEnv = `"\${push_env[@]}": an array whose words come at run time, from "$rules_var=$rule_file"`;
+    const pushEnv = `"\${push_env[@]}": an array whose words come at run time, from "$rules_var=$rule_file" "$rules_var" "$rules_var=$missing_rule_file" "$rules_var=$unparseable_rule_file"`;
+    const daemon = `"\${daemon[@]}": an array whose words come at run time, from "$work/legion" "$work/legion.yaml" "$app_proxy_write_profile" "$repo" "\${role_issue:+$role_issue: }the Claude Code test deployment (scripts/e2e/claude-backend-tmux.sh) runs its Legion daemon as the implement App on $repo through the airlock proxy" "$airlock_bundle"`;
     expect(unreadableStarts()).toEqual([
       `scripts/e2e/claude-backend-tmux.sh:571: "\${app_key_unsets[@]}": ${notWritten}`,
       `scripts/e2e/claude-backend-tmux.sh:571: "\${dispatch_identity_listener_env[@]}": ${notWritten}`,
       `scripts/e2e/claude-backend-tmux.sh:588: "\${app_key_unsets[@]}": ${notWritten}`,
       `scripts/e2e/claude-backend-tmux.sh:588: "\${dispatch_identity_dispatch_env[@]}": ${notWritten}`,
       `scripts/e2e/claude-backend-tmux.sh:682: "\${app_key_unsets[@]}": ${notWritten}`,
+      // The daemon array holds a binary, config and proxy-run arguments, not settings.
+      `scripts/e2e/claude-backend-tmux.sh:682: ${daemon}`,
       `scripts/e2e/dispatch-live-stop.sh:380: ${identity}`,
       `scripts/e2e/dispatch-live-stop.sh:396: ${identity}`,
       `scripts/e2e/dispatch-session-settings.sh:297: ${identity}`,
       `scripts/e2e/dispatch-session-settings.sh:316: ${identity}`,
+      // These --plugin-dir arguments are paths to the installed plugin.
+      `scripts/e2e/envoy-session-delivery.sh:1257: "\${plugin_dirs[@]}": an array whose words come at run time, from "$claude_plugin" "$claude_plugin/legion"`,
       `scripts/e2e/envoy-session-states.sh:1673: ${identity}`,
       `scripts/e2e/envoy-session-states.sh:760: ${identity}`,
       `scripts/e2e/envoy-session-states.sh:784: ${identity}`,
@@ -847,8 +949,17 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       `scripts/e2e/leak-guard-image-probe.sh:438: ${pushEnv}`,
       `scripts/e2e/lib/codex-host.sh:96: "\${broker_env[@]}": ${notWritten}`,
       `scripts/e2e/lib/codex-host.sh:96: "\${told_env[@]}": ${notWritten}`,
-      `scripts/e2e/lib/install-model-gateway.sh:272: "\${command[@]}": ${notWritten}`,
-      `scripts/e2e/lib/install-model-gateway.sh:277: "\${command[@]}": ${notWritten}`,
+      // Callers give kubeconfig/context, image, work/result paths and repository/branch names.
+      `scripts/e2e/lib/kind-sandbox.sh:157: "\${options[@]}": an array whose words come at run time, from "$1"`,
+      // _options holds helper options; --setting values are removed and exported instead.
+      `scripts/e2e/lib/rig.sh:269: "\${_options[@]}": an array whose words come at run time, from "$1"`,
+      // _run calls python or exec_with_env, whose settings are shell-function arguments.
+      `scripts/e2e/lib/rig.sh:269: "\${_run[@]}": an array whose words come at run time, from "$2" "$_python"`,
+      // passed holds --pass and validated variable names, never their values.
+      `scripts/e2e/lib/rig.sh:269: "\${passed[@]}": an array whose words come at run time, from "\${2%%=*}"`,
+      // The runtime word comes from session_unsets: -u and names from compgen -e.
+      `scripts/e2e/plan-pointer-drive.sh:457: "\${session_env[@]}": an array whose words come at run time, from "$name"`,
+      `scripts/e2e/plan-pointer-drive.sh:482: "\${session_env[@]}": an array whose words come at run time, from "$name"`,
     ]);
   });
 
@@ -1257,6 +1368,268 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         expect(startsWithSecretArguments(tree)).toEqual([
           "scripts/e2e/spliced.sh:4: DATABASE_URL (through ${settings[@]})",
         ]);
+      }
+    );
+  });
+});
+
+// One planted tree per refusal class, with all of its unread words named.
+// The same controls run against an older reader without changing their assertions.
+describe("default-deny start settings controls", () => {
+  const variableName = "a setting whose name is a variable, known only at run time";
+  const unreadName = "a setting whose name this reader does not read exactly";
+  const option = "an option this reader does not read exactly";
+  const glued = "a glued setting option this reader does not read exactly";
+  const spliceOperator = "an array splice whose operator this reader does not read exactly";
+  const runtimeArray = "an array whose words come at run time, from";
+  const cases: { title: string; lines: string[]; names: string[]; refused: string[] }[] = [
+    {
+      title: "names in quoted pieces are refused",
+      lines: [
+        'env "DATABASE_URL"="$u" "$bin"',
+        "env 'DISPATCH_TOKEN'=\"$t\" cmd",
+        'env DATABASE_"URL"="$u" "$bin"',
+      ],
+      names: [],
+      refused: [
+        `2: env "DATABASE_URL"="$u": ${unreadName}`,
+        `3: env 'DISPATCH_TOKEN'="$t": ${unreadName}`,
+        `4: env DATABASE_"URL"="$u": ${unreadName}`,
+      ],
+    },
+    {
+      title: "expansion-built names are refused and later settings are still read",
+      lines: [
+        'env -i "${prefix}_TOKEN=$t" "$bin"',
+        'env "DISPATCH_${kind}=$t" "$bin"',
+        'env "${name:-DISPATCH_TOKEN}=$t" "$bin"',
+        'env "$(printf TOKEN)=$t" "$bin"',
+        'arr=("${prefix}_TOKEN=$t")',
+        'env -i "${arr[@]}" "$bin"',
+        'env "${p}_X=1" ${set:+"DISPATCH_TOKEN=$t"} "$bin"',
+        'env ${set:+"DISPATCH_TOKEN=$t"} "${p}_X=1" "$bin"',
+      ],
+      names: ["8: DISPATCH_TOKEN", "9: DISPATCH_TOKEN"],
+      refused: [
+        '2: env "${prefix}_TOKEN=$t": ' + variableName,
+        '3: env "DISPATCH_${kind}=$t": ' + variableName,
+        '4: env "${name:-DISPATCH_TOKEN}=$t": ' + variableName,
+        '5: env "$(printf TOKEN)=$t": ' + unreadName,
+        '7: "${arr[@]}": ' + runtimeArray + ' "${prefix}_TOKEN=$t"',
+        '8: env "${p}_X=1": ' + variableName,
+        '9: env "${p}_X=1": ' + variableName,
+      ],
+    },
+    {
+      title: "env string-splitting options are refused",
+      lines: [
+        'x="DISPATCH_TOKEN=$t cmd"',
+        'env -S "$x"',
+        'env -S"DISPATCH_TOKEN=$t cmd"',
+        'env --split-string="DISPATCH_TOKEN=$t cmd"',
+      ],
+      names: [],
+      refused: [
+        `3: env -S: ${option}`,
+        `4: env -S"DISPATCH_TOKEN=$t cmd": ${option}`,
+        `5: env --split-string="DISPATCH_TOKEN=$t cmd": ${option}`,
+      ],
+    },
+    {
+      title: "glued docker and helper setting options are never read as clean",
+      lines: [
+        'docker run -eDATABASE_URL="$u" "$image"',
+        'docker run -de DATABASE_URL="$u" "$image"',
+        'start_held svc port FD --env=DATABASE_URL="$u" -- "$bin"',
+        'docker create --env=DISPATCH_TOKEN="$t" "$image"',
+      ],
+      names: ["2: DATABASE_URL", "3: DATABASE_URL", "5: DISPATCH_TOKEN"],
+      refused: [
+        `2: -eDATABASE_URL="$u": ${glued}`,
+        `4: --env=DATABASE_URL="$u": ${glued}`,
+        `5: --env=DISPATCH_TOKEN="$t": ${glued}`,
+      ],
+    },
+    {
+      title: "clustered builtin options and nested element indices refuse runtime fills",
+      lines: [
+        "a=()",
+        'read -aa <<<"DATABASE_URL=$u"',
+        'env -i "${a[@]}" "$bin"',
+        "r=()",
+        'read -ar a <<<"DATABASE_URL=$u"',
+        'env -i "${r[@]}" "$bin"',
+        "m=()",
+        "mapfile -td '' m < <(printf '%s\\0' \"DATABASE_URL=$u\")",
+        'env -i "${m[@]}" "$bin"',
+        "e=()",
+        'e[${#e[@]}]="DATABASE_URL=$u"',
+        'env -i "${e[@]}" "$bin"',
+      ],
+      names: [],
+      refused: [
+        '4: "${a[@]}": ' + runtimeArray + " read -a",
+        '7: "${r[@]}": ' + runtimeArray + " read -a",
+        '10: "${m[@]}": ' + runtimeArray + " mapfile",
+        '13: "${e[@]}": ' + runtimeArray + " e[…]=",
+      ],
+    },
+    {
+      title: "unparsed builtin options refuse the fill instead of guessing its target",
+      lines: [
+        "a=()",
+        "flags=-aa",
+        'read "$flags" <<<"DATABASE_URL=$u"',
+        'env -i "${a[@]}" "$bin"',
+        "flags=-td",
+        "mapfile \"$flags\" '' a < <(printf '%s\\0' \"DATABASE_URL=$u\")",
+        'env -i "${a[@]}" "$bin"',
+      ],
+      names: [],
+      refused: [
+        '4: read "$flags": read fills an array this reader cannot name: options not written as literal words',
+        "7: mapfile \"$flags\" '' a: mapfile fills an array this reader cannot name: options not written as literal words",
+      ],
+    },
+    {
+      title: "unread splice operators are refused both directly and through a copied array",
+      lines: [
+        'a=(DATABASE_URL="$u")',
+        'env -i "${a[@]:0}" "$bin"',
+        'env -i "${a[@]:-}" "$bin"',
+        'env -i "${a[@]@Q}" "$bin"',
+        'x=("${a[@]:1}")',
+        'env -i "${x[@]}" "$bin"',
+      ],
+      names: [],
+      refused: [
+        '3: "${a[@]:0}": ' + spliceOperator,
+        '4: "${a[@]:-}": ' + spliceOperator,
+        '5: "${a[@]@Q}": ' + spliceOperator,
+        '7: "${x[@]}": ' + runtimeArray + ' "${a[@]:1}"',
+      ],
+    },
+    {
+      title: "unknown word sources are refused in env and in arrays",
+      lines: [
+        'x="DISPATCH_TOKEN=$t"',
+        'a=("$x")',
+        'env -i "${a[@]}" "$bin"',
+        'set -- "DISPATCH_TOKEN=$t"',
+        'env -i "$@" "$bin"',
+        'b=("$@")',
+        'env -i "${b[@]}" "$bin"',
+      ],
+      names: [],
+      refused: [
+        '4: "${a[@]}": ' + runtimeArray + ' "$x"',
+        '6: env "$@": a word this reader does not read exactly',
+        '8: "${b[@]}": ' + runtimeArray + ' "$@"',
+      ],
+    },
+  ];
+  for (const control of cases) {
+    test(`control: ${control.title}`, () => {
+      const path = "scripts/e2e/refusal-class.sh";
+      inTree([{ path, text: control.lines.join("\n") }], (tree) => {
+        expect(unreadable(tree)).toEqual([]);
+        expect(startsWithSecretArguments(tree)).toEqual(
+          control.names.map((name) => `${path}:${name}`)
+        );
+        expect(unreadableStarts(tree)).toEqual(
+          control.refused.map((why) => `${path}:${why}`).sort()
+        );
+      });
+    });
+  }
+
+  test("control: array assignments are read in every command position", () => {
+    const forms = [
+      'if true; then ARRAY=(DATABASE_URL="$u"); fi',
+      'case "$x" in x) ARRAY=(DATABASE_URL="$u") ;; esac',
+      '[ -n "$x" ] || ARRAY=(DATABASE_URL="$u")',
+      '[ -n "$x" ] && ARRAY+=(DATABASE_URL="$u")',
+      'true; ARRAY=(DATABASE_URL="$u")',
+      'for x in x; do ARRAY=(DATABASE_URL="$u"); done',
+      '{ ARRAY=(DATABASE_URL="$u"); }',
+      'ARRAY=(DATABASE_URL="$u") # a trailing comment',
+      'true && ARRAY+=(DATABASE_URL="$u"\n  PATH="$PATH)") # a quoted paren is no closer',
+    ];
+    const lines: string[] = [],
+      names: string[] = [];
+    for (const [index, form] of forms.entries()) {
+      const name = `a${index}`;
+      lines.push(`${name}=(PATH="$PATH")`, ...form.replaceAll("ARRAY", name).split("\n"));
+      lines.push(`env "\${${name}[@]}" "$bin"`);
+      names.push(
+        `scripts/e2e/positions.sh:${lines.length + 1}: DATABASE_URL (through \${${name}[@]})`
+      );
+    }
+    inTree([{ path: "scripts/e2e/positions.sh", text: lines.join("\n") }], (tree) => {
+      expect(unreadable(tree)).toEqual([]);
+      expect(startsWithSecretArguments(tree)).toEqual(names);
+      expect(unreadableStarts(tree)).toEqual([]);
+    });
+  });
+
+  test("control: setting_flags calls after a condition are array assignments", () => {
+    inTree(
+      [
+        {
+          path: "scripts/e2e/flags-position.sh",
+          text: [
+            'setting_flags PATH="$PATH"',
+            'test -n "$x" && setting_flags DATABASE_URL="$u"',
+            'start_held svc port FD -- "$bin" "${setting_flags[@]}"',
+          ].join("\n"),
+        },
+      ],
+      (tree) => {
+        expect(unreadable(tree)).toEqual([]);
+        expect(startsWithSecretArguments(tree)).toEqual([
+          "scripts/e2e/flags-position.sh:4: DATABASE_URL (through ${setting_flags[@]})",
+        ]);
+        expect(unreadableStarts(tree)).toEqual([]);
+      }
+    );
+  });
+
+  test("control: literal settings and a quoted variable command still read as clean", () => {
+    inTree(
+      [
+        {
+          path: "scripts/e2e/clean-literals.sh",
+          text: [
+            // The name is joined so that this file holds no line shaped like a credential assignment.
+            `settings=(PATH="$PATH" LC_ALL=C ${["DISPATCH", "TOKEN"].join("_")}=already-in-the-script)`,
+            'env -i "${settings[@]}" "$bin"',
+            'env -i PATH="$PATH" LC_ALL=C "$bin"',
+            'env "$bin"',
+            'printf "%s\\n" setting_flags DATABASE_URL="$u"',
+            'printf "%s\\n" \'a=(DATABASE_URL="$u")\'',
+          ].join("\n"),
+        },
+      ],
+      (tree) => {
+        expect(unreadable(tree)).toEqual([]);
+        expect(startsWithSecretArguments(tree)).toEqual([]);
+        expect(unreadableStarts(tree)).toEqual([]);
+      }
+    );
+  });
+
+  test("control: shell text in a heredoc is data, not a start of its writer", () => {
+    inTree(
+      [
+        {
+          path: "scripts/e2e/heredoc-data.sh",
+          text: ["cat <<'SCRIPT'", 'env DISPATCH_TOKEN="$t" "$bin"', "SCRIPT"].join("\n"),
+        },
+      ],
+      (tree) => {
+        expect(unreadable(tree)).toEqual([]);
+        expect(startsWithSecretArguments(tree)).toEqual([]);
+        expect(unreadableStarts(tree)).toEqual([]);
       }
     );
   });

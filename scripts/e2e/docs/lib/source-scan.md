@@ -11,6 +11,7 @@ Text inside quotes or a heredoc is no command.
 The scan walks the scripts in the order the shell runs them and carries what each variable, each argument of the running function, `$0`, `${BASH_SOURCE[0]}` and the working directory hold, so a source is read through what the shell holds at that line, and not through an assignment below it or in a subshell.
 The header of `lib/source-scan.ts` lists each rule.
 `lib/source-scan.test.ts` holds each one on scripts planted in a tree of its own, laid out as the checkout is, and its "known limits" rows show what the scan does not follow.
+`parseShellFile` and `parseShellText` expose that same cached parser to the start scan, and `walkShell` visits every syntax node, including commands and assignments in branches and functions that the source walk need not run.
 
 `assumptions` says what the scan takes as given about the environment its scripts run in.
 `unset` names variables of the environment to read as unset, so a script's `${NAME:-default}` reads its default.
@@ -36,16 +37,28 @@ Its rows are of three kinds.
   The rows run on Linux with `bash`, `python3`, `env` and `sleep`, and a host without them fails each by name under `GITHUB_ACTIONS` and skips outside it.
 
 - The second reads every script of `scripts/e2e` and `scripts/e2e/lib`, and every file a source in one of them reaches, through the scan, for a start whose arguments carry a secret-named setting.
-  A start is a `start_held`, `start_kept` or `start_process`, a `held-port.py exec`, an `env`, whatever options come before its settings (`-i`, `-u NAME`, `-C DIR`, `-`), or a `docker run` or `docker create`.
+  A start is a `start_held`, `start_kept` or `start_process`, a `held-port.py exec`, an `env`, or a `docker run` or `docker create`.
   A name is a secret's where it ends in `DATABASE_URL`, `DSN`, `TOKEN`, `PASSWORD`, `SECRET`, `PEM`, `PEM_B64`, `SEED` or `_KEY`; a name that ends in `_FILE` is a path.
   A `--setting NAME=value` among the options of `start_held` or `start_kept`, before their first standalone `--`, gives its value through the environment, and `--pass NAME` gives the name alone, so they pass, and so does a `docker run -e NAME` whose value docker reads from its own environment.
   A `--setting NAME=value` after that `--` is the service's own argument, and a `--pass NAME=value` gives `held-port.py` the value as its own argument, so each counts.
-  A value is read as the shell reads its word, quotes and backslashes included, and one written whole in the script's text, with no `$` or backquote in it, is in the repository already, so it counts nowhere.
-  A settings array spliced into a start (`"${settings[@]}"`) counts as each setting it holds, at every splice and written where the splice stands: a `--setting` it holds passes among the options of `start_held` or `start_kept` and counts after their `--`.
-  An array is read from what its own file assigns it, every assignment counting at every splice, through each array of that file it splices, and through each call of `lib/rig.sh`'s `setting_flags`, which fills `setting_flags` with a `--setting` for each word it is given.
-  The row names each start by its file and line.
-  A splice of an array its own file does not write out, or of one whose words come at run time (a command substitution, `"$@"`, an expansion outside quotes, a setting whose name is a variable such as `"$name=$value"`, a splice of an array the file does not write out, or a fill by `mapfile`, `readarray`, `read -a` or the assignment of one element), cannot be read, and neither can an expansion outside quotes or a setting whose name is a variable among an `env`'s settings, so each is refused by name, every one of a start and not only its first.
-  A second row holds the refusals the tree has, in the order of their text, as another holds the scan's refusals, and the scan reads the scripts in the order of their names, so no row depends on the order in which a file system lists them.
+
+- The reader of that scan uses the shell syntax tree, not lines or a regular expression over quoted text.
+  A setting is read only when one literal part writes its whole name and equals sign, as in `NAME="$value"` or `"NAME=$value"`.
+  A secret-named setting counts when its value holds an expansion; a value written literally in the script is already in the repository.
+  A whole, unmodified settings-array splice (`"${settings[@]}"`) counts as each setting it holds, where the splice stands: a `--setting` it holds passes among the options of `start_held` or `start_kept` and counts after their `--`.
+  An array is read from every assignment in its own file's syntax tree, including case arms, conditions, loops, blocks and assignments followed by a comment, with every assignment counting at every splice.
+  A copied array is read through the array it splices, and `setting_flags` (lib/rig.sh's function, which fills the array) is read through each call of it in the file that splices it.
+  The rule is: a form the reader does not read exactly is refused.
+  In an array, only literal words, settings with literal names and whole, unmodified array splices are accepted; other words, including quoted scalar expansions and `"$@"`, are refused at each start that splices the array.
+  An array the file does not write out, an unread splice operator, and a fill by `read -a`, `mapfile`, `readarray` or an indexed assignment are also refused.
+  The builtin options are read in clusters, consuming each option's argument as the shell does; a fill whose options or array name cannot be read is refused at its own command.
+  Among `env`'s settings, a name in quoted pieces or built from an expansion, an unread word, and an unread option such as `-S` or `--split-string` are refused, and the reader continues to later settings.
+  Docker's `-e NAME=value`, `-de NAME=value` and `--env NAME=value` settings are read; a glued `-eNAME=value` or `--env=NAME=value`, including the helper's `--env=NAME=value`, is refused rather than read as clean.
+  A quoted scalar expansion before `env`'s command, such as `env "$x"`, is read as the command, so a setting hidden in `$x` is unseen.
+  Shell text inside a heredoc is data: the guard reads the starts of the script itself, not the script a heredoc writes.
+  In particular, `lib/install-model-gateway.sh:272` and `:277` are starts in the generated hawk-token script, not starts of its writer.
+  The rows name settings and refusals by file and line, and list every refused word of a start, not only its first.
+  A second row holds the tree's exact refusals in sorted order, with a reason for each exception; the source scan reads scripts in the order of their names, so the rows do not depend on file-system order.
   Another row holds that the scan refuses nothing but the one `eval` of `plan-pointer-drive.sh`, which reads a stand-in's recorded arguments back by design, so a new library that the scan cannot read fails the suite.
 
 - The third plants trees of its own and holds the scan to the shapes it must find and the ones it must leave alone.
