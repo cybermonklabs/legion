@@ -310,6 +310,15 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 		{`\text{\verb}+{$$x}}`, true, `\text{\verb|+{\$\$x|}`},
 		{`\text{\verb|}$|}`, false, `\text{\verb|}\$|}`},
 		{`\text{\verb|}$|}`, true, `\text{\verb|}\$|}`},
+		// A `\text{` whose group balances is held where it opens inside a verb's content too, as
+		// Markdown's dollar rule, which knows no verbs, reads it, so its dollars stay as they are
+		// while the verb's other dollars are written `\$`: in a verb delimited by a CR that starts in
+		// an earlier held group, whose region goes on past both groups and ends before a formula; in
+		// a verb that holds nested groups; and where a star verb's new delimiter moves the group's
+		// closing brace past the verb's end.
+		{"\\text{\\verb\r}\\text{$a$}$\r$y$}", false, `\text{\verb|}\text{$a$}\$|\(y\)}`},
+		{`\verb|$\text{\text{$x$}a}|`, false, `\verb|\$\text{\text{$x$}a}|`},
+		{`\text{\verb*}$\text{$x$}}`, false, `\text{\verb*|\$\text{$x$|}`},
 		{`\text {if $x$}`, false, `\text {if \(x\)}`},
 		{`\textrm{if $x$}`, false, `\textrm{if \(x\)}`},
 		{`a\\text{b$c$}`, false, `a\\text{b\(c\)}`},

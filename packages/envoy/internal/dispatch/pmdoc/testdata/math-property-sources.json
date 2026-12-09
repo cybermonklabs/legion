@@ -3690,6 +3690,21 @@
     "cell_canonical": "\\text{\\verb|}\\$|}"
   },
   {
+    "source": "\\text{\\verb\r}\\text{$a$}$\r$y$}",
+    "canonical": "\\text{\\verb|}\\text{$a$}\\$|\\(y\\)}",
+    "cell_canonical": "\\text{\\verb|}\\text{$a$}\\$|\\(y\\)}"
+  },
+  {
+    "source": "\\verb|$\\text{\\text{$x$}a}|",
+    "canonical": "\\verb|\\$\\text{\\text{$x$}a}|",
+    "cell_canonical": "\\verb|\\$\\text{\\text{$x$}a}|"
+  },
+  {
+    "source": "\\text{\\verb*}$\\text{$x$}}",
+    "canonical": "\\text{\\verb*|\\$\\text{$x$|}",
+    "cell_canonical": "\\text{\\verb*|\\$\\text{$x$|}"
+  },
+  {
     "source": "\\text {if $x$}",
     "canonical": "\\text {if \\(x\\)}",
     "cell_canonical": "\\text {if \\(x\\)}"

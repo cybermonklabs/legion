@@ -25,7 +25,7 @@ body: |-
   A selection that reaches into an inline formula's source from outside it, by mouse or by Shift with an arrow, Home or End key, holds the whole formula or none of it, so formatting it covers the formula with one mark.
   A test-only staged server advertises its staged writers so a staged dashboard can create and save formulas through normal document admission.
   Creating builds preserve image alternative text and literal dollars immediately before formulas without changing ordinary Markdown output.
-  Inline source normalization preserves balanced text groups and verbatim percent signs, with a linear comment scan.
+  Inline source normalization preserves balanced text groups, one that opens inside a verb's content included, and verbatim percent signs, with a linear comment scan.
   Canonical inline verb sources take linear work on unclosed verbs, use only single-unit BMP fallback delimiters, and split content repeatedly when it exhausts every delimiter.
   Line folding preserves closed verb content even when earlier unclosed verbs reserve every available delimiter.
   Both writers protect formula boundaries from later braces while preserving live typed source and following comment positions.

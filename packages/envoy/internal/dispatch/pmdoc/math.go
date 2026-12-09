@@ -419,11 +419,13 @@ func (m *compiledManifest) dropsFormula(source string) bool {
 // KaTeX error. The passes run once more to read the newly closed content.
 //
 // On that one-line source an unescaped `\text{` whose group balances is kept whole, including
-// every dollar inside it. For this test, every `{` adds depth and every `}` takes one; a run of
-// backslashes and the character after it count nothing. The scan resumes after the held group's
-// closing brace; where that brace is a `}` of a verb's content, the rest of that verb is a verb
-// region outside the group (`\text{\verb|}$a$|}` holds `\text{\verb|}`, and is
-// `\text{\verb|}\$a\$|}`). No other control word or spacing before `{` holds a group.
+// every dollar inside it, wherever it opens: one in a verb's content is held too, as Markdown's
+// dollar rule, which knows no verbs, holds it (`\verb|\text{$x$}|` stays as it is). For this test,
+// every `{` adds depth and every `}` takes one; a run of backslashes and the character after it
+// count nothing. The scan resumes after the held group's closing brace; where that brace is a `}`
+// of a verb's content, the rest of that verb is a verb region outside the group
+// (`\text{\verb|}$a$|}` holds `\text{\verb|}`, and is `\text{\verb|}\$a\$|}`). No other control
+// word or spacing before `{` holds a group.
 //
 // Outside held groups each unescaped `$` is paired with the next one at the same brace depth in
 // the same group, and the pair is written `\(` and `\)`. An unescaped `{` opens a group; an
@@ -1454,10 +1456,12 @@ type inlineDollar struct {
 
 // unescapedDollars locates the dollars the canonical form writes with a backslash before them:
 // outside held text groups each pairs at its brace depth, and inside verb regions each stays a
-// dollar. A held group holds only its own bytes: where a `}` of a verb region's content closes
-// the group, that region holds each dollar after the group's end as any verb region does. A run
-// of backslashes counts every byte here, a verb region's too, as Markdown's dollar rule reads it
-// (closingDollar): a `$` it reads as escaped needs no backslash, and one it reads bare gets one.
+// dollar. A held group is one atom wherever its `\text{` stands, in a verb region's content too,
+// as Markdown's dollar rule (closingDollar), which knows no verbs, reads it. A held group holds
+// only its own bytes: where a `}` of a verb region's content closes the group, that region holds
+// each dollar after the group's end as any verb region does. A run of backslashes counts every
+// byte here, a verb region's too, as Markdown's dollar rule reads it: a `$` it reads as escaped
+// needs no backslash, and one it reads bare gets one.
 func unescapedDollars(source string) []inlineDollar {
 	if !strings.Contains(source, "$") {
 		return nil
@@ -1481,18 +1485,18 @@ func unescapedDollars(source string) []inlineDollar {
 		}
 		char := source[index]
 		switch {
-		case index < verbEnd:
-			if char == '$' && backslashes%2 == 0 {
-				dollars = append(dollars, inlineDollar{index, '$'})
-			}
-		case backslashes%2 == 1:
-		case held[index] > index:
+		case char == '\\' && backslashes%2 == 0 && held[index] > index:
 			end := held[index]
 			for ; len(verbs) > 0 && verbs[0].start < end; verbs = verbs[1:] {
 				verbEnd = max(verbEnd, verbs[0].end)
 			}
 			index, backslashes = end-1, 0
 			continue
+		case index < verbEnd:
+			if char == '$' && backslashes%2 == 0 {
+				dollars = append(dollars, inlineDollar{index, '$'})
+			}
+		case backslashes%2 == 1:
 		default:
 			switch char {
 			case '$':

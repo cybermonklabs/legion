@@ -55,6 +55,9 @@ const wrongForms: [string, string, string][] = [
   ["\\verb|a$|", "\\verb|\\a\\$|", "a backslash before the verb's letter"],
   ["\\text{if $x$}\\verb|$|", "\\text{if \\$x\\$}\\verb|\\$|", "dollars outside a verb in a held group escaped"],
   ["\\text{\\verb|$|}\\verb|$|", "\\text{\\verb|\\$|}\\verb|\\$|", "a backslash in a verb a held group holds"],
+  ["\\text{\\verb\r}\\text{$a$}$\r$y$}", "\\text{\\verb|}\\text{\\$a\\$}\\$|\\(y\\)}", "a backslash in a verb a held group in the verb holds"],
+  ["\\verb|$\\text{\\text{$x$}a}|", "\\verb|\\$\\text{\\text{\\$x\\$}a}|", "a backslash in a verb a nested held group in the verb holds"],
+  ["\\text{\\verb*}$\\text{$x$}}", "\\text{\\verb*|\\$\\text{\\$x\\$|}", "a backslash in a verb a held group the new delimiter moves holds"],
   ["\\texttt{ab}\\verb|$|", "\\texttt{a}\\verb|b|\\verb|\\$|", "a split outside a verb"],
   // `\verb!a\|b!` is `\verb!a\!\verb!|b!` in a cell: splits.
   ["\\verb!a\\|b!x", "\\verb!a\\!\\verb!|b!y", "a letter after the verb changed"],

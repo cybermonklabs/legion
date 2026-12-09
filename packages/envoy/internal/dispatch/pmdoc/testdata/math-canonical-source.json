@@ -806,6 +806,21 @@
       "canonical": "\\text{\\verb|}\\$|}"
     },
     {
+      "source": "\\text{\\verb\r}\\text{$a$}$\r$y$}",
+      "cell": false,
+      "canonical": "\\text{\\verb|}\\text{$a$}\\$|\\(y\\)}"
+    },
+    {
+      "source": "\\verb|$\\text{\\text{$x$}a}|",
+      "cell": false,
+      "canonical": "\\verb|\\$\\text{\\text{$x$}a}|"
+    },
+    {
+      "source": "\\text{\\verb*}$\\text{$x$}}",
+      "cell": false,
+      "canonical": "\\text{\\verb*|\\$\\text{$x$|}"
+    },
+    {
       "source": "\\text {if $x$}",
       "cell": false,
       "canonical": "\\text {if \\(x\\)}"

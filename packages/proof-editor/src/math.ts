@@ -979,10 +979,12 @@ interface InlineDollar {
 /**
  * Locates the dollars the canonical form writes with a backslash before them: outside held text
  * groups each pairs at its brace depth, and inside verb regions each stays a dollar. A held group
- * holds only its own units: where a `}` of a verb region's content closes the group, that region
- * holds each dollar after the group's end as any verb region does. A run of backslashes counts
- * every unit here, a verb region's too, as Markdown's dollar rule reads it: a `$` it reads as
- * escaped needs no backslash, and one it reads bare gets one.
+ * is one atom wherever its `\text{` stands, in a verb region's content too, as Markdown's dollar
+ * rule, which knows no verbs, reads it. A held group holds only its own units: where a `}` of a
+ * verb region's content closes the group, that region holds each dollar after the group's end as
+ * any verb region does. A run of backslashes counts every unit here, a verb region's too, as
+ * Markdown's dollar rule reads it: a `$` it reads as escaped needs no backslash, and one it reads
+ * bare gets one.
  */
 function unescapedDollars(source: string): InlineDollar[] {
   const dollars: InlineDollar[] = [];
@@ -1001,18 +1003,18 @@ function unescapedDollars(source: string): InlineDollar[] {
   for (let index = 0; index < source.length; index++) {
     if (verbs[next]?.start === index) verbEnd = Math.max(verbEnd, verbs[next++].end);
     const char = source.charAt(index);
+    const end = char === "\\" && backslashes % 2 === 0 ? held?.get(index) : undefined;
+    if (end !== undefined) {
+      for (; next < verbs.length && verbs[next].start < end; next++) {
+        verbEnd = Math.max(verbEnd, verbs[next].end);
+      }
+      index = end - 1;
+      backslashes = 0;
+      continue;
+    }
     if (index < verbEnd) {
       if (char === "$" && backslashes % 2 === 0) dollars.push({ at: index, replacement: "$" });
     } else if (backslashes % 2 === 0) {
-      const end = held?.get(index);
-      if (end !== undefined) {
-        for (; next < verbs.length && verbs[next].start < end; next++) {
-          verbEnd = Math.max(verbEnd, verbs[next].end);
-        }
-        index = end - 1;
-        backslashes = 0;
-        continue;
-      }
       if (char === "$") {
         dollars.push({ at: index, replacement: "$" });
         const depth = pending.length - 1;
