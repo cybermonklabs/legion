@@ -1,0 +1,43 @@
+2026-12-08T11:25:46.6091680Z $ git rev-parse HEAD; sha256sum profiles.json (the profiles file of the checkout of this job, the commit the apply applied where the job applies)
+2026-12-08T11:25:46.6091809Z ddd5560f6e32176619c31b44a1a7e5f24e5e4152
+2026-12-08T11:25:46.6092053Z 1e9ce2ff21328d399408edaf2a35d16fa1c4a1a77952cda09e601a31191fd3a5  profiles.json
+2026-12-08T11:25:46.6092066Z 
+2026-12-08T11:25:46.6092338Z $ kubectl --context example-cluster -n example-namespace rollout status deploy/envoy-broker --timeout=50s
+2026-12-08T11:25:46.6092642Z Waiting for deployment "envoy-broker" rollout to finish: 1 old replicas are pending termination...
+2026-12-08T11:25:46.6092963Z Waiting for deployment "envoy-broker" rollout to finish: 1 old replicas are pending termination...
+2026-12-08T11:25:46.6093244Z Waiting for deployment "envoy-broker" rollout to finish: 1 old replicas are pending termination...
+2026-12-08T11:25:46.6093369Z error: timed out waiting for the condition
+2026-12-08T11:25:46.6093468Z [exit 1]
+2026-12-08T11:25:46.6093474Z 
+2026-12-08T11:25:46.6094081Z $ the wait until no pod of app=envoy-broker carries a deletionTimestamp, at most 100 s: kubectl --context example-cluster -n example-namespace get pods -l app=envoy-broker -o json | jq (the count of ending pods), every 5 s
+2026-12-08T11:25:46.6094208Z start 2026-12-08T11:24:51Z: 0 pods ending
+2026-12-08T11:25:46.6094395Z end 2026-12-08T11:24:51Z: 0 pods ending; the wait exit status 0
+2026-12-08T11:25:46.6094400Z 
+2026-12-08T11:25:46.6094660Z $ kubectl --context example-cluster -n example-namespace rollout status deploy/envoy-broker --watch=false
+2026-12-08T11:25:46.6095042Z Waiting for deployment "envoy-broker" rollout to finish: 1 old replicas are pending termination...
+2026-12-08T11:25:46.6095055Z 
+2026-12-08T11:25:46.6095769Z $ kubectl --context example-cluster -n example-namespace get rs -l app=envoy-broker -o custom-columns=NAME:.metadata.name,REVISION:.metadata.annotations.deployment\.kubernetes\.io/revision,DESIRED:.spec.replicas,READY:.status.readyReplicas
+2026-12-08T11:25:46.6095922Z NAME                      REVISION   DESIRED   READY
+2026-12-08T11:25:46.6096082Z envoy-broker-rs101   101        0         <none>
+2026-12-08T11:25:46.6096231Z envoy-broker-rs94   94         0         <none>
+2026-12-08T11:25:46.6096382Z envoy-broker-rs98    98         0         <none>
+2026-12-08T11:25:46.6096532Z envoy-broker-rs96   96         0         <none>
+2026-12-08T11:25:46.6096681Z envoy-broker-rs93   93         0         <none>
+2026-12-08T11:25:46.6096825Z envoy-broker-rs103   103        1         1
+2026-12-08T11:25:46.6096967Z envoy-broker-rs100   100        0         <none>
+2026-12-08T11:25:46.6097105Z envoy-broker-rs104   104        2         2
+2026-12-08T11:25:46.6097255Z envoy-broker-rs99   99         0         <none>
+2026-12-08T11:25:46.6097399Z envoy-broker-rs97   97         0         <none>
+2026-12-08T11:25:46.6097537Z envoy-broker-rs95   95         0         <none>
+2026-12-08T11:25:46.6097683Z envoy-broker-rs102   102        0         <none>
+2026-12-08T11:25:46.6097690Z 
+2026-12-08T11:25:46.6098343Z $ kubectl --context example-cluster -n example-namespace get pods -l app=envoy-broker -o custom-columns=NAME:.metadata.name,REPLICASET:.metadata.ownerReferences[0].name,ENDING:.metadata.deletionTimestamp,PHASE:.status.phase
+2026-12-08T11:25:46.6098518Z NAME                            REPLICASET                ENDING   PHASE
+2026-12-08T11:25:46.6098750Z envoy-broker-rs103-p1   envoy-broker-rs103   <none>   Running
+2026-12-08T11:25:46.6098963Z envoy-broker-rs104-p1   envoy-broker-rs104   <none>   Running
+2026-12-08T11:25:46.6099185Z envoy-broker-rs104-p2   envoy-broker-rs104   <none>   Running
+2026-12-08T11:25:46.6099189Z 
+2026-12-08T11:25:46.6099758Z $ the roll of envoy-broker, from kubectl --context example-cluster -n example-namespace get deploy envoy-broker, get rs -l app=envoy-broker and get pods -l app=envoy-broker, each -o json
+2026-12-08T11:25:46.6100206Z profiles-sha256 1e9ce2ff21328d399408edaf2a35d16fa1c4a1a77952cda09e601a31191fd3a5, revision 104, current ReplicaSet envoy-broker-rs104
+2026-12-08T11:25:46.6100429Z pods not ending 3: 2 in the current ReplicaSet, 1 in another
+2026-12-08T11:25:46.6100558Z pods ending (deletionTimestamp set) 0

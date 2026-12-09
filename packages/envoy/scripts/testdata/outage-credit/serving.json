@@ -1,0 +1,1206 @@
+{
+  "captures": [
+    {
+      "apply_commit": null,
+      "attempt": {
+        "apply_outcome": null,
+        "event": "workflow_dispatch",
+        "job": "serving-capture",
+        "leg": "broker",
+        "targeted": false
+      },
+      "bootstrap": true,
+      "capture_id": "9be84625-3e7c-4c7e-9174-2fc1fb159214",
+      "commit": null,
+      "complete": true,
+      "desired_commit": null,
+      "desired_digest": "sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+      "desired_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+      "environment": "prod",
+      "environment_identity": {
+        "cluster": "example-cluster",
+        "location": "example-location",
+        "namespace": "example-namespace",
+        "project": "example-project"
+      },
+      "first_seen_at": "2026-12-09T13:15:30.594639Z",
+      "history_before_first_observation": "UNKNOWN",
+      "image_digest": "sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+      "instances": [
+        {
+          "container": "envoy-broker",
+          "container_id": "containerd://2b69b7875382b79d2b02020eb8de4ce20a31dcd6f2e7dfb65b3e42a43f0a7c96",
+          "gate_evidence": {
+            "container_ready": true,
+            "container_started": true,
+            "init_statuses": [
+              {
+                "exit_code": null,
+                "name": "cloud-sql-proxy",
+                "ready": true,
+                "started": true
+              },
+              {
+                "exit_code": null,
+                "name": "tls-terminator",
+                "ready": true,
+                "started": true
+              }
+            ],
+            "initialized": true,
+            "pod_ready": true
+          },
+          "image_digest": "sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+          "pod_name": "envoy-broker-rs105-p1",
+          "pod_uid": "3a27f04a-7b13-4977-8cb2-9c938db5b0cb",
+          "ready": true,
+          "ready_transition": "2026-12-09T05:40:11Z",
+          "reason": "",
+          "requires_endpoints": true,
+          "restart_count": 0,
+          "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+          "started_at": "2026-12-08T22:04:45Z",
+          "workload_uid": "cf4fe997-54e9-4321-9065-bc58027d7956"
+        },
+        {
+          "container": "envoy-broker",
+          "container_id": "containerd://3776e4f280390f64b5f447d612f043679b1ce360ff409ed2597cbd7b9c5bcec2",
+          "gate_evidence": {
+            "container_ready": true,
+            "container_started": true,
+            "init_statuses": [
+              {
+                "exit_code": null,
+                "name": "cloud-sql-proxy",
+                "ready": true,
+                "started": true
+              },
+              {
+                "exit_code": null,
+                "name": "tls-terminator",
+                "ready": true,
+                "started": true
+              }
+            ],
+            "initialized": true,
+            "pod_ready": true
+          },
+          "image_digest": "sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+          "pod_name": "envoy-broker-rs105-p3",
+          "pod_uid": "e8d9dc9f-deda-4925-aa87-9887a6680b97",
+          "ready": true,
+          "ready_transition": "2026-12-09T05:40:15Z",
+          "reason": "",
+          "requires_endpoints": true,
+          "restart_count": 0,
+          "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+          "started_at": "2026-12-08T22:08:57Z",
+          "workload_uid": "cf4fe997-54e9-4321-9065-bc58027d7956"
+        }
+      ],
+      "key": "broker.prod.server",
+      "observed_at": "2026-12-09T13:15:30.594639Z",
+      "probe_started_at": "2026-12-09T13:15:19.282845Z",
+      "program": "broker",
+      "readiness": [
+        {
+          "pod_uid": "3a27f04a-7b13-4977-8cb2-9c938db5b0cb",
+          "ready": true,
+          "reason": ""
+        },
+        {
+          "pod_uid": "e8d9dc9f-deda-4925-aa87-9887a6680b97",
+          "ready": true,
+          "reason": ""
+        }
+      ],
+      "reason": "",
+      "recorded_at": "2026-12-09T13:15:30.595160Z",
+      "repo": "cybermonklabs/legion",
+      "run_attempt": "1",
+      "run_url": "https://github.example/example-org/example-deploy/actions/runs/48309710553/attempts/1",
+      "runtime_state": "serving",
+      "schema": "legion.serving.v1",
+      "serving_membership": [
+        {
+          "conditions": {
+            "ready": true,
+            "serving": true,
+            "terminating": false
+          },
+          "pod_uid": "3a27f04a-7b13-4977-8cb2-9c938db5b0cb"
+        },
+        {
+          "conditions": {
+            "ready": true,
+            "serving": true,
+            "terminating": false
+          },
+          "pod_uid": "e8d9dc9f-deda-4925-aa87-9887a6680b97"
+        },
+        {
+          "conditions": {
+            "ready": true,
+            "serving": true,
+            "terminating": false
+          },
+          "pod_uid": "3a27f04a-7b13-4977-8cb2-9c938db5b0cb"
+        },
+        {
+          "conditions": {
+            "ready": true,
+            "serving": true,
+            "terminating": false
+          },
+          "pod_uid": "e8d9dc9f-deda-4925-aa87-9887a6680b97"
+        },
+        {
+          "conditions": {
+            "ready": true,
+            "serving": true,
+            "terminating": false
+          },
+          "pod_uid": "3a27f04a-7b13-4977-8cb2-9c938db5b0cb"
+        },
+        {
+          "conditions": {
+            "ready": true,
+            "serving": true,
+            "terminating": false
+          },
+          "pod_uid": "e8d9dc9f-deda-4925-aa87-9887a6680b97"
+        }
+      ],
+      "source_revision": "0e2c50f75e3eb258940a0d3a93db6b093faf8a3a",
+      "sources": [
+        {
+          "predicate": "readiness",
+          "source_path": "broker/Pulumi.prod.yaml",
+          "source_revision": "0e2c50f75e3eb258940a0d3a93db6b093faf8a3a"
+        }
+      ],
+      "state": "UNKNOWN",
+      "time_basis": "first_observed_upper_bound",
+      "unit": "server",
+      "workloads": [
+        {
+          "metadata": {
+            "uid": "cf4fe997-54e9-4321-9065-bc58027d7956"
+          },
+          "spec": {
+            "replicas": 2
+          }
+        }
+      ]
+    }
+  ],
+  "collection_cut": "2026-12-09T13:31:42.395951Z",
+  "complete": false,
+  "current": [
+    {
+      "apply_commit": null,
+      "attempt": {
+        "apply_outcome": null,
+        "event": "workflow_dispatch",
+        "job": "serving-capture",
+        "leg": "broker",
+        "targeted": false
+      },
+      "bootstrap": true,
+      "capture_id": "9be84625-3e7c-4c7e-9174-2fc1fb159214",
+      "commit": "60bb598af71ecac915c7eefcfc01cb997814a031",
+      "complete": true,
+      "derivation": "sha256:d397c0cab7d724335b74a4842e40697e734ff0e114522915e11ff032f49d1ec7",
+      "desired_commit": null,
+      "desired_digest": "sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+      "desired_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+      "earlier_unresolved_captures": [],
+      "environment": "prod",
+      "environment_identity": {
+        "cluster": "example-cluster",
+        "location": "example-location",
+        "namespace": "example-namespace",
+        "project": "example-project"
+      },
+      "episode_first_seen_at": "2026-12-08T11:27:43.841516Z",
+      "episode_id": "3f5ffe22-cc85-4619-9533-706ba2e006ae",
+      "first_seen_at": "2026-12-08T11:27:43.841516Z",
+      "first_seen_is_upper_bound": true,
+      "history_before_first_observation": "UNKNOWN",
+      "image_digest": "sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+      "instances": [
+        {
+          "container": "envoy-broker",
+          "container_id": "containerd://2b69b7875382b79d2b02020eb8de4ce20a31dcd6f2e7dfb65b3e42a43f0a7c96",
+          "gate_evidence": {
+            "container_ready": true,
+            "container_started": true,
+            "init_statuses": [
+              {
+                "exit_code": null,
+                "name": "cloud-sql-proxy",
+                "ready": true,
+                "started": true
+              },
+              {
+                "exit_code": null,
+                "name": "tls-terminator",
+                "ready": true,
+                "started": true
+              }
+            ],
+            "initialized": true,
+            "pod_ready": true
+          },
+          "image_digest": "sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+          "pod_name": "envoy-broker-rs105-p1",
+          "pod_uid": "3a27f04a-7b13-4977-8cb2-9c938db5b0cb",
+          "ready": true,
+          "ready_transition": "2026-12-09T05:40:11Z",
+          "reason": "",
+          "requires_endpoints": true,
+          "restart_count": 0,
+          "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+          "started_at": "2026-12-08T22:04:45Z",
+          "workload_uid": "cf4fe997-54e9-4321-9065-bc58027d7956"
+        },
+        {
+          "container": "envoy-broker",
+          "container_id": "containerd://3776e4f280390f64b5f447d612f043679b1ce360ff409ed2597cbd7b9c5bcec2",
+          "gate_evidence": {
+            "container_ready": true,
+            "container_started": true,
+            "init_statuses": [
+              {
+                "exit_code": null,
+                "name": "cloud-sql-proxy",
+                "ready": true,
+                "started": true
+              },
+              {
+                "exit_code": null,
+                "name": "tls-terminator",
+                "ready": true,
+                "started": true
+              }
+            ],
+            "initialized": true,
+            "pod_ready": true
+          },
+          "image_digest": "sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+          "pod_name": "envoy-broker-rs105-p3",
+          "pod_uid": "e8d9dc9f-deda-4925-aa87-9887a6680b97",
+          "ready": true,
+          "ready_transition": "2026-12-09T05:40:15Z",
+          "reason": "",
+          "requires_endpoints": true,
+          "restart_count": 0,
+          "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+          "started_at": "2026-12-08T22:08:57Z",
+          "workload_uid": "cf4fe997-54e9-4321-9065-bc58027d7956"
+        }
+      ],
+      "key": "broker.prod.server",
+      "observed_at": "2026-12-09T13:15:30.594639Z",
+      "probe_started_at": "2026-12-09T13:15:19.282845Z",
+      "program": "broker",
+      "readiness": [
+        {
+          "pod_uid": "3a27f04a-7b13-4977-8cb2-9c938db5b0cb",
+          "ready": true,
+          "reason": ""
+        },
+        {
+          "pod_uid": "e8d9dc9f-deda-4925-aa87-9887a6680b97",
+          "ready": true,
+          "reason": ""
+        }
+      ],
+      "reason": "",
+      "recorded_at": "2026-12-09T13:15:30.595160Z",
+      "repo": "cybermonklabs/legion",
+      "run_attempt": "1",
+      "run_url": "https://github.example/example-org/example-deploy/actions/runs/48309710553/attempts/1",
+      "runtime_state": "serving",
+      "schema": "legion.serving.v1",
+      "serving_membership": [
+        {
+          "conditions": {
+            "ready": true,
+            "serving": true,
+            "terminating": false
+          },
+          "pod_uid": "3a27f04a-7b13-4977-8cb2-9c938db5b0cb"
+        },
+        {
+          "conditions": {
+            "ready": true,
+            "serving": true,
+            "terminating": false
+          },
+          "pod_uid": "e8d9dc9f-deda-4925-aa87-9887a6680b97"
+        },
+        {
+          "conditions": {
+            "ready": true,
+            "serving": true,
+            "terminating": false
+          },
+          "pod_uid": "3a27f04a-7b13-4977-8cb2-9c938db5b0cb"
+        },
+        {
+          "conditions": {
+            "ready": true,
+            "serving": true,
+            "terminating": false
+          },
+          "pod_uid": "e8d9dc9f-deda-4925-aa87-9887a6680b97"
+        },
+        {
+          "conditions": {
+            "ready": true,
+            "serving": true,
+            "terminating": false
+          },
+          "pod_uid": "3a27f04a-7b13-4977-8cb2-9c938db5b0cb"
+        },
+        {
+          "conditions": {
+            "ready": true,
+            "serving": true,
+            "terminating": false
+          },
+          "pod_uid": "e8d9dc9f-deda-4925-aa87-9887a6680b97"
+        }
+      ],
+      "source_revision": "0e2c50f75e3eb258940a0d3a93db6b093faf8a3a",
+      "sources": [
+        {
+          "predicate": "readiness",
+          "source_path": "broker/Pulumi.prod.yaml",
+          "source_revision": "0e2c50f75e3eb258940a0d3a93db6b093faf8a3a"
+        }
+      ],
+      "state": "serving",
+      "time_basis": "first_observed_upper_bound",
+      "unit": "server",
+      "workloads": [
+        {
+          "metadata": {
+            "uid": "cf4fe997-54e9-4321-9065-bc58027d7956"
+          },
+          "spec": {
+            "replicas": 2
+          }
+        }
+      ]
+    }
+  ],
+  "derivations": [
+    {
+      "base_digest": "sha256:022724e43943c05920d6c91abd382186844bfd6852814ce23a99a8450d821523",
+      "commit": "c299318fe067012204ab692432cdbfc746821320",
+      "image_digest": "sha256:4b586050318deface2c74f75946d6c4daf379546c2e9aa43762562e302309770",
+      "index_digest": "sha256:4b586050318deface2c74f75946d6c4daf379546c2e9aa43762562e302309770",
+      "platform_digest": "sha256:022724e43943c05920d6c91abd382186844bfd6852814ce23a99a8450d821523",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-06T08:53:10.438299Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:4b586050318deface2c74f75946d6c4daf379546c2e9aa43762562e302309770",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "c299318fe067012204ab692432cdbfc746821320"
+    },
+    {
+      "base_digest": "sha256:0af48b569fb273320d805c749ef45e5f02bf3a0f6a108276f809a06ad6d51605",
+      "commit": "81484dd2e0cbba957818c0276a6c3daf40c2f7ed",
+      "image_digest": "sha256:92c3f64b6d8e07dbdc29acabd48b29f01821418155f45af4814cef05969ed68c",
+      "index_digest": "sha256:92c3f64b6d8e07dbdc29acabd48b29f01821418155f45af4814cef05969ed68c",
+      "platform_digest": "sha256:0af48b569fb273320d805c749ef45e5f02bf3a0f6a108276f809a06ad6d51605",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-06T08:53:20.780823Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:92c3f64b6d8e07dbdc29acabd48b29f01821418155f45af4814cef05969ed68c",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "81484dd2e0cbba957818c0276a6c3daf40c2f7ed"
+    },
+    {
+      "base_digest": "sha256:0e9d7902f9c9b9344f0bce82c95b023b2ef1fd597878e66a6bfdee87a2c7dff3",
+      "commit": "db2f36fd8acbf81b5112d80292758999eb50855d",
+      "image_digest": "sha256:0390a8c012de1929feeec3e7a703111d3aa08f8612dfc11112ddace4bde83f0f",
+      "index_digest": "sha256:0390a8c012de1929feeec3e7a703111d3aa08f8612dfc11112ddace4bde83f0f",
+      "platform_digest": "sha256:0e9d7902f9c9b9344f0bce82c95b023b2ef1fd597878e66a6bfdee87a2c7dff3",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-06T08:53:06.303886Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:0390a8c012de1929feeec3e7a703111d3aa08f8612dfc11112ddace4bde83f0f",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "db2f36fd8acbf81b5112d80292758999eb50855d"
+    },
+    {
+      "base_digest": "sha256:250142e25b1df4dbb300660c4cbd02e29c510ff9388eab381bbd8ec05ed13210",
+      "commit": "e778a6d640bb7b1ff6e86b11a97b876d9f27e7b1",
+      "image_digest": "sha256:05a01da7a4c0e5500e7eae9387df5dd08358704e26ad0e5261fa1b156e836315",
+      "index_digest": "sha256:05a01da7a4c0e5500e7eae9387df5dd08358704e26ad0e5261fa1b156e836315",
+      "platform_digest": "sha256:250142e25b1df4dbb300660c4cbd02e29c510ff9388eab381bbd8ec05ed13210",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-06T08:53:08.413403Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:05a01da7a4c0e5500e7eae9387df5dd08358704e26ad0e5261fa1b156e836315",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "e778a6d640bb7b1ff6e86b11a97b876d9f27e7b1"
+    },
+    {
+      "base_digest": "sha256:29bef7fbf676085d3764b86ed6119e2ab3c0925a19a01f38f113c4ac7c2a3576",
+      "commit": "70638e9970c3a7ec87cdc699c65612caf5e235a4",
+      "image_digest": "sha256:8d605226901b99068c1dd185658d7c2ffd9fdd6f26a23b72bf81447263052941",
+      "index_digest": "sha256:8d605226901b99068c1dd185658d7c2ffd9fdd6f26a23b72bf81447263052941",
+      "platform_digest": "sha256:29bef7fbf676085d3764b86ed6119e2ab3c0925a19a01f38f113c4ac7c2a3576",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-06T08:53:18.726637Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:8d605226901b99068c1dd185658d7c2ffd9fdd6f26a23b72bf81447263052941",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "70638e9970c3a7ec87cdc699c65612caf5e235a4"
+    },
+    {
+      "base_digest": "sha256:33db8532a1641af97c5abd8ba04c9b7e21b77185cca44cb171f71b3bb5421046",
+      "commit": "1b58b7cd9501fd533f4d980c8782fcc9b9dcd4fc",
+      "image_digest": "sha256:e22b37dc54b01c16a0fa404dfb26fe530020b6c23c1a6714c6f308be8eea7ec0",
+      "index_digest": "sha256:e22b37dc54b01c16a0fa404dfb26fe530020b6c23c1a6714c6f308be8eea7ec0",
+      "platform_digest": "sha256:33db8532a1641af97c5abd8ba04c9b7e21b77185cca44cb171f71b3bb5421046",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-06T08:53:29.148719Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:e22b37dc54b01c16a0fa404dfb26fe530020b6c23c1a6714c6f308be8eea7ec0",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "1b58b7cd9501fd533f4d980c8782fcc9b9dcd4fc"
+    },
+    {
+      "base_digest": "sha256:3455454a3a77023f1c25885efa8850a111579d7d88417159ea3e8d6b673bfb87",
+      "commit": "600918f74c58ded2a1a087812bc1ab1ac8c289af",
+      "image_digest": "sha256:99c878c735a26ce330cb6452891a1cb30bd7387d197f0602fdfb59cc1f242eb0",
+      "index_digest": "sha256:99c878c735a26ce330cb6452891a1cb30bd7387d197f0602fdfb59cc1f242eb0",
+      "platform_digest": "sha256:3455454a3a77023f1c25885efa8850a111579d7d88417159ea3e8d6b673bfb87",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-06T08:53:22.863684Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:99c878c735a26ce330cb6452891a1cb30bd7387d197f0602fdfb59cc1f242eb0",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "600918f74c58ded2a1a087812bc1ab1ac8c289af"
+    },
+    {
+      "base_digest": "sha256:4a32c2e7f56713f7d76c87c784e9a208293260be89d8a9a2d6640f7d30a583ea",
+      "commit": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+      "image_digest": "sha256:743cf2bcf68436a817be9ad29523b93b522e0111d1b2f73cde7ffcb03f90e98e",
+      "index_digest": "sha256:743cf2bcf68436a817be9ad29523b93b522e0111d1b2f73cde7ffcb03f90e98e",
+      "platform_digest": "sha256:4a32c2e7f56713f7d76c87c784e9a208293260be89d8a9a2d6640f7d30a583ea",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-08T02:58:34.866065Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:743cf2bcf68436a817be9ad29523b93b522e0111d1b2f73cde7ffcb03f90e98e",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65"
+    },
+    {
+      "base_digest": "sha256:500439ec919a03439a621cf2b6ec4585c9d813a6e90903f527a2deab28667224",
+      "commit": "0fb9ad305da072b310c2d6045783fb47d449bc6e",
+      "image_digest": "sha256:af42decce64e2ef6e2b7b8166071acaeea206a21161a827ba521993e10f4627e",
+      "index_digest": "sha256:af42decce64e2ef6e2b7b8166071acaeea206a21161a827ba521993e10f4627e",
+      "platform_digest": "sha256:500439ec919a03439a621cf2b6ec4585c9d813a6e90903f527a2deab28667224",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-08T04:48:11.687392Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:af42decce64e2ef6e2b7b8166071acaeea206a21161a827ba521993e10f4627e",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "0fb9ad305da072b310c2d6045783fb47d449bc6e"
+    },
+    {
+      "base_digest": "sha256:53f5506e06e1e83efc07e4d5a3029ac1d09786f45e8fc96860f721f3ce6a02df",
+      "commit": "24eb56c3c3caf36b94ec5cf2d321041dab79f844",
+      "image_digest": "sha256:f3bed98eb6533d699b1eaeeae183563af52331740a42a97d113f074824935070",
+      "index_digest": "sha256:f3bed98eb6533d699b1eaeeae183563af52331740a42a97d113f074824935070",
+      "platform_digest": "sha256:53f5506e06e1e83efc07e4d5a3029ac1d09786f45e8fc96860f721f3ce6a02df",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-06T08:53:31.230245Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:f3bed98eb6533d699b1eaeeae183563af52331740a42a97d113f074824935070",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "24eb56c3c3caf36b94ec5cf2d321041dab79f844"
+    },
+    {
+      "base_digest": "sha256:5ddf25e58fe59d8a24c18f7f6e04777d429b61888e3c15e9ef604640d1131cd4",
+      "commit": "90ad50882409448363e47ad2dabbdcff7c44044c",
+      "image_digest": "sha256:e1c1e72b4d007386409ad401013ab09e0137561ca64d457c3b5f3e1f95b83f91",
+      "index_digest": "sha256:e1c1e72b4d007386409ad401013ab09e0137561ca64d457c3b5f3e1f95b83f91",
+      "platform_digest": "sha256:5ddf25e58fe59d8a24c18f7f6e04777d429b61888e3c15e9ef604640d1131cd4",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-11-30T14:11:41.007233Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:e1c1e72b4d007386409ad401013ab09e0137561ca64d457c3b5f3e1f95b83f91",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "90ad50882409448363e47ad2dabbdcff7c44044c"
+    },
+    {
+      "base_digest": "sha256:5ded6e42008ff0a5bd5eea24cca5bf252995430e9c43d24c1eab16510e580443",
+      "commit": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
+      "image_digest": "sha256:517497c789f1825c7853b1683a42c9f006277b28fd08cde219513cbe13a03284",
+      "index_digest": "sha256:517497c789f1825c7853b1683a42c9f006277b28fd08cde219513cbe13a03284",
+      "platform_digest": "sha256:5ded6e42008ff0a5bd5eea24cca5bf252995430e9c43d24c1eab16510e580443",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-09T13:16:55.704979Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:517497c789f1825c7853b1683a42c9f006277b28fd08cde219513cbe13a03284",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "f6e969538d9747d457ad3cf40e39593b7e7e07c6"
+    },
+    {
+      "base_digest": "sha256:5df2de057bfb18cd800c3e94849759fe230ae8b1739855d014c510cd9242d100",
+      "commit": "47be549dbca29c29a7ba9eb332f66d2cc13ab8e7",
+      "image_digest": "sha256:64b523ad2ab8454379effe0e80027f97c24397bb9c74c37134c644b9a4c5bfe3",
+      "index_digest": "sha256:64b523ad2ab8454379effe0e80027f97c24397bb9c74c37134c644b9a4c5bfe3",
+      "platform_digest": "sha256:5df2de057bfb18cd800c3e94849759fe230ae8b1739855d014c510cd9242d100",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-06T08:53:12.495326Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:64b523ad2ab8454379effe0e80027f97c24397bb9c74c37134c644b9a4c5bfe3",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "47be549dbca29c29a7ba9eb332f66d2cc13ab8e7"
+    },
+    {
+      "base_digest": "sha256:604adb7bd5fc10d71c695f15c86ab0cdf564f72288706902b2e4c389912669e8",
+      "commit": "3d9a3043ccdfc53e18045d2f9125700543eec8de",
+      "image_digest": "sha256:ba8609ce008f37ef1d34c7185bef092feab7741f25a00adbe7d474a665719ecb",
+      "index_digest": "sha256:ba8609ce008f37ef1d34c7185bef092feab7741f25a00adbe7d474a665719ecb",
+      "platform_digest": "sha256:604adb7bd5fc10d71c695f15c86ab0cdf564f72288706902b2e4c389912669e8",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-08T02:58:36.022263Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:ba8609ce008f37ef1d34c7185bef092feab7741f25a00adbe7d474a665719ecb",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "3d9a3043ccdfc53e18045d2f9125700543eec8de"
+    },
+    {
+      "base_digest": "sha256:6b06ad356d078644fad0124bc1ecd7433a09105f73c59fd80370d4a3af941204",
+      "commit": "5106334ce2ec4e9d770f17423d9f5e7df163e91b",
+      "image_digest": "sha256:13cca24582eb05d7bde4094ade892345e86e1c4eb71c5c97f1dba1b1f687a13b",
+      "index_digest": "sha256:13cca24582eb05d7bde4094ade892345e86e1c4eb71c5c97f1dba1b1f687a13b",
+      "platform_digest": "sha256:6b06ad356d078644fad0124bc1ecd7433a09105f73c59fd80370d4a3af941204",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-08T02:58:32.879773Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:13cca24582eb05d7bde4094ade892345e86e1c4eb71c5c97f1dba1b1f687a13b",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "5106334ce2ec4e9d770f17423d9f5e7df163e91b"
+    },
+    {
+      "base_digest": "sha256:75e702683e24ac0dbf70f81fff4fd191fab616f37c07a316a3d5c3d96b7838ae",
+      "commit": "08971c64c94f37d10c6c4053c0f9ea267b6a97be",
+      "image_digest": "sha256:e3921d7e29b31a6f39e0914c2e92703d078a9bd731bca157b47f01f4d70076b2",
+      "index_digest": "sha256:e3921d7e29b31a6f39e0914c2e92703d078a9bd731bca157b47f01f4d70076b2",
+      "platform_digest": "sha256:75e702683e24ac0dbf70f81fff4fd191fab616f37c07a316a3d5c3d96b7838ae",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-08T02:58:37.929533Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:e3921d7e29b31a6f39e0914c2e92703d078a9bd731bca157b47f01f4d70076b2",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "08971c64c94f37d10c6c4053c0f9ea267b6a97be"
+    },
+    {
+      "base_digest": "sha256:92d164fd71eb014881388da70318753231036e36cbe306dcddd9907f531a7e5a",
+      "commit": "36267ca7f326fe9dc622d65c27a76e24c028df27",
+      "image_digest": "sha256:bc763ada5bddc90246aeaa82f86c1bbd2e22133f83278b2f070b1b95a93b3844",
+      "index_digest": "sha256:bc763ada5bddc90246aeaa82f86c1bbd2e22133f83278b2f070b1b95a93b3844",
+      "platform_digest": "sha256:92d164fd71eb014881388da70318753231036e36cbe306dcddd9907f531a7e5a",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-06T08:53:24.969620Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:bc763ada5bddc90246aeaa82f86c1bbd2e22133f83278b2f070b1b95a93b3844",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "36267ca7f326fe9dc622d65c27a76e24c028df27"
+    },
+    {
+      "base_digest": "sha256:99ca3fd4fa997023d05c1bbfeedc488e745d61a757a52fe9bb6d7e63ead384df",
+      "commit": "ad514705991b18e8d0997ff5c80fca92e62a7c39",
+      "image_digest": "sha256:1209fb1035ccf000ff5ef7d84d714c3d400c74873eeb49e635a7f705429015a8",
+      "index_digest": "sha256:1209fb1035ccf000ff5ef7d84d714c3d400c74873eeb49e635a7f705429015a8",
+      "platform_digest": "sha256:99ca3fd4fa997023d05c1bbfeedc488e745d61a757a52fe9bb6d7e63ead384df",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-09T13:16:53.375288Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:1209fb1035ccf000ff5ef7d84d714c3d400c74873eeb49e635a7f705429015a8",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "ad514705991b18e8d0997ff5c80fca92e62a7c39"
+    },
+    {
+      "base_digest": "sha256:a69f42f2565f100a6df42c6af9c1251a692fdfa76c44b53a55f72f464a09d14f",
+      "commit": "15338e75e3e5dee1651afd5ec71230d1c4cfdf86",
+      "image_digest": "sha256:e4a763892f91fe4bda08a934d37caa64d19646c7f19caf245cd8e50da9ddc2c6",
+      "index_digest": "sha256:e4a763892f91fe4bda08a934d37caa64d19646c7f19caf245cd8e50da9ddc2c6",
+      "platform_digest": "sha256:a69f42f2565f100a6df42c6af9c1251a692fdfa76c44b53a55f72f464a09d14f",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-11-30T14:11:41.760328Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:e4a763892f91fe4bda08a934d37caa64d19646c7f19caf245cd8e50da9ddc2c6",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "15338e75e3e5dee1651afd5ec71230d1c4cfdf86"
+    },
+    {
+      "base_digest": "sha256:aaeefdee4824bff1ce849cf96fcfb12da2427ad0d81ba4f88a4c4ecbc12d7ec9",
+      "commit": "35db2afbad6874beda6963201773952b829a2388",
+      "image_digest": "sha256:867b7daa47a45442cead70c208eed1e35b51553a79d24f84cdc28f1b85cb9e7b",
+      "index_digest": "sha256:867b7daa47a45442cead70c208eed1e35b51553a79d24f84cdc28f1b85cb9e7b",
+      "platform_digest": "sha256:aaeefdee4824bff1ce849cf96fcfb12da2427ad0d81ba4f88a4c4ecbc12d7ec9",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-06T08:53:14.592241Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:867b7daa47a45442cead70c208eed1e35b51553a79d24f84cdc28f1b85cb9e7b",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "35db2afbad6874beda6963201773952b829a2388"
+    },
+    {
+      "base_digest": "sha256:ae7e1ffc5eb8de9bba96cf5d18dcc22a2ffa0862ef30d291999983269dcf3b8a",
+      "commit": "24c187a8f3eab582f6855fa58e1ee995647621e4",
+      "image_digest": "sha256:5c6d73c476eeec2f9cfbb418472d5a2e98aaed5258d4e359d0e3c5bcf61f4817",
+      "index_digest": "sha256:5c6d73c476eeec2f9cfbb418472d5a2e98aaed5258d4e359d0e3c5bcf61f4817",
+      "platform_digest": "sha256:ae7e1ffc5eb8de9bba96cf5d18dcc22a2ffa0862ef30d291999983269dcf3b8a",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-08T02:58:33.903117Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:5c6d73c476eeec2f9cfbb418472d5a2e98aaed5258d4e359d0e3c5bcf61f4817",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "24c187a8f3eab582f6855fa58e1ee995647621e4"
+    },
+    {
+      "base_digest": "sha256:bbda6c2920052aabec09c17ceb4c033f8f80230b940f1c46aea4ba770b6313ac",
+      "commit": "fd8c8bfd437d84ffbee3ac6e44570b016a70283a",
+      "image_digest": "sha256:fb24ba04d659acfbd23aca2ab568459847cd4b98a8270923630adbf0c990ed06",
+      "index_digest": "sha256:fb24ba04d659acfbd23aca2ab568459847cd4b98a8270923630adbf0c990ed06",
+      "platform_digest": "sha256:bbda6c2920052aabec09c17ceb4c033f8f80230b940f1c46aea4ba770b6313ac",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-09T13:16:57.861542Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fb24ba04d659acfbd23aca2ab568459847cd4b98a8270923630adbf0c990ed06",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "fd8c8bfd437d84ffbee3ac6e44570b016a70283a"
+    },
+    {
+      "base_digest": "sha256:cc99d792bb20b65159fc09ef9c0396013b981fd011294ac7a653ba91c6f0fd4e",
+      "commit": "5f38fc74b966fd82f7a4f125c4661574a24e112e",
+      "image_digest": "sha256:cbb33a198db7221c13600087df6ba25f19dc18469f209b53e3e3abe0a0b47e2c",
+      "index_digest": "sha256:cbb33a198db7221c13600087df6ba25f19dc18469f209b53e3e3abe0a0b47e2c",
+      "platform_digest": "sha256:cc99d792bb20b65159fc09ef9c0396013b981fd011294ac7a653ba91c6f0fd4e",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-08T02:58:37.033220Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:cbb33a198db7221c13600087df6ba25f19dc18469f209b53e3e3abe0a0b47e2c",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "5f38fc74b966fd82f7a4f125c4661574a24e112e"
+    },
+    {
+      "base_digest": "sha256:d397c0cab7d724335b74a4842e40697e734ff0e114522915e11ff032f49d1ec7",
+      "commit": "60bb598af71ecac915c7eefcfc01cb997814a031",
+      "image_digest": "sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+      "index_digest": "sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+      "platform_digest": "sha256:d397c0cab7d724335b74a4842e40697e734ff0e114522915e11ff032f49d1ec7",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-09T13:16:59.506772Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "60bb598af71ecac915c7eefcfc01cb997814a031"
+    },
+    {
+      "base_digest": "sha256:d45c7fb0d26c9aa7f4ee18b28456589c5a36dc63c2b78420d874798e7dfd6338",
+      "commit": "79c6d8f537af8555d573b16036fe401ca54e60f5",
+      "image_digest": "sha256:6eed987a5e71ac7a188110c68c448e02ae6d164fa6492e7a4f081625ab333730",
+      "index_digest": "sha256:6eed987a5e71ac7a188110c68c448e02ae6d164fa6492e7a4f081625ab333730",
+      "platform_digest": "sha256:d45c7fb0d26c9aa7f4ee18b28456589c5a36dc63c2b78420d874798e7dfd6338",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-11-30T14:12:13.376663Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:6eed987a5e71ac7a188110c68c448e02ae6d164fa6492e7a4f081625ab333730",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "79c6d8f537af8555d573b16036fe401ca54e60f5"
+    },
+    {
+      "base_digest": "sha256:d579b69dfab6cef37a2a18c33fed897fb0539c3aff9d54f4d721e7d62be96758",
+      "commit": "2dcdc1fc374ac81ef626755519de2fc1f4b8cfa2",
+      "image_digest": "sha256:897d16f5456c1b4448a61a1eedb05fecd8eda22f8940ea063a42fb8f5c44604b",
+      "index_digest": "sha256:897d16f5456c1b4448a61a1eedb05fecd8eda22f8940ea063a42fb8f5c44604b",
+      "platform_digest": "sha256:d579b69dfab6cef37a2a18c33fed897fb0539c3aff9d54f4d721e7d62be96758",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-06T08:53:16.640100Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:897d16f5456c1b4448a61a1eedb05fecd8eda22f8940ea063a42fb8f5c44604b",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "2dcdc1fc374ac81ef626755519de2fc1f4b8cfa2"
+    },
+    {
+      "base_digest": "sha256:d5efd1450d6a126afa436f735112708bad9494fd27fca11d9f6ca9188b1f35f6",
+      "commit": "7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f",
+      "image_digest": "sha256:ff9c73c7141f9b4fff8f2be3b4496927024f8682f663b3dfacce719a22cc8fdd",
+      "index_digest": "sha256:ff9c73c7141f9b4fff8f2be3b4496927024f8682f663b3dfacce719a22cc8fdd",
+      "platform_digest": "sha256:d5efd1450d6a126afa436f735112708bad9494fd27fca11d9f6ca9188b1f35f6",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-06T08:53:33.330059Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:ff9c73c7141f9b4fff8f2be3b4496927024f8682f663b3dfacce719a22cc8fdd",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f"
+    },
+    {
+      "base_digest": "sha256:e4ed334e77dccbe2374a93d93f345a5f35ba7c49a9bad75e3764fc5b1f7fd433",
+      "commit": "27e1d7d46385609815ad105be1fdf5466c481393",
+      "image_digest": "sha256:cef8ed1db293dbb80a33da125918a43e7e1665760d8be30c23af4e8d92c6c56b",
+      "index_digest": "sha256:cef8ed1db293dbb80a33da125918a43e7e1665760d8be30c23af4e8d92c6c56b",
+      "platform_digest": "sha256:e4ed334e77dccbe2374a93d93f345a5f35ba7c49a9bad75e3764fc5b1f7fd433",
+      "proof_kind": "runtime_revision_label",
+      "repo": "cybermonklabs/legion",
+      "resolved_at": "2026-12-06T08:53:27.082864Z",
+      "resolver_version": 1,
+      "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:cef8ed1db293dbb80a33da125918a43e7e1665760d8be30c23af4e8d92c6c56b",
+      "schema": "legion.serving.derivation.v1",
+      "source_revision": "27e1d7d46385609815ad105be1fdf5466c481393"
+    },
+    {
+      "image_digest": "sha256:c93c82c69ba9cdb5ce85d2facaa20515005aa337355343f9444ab1d0008dfbbe",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix",
+      "recorded_at": "2026-12-09T13:28:45.571272Z",
+      "schema": "legion.serving.derivation-error.v1",
+      "state": "UNKNOWN"
+    },
+    {
+      "image_digest": "sha256:bc5b62337f834d058063f2e80bb74e777fbc2609ebe5038ecf19b1330a5973cd",
+      "reason": "Lean platform manifest does not retain its environment layer prefix",
+      "recorded_at": "2026-12-09T13:26:19.854101Z",
+      "schema": "legion.serving.derivation-error.v1",
+      "state": "UNKNOWN"
+    },
+    {
+      "image_digest": "sha256:f21c4a964477929e0b4b0de450268f7c4174c78aa9cd47461106a35573d1f264",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix",
+      "recorded_at": "2026-12-09T13:28:54.158569Z",
+      "schema": "legion.serving.derivation-error.v1",
+      "state": "UNKNOWN"
+    },
+    {
+      "image_digest": "sha256:0d0ce4f6c77ec0de19721fec2e586491c5394fabde7f5e8d102be2ec03350731",
+      "reason": "Lean platform manifest does not retain its environment layer prefix",
+      "recorded_at": "2026-12-09T13:18:19.618842Z",
+      "schema": "legion.serving.derivation-error.v1",
+      "state": "UNKNOWN"
+    },
+    {
+      "image_digest": "sha256:c9ae1740927061dd927cf57ba7eb459e7f4e59373b23d43d112820b17062f01f",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix",
+      "recorded_at": "2026-12-09T13:28:50.157893Z",
+      "schema": "legion.serving.derivation-error.v1",
+      "state": "UNKNOWN"
+    },
+    {
+      "image_digest": "sha256:90ac0a70edf64807655671015ee4b156af71c5f6a2c16e8f2ac30e46926c0aa6",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix",
+      "recorded_at": "2026-12-09T13:17:39.854008Z",
+      "schema": "legion.serving.derivation-error.v1",
+      "state": "UNKNOWN"
+    },
+    {
+      "image_digest": "sha256:69639a05b5666dfafd1c3172dfce6ef8550f10654c983b9a2808394841856671",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix",
+      "recorded_at": "2026-12-09T13:17:29.784018Z",
+      "schema": "legion.serving.derivation-error.v1",
+      "state": "UNKNOWN"
+    },
+    {
+      "image_digest": "sha256:909ebad50636bbf01f4b797ab9ee24c017d2e3dcd4b5e255d89e7a7610422e79",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix",
+      "recorded_at": "2026-12-09T13:28:31.208727Z",
+      "schema": "legion.serving.derivation-error.v1",
+      "state": "UNKNOWN"
+    },
+    {
+      "image_digest": "sha256:b786ab03fe80fa17063646b07b186dc16d02c433733b3e2daa799f7d25b7b16b",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix",
+      "recorded_at": "2026-12-09T13:17:49.788595Z",
+      "schema": "legion.serving.derivation-error.v1",
+      "state": "UNKNOWN"
+    },
+    {
+      "image_digest": "sha256:204014e3e165dde428a265d685952bd36e514ebb09ebf853a25b97342e8a88ad",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix",
+      "recorded_at": "2026-12-09T13:17:18.939486Z",
+      "schema": "legion.serving.derivation-error.v1",
+      "state": "UNKNOWN"
+    },
+    {
+      "image_digest": "sha256:91498368b6a63eb2429120d21d41d7243d9767ef257d5f0a0cb86169d6d0003a",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix",
+      "recorded_at": "2026-12-09T13:17:44.543530Z",
+      "schema": "legion.serving.derivation-error.v1",
+      "state": "UNKNOWN"
+    },
+    {
+      "image_digest": "sha256:b257591d7ee794328360be3cd0651fe877189e4f17a9dc0e56b4c4b50dc5c738",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix",
+      "recorded_at": "2026-12-09T13:18:01.722314Z",
+      "schema": "legion.serving.derivation-error.v1",
+      "state": "UNKNOWN"
+    },
+    {
+      "image_digest": "sha256:66db5ee98543eaf43a5703b130d2f0fbca27485ee9eb3199e50cbae31802956f",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix",
+      "recorded_at": "2026-12-09T13:17:24.028095Z",
+      "schema": "legion.serving.derivation-error.v1",
+      "state": "UNKNOWN"
+    },
+    {
+      "image_digest": "sha256:004f337cfc348700df45e10b2ca3a6266423ab5085868fa2599788218ccab15a",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix",
+      "recorded_at": "2026-12-09T13:17:07.503190Z",
+      "schema": "legion.serving.derivation-error.v1",
+      "state": "UNKNOWN"
+    },
+    {
+      "image_digest": "sha256:e61af09c7171bcf450c0eb26fb883c13c7b320048bbd6cf1f74fd73213de3e8c",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix",
+      "recorded_at": "2026-12-09T13:18:07.385643Z",
+      "schema": "legion.serving.derivation-error.v1",
+      "state": "UNKNOWN"
+    },
+    {
+      "image_digest": "sha256:b3d22334cf30044ec4a7f249eb35b49214dbcd194f678b364a01f61dcdd82f67",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix",
+      "recorded_at": "2026-12-09T13:28:40.877915Z",
+      "schema": "legion.serving.derivation-error.v1",
+      "state": "UNKNOWN"
+    },
+    {
+      "image_digest": "sha256:b15b55eb6dd71bbdad7ec835a20b043ca3f210b153fb2def0b27e183c93f176b",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix",
+      "recorded_at": "2026-12-09T13:17:55.685027Z",
+      "schema": "legion.serving.derivation-error.v1",
+      "state": "UNKNOWN"
+    }
+  ],
+  "exclusions": [],
+  "history": [
+    {
+      "apply_commit": null,
+      "attempt": {
+        "apply_outcome": null,
+        "event": "workflow_dispatch",
+        "job": "serving-capture",
+        "leg": "broker",
+        "targeted": false
+      },
+      "bootstrap": true,
+      "capture_id": "9be84625-3e7c-4c7e-9174-2fc1fb159214",
+      "commit": "60bb598af71ecac915c7eefcfc01cb997814a031",
+      "complete": true,
+      "derivation": "sha256:d397c0cab7d724335b74a4842e40697e734ff0e114522915e11ff032f49d1ec7",
+      "desired_commit": null,
+      "desired_digest": "sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+      "desired_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+      "environment": "prod",
+      "environment_identity": {
+        "cluster": "example-cluster",
+        "location": "example-location",
+        "namespace": "example-namespace",
+        "project": "example-project"
+      },
+      "episode_first_seen_at": "2026-12-08T11:27:43.841516Z",
+      "episode_id": "3f5ffe22-cc85-4619-9533-706ba2e006ae",
+      "first_seen_at": "2026-12-09T13:15:30.594639Z",
+      "history_before_first_observation": "UNKNOWN",
+      "image_digest": "sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+      "instances": [
+        {
+          "container": "envoy-broker",
+          "container_id": "containerd://2b69b7875382b79d2b02020eb8de4ce20a31dcd6f2e7dfb65b3e42a43f0a7c96",
+          "gate_evidence": {
+            "container_ready": true,
+            "container_started": true,
+            "init_statuses": [
+              {
+                "exit_code": null,
+                "name": "cloud-sql-proxy",
+                "ready": true,
+                "started": true
+              },
+              {
+                "exit_code": null,
+                "name": "tls-terminator",
+                "ready": true,
+                "started": true
+              }
+            ],
+            "initialized": true,
+            "pod_ready": true
+          },
+          "image_digest": "sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+          "pod_name": "envoy-broker-rs105-p1",
+          "pod_uid": "3a27f04a-7b13-4977-8cb2-9c938db5b0cb",
+          "ready": true,
+          "ready_transition": "2026-12-09T05:40:11Z",
+          "reason": "",
+          "requires_endpoints": true,
+          "restart_count": 0,
+          "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+          "started_at": "2026-12-08T22:04:45Z",
+          "workload_uid": "cf4fe997-54e9-4321-9065-bc58027d7956"
+        },
+        {
+          "container": "envoy-broker",
+          "container_id": "containerd://3776e4f280390f64b5f447d612f043679b1ce360ff409ed2597cbd7b9c5bcec2",
+          "gate_evidence": {
+            "container_ready": true,
+            "container_started": true,
+            "init_statuses": [
+              {
+                "exit_code": null,
+                "name": "cloud-sql-proxy",
+                "ready": true,
+                "started": true
+              },
+              {
+                "exit_code": null,
+                "name": "tls-terminator",
+                "ready": true,
+                "started": true
+              }
+            ],
+            "initialized": true,
+            "pod_ready": true
+          },
+          "image_digest": "sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+          "pod_name": "envoy-broker-rs105-p3",
+          "pod_uid": "e8d9dc9f-deda-4925-aa87-9887a6680b97",
+          "ready": true,
+          "ready_transition": "2026-12-09T05:40:15Z",
+          "reason": "",
+          "requires_endpoints": true,
+          "restart_count": 0,
+          "runtime_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+          "started_at": "2026-12-08T22:08:57Z",
+          "workload_uid": "cf4fe997-54e9-4321-9065-bc58027d7956"
+        }
+      ],
+      "key": "broker.prod.server",
+      "observed_at": "2026-12-09T13:15:30.594639Z",
+      "probe_started_at": "2026-12-09T13:15:19.282845Z",
+      "program": "broker",
+      "readiness": [
+        {
+          "pod_uid": "3a27f04a-7b13-4977-8cb2-9c938db5b0cb",
+          "ready": true,
+          "reason": ""
+        },
+        {
+          "pod_uid": "e8d9dc9f-deda-4925-aa87-9887a6680b97",
+          "ready": true,
+          "reason": ""
+        }
+      ],
+      "reason": "",
+      "recorded_at": "2026-12-09T13:15:30.595160Z",
+      "repo": "cybermonklabs/legion",
+      "run_attempt": "1",
+      "run_url": "https://github.example/example-org/example-deploy/actions/runs/48309710553/attempts/1",
+      "runtime_state": "serving",
+      "schema": "legion.serving.v1",
+      "serving_membership": [
+        {
+          "conditions": {
+            "ready": true,
+            "serving": true,
+            "terminating": false
+          },
+          "pod_uid": "3a27f04a-7b13-4977-8cb2-9c938db5b0cb"
+        },
+        {
+          "conditions": {
+            "ready": true,
+            "serving": true,
+            "terminating": false
+          },
+          "pod_uid": "e8d9dc9f-deda-4925-aa87-9887a6680b97"
+        },
+        {
+          "conditions": {
+            "ready": true,
+            "serving": true,
+            "terminating": false
+          },
+          "pod_uid": "3a27f04a-7b13-4977-8cb2-9c938db5b0cb"
+        },
+        {
+          "conditions": {
+            "ready": true,
+            "serving": true,
+            "terminating": false
+          },
+          "pod_uid": "e8d9dc9f-deda-4925-aa87-9887a6680b97"
+        },
+        {
+          "conditions": {
+            "ready": true,
+            "serving": true,
+            "terminating": false
+          },
+          "pod_uid": "3a27f04a-7b13-4977-8cb2-9c938db5b0cb"
+        },
+        {
+          "conditions": {
+            "ready": true,
+            "serving": true,
+            "terminating": false
+          },
+          "pod_uid": "e8d9dc9f-deda-4925-aa87-9887a6680b97"
+        }
+      ],
+      "source_revision": "0e2c50f75e3eb258940a0d3a93db6b093faf8a3a",
+      "sources": [
+        {
+          "predicate": "readiness",
+          "source_path": "broker/Pulumi.prod.yaml",
+          "source_revision": "0e2c50f75e3eb258940a0d3a93db6b093faf8a3a"
+        }
+      ],
+      "state": "serving",
+      "time_basis": "first_observed_upper_bound",
+      "unit": "server",
+      "workloads": [
+        {
+          "metadata": {
+            "uid": "cf4fe997-54e9-4321-9065-bc58027d7956"
+          },
+          "spec": {
+            "replicas": 2
+          }
+        }
+      ]
+    }
+  ],
+  "inventory": [
+    {
+      "cluster": "example-cluster",
+      "container": "envoy-broker",
+      "desired_digest": "sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+      "desired_image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+      "endpoints": true,
+      "environment": "prod",
+      "image_key": "envoyImage",
+      "key": "broker.prod.server",
+      "kind": "continuous",
+      "location": "example-location",
+      "namespace": "example-namespace",
+      "predicate": "readiness",
+      "program": "broker",
+      "project": "example-project",
+      "source_path": "broker/Pulumi.prod.yaml",
+      "source_revision": "0e2c50f75e3eb258940a0d3a93db6b093faf8a3a",
+      "stack": "prod",
+      "unit": "server",
+      "workload": "envoy-broker"
+    }
+  ],
+  "quarantined_records": [
+    {
+      "digest": "sha256:c93c82c69ba9cdb5ce85d2facaa20515005aa337355343f9444ab1d0008dfbbe",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix"
+    },
+    {
+      "digest": "sha256:bc5b62337f834d058063f2e80bb74e777fbc2609ebe5038ecf19b1330a5973cd",
+      "reason": "Lean platform manifest does not retain its environment layer prefix"
+    },
+    {
+      "digest": "sha256:f21c4a964477929e0b4b0de450268f7c4174c78aa9cd47461106a35573d1f264",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix"
+    },
+    {
+      "digest": "sha256:0d0ce4f6c77ec0de19721fec2e586491c5394fabde7f5e8d102be2ec03350731",
+      "reason": "Lean platform manifest does not retain its environment layer prefix"
+    },
+    {
+      "digest": "sha256:c9ae1740927061dd927cf57ba7eb459e7f4e59373b23d43d112820b17062f01f",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix"
+    },
+    {
+      "digest": "sha256:90ac0a70edf64807655671015ee4b156af71c5f6a2c16e8f2ac30e46926c0aa6",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix"
+    },
+    {
+      "digest": "sha256:69639a05b5666dfafd1c3172dfce6ef8550f10654c983b9a2808394841856671",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix"
+    },
+    {
+      "digest": "sha256:909ebad50636bbf01f4b797ab9ee24c017d2e3dcd4b5e255d89e7a7610422e79",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix"
+    },
+    {
+      "digest": "sha256:b786ab03fe80fa17063646b07b186dc16d02c433733b3e2daa799f7d25b7b16b",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix"
+    },
+    {
+      "digest": "sha256:204014e3e165dde428a265d685952bd36e514ebb09ebf853a25b97342e8a88ad",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix"
+    },
+    {
+      "digest": "sha256:91498368b6a63eb2429120d21d41d7243d9767ef257d5f0a0cb86169d6d0003a",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix"
+    },
+    {
+      "digest": "sha256:b257591d7ee794328360be3cd0651fe877189e4f17a9dc0e56b4c4b50dc5c738",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix"
+    },
+    {
+      "digest": "sha256:66db5ee98543eaf43a5703b130d2f0fbca27485ee9eb3199e50cbae31802956f",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix"
+    },
+    {
+      "digest": "sha256:004f337cfc348700df45e10b2ca3a6266423ab5085868fa2599788218ccab15a",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix"
+    },
+    {
+      "digest": "sha256:e61af09c7171bcf450c0eb26fb883c13c7b320048bbd6cf1f74fd73213de3e8c",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix"
+    },
+    {
+      "digest": "sha256:b3d22334cf30044ec4a7f249eb35b49214dbcd194f678b364a01f61dcdd82f67",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix"
+    },
+    {
+      "digest": "sha256:b15b55eb6dd71bbdad7ec835a20b043ca3f210b153fb2def0b27e183c93f176b",
+      "reason": "Derived platform manifest does not retain the inherited base layer prefix"
+    }
+  ],
+  "schema": "legion.serving.v1",
+  "source_errors": []
+}

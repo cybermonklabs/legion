@@ -1,0 +1,17 @@
+config:
+  example-cipher:envoyImage: ghcr.io/cybermonklabs/legion/envoy@sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda
+  example-cipher:probeImage: ghcr.io/cybermonklabs/legion/envoy@sha256:292bb045ab43a3c47fb4420f557c432c065296cfeabb43b348c402f3ebc5f673
+  example-cipher:tailscaleImage: <redacted>
+  example-cipher:tailnetClientId: <redacted>
+  example-cipher:tailnetAudience: <redacted>
+  example-cipher:nginxImage: <redacted>
+  example-cipher:cloudSqlProxyImage: <redacted>
+  example-cipher:postgresImage: <redacted>
+  example-cipher:dispatchNetwork: <redacted>
+  example-cipher:cutover: <redacted>
+  example-cipher:certificateRenewal: <redacted>
+  example-cipher:airlockClusterRanges: <redacted>
+  example-cipher:edgeListenerProjects: <redacted>
+  example-cipher:outsideEdgeBrokerRoute: <redacted>
+secretsprovider: <redacted>
+encryptedkey: <redacted>

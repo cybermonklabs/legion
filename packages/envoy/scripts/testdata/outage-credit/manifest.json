@@ -1,0 +1,165 @@
+{
+  "schema": "outage-credit-evidence.fixtures.v1",
+  "fixtures": [
+    {
+      "fixture": "roll-complete.txt",
+      "source": "deployment CI job 147851118007, step \"The broker as the cluster reports it\", old_broker_roll_reads output",
+      "command": "gh api --allow-escape-sequences repos/<deploy repo>/actions/jobs/147851118007/logs",
+      "source_revision": null,
+      "interval": null,
+      "raw_sha256": "f3635235cbb47ba544d8ca129e4b7e8461fac7fc86381e27332d9657daf1d94c",
+      "fixture_sha256": "65da19e4fe22f80cf9c63d574a0b4d50ab2e07e67514fa86cccc007a736fc582",
+      "kept": "the old_broker_roll_reads lines from its \"$ git rev-parse HEAD\" header to its \"pods ending\" summary line; revision 105: 2 pods in the current ReplicaSet, 0 in another, 0 ending",
+      "redactions": [
+        "ANSI colour codes removed",
+        "ReplicaSet hash -> rs<revision>, pod suffix -> p<n>",
+        "kubectl context and namespace -> example-cluster, example-namespace",
+        "deployment project, location, domain and Dispatch links -> placeholders"
+      ]
+    },
+    {
+      "fixture": "roll-incomplete.txt",
+      "source": "deployment CI job 147177894691, step \"The broker as the cluster reports it\", old_broker_roll_reads output",
+      "command": "gh api --allow-escape-sequences repos/<deploy repo>/actions/jobs/147177894691/logs",
+      "source_revision": null,
+      "interval": null,
+      "raw_sha256": "df97eff975c5f31db82f36d0f60552abef81d0071e90df40440fd395488dfaaa",
+      "fixture_sha256": "708aee9440615f0655df988b148690532614c35bff68c243c876313326cc8fbb",
+      "kept": "the old_broker_roll_reads lines from its \"$ git rev-parse HEAD\" header to its \"pods ending\" summary line; revision 101, read during the roll: 2 pods in the current ReplicaSet, 1 in another (a real observed incomplete roll)",
+      "redactions": [
+        "ANSI colour codes removed",
+        "ReplicaSet hash -> rs<revision>, pod suffix -> p<n>",
+        "kubectl context and namespace -> example-cluster, example-namespace",
+        "deployment project, location, domain and Dispatch links -> placeholders"
+      ]
+    },
+    {
+      "fixture": "roll-rev104-incomplete.txt",
+      "source": "deployment CI job 147415507177, step \"The broker as the cluster reports it\", old_broker_roll_reads output",
+      "command": "gh api --allow-escape-sequences repos/<deploy repo>/actions/jobs/147415507177/logs",
+      "source_revision": null,
+      "interval": null,
+      "raw_sha256": "d32888b9e8a134a192a1af68ed054356428bf10ef61d101669920b6edeff6011",
+      "fixture_sha256": "75811a8ddd88e61386eecc54529124ea4c5d647cf9401a15bc19e83381742538",
+      "kept": "the old_broker_roll_reads lines from its \"$ git rev-parse HEAD\" header to its \"pods ending\" summary line; revision 104, read during the roll: 2 pods in the current ReplicaSet, 1 in another (a real observed incomplete roll)",
+      "redactions": [
+        "ANSI colour codes removed",
+        "ReplicaSet hash -> rs<revision>, pod suffix -> p<n>",
+        "kubectl context and namespace -> example-cluster, example-namespace",
+        "deployment project, location, domain and Dispatch links -> placeholders"
+      ]
+    },
+    {
+      "fixture": "broker-Pulumi.prod.yaml",
+      "source": "broker/Pulumi.prod.yaml of the deployment repository",
+      "command": "gh api \"repos/<deploy repo>/contents/broker/Pulumi.prod.yaml?ref=$DEPLOY_COMMIT\" -H \"Accept: application/vnd.github.raw\"",
+      "source_revision": "0e2c50f75e3eb258940a0d3a93db6b093faf8a3a",
+      "interval": null,
+      "raw_sha256": "7ee95b206ac00cf0c405ac7c6da0fa36718df67d1419072e47cab62d45030385",
+      "fixture_sha256": "a10146c5ec36a3576e0352c5a383978f500089806ee7def6568b12bd041ca2e8",
+      "kept": "every top-level config key in its order; the ghcr.io/cybermonklabs/legion image values verbatim",
+      "redactions": [
+        "comments and nested values removed",
+        "every value but a public image reference -> <redacted>",
+        "the Pulumi project prefix -> example-cipher"
+      ]
+    },
+    {
+      "fixture": "broker-pin-commits.json",
+      "source": "the commits of broker/Pulumi.prod.yaml at $DEPLOY_COMMIT, every page",
+      "command": "gh api --paginate --slurp \"repos/<deploy repo>/commits?path=broker/Pulumi.prod.yaml&sha=$DEPLOY_COMMIT&per_page=100\" | jq add",
+      "source_revision": "0e2c50f75e3eb258940a0d3a93db6b093faf8a3a",
+      "interval": null,
+      "raw_sha256": "8755d02ee15000558cb4564efdd7eecc9fbb587dbd3ee43f3a8f54f67151ee1d",
+      "fixture_sha256": "c1b4e3ed813e0603e9200a8327c73cbcc75b6c287ae3b875d1acb5e964051e4e",
+      "kept": "all 66 commits in GitHub's newest-first order: sha, parents, committer date, and each \"<path>/Pulumi.prod.yaml: <key>: <old> -> <new> (<tag>)\" pin line (the broker file's and the other programs' files' lines both)",
+      "redactions": [
+        "subject and other message lines -> \"subject redacted\"",
+        "author, committer identity and URLs removed",
+        "the Pulumi project prefixes agent-infra-<program> -> example-<program>"
+      ]
+    },
+    {
+      "fixture": "broker-README-no-outage-floor.md",
+      "source": "broker/README.md of the deployment repository, before the outage-reader floor paragraph merged",
+      "command": "gh api \"repos/<deploy repo>/contents/broker/README.md?ref=$DEPLOY_COMMIT\" -H \"Accept: application/vnd.github.raw\"",
+      "source_revision": "0e2c50f75e3eb258940a0d3a93db6b093faf8a3a",
+      "interval": null,
+      "raw_sha256": "7beb9fc24dbf2d32acf6f5ea84969627394de848e4a7e8caa78031728e0ae4ba",
+      "fixture_sha256": "be2e878f3e01ba8258d3545d1318bab2b775899f1921e6cbbf15f41fe75acc5c",
+      "kept": "lines 5230-5458 of 8455: the \"**How far back a rollback may pin.**\" block up to the next heading; a real negative, which holds no outage-reader floor",
+      "redactions": [
+        "deployment project, tailnet host, organisation and Dispatch links -> placeholders"
+      ]
+    },
+    {
+      "fixture": "monitoring-gauge.json",
+      "source": "Cloud Monitoring timeSeries.list of prometheus.googleapis.com/broker_nats_callout_hold_unknown/gauge, the live broker gauge",
+      "command": "curl --fail --silent --show-error -G -H @/dev/fd/3 \"https://monitoring.googleapis.com/v3/projects/<project>/timeSeries\" --data-urlencode 'filter=metric.type=\"prometheus.googleapis.com/broker_nats_callout_hold_unknown/gauge\"' --data-urlencode interval.startTime=$FROM --data-urlencode interval.endTime=$TO --data-urlencode pageSize=1000",
+      "source_revision": null,
+      "interval": "FROM=2026-12-09T12:11:19Z TO=2026-12-09T13:11:19Z",
+      "raw_sha256": "9e3432d4a04882bda05a17ed3dfc030b77aa17494f5292d711f909c60c25ba02",
+      "fixture_sha256": "be71199ffaf77fb3c78a8cd586323e148c66cd00a95dd7ab21153b5fa41e93b2",
+      "kept": "the one page whole (no nextPageToken): both series and every point",
+      "redactions": [
+        "resource labels project_id, location, cluster, namespace -> placeholders",
+        "pod and instance names -> rs<revision>-p<n>"
+      ]
+    },
+    {
+      "fixture": "serving.json",
+      "source": "the legion.serving.v1 envelope in the JSON block of serving-evidence run 48309710553's serving-revisions-1 artifact (serving-revisions.md, sha256 44e1aeb03f1e10b1c38bae01cb4477a870005d23fb85ef0a5d23685af01902d6); raw_sha256 is the extract of that block that this fixture redacts",
+      "command": "gh workflow run envoy.yaml --repo <deploy repo> --ref main -f stacks=serving-evidence -f program=broker -f apply=false; gh run download <run> -R <deploy repo> -n serving-revisions-1",
+      "source_revision": "0e2c50f75e3eb258940a0d3a93db6b093faf8a3a",
+      "interval": "collection_cut 2026-12-09T13:31:42.395951Z",
+      "raw_sha256": "b4ca2923fe7b69c241fccbc1b2018f4f91fd8d9a3bcac5e222a245d53fb26e07",
+      "fixture_sha256": "12dd0df505442236dfa645970f53decd7bb0a57d05e2efc5d8770bed3f33ec3b",
+      "kept": "schema, collection_cut and complete whole; derivations: every record of an image ghcr.io/cybermonklabs/legion/envoy and every derivation-error record; inventory, current, exclusions and source_errors: the rows of program broker alone; captures and history: the rows of this run's own capture alone; quarantined_records: the broker rows and every derivation quarantine",
+      "redactions": [
+        "rows of other programs removed",
+        "project, cluster, namespace, location, bucket, organisation and run URL -> placeholders",
+        "ReplicaSet hash -> rs<revision>, pod suffix -> p<n>"
+      ]
+    },
+    {
+      "fixture": "wiring.json",
+      "source": "the agent-infra.broker-wiring.v1 census in serving-evidence run 48309710553's serving-capture-broker-1 artifact (broker-wiring/broker-wiring.json)",
+      "command": "gh run download <run> -R <deploy repo> -n serving-capture-broker-1",
+      "source_revision": "0e2c50f75e3eb258940a0d3a93db6b093faf8a3a",
+      "interval": null,
+      "raw_sha256": "f70703160447232449d36bc0b3fb9a03806d8ee7d827e3f30105a8ba216d4dc7",
+      "fixture_sha256": "5207e5b1031d9d838f6a45284326400aa7c585e8667249efeacdc588d751a8c2",
+      "kept": "whole",
+      "redactions": [
+        "project, cluster, namespace, location, database instance and secret -> placeholders",
+        "ReplicaSet hash -> rs<revision>, pod suffix -> p<n>"
+      ]
+    },
+    {
+      "fixture": "attestation-fb24ba04d659.json",
+      "source": "the GitHub artifact attestation of ghcr.io/cybermonklabs/legion/envoy@sha256:fb24ba04d659\u2026",
+      "command": "gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:<digest> --repo cybermonklabs/legion --format json",
+      "source_revision": null,
+      "interval": null,
+      "raw_sha256": "e7b0e53446ad894b4ec80a486f7c9e63d7d9825bd67227d4c982d5240560cf2f",
+      "fixture_sha256": "e7b0e53446ad894b4ec80a486f7c9e63d7d9825bd67227d4c982d5240560cf2f",
+      "kept": "whole",
+      "redactions": [
+        "none: public provenance of a public image"
+      ]
+    },
+    {
+      "fixture": "attestation-fcd2cac3e4aa.json",
+      "source": "the GitHub artifact attestation of ghcr.io/cybermonklabs/legion/envoy@sha256:fcd2cac3e4aa\u2026",
+      "command": "gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:<digest> --repo cybermonklabs/legion --format json",
+      "source_revision": null,
+      "interval": null,
+      "raw_sha256": "96abfe733fa79e5d230f3f397bd0ad363d5952b432a4ab1aa7a8f5a7b05548f6",
+      "fixture_sha256": "96abfe733fa79e5d230f3f397bd0ad363d5952b432a4ab1aa7a8f5a7b05548f6",
+      "kept": "whole",
+      "redactions": [
+        "none: public provenance of a public image"
+      ]
+    }
+  ]
+}

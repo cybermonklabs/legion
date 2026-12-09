@@ -1,0 +1,2217 @@
+{
+  "timeSeries": [
+    {
+      "metric": {
+        "labels": {
+          "top_level_controller_type": "Deployment",
+          "top_level_controller_name": "envoy-broker",
+          "pod": "envoy-broker-rs105-p1",
+          "container": "envoy-broker"
+        },
+        "type": "prometheus.googleapis.com/broker_nats_callout_hold_unknown/gauge"
+      },
+      "resource": {
+        "type": "prometheus_target",
+        "labels": {
+          "project_id": "example-project",
+          "cluster": "example-cluster",
+          "location": "example-location",
+          "job": "envoy-broker",
+          "instance": "envoy-broker-rs105-p1:metrics",
+          "namespace": "example-namespace"
+        }
+      },
+      "metricKind": "GAUGE",
+      "valueType": "DOUBLE",
+      "points": [
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:11:13.120Z",
+            "endTime": "2026-12-09T13:11:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:10:43.120Z",
+            "endTime": "2026-12-09T13:10:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:10:13.120Z",
+            "endTime": "2026-12-09T13:10:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:09:43.120Z",
+            "endTime": "2026-12-09T13:09:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:09:13.120Z",
+            "endTime": "2026-12-09T13:09:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:08:43.120Z",
+            "endTime": "2026-12-09T13:08:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:08:13.120Z",
+            "endTime": "2026-12-09T13:08:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:07:43.120Z",
+            "endTime": "2026-12-09T13:07:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:07:13.120Z",
+            "endTime": "2026-12-09T13:07:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:06:43.120Z",
+            "endTime": "2026-12-09T13:06:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:06:13.120Z",
+            "endTime": "2026-12-09T13:06:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:05:43.120Z",
+            "endTime": "2026-12-09T13:05:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:05:13.120Z",
+            "endTime": "2026-12-09T13:05:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:04:43.120Z",
+            "endTime": "2026-12-09T13:04:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:04:13.120Z",
+            "endTime": "2026-12-09T13:04:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:03:43.120Z",
+            "endTime": "2026-12-09T13:03:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:03:13.120Z",
+            "endTime": "2026-12-09T13:03:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:02:43.120Z",
+            "endTime": "2026-12-09T13:02:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:02:13.120Z",
+            "endTime": "2026-12-09T13:02:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:01:43.120Z",
+            "endTime": "2026-12-09T13:01:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:01:13.120Z",
+            "endTime": "2026-12-09T13:01:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:00:43.120Z",
+            "endTime": "2026-12-09T13:00:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:00:13.120Z",
+            "endTime": "2026-12-09T13:00:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:59:43.120Z",
+            "endTime": "2026-12-09T12:59:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:59:13.120Z",
+            "endTime": "2026-12-09T12:59:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:58:43.120Z",
+            "endTime": "2026-12-09T12:58:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:58:13.120Z",
+            "endTime": "2026-12-09T12:58:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:57:43.120Z",
+            "endTime": "2026-12-09T12:57:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:57:13.120Z",
+            "endTime": "2026-12-09T12:57:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:56:43.120Z",
+            "endTime": "2026-12-09T12:56:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:56:13.120Z",
+            "endTime": "2026-12-09T12:56:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:55:43.120Z",
+            "endTime": "2026-12-09T12:55:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:55:13.120Z",
+            "endTime": "2026-12-09T12:55:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:54:43.120Z",
+            "endTime": "2026-12-09T12:54:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:54:13.120Z",
+            "endTime": "2026-12-09T12:54:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:53:43.120Z",
+            "endTime": "2026-12-09T12:53:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:53:13.120Z",
+            "endTime": "2026-12-09T12:53:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:52:43.120Z",
+            "endTime": "2026-12-09T12:52:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:52:13.120Z",
+            "endTime": "2026-12-09T12:52:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:51:43.120Z",
+            "endTime": "2026-12-09T12:51:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:51:13.120Z",
+            "endTime": "2026-12-09T12:51:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:50:43.120Z",
+            "endTime": "2026-12-09T12:50:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:50:13.120Z",
+            "endTime": "2026-12-09T12:50:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:49:43.120Z",
+            "endTime": "2026-12-09T12:49:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:49:13.120Z",
+            "endTime": "2026-12-09T12:49:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:48:43.120Z",
+            "endTime": "2026-12-09T12:48:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:48:13.120Z",
+            "endTime": "2026-12-09T12:48:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:47:43.120Z",
+            "endTime": "2026-12-09T12:47:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:47:13.120Z",
+            "endTime": "2026-12-09T12:47:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:46:43.120Z",
+            "endTime": "2026-12-09T12:46:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:46:13.120Z",
+            "endTime": "2026-12-09T12:46:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:45:43.120Z",
+            "endTime": "2026-12-09T12:45:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:45:13.120Z",
+            "endTime": "2026-12-09T12:45:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:44:43.120Z",
+            "endTime": "2026-12-09T12:44:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:44:13.120Z",
+            "endTime": "2026-12-09T12:44:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:43:43.120Z",
+            "endTime": "2026-12-09T12:43:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:43:13.120Z",
+            "endTime": "2026-12-09T12:43:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:42:43.120Z",
+            "endTime": "2026-12-09T12:42:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:42:13.120Z",
+            "endTime": "2026-12-09T12:42:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:41:43.120Z",
+            "endTime": "2026-12-09T12:41:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:41:13.120Z",
+            "endTime": "2026-12-09T12:41:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:40:43.120Z",
+            "endTime": "2026-12-09T12:40:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:40:13.120Z",
+            "endTime": "2026-12-09T12:40:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:39:43.120Z",
+            "endTime": "2026-12-09T12:39:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:39:13.120Z",
+            "endTime": "2026-12-09T12:39:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:38:43.120Z",
+            "endTime": "2026-12-09T12:38:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:38:13.120Z",
+            "endTime": "2026-12-09T12:38:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:37:43.120Z",
+            "endTime": "2026-12-09T12:37:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:37:13.120Z",
+            "endTime": "2026-12-09T12:37:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:36:43.120Z",
+            "endTime": "2026-12-09T12:36:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:36:13.120Z",
+            "endTime": "2026-12-09T12:36:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:35:43.120Z",
+            "endTime": "2026-12-09T12:35:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:35:13.120Z",
+            "endTime": "2026-12-09T12:35:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:34:43.120Z",
+            "endTime": "2026-12-09T12:34:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:34:13.120Z",
+            "endTime": "2026-12-09T12:34:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:33:43.120Z",
+            "endTime": "2026-12-09T12:33:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:33:13.120Z",
+            "endTime": "2026-12-09T12:33:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:32:43.120Z",
+            "endTime": "2026-12-09T12:32:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:32:13.120Z",
+            "endTime": "2026-12-09T12:32:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:31:43.120Z",
+            "endTime": "2026-12-09T12:31:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:31:13.120Z",
+            "endTime": "2026-12-09T12:31:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:30:43.120Z",
+            "endTime": "2026-12-09T12:30:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:30:13.120Z",
+            "endTime": "2026-12-09T12:30:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:29:43.120Z",
+            "endTime": "2026-12-09T12:29:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:29:13.120Z",
+            "endTime": "2026-12-09T12:29:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:28:43.120Z",
+            "endTime": "2026-12-09T12:28:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:28:13.120Z",
+            "endTime": "2026-12-09T12:28:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:27:43.120Z",
+            "endTime": "2026-12-09T12:27:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:27:13.120Z",
+            "endTime": "2026-12-09T12:27:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:26:43.120Z",
+            "endTime": "2026-12-09T12:26:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:26:13.120Z",
+            "endTime": "2026-12-09T12:26:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:25:43.120Z",
+            "endTime": "2026-12-09T12:25:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:25:13.120Z",
+            "endTime": "2026-12-09T12:25:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:24:43.120Z",
+            "endTime": "2026-12-09T12:24:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:24:13.120Z",
+            "endTime": "2026-12-09T12:24:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:23:43.120Z",
+            "endTime": "2026-12-09T12:23:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:23:13.120Z",
+            "endTime": "2026-12-09T12:23:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:22:43.120Z",
+            "endTime": "2026-12-09T12:22:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:22:13.120Z",
+            "endTime": "2026-12-09T12:22:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:21:43.120Z",
+            "endTime": "2026-12-09T12:21:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:21:13.120Z",
+            "endTime": "2026-12-09T12:21:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:20:43.120Z",
+            "endTime": "2026-12-09T12:20:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:20:13.120Z",
+            "endTime": "2026-12-09T12:20:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:19:43.120Z",
+            "endTime": "2026-12-09T12:19:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:19:13.120Z",
+            "endTime": "2026-12-09T12:19:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:18:43.120Z",
+            "endTime": "2026-12-09T12:18:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:18:13.120Z",
+            "endTime": "2026-12-09T12:18:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:17:43.120Z",
+            "endTime": "2026-12-09T12:17:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:17:13.120Z",
+            "endTime": "2026-12-09T12:17:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:16:43.120Z",
+            "endTime": "2026-12-09T12:16:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:16:13.120Z",
+            "endTime": "2026-12-09T12:16:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:15:43.120Z",
+            "endTime": "2026-12-09T12:15:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:15:13.120Z",
+            "endTime": "2026-12-09T12:15:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:14:43.120Z",
+            "endTime": "2026-12-09T12:14:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:14:13.120Z",
+            "endTime": "2026-12-09T12:14:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:13:43.120Z",
+            "endTime": "2026-12-09T12:13:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:13:13.120Z",
+            "endTime": "2026-12-09T12:13:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:12:43.120Z",
+            "endTime": "2026-12-09T12:12:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:12:13.120Z",
+            "endTime": "2026-12-09T12:12:13.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:11:43.120Z",
+            "endTime": "2026-12-09T12:11:43.120Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        }
+      ]
+    },
+    {
+      "metric": {
+        "labels": {
+          "top_level_controller_type": "Deployment",
+          "top_level_controller_name": "envoy-broker",
+          "pod": "envoy-broker-rs105-p3",
+          "container": "envoy-broker"
+        },
+        "type": "prometheus.googleapis.com/broker_nats_callout_hold_unknown/gauge"
+      },
+      "resource": {
+        "type": "prometheus_target",
+        "labels": {
+          "cluster": "example-cluster",
+          "job": "envoy-broker",
+          "namespace": "example-namespace",
+          "project_id": "example-project",
+          "instance": "envoy-broker-rs105-p3:metrics",
+          "location": "example-location"
+        }
+      },
+      "metricKind": "GAUGE",
+      "valueType": "DOUBLE",
+      "points": [
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:10:57.694Z",
+            "endTime": "2026-12-09T13:10:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:10:27.694Z",
+            "endTime": "2026-12-09T13:10:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:09:57.694Z",
+            "endTime": "2026-12-09T13:09:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:09:27.694Z",
+            "endTime": "2026-12-09T13:09:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:08:57.694Z",
+            "endTime": "2026-12-09T13:08:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:08:27.694Z",
+            "endTime": "2026-12-09T13:08:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:07:57.694Z",
+            "endTime": "2026-12-09T13:07:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:07:27.694Z",
+            "endTime": "2026-12-09T13:07:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:06:57.694Z",
+            "endTime": "2026-12-09T13:06:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:06:27.717Z",
+            "endTime": "2026-12-09T13:06:27.717Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:05:57.694Z",
+            "endTime": "2026-12-09T13:05:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:05:27.694Z",
+            "endTime": "2026-12-09T13:05:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:04:57.694Z",
+            "endTime": "2026-12-09T13:04:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:04:27.694Z",
+            "endTime": "2026-12-09T13:04:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:03:57.694Z",
+            "endTime": "2026-12-09T13:03:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:03:27.694Z",
+            "endTime": "2026-12-09T13:03:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:02:57.694Z",
+            "endTime": "2026-12-09T13:02:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:02:27.769Z",
+            "endTime": "2026-12-09T13:02:27.769Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:01:57.694Z",
+            "endTime": "2026-12-09T13:01:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:01:27.694Z",
+            "endTime": "2026-12-09T13:01:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:00:57.694Z",
+            "endTime": "2026-12-09T13:00:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T13:00:27.694Z",
+            "endTime": "2026-12-09T13:00:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:59:57.694Z",
+            "endTime": "2026-12-09T12:59:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:59:27.694Z",
+            "endTime": "2026-12-09T12:59:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:58:57.694Z",
+            "endTime": "2026-12-09T12:58:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:58:27.697Z",
+            "endTime": "2026-12-09T12:58:27.697Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:57:57.694Z",
+            "endTime": "2026-12-09T12:57:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:57:27.694Z",
+            "endTime": "2026-12-09T12:57:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:56:57.694Z",
+            "endTime": "2026-12-09T12:56:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:56:27.694Z",
+            "endTime": "2026-12-09T12:56:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:55:57.694Z",
+            "endTime": "2026-12-09T12:55:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:55:27.694Z",
+            "endTime": "2026-12-09T12:55:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:54:57.694Z",
+            "endTime": "2026-12-09T12:54:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:54:27.694Z",
+            "endTime": "2026-12-09T12:54:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:53:57.694Z",
+            "endTime": "2026-12-09T12:53:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:53:27.694Z",
+            "endTime": "2026-12-09T12:53:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:52:57.694Z",
+            "endTime": "2026-12-09T12:52:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:52:27.694Z",
+            "endTime": "2026-12-09T12:52:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:51:57.694Z",
+            "endTime": "2026-12-09T12:51:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:51:27.769Z",
+            "endTime": "2026-12-09T12:51:27.769Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:50:57.769Z",
+            "endTime": "2026-12-09T12:50:57.769Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:50:27.694Z",
+            "endTime": "2026-12-09T12:50:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:49:57.694Z",
+            "endTime": "2026-12-09T12:49:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:49:27.694Z",
+            "endTime": "2026-12-09T12:49:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:48:57.772Z",
+            "endTime": "2026-12-09T12:48:57.772Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:48:27.694Z",
+            "endTime": "2026-12-09T12:48:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:47:57.694Z",
+            "endTime": "2026-12-09T12:47:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:47:27.694Z",
+            "endTime": "2026-12-09T12:47:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:46:57.694Z",
+            "endTime": "2026-12-09T12:46:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:46:27.769Z",
+            "endTime": "2026-12-09T12:46:27.769Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:45:57.694Z",
+            "endTime": "2026-12-09T12:45:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:45:27.694Z",
+            "endTime": "2026-12-09T12:45:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:44:57.694Z",
+            "endTime": "2026-12-09T12:44:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:44:27.694Z",
+            "endTime": "2026-12-09T12:44:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:43:57.694Z",
+            "endTime": "2026-12-09T12:43:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:43:27.694Z",
+            "endTime": "2026-12-09T12:43:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:42:57.694Z",
+            "endTime": "2026-12-09T12:42:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:42:27.694Z",
+            "endTime": "2026-12-09T12:42:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:41:57.694Z",
+            "endTime": "2026-12-09T12:41:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:41:27.694Z",
+            "endTime": "2026-12-09T12:41:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:40:57.694Z",
+            "endTime": "2026-12-09T12:40:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:40:27.694Z",
+            "endTime": "2026-12-09T12:40:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:39:57.694Z",
+            "endTime": "2026-12-09T12:39:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:39:27.694Z",
+            "endTime": "2026-12-09T12:39:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:38:57.694Z",
+            "endTime": "2026-12-09T12:38:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:38:27.694Z",
+            "endTime": "2026-12-09T12:38:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:37:57.694Z",
+            "endTime": "2026-12-09T12:37:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:37:27.694Z",
+            "endTime": "2026-12-09T12:37:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:36:57.694Z",
+            "endTime": "2026-12-09T12:36:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:36:27.694Z",
+            "endTime": "2026-12-09T12:36:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:35:57.694Z",
+            "endTime": "2026-12-09T12:35:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:35:27.694Z",
+            "endTime": "2026-12-09T12:35:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:34:57.694Z",
+            "endTime": "2026-12-09T12:34:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:34:27.694Z",
+            "endTime": "2026-12-09T12:34:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:33:57.694Z",
+            "endTime": "2026-12-09T12:33:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:33:27.694Z",
+            "endTime": "2026-12-09T12:33:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:32:57.694Z",
+            "endTime": "2026-12-09T12:32:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:32:27.694Z",
+            "endTime": "2026-12-09T12:32:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:31:57.694Z",
+            "endTime": "2026-12-09T12:31:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:31:27.694Z",
+            "endTime": "2026-12-09T12:31:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:30:57.694Z",
+            "endTime": "2026-12-09T12:30:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:30:27.694Z",
+            "endTime": "2026-12-09T12:30:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:29:57.694Z",
+            "endTime": "2026-12-09T12:29:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:29:27.694Z",
+            "endTime": "2026-12-09T12:29:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:28:57.694Z",
+            "endTime": "2026-12-09T12:28:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:28:27.694Z",
+            "endTime": "2026-12-09T12:28:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:27:57.694Z",
+            "endTime": "2026-12-09T12:27:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:27:27.694Z",
+            "endTime": "2026-12-09T12:27:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:26:57.694Z",
+            "endTime": "2026-12-09T12:26:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:26:27.694Z",
+            "endTime": "2026-12-09T12:26:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:25:57.694Z",
+            "endTime": "2026-12-09T12:25:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:25:27.694Z",
+            "endTime": "2026-12-09T12:25:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:24:57.694Z",
+            "endTime": "2026-12-09T12:24:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:24:27.694Z",
+            "endTime": "2026-12-09T12:24:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:23:57.694Z",
+            "endTime": "2026-12-09T12:23:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:23:27.694Z",
+            "endTime": "2026-12-09T12:23:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:22:57.694Z",
+            "endTime": "2026-12-09T12:22:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:22:27.694Z",
+            "endTime": "2026-12-09T12:22:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:21:57.694Z",
+            "endTime": "2026-12-09T12:21:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:21:27.694Z",
+            "endTime": "2026-12-09T12:21:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:20:57.694Z",
+            "endTime": "2026-12-09T12:20:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:20:27.694Z",
+            "endTime": "2026-12-09T12:20:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:19:57.694Z",
+            "endTime": "2026-12-09T12:19:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:19:27.694Z",
+            "endTime": "2026-12-09T12:19:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:18:57.694Z",
+            "endTime": "2026-12-09T12:18:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:18:27.694Z",
+            "endTime": "2026-12-09T12:18:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:17:57.694Z",
+            "endTime": "2026-12-09T12:17:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:17:27.694Z",
+            "endTime": "2026-12-09T12:17:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:16:57.696Z",
+            "endTime": "2026-12-09T12:16:57.696Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:16:27.694Z",
+            "endTime": "2026-12-09T12:16:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:15:57.694Z",
+            "endTime": "2026-12-09T12:15:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:15:27.694Z",
+            "endTime": "2026-12-09T12:15:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:14:57.694Z",
+            "endTime": "2026-12-09T12:14:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:14:27.694Z",
+            "endTime": "2026-12-09T12:14:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:13:57.694Z",
+            "endTime": "2026-12-09T12:13:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:13:27.694Z",
+            "endTime": "2026-12-09T12:13:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:12:57.694Z",
+            "endTime": "2026-12-09T12:12:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:12:27.694Z",
+            "endTime": "2026-12-09T12:12:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:11:57.694Z",
+            "endTime": "2026-12-09T12:11:57.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-09T12:11:27.694Z",
+            "endTime": "2026-12-09T12:11:27.694Z"
+          },
+          "value": {
+            "doubleValue": 0
+          }
+        }
+      ]
+    }
+  ],
+  "unit": "{not_a_unit}"
+}

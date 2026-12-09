@@ -1,0 +1,263 @@
+{
+  "checkout": "0e2c50f75e3eb258940a0d3a93db6b093faf8a3a",
+  "complete": true,
+  "ended_at": "2026-12-09T13:15:36.635236Z",
+  "namespaces": [
+    {
+      "cluster": "example-cluster",
+      "deployments": [
+        {
+          "candidates": {
+            "pods": [
+              {
+                "containers": [
+                  {
+                    "image": "sha256:5cb17ff9f3b7900a736fb873396926bb37cd32ae8f91593e3376ee10c098abd0",
+                    "image_digest": "sha256:e8c76356fb586300c63f0d29c8c75cfeeba33c29736f9d4afa2df2d78cd0fa19",
+                    "init": true,
+                    "name": "cloud-sql-proxy",
+                    "ready": true,
+                    "restart_count": 0,
+                    "started": true
+                  },
+                  {
+                    "image": "sha256:6769dc3a703c719c1d2756bda113659be28ae16cf0da58dd5fd823d6b9a050ea",
+                    "image_digest": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+                    "init": true,
+                    "name": "tls-terminator",
+                    "ready": true,
+                    "restart_count": 0,
+                    "started": true
+                  },
+                  {
+                    "image": "sha256:0c6b45b7311e9ddf1a544e672eb0eba21349db196b800fa2a74365a82887a15d",
+                    "image_digest": "sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+                    "init": false,
+                    "name": "envoy-broker",
+                    "ready": true,
+                    "restart_count": 0,
+                    "started": true
+                  }
+                ],
+                "ending": false,
+                "name": "envoy-broker-rs105-p1",
+                "owned": true,
+                "phase": "Running",
+                "ready": "True",
+                "replicaset": "envoy-broker-rs105",
+                "serving_endpoint": true,
+                "uid": "3a27f04a-7b13-4977-8cb2-9c938db5b0cb",
+                "wiring": {
+                  "containers": [
+                    {
+                      "image": "gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.26.2@sha256:e8c76356fb586300c63f0d29c8c75cfeeba33c29736f9d4afa2df2d78cd0fa19",
+                      "init": true,
+                      "instance_targets": [
+                        "example-project:example-location:example-db-instance"
+                      ],
+                      "name": "cloud-sql-proxy"
+                    },
+                    {
+                      "image": "nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+                      "init": true,
+                      "name": "tls-terminator"
+                    },
+                    {
+                      "database_url": [
+                        {
+                          "key": "BROKER_DATABASE_URL",
+                          "optional": false,
+                          "secret": "example-db-secret",
+                          "source": "secretKeyRef"
+                        }
+                      ],
+                      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+                      "init": false,
+                      "name": "envoy-broker"
+                    }
+                  ]
+                }
+              },
+              {
+                "containers": [
+                  {
+                    "image": "sha256:5cb17ff9f3b7900a736fb873396926bb37cd32ae8f91593e3376ee10c098abd0",
+                    "image_digest": "sha256:e8c76356fb586300c63f0d29c8c75cfeeba33c29736f9d4afa2df2d78cd0fa19",
+                    "init": true,
+                    "name": "cloud-sql-proxy",
+                    "ready": true,
+                    "restart_count": 0,
+                    "started": true
+                  },
+                  {
+                    "image": "sha256:6769dc3a703c719c1d2756bda113659be28ae16cf0da58dd5fd823d6b9a050ea",
+                    "image_digest": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+                    "init": true,
+                    "name": "tls-terminator",
+                    "ready": true,
+                    "restart_count": 0,
+                    "started": true
+                  },
+                  {
+                    "image": "sha256:0c6b45b7311e9ddf1a544e672eb0eba21349db196b800fa2a74365a82887a15d",
+                    "image_digest": "sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+                    "init": false,
+                    "name": "envoy-broker",
+                    "ready": true,
+                    "restart_count": 0,
+                    "started": true
+                  }
+                ],
+                "ending": false,
+                "name": "envoy-broker-rs105-p3",
+                "owned": true,
+                "phase": "Running",
+                "ready": "True",
+                "replicaset": "envoy-broker-rs105",
+                "serving_endpoint": true,
+                "uid": "e8d9dc9f-deda-4925-aa87-9887a6680b97",
+                "wiring": {
+                  "containers": [
+                    {
+                      "image": "gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.26.2@sha256:e8c76356fb586300c63f0d29c8c75cfeeba33c29736f9d4afa2df2d78cd0fa19",
+                      "init": true,
+                      "instance_targets": [
+                        "example-project:example-location:example-db-instance"
+                      ],
+                      "name": "cloud-sql-proxy"
+                    },
+                    {
+                      "image": "nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+                      "init": true,
+                      "name": "tls-terminator"
+                    },
+                    {
+                      "database_url": [
+                        {
+                          "key": "BROKER_DATABASE_URL",
+                          "optional": false,
+                          "secret": "example-db-secret",
+                          "source": "secretKeyRef"
+                        }
+                      ],
+                      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+                      "init": false,
+                      "name": "envoy-broker"
+                    }
+                  ]
+                }
+              }
+            ],
+            "state": "known"
+          },
+          "cluster": "example-cluster",
+          "generation": 113,
+          "location": "example-location",
+          "name": "envoy-broker",
+          "namespace": "example-namespace",
+          "observedGeneration": 113,
+          "project": "example-project",
+          "replicas": {
+            "spec": 2,
+            "status": {
+              "availableReplicas": 2,
+              "readyReplicas": 2,
+              "replicas": 2,
+              "updatedReplicas": 2
+            }
+          },
+          "revision": "105",
+          "state": "present",
+          "template": {
+            "containers": [
+              {
+                "image": "gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.26.2@sha256:e8c76356fb586300c63f0d29c8c75cfeeba33c29736f9d4afa2df2d78cd0fa19",
+                "init": true,
+                "instance_targets": [
+                  "example-project:example-location:example-db-instance"
+                ],
+                "name": "cloud-sql-proxy"
+              },
+              {
+                "image": "nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+                "init": true,
+                "name": "tls-terminator"
+              },
+              {
+                "database_url": [
+                  {
+                    "key": "BROKER_DATABASE_URL",
+                    "optional": false,
+                    "secret": "example-db-secret",
+                    "source": "secretKeyRef"
+                  }
+                ],
+                "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fcd2cac3e4aa7f6e8c5accd95fa51082c61cef2f37f8293d17d05ba3d9237fda",
+                "init": false,
+                "name": "envoy-broker"
+              }
+            ]
+          },
+          "uid": "cf4fe997-54e9-4321-9065-bc58027d7956"
+        }
+      ],
+      "location": "example-location",
+      "named": {
+        "name": "envoy-broker",
+        "state": "present"
+      },
+      "namespace": "example-namespace",
+      "project": "example-project",
+      "reads": {
+        "deployments": {
+          "read_at": "2026-12-09T13:15:31.457199Z",
+          "status": "ok"
+        },
+        "endpointslices.discovery.k8s.io": {
+          "read_at": "2026-12-09T13:15:34.425766Z",
+          "status": "ok"
+        },
+        "pods": {
+          "read_at": "2026-12-09T13:15:33.873215Z",
+          "status": "ok"
+        },
+        "replicasets": {
+          "read_at": "2026-12-09T13:15:33.106186Z",
+          "status": "ok"
+        }
+      }
+    },
+    {
+      "cluster": "example-cluster-2",
+      "deployments": [],
+      "location": "example-location-2",
+      "named": {
+        "name": "cipherd",
+        "state": "absent"
+      },
+      "namespace": "example-namespace-2",
+      "project": "example-project-2",
+      "reads": {
+        "deployments": {
+          "read_at": "2026-12-09T13:15:34.930243Z",
+          "status": "ok"
+        },
+        "endpointslices.discovery.k8s.io": {
+          "read_at": "2026-12-09T13:15:36.368799Z",
+          "status": "ok"
+        },
+        "pods": {
+          "read_at": "2026-12-09T13:15:36.201642Z",
+          "status": "ok"
+        },
+        "replicasets": {
+          "read_at": "2026-12-09T13:15:36.052347Z",
+          "status": "ok"
+        }
+      }
+    }
+  ],
+  "run_url": "https://github.example/example-org/example-deploy/actions/runs/48309710553/attempts/1",
+  "schema": "agent-infra.broker-wiring.v1",
+  "started_at": "2026-12-09T13:15:31.378872Z"
+}
