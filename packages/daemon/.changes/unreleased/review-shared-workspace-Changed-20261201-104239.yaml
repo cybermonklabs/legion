@@ -1,13 +1,31 @@
 kind: Changed
 body: |-
-  The reviewer no longer makes or reads a clone of its own. It is told the issue's shared workspace as `LEGION_WORKSPACE`, as every other role is, and starts in a directory of its own outside it: `<state_dir>/reviewer/<issue>` under tmux, and a directory of the role's own temporary filesystem in an issue pod. A pod's reviewer is no longer told `LEGION_DEFAULT_BRANCH`. Every role's namespace, the reviewer's included, covers the volume's reviews directory, where an earlier build kept the reviewer's clone; under tmux, such a clone and the reviewer's start directory are removed with the issue's workspace.
-  Reviewers read verified files and diffs at the recorded pull request head with `legion review-read file` and `legion review-read diff`. The reader uses the issue's existing Git object store without loading its configuration, making another clone, or moving the checkout. The daemon takes the pull request's base tip from the same GitHub read that confirms the recorded head. The reviewer is told both commits (`LEGION_REVIEW_HEAD`, `LEGION_REVIEW_BASE`) and the compiled Git that reads them (`LEGION_REVIEW_GIT`). A reviewer reads the guides, agent files, review checks and pull request template it applies at that base tip with `legion review-read file --base` and `legion review-read ls --base`, which lists the commit's paths, and fetches no base branch for them; its review names them on the line `Applied from the base at <base-sha>:`.
-  The reviewer's daemon part, `go/reviewer.md`, holds the rules of how the reviewer and each agent it starts for the review read the shared workspace, so a deployment that replaces the reviewer's job text with `role_prompt_files` keeps them.
-  Before the reviewer starts, its launch fills each launch commit the shared object store lacks with the existing read credential, by its full commit ID and never by a branch, and changes no shared ref, index or working tree. So a reviewer of a merged pull request whose branch was deleted still starts, and a reviewer that is the first role of a new issue pod needs no scratch directory: the fill makes its Git directory under the role's own `/tmp`.
-  A pod's role-init logs the workspace path and both verified launch commits after preparation succeeds: `role-init: recorded review commits verified in <dir>: head <head>, base <base>`. Refused preparation writes no success line. This replaces the separate clone's verified-head log without reading or moving the shared checkout.
-  Resuming a reviewer requires Oh My Pi with `--resume-in-cwd`, first present in `v18.18.6-sami.20261203-024609`. Under tmux, the daemon refuses a reviewer resume whose configured Oh My Pi does not list the flag. When the Kubernetes reviewer uses Oh My Pi, the daemon refuses a worker image whose boot probe does not confirm `--resume-in-cwd`.
-  The daemon API floor is unchanged. A review waiting on an older worker image can cause the daemon to open a paced replacement round. The daemon opens no further image-only round while the workspace check says to keep the pod, except over a reviewer launch that the runtime refused for the image after that check: as for any other start that waits on the pod, a check made before the wait began holds no round back. After a restart, an image-only round ends with no replacement if no review waits on the pod.
-  On tmux, preparation and reads use compiled Git even when workspace commands use a wrapper.
+  The reviewer starts in the ordinary writable issue workspace named by `LEGION_WORKSPACE`, on tmux and in eligible issue pods.
+  Fresh and resumed reviewers use the normal workspace launch and backend session-resume paths.
+  Reviewers and their subagents can use normal Git, jj, shell and file tools, edit tracked and untracked files, build, test and debug.
+  They coordinate shared writes, preserve unrelated work, and identify the source commit and local edits for each run.
+  The implementer still authors and pushes fixes.
+  The daemon's `go/reviewer.md` keeps these workspace and evidence instructions when `role_prompt_files` replaces the reviewer's job text.
+  The launch records the head and base tip as `LEGION_REVIEW_HEAD` and `LEGION_REVIEW_BASE`.
+  Before launch, preparation fills missing commits by their full IDs with the existing read credential, without changing shared refs, the index or working tree.
+  A merged pull request whose branch was deleted can still be reviewed.
+  Preparation and the optional `legion review-read` helper use the compiled Git named by `LEGION_REVIEW_GIT`.
+  The helper verifies recorded files, paths and diffs without loading workspace Git configuration.
+  Its input bounds and verification checks restrict only the helper, not ordinary tools.
+  Review evidence names the recorded head, base and range, and distinguishes recorded-commit reads from locally edited builds, tests and debugging.
+  The reviewer uses ordinary Git without a reviewer-only shim, command filter or global/system configuration suppression.
+  A pod's reviewer receives the same nine runtime Git configuration pairs as other roles, not thirteen.
+  Normal provisioning persists `gc.auto=0` and `maintenance.auto=false` in shared clones on tmux and in issue pods.
+  Ordinary credential routing, commit trailers, push leak checks, role namespaces and private mounts are unchanged.
+  Every role's namespace still covers the retired review-clone root, and tmux workspace removal still removes a retired review clone.
+  Role-init still logs both verified launch commits before a pod reviewer starts.
+  The daemon API floor remains the released `reviewer-own-clone` entry.
+  Reviewer launches and deliveries still wait for replacement of a pod below that floor, but no reviewer-only exact-image wait remains.
+  The general image, contract and session-identity checks remain.
+  A known-current reviewer's workspace check uses its own shim.
+  If a legacy or unrecorded-contract reviewer's shim answers clean, the launcher also checks the ordinary issue workspace in the same recorded pod.
+  A work-bearing or failed shim read returns directly.
+  Head changes still relaunch the reviewer on its recorded session before the next review task or merge-forward message.
 time: 2026-12-01T10:42:39Z
 custom:
   Issue: review-shared-workspace

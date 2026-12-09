@@ -15,8 +15,9 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 ```
 
 The daemon arm of check `c53-review-workspace`: when the head the daemon records for an issue's pull request moves between two review rounds, the whole daemon starts the reviewer again on its session at the new head before it sends the reviewer its task, and that task names the new head.
-[`shared-review-kind.sh`](./shared-review-kind.md#shared-review-kindsh) starts a real reviewer at a spec's head and reads the commit through `legion review-read`, and moves the head through the runtime itself;
-this proof is the daemon's own decision to start the reviewer again and where it sends the task.
+[`shared-review-kind.sh`](./shared-review-kind.md#shared-review-kindsh) exercises ordinary writable reviewer workspaces and normal development tools in real tmux and issue-pod launches.
+It advances the fixture head through the runtime and resumes the reviewer at the new recorded commit.
+This proof checks the daemon's decision to start the reviewer again and where it sends the task.
 It runs where [`review-range.sh`](./review-range.md#review-rangesh) runs, with the same inputs and refusals, on that proof's rig (`startReviewRange`, `roundOne`, `requestChanges`, `roundTwo` and `reviewRangeGitHub` in `internal/daemon/review_range_live_test.go`), and the `driver` check builds a test binary of `TestReviewHeadRelaunchLive` (`internal/daemon/review_head_relaunch_live_test.go`, `-tags e2e`).
 A run in an issue pod, from a clone of the working copy under `TMPDIR` after `bun install --frozen-lockfile`, took 97 s with a warm Go build cache: 2 s for the prerequisites, 1 s for the broker, 69 s building the driver and 25 s for the proof, whose first 7 s build Dispatch.
 

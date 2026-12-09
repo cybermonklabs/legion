@@ -694,7 +694,10 @@ Every timing measured for that value came from a probe that ran that check: the 
 No run without that check has been measured.
 No boot run without the `pi.agents` probe, the session-storage probe and the Claude lane has been measured yet: the daemon's probe Sandbox no longer makes these three ([The image is probed before it publishes](#the-image-is-probed-before-it-publishes)).
 So the value is kept (`probeReservation`, `packages/daemon/internal/daemon/kubernetes.go`).
-A check stopped by the probe's aggregate deadline (`--probe-budget`) has no verdict: the launch probes (`daemon.ProbeImage`, recorded as `launch probes: …`), a capability row checked after it (`unanswered`), a role's overlay read that returned after it, and the reads of `omp --version` and one `omp --help` for the OK line's three marks that failed after it (recorded as `omp-version: …`, `omp-session-id: …` and `omp-resume-in-cwd: …`).
+A check stopped by the probe's aggregate deadline (`--probe-budget`) has no verdict.
+This includes the launch probes (`daemon.ProbeImage`, recorded as `launch probes: …`), a later capability row (`unanswered`), and a role's overlay read.
+It also includes reads of `omp --version` or `omp --help` that fail after the deadline.
+The latter reads are recorded as `omp-version: …` and `omp-session-id: …`.
 A failure seen before the deadline still fails, and a failure decides over a check with no verdict.
 Where nothing failed and something has no verdict, `legion probe-image` prints `legion probe-image: worker probe has no verdict: <check>: <detail>; …` and exits 75, `EX_TEMPFAIL` (`bootprobe.NoVerdictExit`); every failure still exits 1.
 The boot log names a derived bound when it applies, and so does `legion config check`.
@@ -799,13 +802,15 @@ The tools on `PATH` are these:
 - `dig`
 
 It then prints the table, one `probe-image: capability <name>: <status> (<detail>)` line per row, before the OK line:
-`probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=skipped capabilities=checked model-fallback=on omp-version=omp/18.18.6 omp-session-id=<state> omp-resume-in-cwd=<state> daemon-api-version=<N>` (`model-fallback=on` is Oh My Pi's own default for `retry.modelFallback`:
+`probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=skipped capabilities=checked model-fallback=on omp-version=omp/18.18.6 omp-session-id=<state> daemon-api-version=<N>` (`model-fallback=on` is Oh My Pi's own default for `retry.modelFallback`:
 the build runs under no operator overlay, where a probe pod reads the operator's value;
 the mark reads `unread` when the probe could not read `retry.modelFallback` under the pod's Oh My Pi settings
 — the probe pod's log says why — and the daemon's report shows the row open).
 `omp-version` is the first non-blank line that the image's `omp --version` prints, with each run of whitespace in it written as `_`.
-`omp-session-id` and `omp-resume-in-cwd` are the two states from one `omp --help`: each is `taken`, `absent`, or `unread` when that help read failed before the probe's deadline (the probe pod's log says why); `omp-version` reads `unread` the same way.
-A read of that help after the deadline gives neither flag mark: it has no verdict, as above, so the probe prints no OK line and exits 75.
+`omp-session-id` is the state read from `omp --help`: `taken`, `absent`, or `unread` when that help read failed before the probe's deadline.
+The probe pod's log says why a read failed.
+`omp-version` reads `unread` the same way.
+A help read cut by the deadline has no verdict, so the probe prints no OK line and exits 75.
 An image row the image carries prints `present` with its evidence (`codegraph`'s:
 the CLI on PATH and the plugin enabled in the profile's lock, which a pod's launch loads with extension discovery on).
 A live row prints `reported` (``a claimed session reports it while it runs, so the probe cannot check it; `legion state` renders it: <summary>``:
@@ -819,7 +824,7 @@ It does not make the `pi.agents` probe, the session-storage probe or the Claude 
 For a derived image ([Per-deployment toolchains layer on top](#per-deployment-toolchains-layer-on-top)), that build is the derived image's own build, not the published image's.
 Every check after the launch probes runs as in the image build: the capability table with its `claude-code` row, the read of `retry.modelFallback`, the reads of `omp --version` and `omp --help`, and the roles' overlays.
 Its OK line says `session-storage=skipped`:
-`probe-image: OK (/opt/omp/bin/omp) session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=<state> omp-version=<version> omp-session-id=<state> omp-resume-in-cwd=<state> daemon-api-version=<N>`.
+`probe-image: OK (/opt/omp/bin/omp) session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=<state> omp-version=<version> omp-session-id=<state> daemon-api-version=<N>`.
 Any other value of `LEGION_IMAGE_PROBE_RUN` makes the command exit 2 before any check runs, with `legion probe-image: LEGION_IMAGE_PROBE_RUN is "<value>": it takes only boot, which the daemon's probe Sandbox sets, or no value`.
 The variable is the daemon's alone: `CheckPod` refuses the name in `runtime.kubernetes.pod.env` and as a `provider_keys` variable (`packages/daemon/internal/runtime/sandbox/operatorpod.go`).
 A daemon whose build predates the variable sets none, and an image whose `legion` predates it ignores it.
@@ -844,13 +849,9 @@ the stage 4a harness's `image-probe-capability-negative` check drives that with 
 With `runtime.kubernetes.agent_secrets.exchange_audience` set, the runtime requires `omp-session-id=taken`, because it starts each new Oh My Pi role with `--session-id <id>`.
 It refuses `absent`, `unread`, or no `omp-session-id` mark, and names the Oh My Pi version where the line carries one.
 The first cybermonklabs/oh-my-pi release that takes that flag is `v18.18.6-sami.20261117-074351`; the version does not distinguish fork revisions, because each release of the fork's 18.18.6 line prints `omp/18.18.6`.
-A deployment whose `worker_backends.reviewer` is `omp` also requires `omp-resume-in-cwd=taken`.
-It refuses `absent`, `unread`, or no `omp-resume-in-cwd` mark, because a reviewer resume otherwise uses the saved session directory rather than its isolated launch directory.
-The first release that takes this flag is `v18.18.6-sami.20261203-024609`.
-Such checks need this daemon release or later: an older worker `legion` is refused first for its daemon API contract.
-Without an exchange audience, the runtime does not judge `omp-session-id`; with another reviewer backend, it does not judge `omp-resume-in-cwd`.
-The worker's current `.omp-pin` takes both flags, so these checks refuse only images built with an older pin or CLI.
-The pass log names the version and both flag marks: `sandbox runtime: the worker image passed its probe`.
+An older worker `legion` is refused first for its daemon API contract.
+Without an exchange audience, the runtime does not judge `omp-session-id`.
+The pass log names the version and session-id mark: `sandbox runtime: the worker image passed its probe`.
 A probe pod whose container exits 75 (`bootprobe.NoVerdictExit`) is a transient attempt, not a refusal: the daemon logs `boot probe failed transiently; waiting to run it again` with the detail `pod <name> exited 75 with no verdict: …`, and runs a new probe pod after the retry's wait, 10 s doubling, within the six attempts.
 After the sixth such attempt the boot exits with `the worker image probe never completed within its retry budget (6 attempts): pod <name> exited 75 with no verdict: …`, which names each step with no verdict.
 Any other exit of the probe container, exit 1 included, is the image's refusal.
@@ -3938,9 +3939,10 @@ A release that raises no floor reaches each running issue pod at its idle releas
 The controller's pod is outside the floor: no round covers it, and its next launch that installs no plugin replaces it on another image ("Pinning a release that drops what a running pod still uses" above).
 
 The contract floor remains the `reviewer-own-clone` entry (id 20261130013039).
-The reviewer's agent starts outside the issue workspace.
-A reviewer resumed through Oh My Pi uses `--resume-in-cwd`, first present in `v18.18.6-sami.20261203-024609`.
-`LEGION_WORKSPACE` names that workspace, and reads leave its checkout unchanged.
+The reviewer starts in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
+Fresh and resumed reviewers use the ordinary workspace launch and backend session-resume paths.
+The reviewer can use normal Git, jj, shell and file tools, edit tracked and untracked files, build, test and debug.
+
 Role initialization fills missing pull request commits in the existing object store and refuses an unverifiable launch head or base.
 It fetches each commit by its full ID with the reviewer's own GitHub credential helper, never by a branch, so the last head of a pull request whose branch was deleted when it merged still reaches the store.
 After verification, role-init writes the workspace path and both full commit IDs to the pod's `roles` log:
@@ -3948,33 +3950,39 @@ After verification, role-init writes the workspace path and both full commit IDs
 A refused preparation writes no success line.
 The line proves verification, not reviewer registration, which a check reads separately.
 A pod's log disappears with the pod, so a check must save the line while the pod runs.
-`legion review-read file`, `legion review-read diff` and `legion review-read ls` verify the objects they read without loading the workspace's Git configuration.
+The launch supplies the recorded head as `LEGION_REVIEW_HEAD` and base tip as `LEGION_REVIEW_BASE`.
+The reviewer identifies those commits and the exact range in its evidence.
+Ordinary Git can read the recorded change, for example with `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"`.
+For each build, test or debug run, the reviewer records the command, output, source commit and tracked or untracked local edits.
+It distinguishes those edited runs from reads of the recorded commits and preserves other roles' work.
+
+The optional `legion review-read file`, `legion review-read diff` and `legion review-read ls` commands verify recorded objects without loading workspace Git configuration.
+Their input bounds and verification checks apply only to the helper, not to other tools or directories.
+A helper failure does not prevent ordinary inspection, testing or a verdict supported by those tools.
+
 Before sending a task or merge-forward message after the recorded head moves, the daemon starts another reviewer generation in the same session.
 The daemon also checks for a changed recorded head when the reviewer's own turn ends.
 The next generation uses the daemon's record, which can lag GitHub after a push.
 The claim's row keeps the head each launch was given (`claims.review_launch_head` and `claims.review_launch_generation`), so a daemon that restarts goes on sending a live reviewer its tasks in the process it found while the head has not moved; only a process an earlier release launched, whose row records no head, is started again at its next task.
 The task or message goes to that generation once it is ready.
 A relaunch whose launch still gives the reviewer another head is not raised a second time for that head: the task waits, with one error line, until the record holds another head.
-The launcher reads the issue workspace for idle release and replacement (`sandbox.Runtime.WorkspaceWork`).
-The read covers the other roles' private paths and the retired review-clone root.
+For idle release and replacement, `sandbox.Runtime.WorkspaceWork` first asks the role's own shim to read its workspace.
+A reviewer whose recorded plugin contract equals this daemon's uses that answer directly.
+A legacy or unrecorded-contract reviewer can retain `LEGION_WORKSPACE` pointing at its retired private clone.
+If that reviewer's shim reports no work, the launcher also reads the ordinary issue workspace in the same recorded pod, with the same merged heads.
+A work-bearing or failed shim read returns directly.
+
+The launcher also reads the issue workspace when no role process runs there.
+The launcher read covers the other roles' private paths and the retired review-clone root.
 In a gVisor pod the read uses its own user, mount, PID and IPC namespaces.
 In a microVM pod it keeps the container's `/proc`, as the role does, and the launcher clears the read's user namespace when it ends ([Pods in microVMs](#pods-in-microvms)).
 
-The Sandbox runtime refuses a reviewer's launch that would keep a pod below the contract floor, or a pod on another worker image than the configured one, until the pod's update round replaces it (`reviewerAwaitsReplacement`, `internal/runtime/sandbox/relaunch.go`).
+The Sandbox runtime refuses a reviewer's launch into a retained pod below the contract floor until its update round replaces it (`reviewerAwaitsReplacement`, `internal/runtime/sandbox/relaunch.go`).
 A reviewer that already runs in such a pod receives neither a new task nor a held message there (`reviewerPods.waits`, `internal/daemon/reviewer_pod.go`).
 The daemon logs the wait once for the pod.
 For a pod below the floor the line is `supervise: the issue pod is replaced before its reviewer starts, because it is below the contract floor`, with `issue`, `pod`, `contract` (the contract the pod records, `none` where it records none) and `floor`.
-For a pod at or above the floor on another image the line is `supervise: the issue pod is replaced before its reviewer starts, because it runs an image other than the configured one`, with `issue`, `pod` and `reason`.
 A reviewer waiting below the floor exempts its round from the opening limits, not from a project pause.
-A changed worker image alone does not open a round until a review waits for it.
-That wait uses the ordinary opening limits.
-The daemon's restart forgets which reviews wait, until each held task or message is tried again.
-So the first reading after a restart ends an image-only round found open, with no replacement, where no review waits on the pod at that reading; the next held task or message opens a round again.
-A workspace check can keep the pod because it has unpushed work or because the check could not read the disk.
-The daemon opens no further image-only round while that decision stands, even if it has no recorded pod UID, except over a reviewer launch that the runtime refused for the image after the check.
-That is the rule for every start or claim that waits on the pod: a decision read before the oldest of them began to wait holds no round back (`podKeepStands`, `waitBegan`).
-A later role start, a live role's later turn or a due retry after an unread workspace lets the daemon check the workspace again.
-The stale-plugin lane does not restart the reviewer in either pod.
+The stale-plugin lane does not restart a reviewer in a pod below the floor.
 Other roles can continue in the old pod until replacement.
 After resume, a held conflict notice or merge-forward message can wake a released reviewer without delivering it to the old pod.
 For a launch waiting below the floor, those messages and role messages addressed to that claim do not keep the pod.
@@ -3982,8 +3990,8 @@ The messages stay queued.
 The [ended pause's disk check](#pausing-a-project) still requires a clean read of every head before replacement.
 
 Pin the daemon and matching worker image together.
-Verify that the worker image has `legion review-read` before moving the pins.
-An older build still uses its separate review clone.
+A compatible retained pod need not match the configured image just to start or resume a reviewer.
+An already-running reviewer from an older build can still use its separate review clone.
 Keep that clone while an older reviewer uses it.
 
 A release that changes what a producer writes **into an envelope** is rolled in one order, which the contract number above does not cover:
@@ -6246,7 +6254,7 @@ Under that setting a role in a pod that carries the exchange identity is told `D
 | `LEGION_WORKSPACE` | `/legion/workspaces/<owner>/<repo>/<key-lower>` for every issue role | `agentEnv`, `podkind.go` |
 | `LEGION_REVIEW_HEAD` | the recorded pull request head, for the reviewer alone; set in no container where the daemon records no head | `agentEnv`, `podkind.go` |
 | `LEGION_REVIEW_BASE` | the base tip from the same pull request record as the head, for the reviewer alone; set in no container where the daemon records no head | `agentEnv`, `podkind.go` |
-| `LEGION_REVIEW_GIT` | the compiled Git executable with which the reviewer's role-init filled the recorded commits, and with which the reviewer reads them; set only for a reviewer told `LEGION_REVIEW_HEAD` | `prepareReviewObjects`, `roleinit_linux.go` |
+| `LEGION_REVIEW_GIT` | the compiled Git used to prepare the recorded commits and supplied to the optional `legion review-read` helper; set only for a reviewer told `LEGION_REVIEW_HEAD` | `prepareReviewObjects`, `roleinit_linux.go` |
 | `LEGION_BOOT_TOKEN_FILE` | `/var/run/legion/private/g<generation>/LEGION_BOOT_TOKEN` | `launcherCommand`, `launcher.go` |
 | `LEGION_TERMINATION_GRACE_SECONDS` | the runtime sets it in no container; the pod's grace reaches the shim as its `--stop-grace` argument | `launcherCommand`, `launcher.go` |
 | `ENVOY_TOKEN_FILE` (when the daemon has an Envoy bearer) | `/var/run/legion/private/g<generation>/ENVOY_TOKEN` | `manifest.go` |
@@ -6309,8 +6317,12 @@ That is how a role pushes a commit to the branch of an outside contributor's pul
 The issue clone names it as its `credential.helper`: `workspace-init provision` is passed it as `--credential-helper '!legion git-credential'`.
 Every role is also told it outside any clone, among nine git configuration entries git reads after every configuration file, the clone's own `.git/config` among them (`gitConfigPairs`, `manifest.go`):
 `GIT_CONFIG_COUNT=9`, `credential.https://github.com.helper` reset to empty and then set to `!legion git-credential`, `credential.https://github.com.useHttpPath=true`, `core.fsmonitor` set to empty, `core.hooksPath=/dev/null`, and the four pack settings `core.packedGitWindowSize=32m`, `core.packedGitLimit=256m`, `pack.windowMemory=64m` and `core.deltaBaseCacheLimit=64m` (`packWindowConfig`, `internal/workspace/config.go`).
-The reviewer is told thirteen, `GIT_CONFIG_COUNT=13`: those nine, then `core.fsmonitor=false` and `core.hooksPath=/dev/null` again, `gc.auto=0` and `maintenance.auto=false`, which git reads last, with `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`, so its git reads no global or system configuration either (`gitConfigEnvFor`, `manifest.go`, over `workspace.ReviewGitEnv` and `workspace.ReviewGitConfig`).
-`gc.auto=0` and `maintenance.auto=false` keep each git command the reviewer runs in the issue's shared clone from starting `git maintenance run --auto`, whose `git gc --auto` repacks that clone and takes its ref locks while another role's jj exports refs, whatever the clone's own configuration says, which every role of the pod can write.
+The reviewer receives those same nine pairs, with no reviewer-only `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM` or extra forced pairs.
+Normal provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone on tmux and in issue pods (`configureCloneMaintenance`, `internal/workspace/config.go`).
+Ordinary Git and jj commands read those maintenance settings from the clone, rather than from reviewer-only overrides.
+The published names remain reserved from operator configuration and launch specs even though the reviewer no longer receives them.
+These include `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, and `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` for indices 9 through 12 (`runtimeOwned`, `manifest.go`).
+
 The pack settings bound the pack data one git maps, 32 MiB at a time and 256 MiB at most; the last two bound the `pack-objects` a push runs, which the first two do not.
 git's defaults map 1 GiB windows up to 32 TiB, and gVisor counts every window a process has touched whole as the pod's memory: with the defaults, a `git log`, `git status`, push or fetch on one pack of 5.94 GB or 12.3 GB reached 5.2 GiB to 8.8 GB, and pods were killed at their 8 GiB limit.
 The same four are in the worker image's `/etc/gitconfig`, for provisioning's git, which reads none of these entries; in the issue clone's own `.git/config`, written at every provisioning, for the shared public leak check's git, which reads no other configuration; and on the command line of the repository cache's own git, whose repack keeps its own larger settings (`repackMemory`).
@@ -6323,7 +6335,6 @@ Of the settings that run a program, the entries pin those two and no others, and
 Every role can write the whole issue volume, and the roles share the pod's network namespace, so code one role plants runs in a sibling, with the sibling's credentials, through any of these:
 
 - files in the shared checkout, such as a test the tester runs or a build script the implementer runs;
-  for review evidence, the verified reader reads only the recorded objects and runs no repository program;
 
 - the clone's other git settings that run a program or route a request:
   a filter driver (`filter.<name>.clean` with `.git/info/attributes`), `diff.external`, a `textconv`, `core.pager`, `gpg.program`, an `ext::` transport, and `http.proxy`, which sends the sibling's GitHub token through a proxy the planting role runs, with no program of its own run in the sibling at all;
@@ -6960,10 +6971,9 @@ the `roles` container's spec holds only what the kubelet resolves, which is `POD
 The shell starts in the issue's workspace, the container's working directory.
 The clone is at `/legion/repos/github.com/<owner>/<repo>` and the issue workspace is at `/legion/workspaces/<owner>/<repo>/<issue key lowercased>` (`workspace.Location`).
 No other issue's workspace is on this volume.
-The reviewer starts outside this workspace, and the other issue roles start in it.
+Every issue role, including the reviewer, starts in this workspace.
 Every role can write the issue's shared clone and workspace, so a role can plant configuration there that starts a program
 — for jj a legacy `config.toml` without its `config-id` or a workspace's `.jj/repo` file pointing at a repository of the role's own, for git a filter, fsmonitor or promisor remote, for `omp` an extension under the workspace's `.omp/` — and a `jj`, `git` or `omp` run in this shell obeys it, as user 1000 outside every role's namespaces, with every role's credentials in reach.
-A reviewer reads its evidence with the verified reader, which loads no such configuration.
 No flag makes a jj read safe: `--ignore-working-copy --no-pager` still verifies a signature through a planted `signing.backends.gpg.program`, and the migration of a planted legacy file writes the pod's shared config home.
 So run no `jj`, `git` or `omp` here; read files, and take work out of the pod as [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) says.
 A refusal's `jj` commands are not run in this shell either:
@@ -8741,6 +8751,7 @@ A `legion-v20.14.0` daemon then replaces the pod once every role it asked has an
 A daemon before `legion-v20.14.0` replaces the pod on its workers' answers, asking once more a worker whose standing answer was a turn's end.
 
 Before every replacement a round makes, the daemon reads the issue's workspace (R7 of #5285, `readPodWorkspace`): through the role whose process the pod is replaced through (`runtime.WorkspaceWorkReader`, the shim's `workspace-work` frame), and, where no role process runs in the pod (a replacement by issue, one a launch makes as the round's own, or one through a claim whose launch waits on the round's pod), through the pod's launcher (`runtime.PodWorkspaceReader`).
+For a legacy or unrecorded-contract reviewer, a clean shim answer also requires the launcher's supplemental read described under [Contract discipline](#contract-discipline).
 No read goes through a claim whose launch waits on the round's pod, since that claim runs no process there ([The daemon's own Dispatch credential](#the-daemons-own-dispatch-credential-dispatch_token_broker)).
 The read's moment is taken before the claims the replacement rests on are read, and the replacement's last word under the pod's launch turn refuses it where a role of the issue started a turn after that moment.
 The read counts as work a commit under a workspace's working copy or under a local bookmark that no branch or tag on `origin` holds, and a change in the working copy (`workspaceWorkRevset`, `internal/shim/workspace_work.go`).

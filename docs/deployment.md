@@ -988,7 +988,11 @@ A launch of a configured role reads these parts in order:
 
 The replacement omits `core/common.md`, `core/<role>.md` and `roles/<role>.md`.
 It keeps `go/worker-common.md`.
-A replaced reviewer keeps the rules of how it and the agents it starts read the shared workspace, because `go/reviewer.md` holds them: evidence from `legion review-read` alone, and no `jj`, commit, push, cleanup or fetch in `$LEGION_WORKSPACE`, nor any `git` there for its agents.
+A replaced reviewer keeps the workspace and evidence instructions in `go/reviewer.md`.
+It can use normal Git, jj, shell, file, build, test and debug tools in the ordinary writable issue workspace.
+Those instructions require the recorded head, base and range, and distinguish recorded-commit reads from locally edited runs.
+They also require coordination of shared writes and preservation of other roles' work.
+The reviewer creates no commit and pushes nothing.
 The backend's own prompt part, claim addressing and deployment instructions follow as usual.
 If an operator supplies `--prompt-file` to `legion claims spawn`, that file still takes the place of all these role parts for that claim.
 Roles without an entry keep their default prompts.
@@ -1481,14 +1485,11 @@ then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreacha
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
 
-The reviewer's pane starts in a directory of its own, `<state_dir>/reviewer/<issue>`, outside the issue workspace, so its agent loads no project configuration, extension, hook, command or MCP server of the workspace.
-`LEGION_WORKSPACE` still names the existing workspace. The reader uses its object store without making another clone or moving the checkout.
-The daemon removes the reviewer's start directory, with whatever the reviewer's agent wrote in it, when it removes the issue's workspace at the end of the tree's linger; it removes a link there as a link and never what the link names.
-A reviewer resumed through Oh My Pi uses `--resume-in-cwd`, first present in `v18.18.6-sami.20261203-024609`.
-This flag keeps the launch directory instead of the directory from the saved session.
-Before tmux opens such a pane, the daemon reads the configured Oh My Pi invocation's `--help` in the pane's environment and start directory.
-Where that help does not list `--resume-in-cwd`, or cannot be read, the daemon refuses that reviewer's launch and names the invocation; the other roles' panes still start.
-A Kubernetes deployment whose reviewer backend is Oh My Pi accepts only a worker probe reporting `omp-resume-in-cwd=taken`.
+The reviewer's pane starts in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
+Fresh and resumed reviewers use the same workspace launch path as other issue roles.
+A resume uses the backend's ordinary session-resume path, with no reviewer-specific directory or flag check.
+The reviewer can inspect and edit tracked and untracked files, build, run tests and debug with normal tools.
+
 The daemon takes the pull request's base tip from the same GitHub response that confirms its recorded head.
 Before it starts the reviewer, the daemon fills missing commits in the issue's object store with the existing read credential.
 It fetches each commit by its full ID, never by a branch, so the last head of a merged pull request whose branch was deleted is still read.
@@ -1497,17 +1498,23 @@ On tmux, preparation and verified reads use the same compiled Git executable.
 If the daemon's workspace Git is a wrapper, the review uses the first compiled Git on the daemon's absolute `PATH` entries.
 If none is available, the reviewer launch stops and names `LEGION_GIT_PATH`.
 
-The reviewer uses `legion review-read file <path>` and `legion review-read diff` for evidence.
-It reads the rules it applies at the pull request's base tip with `legion review-read file --base <path>` and lists that commit's paths with `legion review-read ls --base`, and fetches no base branch.
-The commands verify the Git objects they read.
-They do not load workspace Git configuration or run its programs.
-The working copy provides context only.
-A failed verified read reports its reason and does not fall back to the working copy.
-Every reviewer launch writes the reviewer's Git shim at `<state_dir>/review-git/bin/git` and puts its directory first on the pane's `PATH` (`workspace.InstallReviewGit`).
-Under the pane's environment, every Git command the reviewer runs through it reads no global or system configuration, runs with `core.fsmonitor` off and `core.hooksPath=/dev/null`, and starts no automatic maintenance (`gc.auto=0`, `maintenance.auto=false`), whatever the shared clone's own configuration says.
-A diff, log, show, format-patch, whatchanged, blame, annotate or `reflog show` runs with `--no-ext-diff --no-textconv`.
-The shim refuses a command that names `--ext-diff` or `--textconv`, a `range-diff` and a `format-patch --range-diff` (`workspace/reviewgit.go`).
-The shim limits those commands; it is no source of review evidence.
+Review evidence identifies the recorded head in `LEGION_REVIEW_HEAD`, the base tip in `LEGION_REVIEW_BASE`, and the exact range.
+The reviewer can read recorded files with `git show "$LEGION_REVIEW_HEAD:<path>"` and the full change with `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"`.
+It reads the repository rules at the recorded base, for example with `git show "$LEGION_REVIEW_BASE:<path>"`.
+For each build, test or debug run, it records the command, output, source commit and tracked or untracked local edits.
+Output from a locally edited checkout is not evidence from the untouched recorded commit.
+Shared writes require coordination, and a kept session does not preserve uncommitted files or running jobs.
+
+The optional `legion review-read` helper reads recorded files, paths and diffs.
+`legion review-read file --base <path>` and `legion review-read ls --base` read the recorded base.
+The helper verifies the Git objects it reads without loading workspace Git configuration or running repository programs.
+Its input bounds and verification checks apply to the helper alone.
+A helper failure does not prevent ordinary inspection, testing or a verdict supported by those tools.
+
+The reviewer uses the runtime's normal Git path and configuration, without a reviewer-only shim or command filter.
+Ordinary Git configuration can select external diff commands and text conversions.
+Normal provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone on tmux and in issue pods (`configureCloneMaintenance`).
+The ordinary credential routing, commit trailers and push leak checks remain unchanged.
 The `ready_for_update` signal reads the remote bookmark without taking a Jujutsu snapshot of the working copy.
 
 Before the daemon sends a review task or a merge-forward message, it compares the recorded head with the head the current reviewer process received.
