@@ -11,8 +11,8 @@ repository they work on, from that repository's root (the importers with
 `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3`).
 The workflows' `row` steps and browser-image.sh hash the build recipe with recipe_sha256.
 Rule 10 reads that hash from the pinned image's label.
-browser-image.yaml's `export` step and ci-image-build.yaml's `record` step take the image's tags
-from row_tag (and recipe_tag for the browser image).
+The `export` step of .github/workflows/browser-image.yaml and the `record` step of
+.github/workflows/ci-image-build.yaml take the image's tags from row_tag (and recipe_tag for the browser image).
 The gate and the copy must read a row the same way: a library/golang row only the gate recognizes
 would escape the copy's Go check, a row one reader counts as built and another as copied would be
 copied from a Dockerfile, and both build workflows and the gate read BUILT_IMAGES here.

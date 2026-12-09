@@ -31,7 +31,7 @@ It prints, after the check's own failure, each agent that could have failed the 
 
 - **An agent served again after its last starve recovered.**
   It is listed, with when it was first served again, when that starve came at or after `<since>` less 30 s.
-  The 30 s is the wait Oh My Pi keeps before it runs a failed key command again (`COMMAND_FAILURE_RETRY_MS`, 30 s in the Oh My Pi `.omp-pin` names):
+  The 30 s is the wait Oh My Pi keeps before it runs a failed key command again (`COMMAND_FAILURE_RETRY_MS`, 30 s in the Oh My Pi the `omp` row of `.github/ci-tools.yaml` names):
   a request inside it fails with no key and runs no command, so it leaves no line, and a check's first calls can fail on a starve from just before the check began.
 
 - **An agent served again before that window** held a key through the whole check, and is left out.

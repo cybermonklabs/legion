@@ -1,4 +1,3 @@
-//ci:reads .github/merge-group-cancels.cases.json TestEveryCaseOfTheSharedTable the shared cases of merge-group-cancels.sh and this decision
 
 package mergegroupcancel_test
 

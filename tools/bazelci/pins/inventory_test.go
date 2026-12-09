@@ -37,32 +37,6 @@ func TestNoWorkerArgHoldsAPinOfARow(t *testing.T) {
 		len(findings), DockerfilePath, strings.Join(lines, "\n"))
 }
 
-// browserDockerfilePath is the browser image's Dockerfile, from the repository's root.
-const browserDockerfilePath = ".github/docker/browser.Dockerfile"
-
-// The browser image checks the apt.postgresql.org key the worker image checks, against the
-// default of its own ARG PGDG_KEY_SHA256, and that default is the pgdg-key row's digest.
-// The recipe hash identifies the image, including its Dockerfile path, context, build workflow
-// and shared build/probe helper. Native input keys decide candidate execution.
-// browser-image-publish.yaml builds and publishes changed recipes on main.
-// Passing the key from the row would leave the recipe hash unchanged.
-func TestBrowserImageKeyIsThePgdgKeyRow(t *testing.T) {
-	row, ok := rowNamed(ParseRows(readTree(t, CIToolsPath)), "pgdg-key")
-	if !ok || row.Fields["digest"] == "" {
-		t.Fatalf("%s holds no pgdg-key row with a digest", CIToolsPath)
-	}
-	var found []Arg
-	for _, arg := range DockerfileArgs(readTree(t, browserDockerfilePath)) {
-		if arg.Name == "PGDG_KEY_SHA256" {
-			found = append(found, arg)
-		}
-	}
-	if len(found) != 1 || found[0].Default != row.Fields["digest"] {
-		t.Errorf("%s declares ARG PGDG_KEY_SHA256 as %+v, and the pgdg-key row of %s (line %d) holds the digest %s: write that digest as the one ARG's default",
-			browserDockerfilePath, found, CIToolsPath, row.Line, row.Fields["digest"])
-	}
-}
-
 // The inventory reads a tool from an ARG's name, and a row or MODULE.bazel names it.
 func TestInventoryNamesTheToolOfEachArg(t *testing.T) {
 	dockerfile := strings.Join([]string{

@@ -36,9 +36,8 @@
 # be read by a person rather than be trusted as served. It is the same key, from the same URL,
 # that packages/daemon/docker/worker.Dockerfile fetches, and this value repeats the digest of the
 # pgdg-key row of .github/ci-tools.yaml, whose comment records which key it stands for, RSA-4096
-# B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8, uid "PostgreSQL Debian Repository";
-# tools/bazelci/pins's TestBrowserImageKeyIsThePgdgKeyRow holds it to that row. This build reads
-# no row: the recipe hash labels the image's identity, native input keys decide candidate
+# B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8, uid "PostgreSQL Debian Repository".
+# This build reads no row: the recipe hash labels the image's identity, native input keys decide candidate
 # execution, and main's publisher builds changed recipes. Declared before the first FROM so both
 # stages take one value.
 ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76

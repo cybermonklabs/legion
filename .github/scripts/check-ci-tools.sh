@@ -82,9 +82,9 @@
 #      The crane, changie, elan, pulumi-cli, temurin-jre, bazel-diff, mise, jj, uv, omp
 #      and bazelisk rows are their own pins. The worker image takes its pins of mise, jj, uv, Oh
 #      My Pi, bazelisk and Bazel from these rows too: its Dockerfile declares them as ARGs with no
-#      default and each build passes the values `bazel-pins build-args` reads here. The browser
-#      image's PGDG_KEY_SHA256 default, a copy of the pgdg-key row's digest that its build reads,
-#      is held equal to that row by tools/bazelci/pins's tests, not by this gate.
+#      default and each build passes the values `bazel-pins build-args` reads here.
+#      The browser image reads its PGDG_KEY_SHA256 default, a copy of the pgdg-key row's digest.
+#      Both stages verify the downloaded key against that digest before apt reads a signed index.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
 #      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on

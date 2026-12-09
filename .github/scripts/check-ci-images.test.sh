@@ -1661,14 +1661,14 @@ built_labels=$(cd "$repository" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/
 from pathlib import Path
 
 import yaml
-from ci_images import BUILT, BUILT_WORKFLOW, built_image, recipe_sha256, row_kind
+from ci_images import BUILT, built_image, recipe_sha256, row_kind
 
 for row in yaml.safe_load(Path(".github/ci-images.yaml").read_text())["images"]:
     kind, source = row_kind(row)
     if kind == BUILT:
-        label = built_image(source).label
+        image = built_image(source)
         digest = row["digest"]
-        print(f"{digest}:{label}={recipe_sha256(source, BUILT_WORKFLOW)}")
+        print(f"{digest}:{image.label}={recipe_sha256(source, image.workflow)}")
 ')
 built_count=$(wc -w <<<"$built_labels")
 set +e

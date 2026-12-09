@@ -561,7 +561,7 @@ import sys
 
 import yaml
 
-from ci_images import BUILT_WORKFLOW, recipe_sha256
+from ci_images import built_image, recipe_sha256
 
 repository, state = sys.argv[1], sys.argv[2]
 document = yaml.safe_load(open(f"{repository}/.github/ci-images.yaml"))
@@ -607,7 +607,7 @@ os.chdir(repository)
 with open(f"{state}/labels", "w") as labels:
     for row in rows:
         if "built" in row:
-            recipe = recipe_sha256(row["built"], BUILT_WORKFLOW)
+            recipe = recipe_sha256(row["built"], built_image(row["built"]).workflow)
             labels.write(f"{row['digest']}\t{recipe}\n")
 print(held_back["tag"])
 PY

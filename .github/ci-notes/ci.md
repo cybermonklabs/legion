@@ -1901,8 +1901,8 @@ the Dockerfile and context under `.github/pgvector-textsearch`.
 It no longer depends on a retired changes-output selector: every CI run reaches its metadata
 decision, and only `needs.prepare.outputs.publish == 'true'` starts the native amd64 and arm64 builds.
 The prepare job compares the pinned image's recipe label with this tree's recipe.
-That exact build gate is the reviewed entry in `.github/scripts/check-image-trigger-paths.sh`'s
-`PINNED_IMAGE_GATES`; unlisted package-state and job-output narrowing remains refused.
+That exact build gate is the reviewed entry in `.github/scripts/check-image-trigger-paths.sh#PINNED_IMAGE_GATES`;
+unlisted package-state and job-output narrowing remains refused.
 The matching `COMPUTED_BUILD_INPUTS` entry holds the recipe and platform metadata to the same trigger coverage.
 The shared `ci_images.py` metadata keeps the browser's build workflow and helper separate from
 the pgvector-textsearch workflow and platform list, so each image retains its own recipe identity.

@@ -134,7 +134,6 @@
 #      Before approving a change that moves the row, verify
 #      its proposed digest from a trusted checkout as .github/ci-notes/browser-image-publish.md
 #      describes. The package check does not verify that attestation.
->>>>>>> conflict 5 of 17 ends
 #
 # CI'S REACH is every .github/workflows/*.yaml, every .github/actions/*/action.yml, and each
 # other file a CI job runs that names an image. The first two kinds come from those two globs;
