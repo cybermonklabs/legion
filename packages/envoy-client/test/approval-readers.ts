@@ -31,8 +31,6 @@ export const ADDED = {
   a_member_no_release_names: { nested: [1, "two", null] },
 };
 
-/** `body`, a document's read, with ADDED on its approval and a member no release names on the
- *  document. */
 export function withAddedApproval(body: Json): Json {
   const { approval } = body;
   return {
