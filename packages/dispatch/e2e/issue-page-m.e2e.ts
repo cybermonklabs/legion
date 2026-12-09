@@ -5324,6 +5324,9 @@ test("on a phone history navigation keeps its host and leaves file and Reply des
       expect(pressed.same, "a turn's time mounted a new history host").toBe(true);
       expect(pressed.hidden, "the live history was transiently hidden").toEqual([]);
       const file = historyPanel(page).getByRole("link", { exact: true, name: "phone-shot.png" });
+      // A file's link in the history is drawn only with the address built from the record the
+      // server wrote for it (`history-entries.tsx`), so its href is fixed once `getAttribute`
+      // finds the link.
       const destination = await file.getAttribute("href");
       if (destination === null) throw new Error("the history's file has no destination");
       await file.click();

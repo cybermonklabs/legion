@@ -27,6 +27,7 @@ import { modelRequests } from "./fake-model-helpers";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane, inboxRow } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
+import { expandedState, settledState } from "./settled";
 
 /** The deployment Rewrite and Define's model group names in the harness (`e2e/run-server.sh`),
  *  which every one of their calls to the stand-in carries as its model. */
@@ -551,16 +552,26 @@ export async function askBack(card: Locator, text: string): Promise<void> {
   await card.locator("[data-ask-action]").click();
 }
 
-/** Opens Reaches on a framed card, or the asker's recipient popover on a direct-body host. */
+/** Opens Reaches on a framed card, or the asker's recipient popover on a direct-body host. Which
+ *  host draws the card is read once the card shows its byline, which only a framed card draws
+ *  (`AskBody`'s `sourceLine`), or the asker's panel trigger, which only a direct-body host draws
+ *  (`AskAsker`). Reaches is named "Recipients" until the subscriber read it counts has answered
+ *  and "Reaches N" from then (`AskRecipients`' `counted`), so it is found by either name, and
+ *  whether it is open is read once it shows. */
 export async function openAskRecipients(card: Locator): Promise<Locator> {
   await expect(card).toBeVisible();
-  if ((await card.locator("[data-ask-byline]").count()) > 0) {
+  const trigger = card.locator('[data-control="panel-trigger"]');
+  const host = await settledState("the ask card's host", [
+    ["framed", card.locator("[data-ask-byline]").first()],
+    ["direct body", trigger],
+  ]);
+  if (host === "framed") {
     const recipients = card.getByRole("region", { name: "Recipients" });
-    const reaches = recipients.getByRole("button", { name: /^Reaches/ });
+    const reaches = recipients.getByRole("button", { name: /^(?:Reaches|Recipients)\b/u });
     await expect(reaches).toBeVisible();
-    if ((await reaches.getAttribute("aria-expanded")) !== "true") await reaches.click();
+    if ((await expandedState("the card's Reaches", reaches)) === "shut") await reaches.click();
     return recipients;
   }
-  await card.locator('[data-control="panel-trigger"]').click();
+  await trigger.click();
   return card.page().getByRole("dialog").getByRole("region", { name: "Recipients" });
 }

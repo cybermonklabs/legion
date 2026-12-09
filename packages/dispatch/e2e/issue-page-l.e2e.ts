@@ -775,6 +775,8 @@ async function replyToMessage(key: string, turn: string, words: string): Promise
  *  it. That reading is the vertical one; the reply also stands inside the window, and across
  *  inside what that box shows, the box found as that reading finds it, each to a pixel. */
 async function replyOffScreen(reply: Locator): Promise<string[]> {
+  // One instant's answer is what this reading takes: its one caller reads it inside
+  // `expect.poll`, which takes it and the boxes below again until the reply is on screen.
   const inView = await whollyInHistoryView(reply);
   return await reply.evaluate((element, inView) => {
     let box: HTMLElement | null = element.parentElement;

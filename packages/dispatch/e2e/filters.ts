@@ -211,7 +211,10 @@ export async function chooseViewField(
 }
 
 /** Selects the retained Inbox/Dismissed list through the page's Dismissed toggle, or the
- *  drawer's Dismissed check item in its existing More menu, outside View. */
+ *  drawer's Dismissed check item in its existing More menu, outside View. Each choice it makes
+ *  reads what the page shows once the page has drawn one of the states it chooses between: a
+ *  phone's reading view or the list, the phone's header or the wider page's bar, and whether
+ *  Dismissed is on or off. */
 export async function chooseShow(
   page: Page,
   label: "Inbox" | "Dismissed",
@@ -219,29 +222,54 @@ export async function chooseShow(
 ): Promise<void> {
   const wantDismissed = label === "Dismissed";
   const back = within.getByRole("button", { exact: true, name: "Back to the Inbox list" });
-  if ((await back.count()) > 0) await back.click();
+  const more = control(controlRow(within), CONTROL.moreMenu);
+  const phoneOptionsTrigger = within.getByRole("button", { name: /^Inbox options/ });
+  // The bar's own Dismissed, which a page wider than a phone's draws beside the list; a phone
+  // draws it only in the sheet Inbox options opens.
+  const barDismissed = within.locator("[data-dismissed-control]");
+  // A phone's reading view draws Back in place of the list and its header. The list stands under
+  // Inbox options on a phone, beside the bar's Dismissed on a wider page, and in the drawer
+  // under its row's More.
+  const shown = await settledState("the Inbox before its Show is chosen", [
+    ["reading view", back],
+    ["phone list", phoneOptionsTrigger],
+    ["list", within === page ? barDismissed : more],
+  ]);
+  if (shown === "reading view") await back.click();
   if (within !== page) {
-    const more = control(controlRow(within), CONTROL.moreMenu);
     if ((await expandedState("the drawer's More", more)) === "shut") await more.click();
     const dismissed = page
       .getByRole("menu", { exact: true, name: "More" })
       .getByRole("menuitemcheckbox", { exact: true, name: "Dismissed" });
     await expect(dismissed).toHaveCount(1);
-    if ((await dismissed.getAttribute("aria-checked")) !== String(wantDismissed)) {
+    const checked = await settledState("the drawer's Dismissed item", [
+      ["true", dismissed.and(page.locator('[aria-checked="true"]'))],
+      ["false", dismissed.and(page.locator('[aria-checked="false"]'))],
+    ]);
+    if (checked !== String(wantDismissed)) {
       await dismissed.click();
       await expect(dismissed).toHaveAttribute("aria-checked", String(wantDismissed));
     }
     await shutMore(within);
     return;
   }
-  const phoneOptionsTrigger = within.getByRole("button", { name: /^Inbox options/ });
-  const phone = within === page && (await phoneOptionsTrigger.count()) > 0;
+  // Read again, since a press of Back takes the reading view away and draws the header again.
+  const phone =
+    within === page &&
+    (await settledState("the Inbox's header", [
+      ["phone", phoneOptionsTrigger],
+      ["bar", barDismissed],
+    ])) === "phone";
   if (phone) await phoneOptionsTrigger.click();
   const sheet = page.getByRole("dialog", { name: "Inbox options" });
   const host = phone ? sheet : within;
   const dismissed = host.locator("[data-dismissed-control]");
   await expect(dismissed).toHaveCount(1);
-  if ((await dismissed.getAttribute("aria-pressed")) === String(wantDismissed)) {
+  const pressed = await settledState("the Inbox's Dismissed", [
+    ["true", dismissed.and(page.locator('[aria-pressed="true"]'))],
+    ["false", dismissed.and(page.locator('[aria-pressed="false"]'))],
+  ]);
+  if (pressed === String(wantDismissed)) {
     if (phone) {
       await page.keyboard.press("Escape");
       await expect(sheet).toHaveCount(0);
