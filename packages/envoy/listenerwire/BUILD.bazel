@@ -35,6 +35,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/internal/wirecheck",
+        "//packages/envoy/testgo",
     ],
 )
 

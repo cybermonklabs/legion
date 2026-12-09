@@ -39,6 +39,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/testgo",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

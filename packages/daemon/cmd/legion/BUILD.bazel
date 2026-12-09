@@ -331,6 +331,7 @@ go_test(
         "//packages/envoy/cipherclient",
         "//packages/envoy/clitest",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
         "//packages/envoy/testparallel",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
