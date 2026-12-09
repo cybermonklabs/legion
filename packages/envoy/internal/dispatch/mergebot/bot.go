@@ -207,11 +207,11 @@ type FailureContext struct {
 
 // FlakyRecord reads confirmations of flaky targets at complete input keys.
 type FlakyRecord interface {
-	// Confirmed admits only evidence proved at a recorded main commit, with every proving run's
-	// GitHub id, attempt and completion time present. Each completion must precede failure's
-	// GitHub start, and none of the proving runs may be failure.Run. Missing, unreadable or
-	// unsupported records answer false and an error.
-	Confirmed(ctx context.Context, repo, target, key string, failure FailureContext) (bool, error)
+	// Confirmed admits an exact target/key only when its record's confirmation is no later than
+	// failedAt and its excluded runs do not contain failureRun. These identify the original
+	// failed attempt and stay unchanged across staging retries. Missing, unreadable, incomplete
+	// or unsupported records answer false and an error.
+	Confirmed(ctx context.Context, repo, target, key string, failureRun int64, failedAt time.Time) (bool, error)
 }
 
 // LandWrites posts the tested-tree check and starts its CI; only land mode calls it.
