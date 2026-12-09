@@ -79,6 +79,9 @@ type NewerContentError struct {
 	// whatever the chain that answered the request wrapped it in, the caller's own identity
 	// among it. newerContent fills it wherever this error is made.
 	Elements []string
+	// Version is the stored version holding Elements, or 0 for the document's own tree
+	// (skipUnreadableVersion).
+	Version int
 }
 
 // newerContent is cause, a refusal of an element this build does not know, as the error every

@@ -758,7 +758,9 @@ func carriedAtNamedVersion(open *model.Ask, carried string, version int) bool {
 // and the refusal is logged, to logger (logTo). Any other error is the write's.
 func skipUnreadableVersion(logger *slog.Logger, artifactID string, number int, err error) error {
 	if errors.Is(err, pmdoc.ErrUnknownElement) {
-		return newerContent(fmt.Errorf("version %d: %w", number, err))
+		newer := newerContent(fmt.Errorf("version %d: %w", number, err))
+		newer.Version = number
+		return newer
 	}
 	if !errors.Is(err, pmdoc.ErrSchema) {
 		return err
