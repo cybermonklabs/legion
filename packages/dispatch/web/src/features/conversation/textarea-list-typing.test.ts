@@ -1,19 +1,18 @@
 import { expect, test } from "bun:test";
 import { createHeadlessProof } from "@legion/proof-editor/headless";
-import { EditorState } from "@legion/proof-editor/testing";
+import { EditorState, type ProseMirrorNode } from "@legion/proof-editor/testing";
 
 import { gfmItems } from "../../__tests__/markdown-list-items";
-import { listTypingEdit, textareaListInput } from "./textarea-list-tab";
-import { standInExecCommand } from "./textarea-list-tab-fixture";
+import { listTabEdit, listTypingEdit, textareaListInput } from "./textarea-list-tab";
+import { applyEdit, standInExecCommand } from "./textarea-list-tab-fixture";
 
 const engine = createHeadlessProof();
 
 /** What the Proof editor holds and writes when `typed` is typed at the start of the first
- *  paragraph of the list item `index`, counted in document order, of the document `markdown`
- *  opens as: whether that paragraph was empty, and the Markdown the editor then writes. */
-async function editorTyping(markdown: string, index: number, typed: string) {
+ *  paragraph of the list item `index`, counted in document order, of `doc`: whether that
+ *  paragraph was empty, and the Markdown the editor then writes. */
+async function typeInItem(doc: ProseMirrorNode, index: number, typed: string) {
   const proof = await engine;
-  const doc = proof.parseMarkdown(markdown);
   let seen = 0;
   let found: { readonly at: number; readonly empty: boolean } | undefined;
   doc.descendants((node, position) => {
@@ -28,6 +27,41 @@ async function editorTyping(markdown: string, index: number, typed: string) {
   const state = EditorState.create({ doc, schema: proof.schema });
   const saved = proof.serializeMarkdown(state.apply(state.tr.insertText(typed, found.at)).doc);
   return { empty: found.empty, saved };
+}
+
+/** `typeInItem` in the document the Proof editor opens `markdown` as. */
+async function editorTyping(markdown: string, index: number, typed: string) {
+  return typeInItem((await engine).parseMarkdown(markdown), index, typed);
+}
+
+/** `typeInItem` in the document the Proof editor opens `markdown` as after its Tab on the list
+ *  item `index`, counted in document order. The item before it ends with no sublist, so Tab
+ *  (`sinkListItem`) puts the item, with all it holds, in a new list of its own list's kind at the
+ *  end of that item, which keeps every item's place in document order. */
+async function editorTabTyping(markdown: string, index: number, typed: string) {
+  const proof = await engine;
+  const doc = proof.parseMarkdown(markdown);
+  let seen = 0;
+  let found: { at: number; item: number; list: ProseMirrorNode } | undefined;
+  doc.descendants((node, position, parent, item) => {
+    if (found !== undefined) return false;
+    if (node.type.name !== "list_item" || seen++ !== index) return true;
+    if (parent !== null) found = { at: doc.resolve(position).before(), item, list: parent };
+    return false;
+  });
+  if (found === undefined || found.item === 0) throw new Error(`No list item ${index} to sink`);
+  const { at, item, list } = found;
+  const previous = list.child(item - 1);
+  if (previous.lastChild?.type === list.type) throw new Error(`Item ${index - 1} ends with a list`);
+  const sublist = list.type.create(null, list.child(item));
+  const items: ProseMirrorNode[] = [];
+  list.forEach((child, _offset, place) => {
+    if (place === item - 1) items.push(previous.copy(previous.content.addToEnd(sublist)));
+    else if (place !== item) items.push(child);
+  });
+  const state = EditorState.create({ doc, schema: proof.schema });
+  const tabbed = state.tr.replaceWith(at, at + list.nodeSize, list.type.create(list.attrs, items));
+  return typeInItem(tabbed.doc, index, typed);
 }
 
 /** `text` with `edit` made to it, and where the caret then stands. */
@@ -129,13 +163,115 @@ for (const [before, item, after] of [
   });
 }
 
+// Tab on an item whose content opens with an empty item of its sublist, under an item with words,
+// leaves `- - ` on a line that continues that item's paragraph, where CommonMark reads the empty
+// item's marker as the moved item's words, while the document editor's moved item keeps its
+// empty paragraph and its sublist. Words typed where Tab leaves the caret, at the start of the
+// moved item's words, or anywhere before them on their line, go into that paragraph, and the
+// empty item moves to a line of its own after a blank line, inside the line's quotes, so GFM reads
+// the items of the Markdown the editor writes after its own Tab and the same typing. `|` marks
+// the start of the item's words in `before`, where Tab is pressed from the line's start on, where
+// Tab leaves the caret in `tabbed`, and the caret after the typing in `typed`.
+for (const [before, tabbed, typed, items] of [
+  [
+    "- Alpha\n- |- \n- Charlie",
+    "- Alpha\n  - |- \n- Charlie",
+    "- Alpha\n  - Zed|\n\n    - \n- Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", "Alpha", 2, null],
+      ["", "Zed", 3, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "> - Alpha\n> - |- \n> - Charlie",
+    "> - Alpha\n>   - |- \n> - Charlie",
+    "> - Alpha\n>   - Zed|\n>\n>     - \n> - Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", "Alpha", 2, null],
+      ["", "Zed", 3, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "1. Alpha\n2. |- \n3. Charlie",
+    "1. Alpha\n   1. |- \n3. Charlie",
+    "1. Alpha\n   1. Zed|\n\n      - \n3. Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", "Alpha", 2, null],
+      ["", "Zed", 3, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "- Alpha\n- |1. \n- Charlie",
+    "- Alpha\n  - |1. \n- Charlie",
+    "- Alpha\n  - Zed|\n\n    1. \n- Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", "Alpha", 2, null],
+      ["", "Zed", 3, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "- Alpha\n- |- \n  - Bravo\n- Charlie",
+    "- Alpha\n  - |- \n    - Bravo\n- Charlie",
+    "- Alpha\n  - Zed|\n\n    - \n    - Bravo\n- Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", "Alpha", 2, null],
+      ["", "Zed", 3, null],
+      ["Bravo", "Zed", 3, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`typing after Tab keeps the empty item the moved item's sublist opens with: ${JSON.stringify(before)}`, async () => {
+    const seed = before.replace("|", "");
+    const words = before.indexOf("|");
+    const text = tabbed.replace("|", "");
+    const place = tabbed.indexOf("|");
+    const after = { caret: typed.indexOf("|"), text: typed.replace("|", "") };
+    for (let caret = seed.lastIndexOf("\n", words) + 1; caret <= words; caret++) {
+      const tab = listTabEdit(seed, caret, false);
+      expect(tab).toBeDefined();
+      if (tab === undefined) throw new Error("No Tab edit");
+      expect(applyEdit(seed, tab)).toBe(text);
+      expect(tab.map(caret)).toBe(place);
+      const edit = listTypingEdit(text, tab.map(caret), "Zed");
+      expect(edit).toBeDefined();
+      if (edit === undefined) throw new Error("No typing edit");
+      expect(applyTyping(text, edit)).toEqual(after);
+    }
+    for (let caret = text.lastIndexOf("\n", place) + 1; caret <= place; caret++) {
+      const edit = listTypingEdit(text, caret, "Zed");
+      expect(edit).toEqual({
+        caret: after.caret,
+        end: place,
+        start: place,
+        text: after.text.slice(place, after.text.length - text.length + place),
+      });
+    }
+    expect(gfmItems(after.text)).toEqual(items);
+    const editor = await editorTabTyping(seed, 1, "Zed");
+    expect(editor.empty).toBe(true);
+    expect(gfmItems(editor.saved)).toEqual(items);
+  });
+}
+
 // Anywhere else typing is the browser's own: in or after the inner marker, in the inner item's
 // words, on a line of one marker, its start included, on a task's line, whose box GFM reads as the
 // outer item's and whose words then hold the dash, its start included, on a line of three dashes,
-// which is a rule, and in code. Where the editor has a place there, the start of an item's first
-// paragraph, the box's own typing writes what GFM reads as the Markdown the editor writes after
-// the same typing; `item` counts that item in document order, or is null, as where the browser
-// types before a marker and the editor at the start of its item's words.
+// which is a rule, under an item's words too, and in code. A dash that CommonMark reads as an
+// item's words stays words where no blank follows it, as a dash typed as a word reads, after a
+// task's box, and where the item stands in no other item. Where the editor has a place there, the
+// start of an item's first paragraph, the box's own typing writes what GFM reads as the Markdown
+// the editor writes after the same typing; `item` counts that item in document order, or is null,
+// as where the browser types before a marker and the editor at the start of its item's words.
 for (const [before, item] of [
   ["- -| Bravo", null],
   ["- - |Bravo", 1],
@@ -147,10 +283,15 @@ for (const [before, item] of [
   ["|- [ ] - Bravo", null],
   ["- |- -", null],
   ["|- - -", null],
+  ["- Alpha\n  - - |- ", null],
   ["```\n- |- Bravo", null],
   ["```\n|- - Bravo", null],
   ["    - |- Bravo", null],
   ["|    - - Bravo", null],
+  ["- Alpha\n  - |-\n- Charlie", 1],
+  ["- Alpha\n  - [ ] |- \n- Charlie", 1],
+  ["Para\n- |- ", 0],
+  ["> Para\n> - |- ", 0],
 ] as const) {
   test(`typing stays the browser's own: ${JSON.stringify(before)}`, async () => {
     const caret = before.indexOf("|");

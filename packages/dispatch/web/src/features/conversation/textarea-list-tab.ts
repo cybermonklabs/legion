@@ -1631,6 +1631,17 @@ function interruptsParagraph(head: ListMarker): boolean {
   return !blankStart && (/^[-+*]$/.test(head.token) || /^1[.)]$/.test(head.token));
 }
 
+/** Whether the item `found`, whose marker `head` reads, has its words start at `place` and its
+ *  content open right there with its sublist. */
+function opensSublist({ found, head }: { found: Located; head: ListMarker }, place: number) {
+  const sublist = found.item.children[0];
+  return (
+    head.at + head.token.length + head.padding.length === place &&
+    sublist?.type === "list" &&
+    sublist.children[0]?.position?.start.offset === place
+  );
+}
+
 /** What typing `data` at `caret` writes where the caret stands at the start of the words of an
  *  item whose content opens, on its own marker line, with the marker of the first item of its
  *  sublist, as after the first `- ` of `- - Bravo`. A caret before those words on their line, at
@@ -1643,9 +1654,21 @@ function interruptsParagraph(head: ListMarker): boolean {
  *  (`innerLead`). Where the inner item cannot start right after the typed words' line
  *  (`interruptsParagraph`), a blank line, inside the quotes, goes between them, as the editor
  *  writes one, so it stays an item. The edit replaces nothing, so its undo gives back the text as
- *  it was. The caret ends after `data`. Undefined anywhere else, where the typing is the
- *  browser's own, and for `data` that starts with a blank or a line break, which are no words: a
- *  blank there widens the marker's padding, which keeps the sublist the item's first block. */
+ *  it was. The caret ends after `data`.
+ *
+ *  An empty inner item, its marker and a blank with nothing after them, cannot interrupt a
+ *  paragraph, and CommonMark reads it as the outer item's words where the outer item's line
+ *  continues a paragraph, as in `- Alpha\n  - - ` that Tab leaves of `- Alpha\n- - `, where the
+ *  editor's item still holds the empty paragraph and the sublist. Where the outer item's first
+ *  paragraph starts with that marker, the line is read again with words put after the marker
+ *  (`probeAfter`), as the list keys read a bare marker, and the sublist kept only where the
+ *  outer item stands in another item. A line CommonMark reads as no item, such as a rule, stays
+ *  as it is, and a dash with no blank after it stays words: it is also how a dash typed as a
+ *  word reads.
+ *
+ *  Undefined anywhere else, where the typing is the browser's own, and for `data` that starts
+ *  with a blank or a line break, which are no words: a blank there widens the marker's padding,
+ *  which keeps the sublist the item's first block. */
 export function listTypingEdit(text: string, caret: number, data: string): NewlineEdit | undefined {
   if (!/^[^ \t\r\n]/.test(data)) return undefined;
   const start = lineStart(text, caret);
@@ -1655,19 +1678,35 @@ export function listTypingEdit(text: string, caret: number, data: string): Newli
   // parse: a marker right at the place, past the line's first. A caret before the words of the
   // line's first marker stands at their start.
   const place = Math.max(caret, candidate.at + candidate.token.length + candidate.padding.length);
-  if (markerLine(text, place, 0)?.at !== place) return undefined;
+  const next = markerLine(text, place, 0);
+  if (next?.at !== place) return undefined;
   // The item whose words start at the place, an inner one where three markers share the line.
-  const located = caretLineItem(text, start, place, candidate);
+  let located = caretLineItem(text, start, place, candidate);
   if (located === undefined) return undefined;
-  const { found, head } = located;
-  const sublist = found.item.children[0];
-  if (
-    head.at + head.token.length + head.padding.length !== place ||
-    sublist?.type !== "list" ||
-    sublist.children[0]?.position?.start.offset !== place
-  ) {
-    return undefined;
+  if (!opensSublist(located, place)) {
+    // CommonMark read the marker at the place as the item's words: an empty item's marker, with
+    // a blank and nothing after it, is probed.
+    const words = located.found.item.children[0];
+    if (
+      words?.type !== "paragraph" ||
+      words.position?.start.offset !== place ||
+      next.padding === "" ||
+      place + next.token.length + next.padding.length !== next.end
+    ) {
+      return undefined;
+    }
+    // The probe goes in after the place, so the offsets up to it are the same in both sources.
+    const probed = fromMarkdown(withProbes(text, [probeAfter(next)]).source).children;
+    located = caretLineItem(text, start, place, candidate, probed);
+    if (
+      located === undefined ||
+      !opensSublist(located, place) ||
+      located.found.parent === undefined
+    ) {
+      return undefined;
+    }
   }
+  const { found } = located;
   const inner = innerMarker(text, start, place, found.quotes);
   if (inner === undefined) return undefined;
   const blank = interruptsParagraph(inner) ? "" : quotedBlankLine(text, start, inner);
