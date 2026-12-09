@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -401,7 +402,7 @@ func TestAPreparedReadARoomServesInsteadIsReleased(t *testing.T) {
 	t.Parallel()
 	service, loads, database, artifactID := newPreparedLoadService(t, preparedBase)
 	ctx := context.Background()
-	prepared, err := service.Prepare(ctx, []string{artifactID})
+	prepared, err := service.prepare(ctx, []string{artifactID})
 	if err != nil {
 		t.Fatalf("prepare the write: %v", err)
 	}
@@ -442,9 +443,9 @@ func TestAPreparedReadARoomServesInsteadIsReleased(t *testing.T) {
 	}
 }
 
-// A prepared writer can retain the whole read budget while waiting for an owner. The owner
-// holder must still be able to perform an unprepared cold write: it may never wait on that
-// admission, since releasing the owner's lock is precisely what the admitted writer needs.
+// A prepared writer can retain all of the admission of prepared documents while waiting for an
+// owner. The owner holder must still be able to perform an unprepared cold write: it may never wait
+// on that admission, since releasing the owner's lock is precisely what the admitted writer needs.
 func TestPreparedAdmissionCannotBlockAnOwnerHolder(t *testing.T) {
 	t.Parallel()
 	service, _, database, artifactID := newPreparedLoadService(t, preparedBase)
@@ -477,10 +478,10 @@ func TestPreparedAdmissionCannotBlockAnOwnerHolder(t *testing.T) {
 	service.reads.mu.Lock()
 	held := service.reads.preparedBytes
 	service.reads.mu.Unlock()
-	if held != service.reads.budget {
-		t.Fatalf("admission held %d, want the full budget %d", held, service.reads.budget)
+	if held != service.reads.preparedBudget {
+		t.Fatalf("admission held %d, want all of the admission of prepared documents, %d", held, service.reads.preparedBudget)
 	}
-	nested, err := service.Prepare(ownerCtx, []string{artifactID})
+	nested, err := service.prepare(ownerCtx, []string{artifactID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -513,7 +514,7 @@ func TestPreparationAdmissionCoversDifferentDocumentsAndCancellation(t *testing.
 	reads := newDocumentReads(1024)
 	service := &Service{reads: reads}
 	first := service.newPreparation([]string{"first"})
-	if err := first.reserve(context.Background(), reads.budget); err != nil {
+	if err := first.reserve(context.Background(), reads.preparedBudget); err != nil {
 		t.Fatal(err)
 	}
 	defer first.Release()
@@ -543,17 +544,17 @@ func TestPreparationAdmissionCoversDifferentDocumentsAndCancellation(t *testing.
 	if first.documents != nil || first.active {
 		t.Fatal("release retained the unadopted document")
 	}
-	if !reads.prepared.TryAcquire(reads.budget) {
+	if !reads.prepared.TryAcquire(reads.preparedBudget) {
 		t.Fatal("the released preparation retained its process-wide admission")
 	}
-	reads.prepared.Release(reads.budget)
+	reads.prepared.Release(reads.preparedBudget)
 }
 
 // A larger retry gives its previous grant and documents back before waiting for the larger one.
 // Holding the remaining admission here makes cancellation a deterministic probe of that rule.
 func TestAReweighedPreparationDropsItsOldGrantBeforeWaiting(t *testing.T) {
 	t.Parallel()
-	reads := newDocumentReads(10)
+	reads := newDocumentReads(20)
 	service := &Service{reads: reads}
 	prepared := service.newPreparation([]string{"document"})
 	defer prepared.Release()
@@ -620,7 +621,7 @@ func TestAPreparedWriterWaitsForALargeFollowerOutsideItsTransaction(t *testing.T
 		t.Fatal(err)
 	}
 	live := service.srv.GetDoc(artifactID)
-	prepared, err := service.Prepare(ctx, []string{artifactID})
+	prepared, err := service.prepare(ctx, []string{artifactID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -890,12 +891,13 @@ func TestASettlementCatchesUpWithoutATransactionAndRechecksAConcurrentSettlement
 	}
 }
 
-// A cold write's loss verdict reads the stored document after its commit (lostAtStoredHead). The
-// write gives its writer slot back before that read, so while the read is held another writer of
-// the document opens its transaction, takes the slot and commits at once, rather than waiting for
-// the slot inside its transaction. Released, the first write still answers its verdict: nothing of
-// the text it wrote was lost.
-func TestAColdWritesLossVerdictReadsTheStoreAfterGivingItsSlotBack(t *testing.T) {
+// A cold write's loss verdict reads the stored document after its commit (lostAtStoredHead), and
+// the write keeps its writer slot until that read is done (recordPublishedLoss): no later write of
+// this process to the document lands between the publish and the read. So while the read is held
+// the slot is still the first write's, and a second write that replaces the very text the first
+// wrote commits only once the verdict has read the store: the first write's verdict is that
+// nothing it wrote was lost, never the second writer's change.
+func TestAColdWritesLossVerdictReadsTheStoreUnderItsWriterSlot(t *testing.T) {
 	t.Parallel()
 	service, loads, database, artifactID := newPreparedLoadService(t, preparedBase)
 	hold := &loadHold{entered: make(chan struct{}), release: make(chan struct{})}
@@ -934,21 +936,18 @@ func TestAColdWritesLossVerdictReadsTheStoreAfterGivingItsSlotBack(t *testing.T)
 	state.mu.Lock()
 	holder := state.liveWriter
 	state.mu.Unlock()
-	if holder != nil {
-		t.Error("the first write still holds the writer slot while its loss verdict reads the store")
+	if holder == nil {
+		t.Error("the first write gave its writer slot back before its loss verdict read the store")
 	}
 	second := make(chan error, 1)
 	go func() {
 		second <- service.WithPrepared(context.Background(), []string{artifactID}, func(ctx context.Context) error {
 			return preparedWrite(ctx, service, func(ctx context.Context) error {
-				_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Delta"}}, model.Actor{Kind: "user", ID: "bob"}, nil)
+				_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Charlie", With: "Delta"}}, model.Actor{Kind: "user", ID: "bob"}, nil)
 				return err
 			})
 		})
 	}()
-	if err := testwait.Receive(t, "the second writer to commit while the first verdict's read is held", second); err != nil {
-		t.Fatalf("the second write: %v", err)
-	}
 	release()
 	got := testwait.Receive(t, "the first write's answer once its verdict's read is released", first)
 	if got.err != nil {
@@ -957,10 +956,613 @@ func TestAColdWritesLossVerdictReadsTheStoreAfterGivingItsSlotBack(t *testing.T)
 	if !got.known || len(got.lost) != 0 {
 		t.Fatalf("the first write's loss verdict = lost %v, known %t; want nothing lost", got.lost, got.known)
 	}
+	if err := testwait.Receive(t, "the second write once the first has given its slot back", second); err != nil {
+		t.Fatalf("the second write: %v", err)
+	}
 	if loads.writerRead.Load() {
 		t.Error("a write read the stored document while it held a transaction")
 	}
-	if stored := storedMarkdown(t, database, artifactID); !strings.Contains(stored, "Delta paragraph.") || !strings.Contains(stored, "Charlie paragraph.") {
-		t.Fatalf("the stored document = %q, want both writes", stored)
+	if stored := storedMarkdown(t, database, artifactID); !strings.Contains(stored, "Delta paragraph.") || strings.Contains(stored, "Charlie") {
+		t.Fatalf("the stored document = %q, want the second write over the first", stored)
+	}
+}
+
+// preparedMarkVerdict is what verifyPreparedCommentMark answers: the mark's anchor or the error the
+// route met, and how many attempts it ran.
+type preparedMarkVerdict struct {
+	anchored Anchored
+	attempts int
+	err      error
+}
+
+// verifyPreparedCommentMark is what a comment anchored to a browser's mark verifies under its
+// route's preparation (api's writeComment, resolveAnchor's mark_id branch): in one joined
+// transaction holding the issue's owner lock, under WithCommentMarks, the mark markID.
+func verifyPreparedCommentMark(service *Service, artifactID, markID string) preparedMarkVerdict {
+	var got preparedMarkVerdict
+	got.err = service.WithPrepared(context.Background(), nil, func(ctx context.Context) error {
+		got.attempts++
+		return preparedWrite(ctx, service, func(ctx context.Context) error {
+			tx, _ := txFromContext(ctx)
+			if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
+				return err
+			}
+			var err error
+			got.anchored, err = service.VerifyMark(WithCommentMarks(ctx), artifactID, MarkComment, markID)
+			return err
+		})
+	})
+	return got
+}
+
+// heldMarkWaits makes every wait VerifyMark arms for a browser's update (markTimer) the test's to
+// fire: each is sent on the channel this returns, and fires once the test sends on it. A wait left
+// unfired when the test ends is fired then, so no call is left waiting on it.
+func heldMarkWaits(t *testing.T, service *Service) chan chan time.Time {
+	arms := make(chan chan time.Time, 4)
+	service.markTimer = func(time.Duration) (<-chan time.Time, func() bool) {
+		fire := make(chan time.Time, 1)
+		arms <- fire
+		return fire, func() bool { return true }
+	}
+	testcleanup.Add(t, func() {
+		for {
+			select {
+			case fire := <-arms:
+				fire <- time.Now()
+			default:
+				return
+			}
+		}
+	})
+	return arms
+}
+
+// awaitMarkWait is the wait the comment's verification arms (heldMarkWaits), failing the test where
+// the verification answers before it waits.
+func awaitMarkWait(t *testing.T, arms chan chan time.Time, done chan preparedMarkVerdict) chan time.Time {
+	t.Helper()
+	select {
+	case fire := <-arms:
+		return fire
+	case got := <-done:
+		t.Fatalf("the comment's verification answered %q, %v before it waited for the browser's mark", got.anchored.Quote, got.err)
+	case <-time.After(roomWait(t)):
+		t.Fatal("the comment's verification never waited for the browser's mark")
+	}
+	return nil
+}
+
+// A comment anchored to a browser's mark on a closed issue reads the mark from the stored document
+// (closedIssueCommentAnchor), and the mark's append can still be in flight when the comment reads
+// it: the room took it inside closeMargin, so the gate admits it, but the store does not hold it
+// yet. The comment's transaction waits for nothing under the owner's lock: its read misses the mark
+// and ends the attempt stale, and the route's next preparation waits for the mark outside every
+// transaction under the comment's mark (awaitMark): on the stored document, with the room loaded
+// owner-verified, as the wait inside the transaction did, not refused for the closed issue. Once
+// the append lands and the wait ends, the next attempt anchors the comment.
+func TestAClosedIssuesBrowserMarkLandingLateIsWaitedForOutsideTheTransaction(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before the close")
+	service, held := closedIssueRoomService(t, database, artifactID)
+	seedServiceText(t, service, artifactID, "before the close")
+	waitForLandedAppends(t, service, artifactID)
+	arms := heldMarkWaits(t, service)
+	holdOneRoomUpdate(t, held, browserCommentMark(t, service, artifactID, "b1", "typed"))
+	writeIssueClosed(t, database, "DOC-1", true)
+
+	done := make(chan preparedMarkVerdict, 1)
+	go func() { done <- verifyPreparedCommentMark(service, artifactID, "b1") }()
+	fire := awaitMarkWait(t, arms, done)
+	taken, err := store.TryLockOwners(context.Background(), database.Pool, store.IssueOwner("DOC-1"))
+	if err != nil {
+		t.Fatalf("probe the issue's owner lock: %v", err)
+	}
+	if len(taken) != 1 {
+		t.Error("the comment holds its issue's owner lock while it waits for the browser's mark")
+	}
+	held.let()
+	waitForLandedAppends(t, service, artifactID)
+	fire <- time.Now()
+	got := testwait.Receive(t, "the comment once its wait for the mark has ended", done)
+	if got.err != nil || got.anchored.Quote != "typed" {
+		t.Fatalf("the comment's anchor = %q, %v; want the mark the store took while it waited", got.anchored.Quote, got.err)
+	}
+}
+
+// The same comment, whose browser's mark the store never takes: the wait outside the transaction
+// ends with its time, and the next attempt, reading the stored document under the owner's lock,
+// answers ErrAnchorMissing, which the browser's margin recovers from, as the wait inside the
+// transaction answered - not ErrIssueClosed, which a wait outside the comment's mark meets on a
+// closed issue.
+func TestAClosedIssuesBrowserMarkTheStoreNeverTakesIsMissingOnceTheWaitEnds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before the close")
+	service, _ := closedIssueRoomService(t, database, artifactID)
+	seedServiceText(t, service, artifactID, "before the close")
+	waitForLandedAppends(t, service, artifactID)
+	closeDocumentRoom(t, service, artifactID)
+	arms := heldMarkWaits(t, service)
+	writeIssueClosed(t, database, "DOC-1", true)
+
+	done := make(chan preparedMarkVerdict, 1)
+	go func() { done <- verifyPreparedCommentMark(service, artifactID, "never") }()
+	fire := awaitMarkWait(t, arms, done)
+	fire <- time.Now()
+	got := testwait.Receive(t, "the comment once its wait for the mark has ended", done)
+	if !errors.Is(got.err, ErrAnchorMissing) || errors.Is(got.err, ErrIssueClosed) {
+		t.Fatalf("the comment's anchor = %v, want ErrAnchorMissing", got.err)
+	}
+}
+
+// A prune whose process died between its two transactions leaves its checkpoint standing with the
+// rows above its ceiling still stored (strandPruneCheckpoint). A room loads at that ceiling, which
+// a catch-up counts as the head too (headVersion), while a settlement compares the room's cursor
+// with the newest row: the room stands behind, and no catch-up brings it further. The settlement
+// catches up once, outside its transaction, finds the room where it was, and stops short with
+// ErrRoomBehindHead - a retry a settle delay on - rather than taking its locks and catching up
+// again at once for as long as the checkpoint stands.
+func TestASettlementOverAStrandedPruneStopsShortAfterOneCatchUp(t *testing.T) {
+	t.Parallel()
+	service, loads, database, artifactID := newPreparedLoadService(t, preparedBase)
+	ceiling := storedHead(t, database, artifactID)
+	appendAsAnotherProcess(t, loads.VersionedStore, artifactID, "Above the ceiling.")
+	strandPruneCheckpoint(t, database, artifactID, ceiling)
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the document's room: %v", err)
+	}
+	if through := service.cursorOf(service.srv.GetDoc(artifactID)).heldThrough(); through != ceiling {
+		t.Fatalf("the room loaded through update %d, want the checkpoint's ceiling %d", through, ceiling)
+	}
+	// Stops a settlement that loops at its fourth lock, so the row fails rather than spins.
+	parent, stop := context.WithCancel(context.Background())
+	defer stop()
+	var locked, reads atomic.Int32
+	service.afterSettleLock = func(room string) {
+		if room == artifactID && locked.Add(1) > 3 {
+			stop()
+		}
+	}
+	service.catchUps.afterRead = func(room string) {
+		if room == artifactID {
+			reads.Add(1)
+		}
+	}
+	state := service.room(artifactID)
+	state.mu.Lock()
+	generation := state.roomGeneration
+	state.mu.Unlock()
+	outcome := service.settleRoomWithin(parent, artifactID, generation, true)
+	if outcome.next != settleRetry || !errors.Is(outcome.err, ErrRoomBehindHead) {
+		t.Fatalf("the settlement over the stranded prune = %#v, want a retry on ErrRoomBehindHead", outcome)
+	}
+	if locked.Load() != 1 || reads.Load() != 1 {
+		t.Fatalf("the settlement took %d cursor locks and made %d catch-ups, want one of each", locked.Load(), reads.Load())
+	}
+	closeDocumentRoom(t, service, artifactID)
+}
+
+// coldIssueDocument is a document of issue DOC-<issue> holding markdown, with no room resident.
+func coldIssueDocument(t *testing.T, service *Service, issue int, markdown string) string {
+	t.Helper()
+	document := createIssueDocument(t, service.store, issue, "# Document")
+	seedServiceText(t, service, document, markdown)
+	closeDocumentRoom(t, service, document)
+	return document
+}
+
+// preparedEditOf is a prepared write of preparedEdit to artifactID (WithPrepared), as an edit's
+// route makes it.
+func preparedEditOf(ctx context.Context, service *Service, artifactID string) error {
+	return service.WithPrepared(ctx, []string{artifactID}, func(ctx context.Context) error {
+		return preparedWrite(ctx, service, func(ctx context.Context) error {
+			_, err := service.ApplyOps(ctx, artifactID, preparedEdit, model.Actor{Kind: "user", ID: "alice"}, nil)
+			return err
+		})
+	})
+}
+
+// Each prepared document is admitted with its stored history's bytes, at least
+// preparedDocumentFloor (Preparation.admit), not with a share of the fold slots. So cold writes of
+// one issue queued on its owner lock, five of them - more than the four fold slots - hold a floor
+// each, and a cold write of an unrelated issue is prepared and committed beside them at once.
+func TestQueuedPreparedWritesOfOneOwnerLetAnUnrelatedColdWriteThrough(t *testing.T) {
+	t.Parallel()
+	service, _, database, first := newPreparedLoadService(t, preparedBase)
+	service.reads = newDocumentReads(64 << 20)
+	documents := []string{first}
+	for range 4 {
+		documents = append(documents, coldIssueDocument(t, service, 1, preparedBase))
+	}
+	unrelated := coldIssueDocument(t, service, 2, preparedBase)
+	ctx := context.Background()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the owner's holder: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if err := store.LockOwner(ctx, holder, store.IssueOwner("DOC-1")); err != nil {
+		t.Fatalf("hold the owner's lock: %v", err)
+	}
+	queued := make(chan error, len(documents))
+	for _, document := range documents {
+		go func() { queued <- preparedEditOf(ctx, service, document) }()
+	}
+	storetest.WaitForLockWaiters(t, holder, len(documents))
+	service.reads.mu.Lock()
+	held := service.reads.preparedBytes
+	service.reads.mu.Unlock()
+	if want := int64(len(documents)) * preparedDocumentFloor; held != want {
+		t.Errorf("the queued writes hold %d of the admission, want a floor each, %d", held, want)
+	}
+	unrelatedDone := make(chan error, 1)
+	go func() { unrelatedDone <- preparedEditOf(ctx, service, unrelated) }()
+	if err := testwait.Receive(t, "the unrelated issue's cold write beside the queued writes", unrelatedDone); err != nil {
+		t.Fatalf("the unrelated issue's cold write: %v", err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the owner's lock: %v", err)
+	}
+	for range documents {
+		if err := testwait.Receive(t, "a queued write once the owner's lock is free", queued); err != nil {
+			t.Fatalf("a queued write: %v", err)
+		}
+	}
+	for _, document := range append(documents, unrelated) {
+		if got := storedMarkdown(t, database, document); !strings.Contains(got, "Charlie paragraph.") {
+			t.Errorf("document %s = %q, want its edit", document, got)
+		}
+	}
+	requireNoPreparationTurn(t, service, first)
+}
+
+// A preparation of several small documents holds a floor of the admission for each, so a cold
+// write of another document is prepared and committed beside it, and the read cache keeps its
+// renderings. Even a preparation holding all of the admission leaves the read cache its half of
+// the budget (documentReads.preparedBudget).
+func TestAPreparationOfSmallDocumentsLeavesRoomForOtherWritesAndTheReadCache(t *testing.T) {
+	t.Parallel()
+	service, _, _, first := newPreparedLoadService(t, preparedBase)
+	service.reads = newDocumentReads(64 << 20)
+	documents := []string{first}
+	for range 3 {
+		documents = append(documents, coldIssueDocument(t, service, 1, preparedBase))
+	}
+	cached := coldIssueDocument(t, service, 2, preparedBase)
+	other := coldIssueDocument(t, service, 3, preparedBase)
+	ctx := context.Background()
+	if _, err := service.Text(ctx, cached); err != nil {
+		t.Fatalf("read the cached document cold: %v", err)
+	}
+	if !cacheHas(service, cached) {
+		t.Fatal("the cold read cached no rendering")
+	}
+	prepared, err := service.prepare(ctx, documents)
+	if err != nil {
+		t.Fatalf("prepare the documents: %v", err)
+	}
+	defer prepared.Release()
+	if want := int64(len(documents)) * preparedDocumentFloor; prepared.admitted != want {
+		t.Fatalf("the preparation of %d small documents holds %d of the admission, want a floor each, %d", len(documents), prepared.admitted, want)
+	}
+	if err := preparedEditOf(ctx, service, other); err != nil {
+		t.Fatalf("a cold write beside the preparation: %v", err)
+	}
+	if !cacheHas(service, cached) {
+		t.Error("the preparations dropped the read cache's rendering")
+	}
+	prepared.Release()
+	whole := service.newPreparation(nil)
+	defer whole.Release()
+	if err := whole.reserve(ctx, service.reads.budget); err != nil {
+		t.Fatalf("reserve all of the admission: %v", err)
+	}
+	if whole.admitted != service.reads.preparedBudget {
+		t.Fatalf("a preparation asking for the whole budget holds %d, want all of the admission, %d", whole.admitted, service.reads.preparedBudget)
+	}
+	if !cacheHas(service, cached) {
+		t.Error("a preparation holding all of the admission dropped the read cache's rendering")
+	}
+}
+
+// A prepared write gives back what its preparation read, and the admission it held, once its
+// transaction ends (Ledger.endPreparation), not once its route returns: what a route does after its
+// commit - its response, a suggestion's lookups, a mention's delivery - holds none of it. A
+// document the route prepared and its transaction never wrote goes then too.
+func TestAPreparedWriteGivesItsAdmissionBackAsItsTransactionCommits(t *testing.T) {
+	t.Parallel()
+	service, _, _, artifactID := newPreparedLoadService(t, preparedBase)
+	unwritten := coldIssueDocument(t, service, 1, preparedBase)
+	var during, after int64
+	var kept []string
+	err := service.WithPrepared(context.Background(), []string{artifactID, unwritten}, func(ctx context.Context) error {
+		prepared, _ := ctx.Value(preparationContextKey{}).(*Preparation)
+		during = prepared.admitted
+		if err := preparedWrite(ctx, service, func(ctx context.Context) error {
+			_, err := service.ApplyOps(ctx, artifactID, preparedEdit, model.Actor{Kind: "user", ID: "alice"}, nil)
+			return err
+		}); err != nil {
+			return err
+		}
+		service.reads.mu.Lock()
+		after = service.reads.preparedBytes
+		service.reads.mu.Unlock()
+		for document, read := range prepared.documents {
+			if read.stored || read.doc != nil {
+				kept = append(kept, document)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("the prepared write: %v", err)
+	}
+	if during == 0 {
+		t.Fatal("the preparation held none of the admission")
+	}
+	if after != 0 || len(kept) != 0 {
+		t.Fatalf("once its transaction committed the route still held %d of the admission and the reads of %v", after, kept)
+	}
+}
+
+// A write waiting for the admission of prepared documents waits holding nothing - no read, no
+// transaction, no admission of its own - and its request's end ends the wait: the write answers
+// the context's error, runs no attempt and leaves the admission as it found it.
+func TestAPreparedWriteCancelledWhileItWaitsForAdmissionHoldsNothing(t *testing.T) {
+	t.Parallel()
+	service, loads, _, artifactID := newPreparedLoadService(t, preparedBase)
+	service.reads = newDocumentReads(64 << 20)
+	whole := service.newPreparation(nil)
+	if err := whole.reserve(context.Background(), service.reads.preparedBudget); err != nil {
+		t.Fatalf("reserve all of the admission: %v", err)
+	}
+	defer whole.Release()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var attempted atomic.Bool
+	done := make(chan error, 1)
+	go func() {
+		done <- service.WithPrepared(ctx, []string{artifactID}, func(context.Context) error {
+			attempted.Store(true)
+			return nil
+		})
+	}()
+	// TryAcquire of nothing fails only while a waiter is queued for the admission.
+	testwait.Until(t, "the write to queue for the admission", func() (bool, bool) {
+		queued := !service.reads.prepared.TryAcquire(0)
+		return queued, queued
+	})
+	cancel()
+	if err := testwait.Receive(t, "the cancelled write", done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the write cancelled while it waited = %v, want context.Canceled", err)
+	}
+	if attempted.Load() {
+		t.Error("the cancelled write ran an attempt")
+	}
+	if got := loads.documents.Load(); got != 0 {
+		t.Errorf("the cancelled write read the stored document %d times", got)
+	}
+	service.reads.mu.Lock()
+	held := service.reads.preparedBytes
+	service.reads.mu.Unlock()
+	if held != service.reads.preparedBudget {
+		t.Errorf("the admission holds %d, want only the other preparation's %d", held, service.reads.preparedBudget)
+	}
+	whole.Release()
+	if err := preparedEditOf(context.Background(), service, artifactID); err != nil {
+		t.Fatalf("a write once the admission is free: %v", err)
+	}
+	requireNoPreparationTurn(t, service, artifactID)
+}
+
+// storeHistoryRow stores update as the next row of artifactID's history, straight into the table,
+// as another process's append leaves it, with no check of what it holds.
+func storeHistoryRow(t *testing.T, database *store.Store, artifactID string, update []byte) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into doc_updates (artifact_id, version, update, content_changed)
+		select $1, coalesce(max(version), 0) + 1, $2, true from doc_updates where artifact_id = $1
+	`, artifactID, update); err != nil {
+		t.Fatalf("store a row of the document's history: %v", err)
+	}
+}
+
+// A stored history can already park an item: a row whose update waits for one no row holds. A
+// prepared read of it parks that item as a load does, and the transaction still takes up an append
+// that landed after the preparation (currentPrepared): the append parks nothing more than the read
+// did, so the write lands in one attempt, from its one preparation.
+func TestAPreparedReadOfAHistoryThatParksStillTakesUpAnAppend(t *testing.T) {
+	t.Parallel()
+	service, loads, database, artifactID := newPreparedLoadService(t, preparedBase)
+	ctx := context.Background()
+	other, err := loads.VersionedStore.LoadDocument(ctx, artifactID)
+	if err != nil {
+		t.Fatalf("read the stored document as another process: %v", err)
+	}
+	before := other.Doc.StateVector()
+	other.Doc.Transact(typeParagraph(other.Doc, "Other paragraph."))
+	keystroke := crdt.EncodeStateAsUpdateV1(other.Doc, before)
+	writer := crdt.New(crdt.WithClientID(7))
+	text := writer.GetText("pending")
+	writer.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "base", nil) })
+	written := writer.StateVector()
+	writer.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 4, " later", nil) })
+	storeHistoryRow(t, database, artifactID, crdt.EncodeStateAsUpdateV1(writer, written))
+	if parked, err := loads.VersionedStore.LoadDocument(ctx, artifactID); err != nil || parked.Doc.PendingStats().Items == 0 {
+		t.Fatalf("the stored history parks nothing (%v): the fixture is wrong", err)
+	}
+	attempts := 0
+	err = service.WithPrepared(ctx, []string{artifactID}, func(ctx context.Context) error {
+		attempts++
+		if attempts == 1 {
+			storeHistoryRow(t, database, artifactID, keystroke)
+		}
+		return preparedWrite(ctx, service, func(ctx context.Context) error {
+			_, err := service.ApplyOps(ctx, artifactID, preparedEdit, model.Actor{Kind: "user", ID: "alice"}, nil)
+			return err
+		})
+	})
+	if err != nil {
+		t.Fatalf("apply the prepared edit: %v", err)
+	}
+	if attempts != 1 || loads.documents.Load() != 1 {
+		t.Errorf("the write ran %d attempts from %d preparations, want one of each: the append parks nothing the read did not", attempts, loads.documents.Load())
+	}
+	if loads.writerRead.Load() {
+		t.Error("the write read the stored document while it held a transaction")
+	}
+	stored := storedMarkdown(t, database, artifactID)
+	for _, want := range []string{"Other paragraph.", "Alpha paragraph.", "Charlie paragraph."} {
+		if !strings.Contains(stored, want) {
+			t.Errorf("the stored document %q does not hold %q", stored, want)
+		}
+	}
+	requireNoPreparationTurn(t, service, artifactID)
+}
+
+var errAbandonedOperation = errors.New("the test fails the operation after it changed the fork")
+
+// An operation that changes a prepared cold fork and then fails is abandoned
+// (liveOperation.abandon): the fork goes, and the transaction's next operation needs it again. It
+// is built again from the prepared read, never from a load of the store inside the transaction
+// (rebuildFork), with what the transaction's earlier operations recorded applied to it. The first
+// attempt took the read up as its fork and has no base to build from, so it ends stale once; its
+// next preparation keeps the read as a base (keepBase), and the attempt after it builds the fork
+// again from a copy of that base, keeping every operation that succeeded and nothing of the one
+// that failed.
+func TestAnAbandonedOperationOnAPreparedColdForkIsBuiltAgainFromItsPreparedRead(t *testing.T) {
+	t.Parallel()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	abandon := func(ctx context.Context, service *Service, artifactID string) error {
+		err := service.applyLive(ctx, artifactID, alice, func(doc *crdt.Doc, _ pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+			transact(typeParagraph(doc, "Abandoned paragraph."))
+			return errAbandonedOperation
+		})
+		switch {
+		case errors.Is(err, errAbandonedOperation):
+			return nil
+		case err == nil:
+			return errors.New("the operation that failed after it changed the fork was recorded")
+		}
+		return err
+	}
+	edit := func(find, with string) func(context.Context, *Service, string) error {
+		return func(ctx context.Context, service *Service, artifactID string) error {
+			_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: find, With: with}}, alice, nil)
+			return err
+		}
+	}
+	for _, test := range []struct {
+		name       string
+		operations []func(context.Context, *Service, string) error
+		want       string
+	}{
+		{
+			name:       "an abandoned operation between two that succeed",
+			operations: []func(context.Context, *Service, string) error{edit("Bravo", "Charlie"), abandon, edit("Alpha", "Delta")},
+			want:       "Delta paragraph.\n\nCharlie paragraph.\n",
+		},
+		{
+			name:       "an abandoned first operation",
+			operations: []func(context.Context, *Service, string) error{abandon, edit("Bravo", "Charlie")},
+			want:       "Alpha paragraph.\n\nCharlie paragraph.\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, loads, database, artifactID := newPreparedLoadService(t, preparedBase)
+			attempts := 0
+			err := service.WithPrepared(context.Background(), []string{artifactID}, func(ctx context.Context) error {
+				attempts++
+				if attempts > 3 {
+					return fmt.Errorf("the write went stale %d times", attempts-1)
+				}
+				return preparedWrite(ctx, service, func(ctx context.Context) error {
+					for _, operation := range test.operations {
+						if err := operation(ctx, service, artifactID); err != nil {
+							return err
+						}
+					}
+					return nil
+				})
+			})
+			if err != nil {
+				t.Fatalf("the transaction's operations: %v", err)
+			}
+			if attempts != 2 {
+				t.Errorf("the write ran %d attempts, want two: one that needs the base, one that has it", attempts)
+			}
+			if loads.writerRead.Load() {
+				t.Error("the write read the stored document while it held a transaction")
+			}
+			if got := loads.documents.Load(); got != 2 {
+				t.Errorf("the write read the stored document %d times, want one preparation for each attempt", got)
+			}
+			if got := storedMarkdown(t, database, artifactID); got != test.want {
+				t.Fatalf("the stored document = %q, want %q", got, test.want)
+			}
+			requireNoPreparationTurn(t, service, artifactID)
+		})
+	}
+}
+
+// A multi-document ask-state write registers for its preparation only the documents it writes
+// (WriteIssueAskStates), in the list's order: a retired document takes no write, so it is neither
+// read nor decoded outside the transaction.
+func TestAMultiDocumentAskStateWritePreparesNoRetiredDocument(t *testing.T) {
+	t.Parallel()
+	service, loads, database, first := newPreparedLoadService(t, "Context\n\n"+freshBlock)
+	serveTwoBuilds(t, database)
+	second := coldIssueDocument(t, service, 1, "Context\n\n"+freshBlock)
+	retired := coldIssueDocument(t, service, 1, "Context\n\n"+freshBlock)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the retirement: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := RetireDocument(ctx, tx, retired, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+		t.Fatalf("retire the document: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the retirement: %v", err)
+	}
+	loads.room = ""
+	loads.readCounts.Clear()
+	loads.documents.Store(0)
+	loads.writerRead.Store(false)
+	attempts := 0
+	var marked []BlockRef
+	err = service.WithPrepared(store.WithTransactionTracking(ctx), nil, func(ctx context.Context) error {
+		attempts++
+		return preparedWrite(ctx, service, func(ctx context.Context) error {
+			tx, _ := txFromContext(ctx)
+			if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
+				return err
+			}
+			var err error
+			marked, err = service.WriteIssueAskStates(ctx, "DOC-1", nil, model.Actor{Kind: "user", ID: "carol"}, true)
+			return err
+		})
+	})
+	if err != nil {
+		t.Fatalf("write the issue's documents: %v", err)
+	}
+	if attempts != 2 || loads.writerRead.Load() {
+		t.Fatalf("the write ran %d attempts, read inside a transaction %t; want discovery then one prepared commit", attempts, loads.writerRead.Load())
+	}
+	if _, read := loads.readCounts.Load(retired); read {
+		t.Error("the write prepared the retired document it never writes")
+	}
+	for _, document := range []string{first, second} {
+		count, read := loads.readCounts.Load(document)
+		if !read || count.(*atomic.Int32).Load() != 1 {
+			t.Errorf("document %s was not prepared exactly once", document)
+		}
+	}
+	if len(marked) != 2 {
+		t.Fatalf("wrote %d unindexed ask blocks, want the two documents' that are not retired", len(marked))
 	}
 }

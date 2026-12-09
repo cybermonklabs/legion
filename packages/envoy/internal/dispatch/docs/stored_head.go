@@ -94,10 +94,10 @@ func (s *Service) roomHeld(room string) bool {
 }
 
 // publishedLossTimeout bounds what recordPublishedLoss reads: the other processes' flush, a
-// catch-up of this process's room, or a load of the stored document. None of them runs under the
-// write's writer slot, which the verdict gives back first (recordPublishedLoss). It runs on the
-// service's clock (Deps.Clock): the real clock in production, and in a test a fake the test moves,
-// so a check the test holds ends only where it moves it.
+// catch-up of this process's room, or a load of the stored document. The write's writer slot is
+// held until it returns. It runs on the service's clock (Deps.Clock): the real clock in
+// production, and in a test a fake the test moves, so a check the test holds ends only where it
+// moves it.
 const publishedLossTimeout = 10 * time.Second
 
 // recordPublishedLoss judges, once the write is committed and published, which of the write's
@@ -130,59 +130,31 @@ const publishedLossTimeout = 10 * time.Second
 // of the whole document. It takes no Yjs transaction of its own, which would hold the room's
 // document lock, and so every browser's update to the room, for the whole walk.
 //
-// The write's room is released (closeShadow, finishLiveWrite) before the verdict asks the other
-// processes, reads the store or waits on a catch-up: the next writer of the document waits for
-// that slot inside its own transaction, under the owner's lock, so it must not wait on this
-// write's store reads. A resident room is read for the verdict, from memory, while the slot is
-// still held, as before; it is the verdict where no other process holds the document. Elsewhere
-// the verdict is the store's or the caught-up room's after the release, still a point-in-time
-// read made after the publish and before the commit returns to its caller: a later writer's
-// change landing before that read counts as any other concurrent change does. The deferred
-// release in publishLiveWrite then finds the write finished.
+// The write still holds its writer slot (publishLiveWrite releases it once this returns), so no
+// later write of this process to the document commits before the verdict's read, and none is
+// ever reported as what took this write's text away.
 func (s *Service) recordPublishedLoss(write *liveWrite) {
-	release := func() {
-		s.closeShadow(write)
-		s.finishLiveWrite(write)
-	}
 	if write.loss == nil {
 		write.lost, write.lostVerdict = nil, true
-		release()
 		return
 	}
-	room := write.artifactID
-	live := s.srv.GetDoc(room)
-	var local []int
-	var localErr error
-	if live != nil {
-		if err := s.readLive(room, live, func(doc *crdt.Doc) {
-			local, localErr = write.loss.lost(doc)
-		}); err != nil {
-			localErr = fmt.Errorf("copy the room: %w", err)
-		}
-	}
-	release()
 	ctx, cancel := s.clock.WithTimeout(context.Background(), publishedLossTimeout)
 	defer cancel()
 	rooms, err := s.store.Pool.Rooms()
 	if err != nil {
-		s.log().Warn("dispatch: reach the document store to judge a published write's text", "room", room, "error", err)
+		s.log().Warn("dispatch: reach the document store to judge a published write's text", "room", write.artifactID, "error", err)
 		return
 	}
-	_, others, err := s.roomQueries.ask(ctx, rooms, room, roomQueryFlush)
+	_, others, err := s.roomQueries.ask(ctx, rooms, write.artifactID, roomQueryFlush)
 	if err != nil {
 		// Whether another process holds the document is unknown, so the verdict reads the head.
 		s.log().Warn("dispatch: ask the other processes to store their rooms' updates before judging a published write's text",
-			"room", room, "error", err)
+			"room", write.artifactID, "error", err)
 		others = true
 	}
-	var lost []int
-	if live != nil && !others {
-		lost, err = local, localErr
-	} else {
-		lost, err = s.lostAtStoredHead(ctx, rooms, write, others)
-	}
+	lost, err := s.lostAtStoredHead(ctx, rooms, write, others)
 	if err != nil {
-		s.log().Warn("dispatch: read a published write's text back from the document", "room", room, "error", err)
+		s.log().Warn("dispatch: read a published write's text back from the document", "room", write.artifactID, "error", err)
 		return
 	}
 	write.lost, write.lostVerdict = lost, true

@@ -191,6 +191,9 @@ Each item below names a variable, then its purpose.
   The caps are counts kept as rooms load and unload and as sockets come and go, so admission walks no rooms.
   Boot logs both with the cold reads' cache budget, `dispatch: document rooms' limits` with `max_live_rooms`, `max_doc_connections` and `read_budget_bytes`;
   that budget is no setting but one sixteenth of the Go memory limit, at least 64 MiB and at most 1 GiB, and 256 MiB when no limit is set.
+  Half of that budget admits the documents a write reads and decodes before its transaction opens, where no room of the process holds them or the room stands behind the stored head:
+  each is weighed by its stored history's bytes and at least 1 MiB, a weight and not a bound on the heap its decoded document holds, and the write holds its weight until its transaction commits or rolls back.
+  The cold reads' cache keeps the other half, and a write that waits for the admission holds no transaction, connection or admission of its own while it waits.
   `/debug/vars` (Profiling, below) shows how near each cap a running process is.
 
 A project's default repository belongs to the project, and no setting holds it:

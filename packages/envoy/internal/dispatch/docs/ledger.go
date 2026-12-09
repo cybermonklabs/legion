@@ -200,6 +200,10 @@ type Ledger struct {
 	// phase has run, so a later change of the same ask in this transaction is planned from it
 	// (asks.PlanSettleAfter) rather than from the tables.
 	settledAsks map[string]asks.Settled
+	// preparation is the route's preparation of the documents this transaction reads
+	// (WithPrepared), which its first prepared read bound to it (preparedDocumentFor): what it
+	// read and its admission go when this transaction ends (endPreparation).
+	preparation *Preparation
 }
 
 // logger is the logger of the service this ledger belongs to as that service holds it
@@ -1115,12 +1119,13 @@ func collectVersionText(ctx context.Context, artifactID, markdown string) {
 // Commit runs the transaction's write phase (its queue, one batch with the settlement credit's
 // statements after it), then the steps registered to follow that batch (AfterWrites), and commits
 // it, then credits, releases and publishes what its document operations recorded (see Ledger),
-// publishes the events they appended, so a caller's own events, published after Commit returns,
-// follow them, and stores the display trees of the versions' markdown (storeVersionTrees). A
-// statement of the write phase that fails, a callback that refuses its result, or a step after the
-// batch that fails, stops it: the transaction rolls back, nothing reaches a room, and Commit
-// returns the first such error unchanged. When the commit itself returns an error its outcome is
-// unknown, so the rooms the transaction wrote are failed and reload the durable document.
+// lets go of what the route prepared for it (endPreparation), publishes the events they appended,
+// so a caller's own events, published after Commit returns, follow them, and stores the display
+// trees of the versions' markdown (storeVersionTrees). A statement of the write phase that fails,
+// a callback that refuses its result, or a step after the batch that fails, stops it: the
+// transaction rolls back, nothing reaches a room, and Commit returns the first such error
+// unchanged. When the commit itself returns an error its outcome is unknown, so the rooms the
+// transaction wrote are failed and reload the durable document.
 func (l *Ledger) Commit(ctx context.Context) error {
 	return l.CommitReading(ctx, nil)
 }
@@ -1135,6 +1140,7 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 		return err
 	}
 	l.publish()
+	l.endPreparation()
 	l.publishEvents()
 	l.storeVersionTrees(ctx)
 	for _, copy := range l.copies {
@@ -1437,9 +1443,10 @@ func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roo
 
 // Discard drops what a transaction that did not commit left behind: its queued writes and the
 // steps registered to follow them (AfterWrites), which never ran, its live writes, which no room
-// ever saw, and the rooms its rebuilds held. A version it wrote marked nothing it read, so its
-// authors stay where they were. After Commit only the read-backs and the queued versions (latest)
-// are left to drop. Every caller defers it, so it is where the request's use of the ledger ends.
+// ever saw, what the route prepared for it (endPreparation), and the rooms its rebuilds held. A
+// version it wrote marked nothing it read, so its authors stay where they were. After Commit only
+// the read-backs and the queued versions (latest) are left to drop. Every caller defers it, so it
+// is where the request's use of the ledger ends.
 func (l *Ledger) Discard() {
 	l.sealed = true
 	l.queue = nil
@@ -1462,6 +1469,19 @@ func (l *Ledger) Discard() {
 	// which the same pooled context would keep.
 	l.latest = nil
 	l.endRebuilds()
+	l.endPreparation()
+}
+
+// endPreparation lets go of what the route's preparation holds for this transaction, which has
+// ended (Commit, Discard): each stored read no fork took up and the weight of the process's
+// admission they held (Preparation.drop), so a request holds neither through what it does after
+// its transaction - its response, a suggestion's lookups, a mention's delivery. What a later
+// attempt of the same route needs to prepare again stays with the preparation.
+func (l *Ledger) endPreparation() {
+	if prepared := l.preparation; prepared != nil {
+		l.preparation = nil
+		prepared.drop()
+	}
 }
 
 func (l *Ledger) holdRebuild(artifactID string) {

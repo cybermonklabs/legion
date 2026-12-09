@@ -105,9 +105,12 @@ type documentRead struct {
 // rendering of a newer stamp replacing the older. A read uses an entry only while the store's stamp
 // is still its stamp, so an entry another task's write has moved past is never served.
 //
-// Prepared cold mutations share this budget with cached renderings. Admission stays held until
-// the last transaction ends, not merely until its fold returns. Waiters hold no document,
-// transaction or pooled connection.
+// The documents writes prepare before their transactions (Preparation) share that budget with the
+// cached renderings: up to half of it, preparedBudget, is admitted to them (admitPrepared), and a
+// rendering is dropped while the two together pass the budget, so the cache always keeps the
+// other half. A preparation holds its admission until the transaction it serves ends
+// (Ledger.endPreparation), and waits for it holding no document, transaction or pooled
+// connection, and no admission of its own (Preparation.reserve).
 type documentReads struct {
 	mu      sync.Mutex
 	entries map[string]*list.Element
@@ -116,27 +119,33 @@ type documentReads struct {
 	budget  int64
 	// flights folds each (document, stamp) once however many reads miss it at once.
 	flights singleflight.Group
-	// prepared admits retained cold mutation state across all documents, not just folds in flight.
-	// preparedBytes is protected by mu and leaves less room for evictable cached renderings.
-	prepared      *semaphore.Weighted
-	preparedBytes int64
+	// prepared admits the weight of prepared documents (Preparation.admit), at most
+	// preparedBudget at once, across all documents and for as long as each is held, not just
+	// while it folds. preparedBytes is what it has admitted, under mu, which leaves that much less
+	// of the budget to the cached renderings.
+	prepared       *semaphore.Weighted
+	preparedBudget int64
+	preparedBytes  int64
 }
 
+// preparedDocumentFloor is the least weight a prepared document is admitted with
+// (Preparation.admit), however small its stored history: the rows its transaction may still apply
+// to it under the document's lock (roomAppendBatchBytes, currentPrepared). The admission so holds
+// at most preparedBudget over this many documents at once, 32 at the smallest budget (64 MiB),
+// while how many of them fold at once stays the fold slots' bound (foldsAtOnce).
+const preparedDocumentFloor = roomAppendBatchBytes
+
 func newDocumentReads(budget int64) *documentReads {
+	preparedBudget := budget - budget/2
 	return &documentReads{
 		entries: make(map[string]*list.Element), order: list.New(), budget: budget,
-		prepared: semaphore.NewWeighted(budget),
+		prepared: semaphore.NewWeighted(preparedBudget), preparedBudget: preparedBudget,
 	}
 }
 
-// preparedWeight reserves stored history bytes and at least one fold slot's share of the read
-// budget per document. Thus even tiny histories cannot leave arbitrarily many decoded documents
-// waiting for owner locks. A single oversized multi-document mutation occupies the whole budget,
-// rather than being refused. It already held those same documents together in its transaction.
-func (r *documentReads) preparedWeight(bytes int64, documents int) int64 {
-	return min(r.budget, max(bytes, max(int64(1), r.budget/int64(foldsAtOnce))*int64(documents)))
-}
-
+// admitPrepared waits for weight of the admission of prepared documents, at most preparedBudget,
+// and then drops the least recently read renderings while the cache and what is admitted together
+// pass the budget.
 func (r *documentReads) admitPrepared(ctx context.Context, weight int64) error {
 	if err := r.prepared.Acquire(ctx, weight); err != nil {
 		return err
@@ -150,6 +159,7 @@ func (r *documentReads) admitPrepared(ctx context.Context, weight int64) error {
 	return nil
 }
 
+// releasePrepared gives back weight of the admission of prepared documents (admitPrepared).
 func (r *documentReads) releasePrepared(weight int64) {
 	if weight == 0 {
 		return

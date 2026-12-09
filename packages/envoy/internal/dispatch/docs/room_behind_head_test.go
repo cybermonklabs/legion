@@ -35,12 +35,12 @@ import (
 // process renders from such a room - a settlement's version and its ask reconciliation, an
 // upload's replacement, an agent's edit - would be written over text that process has not seen,
 // so every derived write is refused while the room's cursor is not the durable head
-// (ErrRoomBehindHead, appendDerived): a settlement catches the room up under its lock first, and a
-// write that can be made on the stored document instead is (coldFork). A browser's own delta is
-// admitted from such a room (appendBrowser). A room whose stored history was replaced under it is
-// closed and reloaded. The tests here drive each of those paths through two services on one
-// database, as production's two tasks are; none of them runs room sync, so a room catches up only
-// where a test or a settlement makes it.
+// (ErrRoomBehindHead, appendDerived): a settlement catches the room up between its transactions
+// first (catchUpOutside), and a write that can be made on the stored document instead is
+// (coldFork, adoptPrepared). A browser's own delta is admitted from such a room (appendBrowser). A
+// room whose stored history was replaced under it is closed and reloaded. The tests here drive
+// each of those paths through two services on one database, as production's two tasks are; none
+// of them runs room sync, so a room catches up only where a test or a settlement makes it.
 
 // roomBehind reports whether service's room for artifactID stands behind the document's head.
 func roomBehind(t *testing.T, service *Service, artifactID string) bool {

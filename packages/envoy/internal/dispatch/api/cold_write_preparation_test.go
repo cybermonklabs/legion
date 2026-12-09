@@ -170,3 +170,120 @@ func TestACommentMarkAnchorPreparesItsColdDocumentOutsideTheTransaction(t *testi
 		t.Fatalf("cold marker comment anchor = %#v", comment.Anchor)
 	}
 }
+
+// lateMarkStore runs write once, on the first load of the armed room's room (Load): the load a
+// comment's wait for its browser's mark makes, outside the comment's transaction, to hear the
+// mark's update (docs' awaitMark). So the mark lands while that wait runs, as a browser's append
+// still in flight when its comment is posted lands.
+type lateMarkStore struct {
+	docs.VersionedStore
+	room  atomic.Pointer[string]
+	write func()
+}
+
+func (s *lateMarkStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	if armed := s.room.Load(); armed != nil && *armed == room && s.room.CompareAndSwap(armed, nil) {
+		go s.write()
+	}
+	return s.VersionedStore.Load(ctx, room)
+}
+
+// writeClosedIssueBrowserMark stands in for a browser that writes its comment mark into a closed
+// issue's document, which a comment's anchor writes there (docs.WithCommentMarks), committed in a
+// transaction of its own.
+func writeClosedIssueBrowserMark(database *store.Store, service *docs.Service, artifactID string, mark docs.MarkSpec, quote string) error {
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	if _, err := service.MarkQuote(docs.WithCommentMarks(joined), artifactID, mark, quote, nil); err != nil {
+		return err
+	}
+	return ledger.Commit(ctx)
+}
+
+// closedMarkIssue is an issue closed through its route whose spec has no room resident, on a
+// document service storing through what persisting makes, which waits markWait for a browser's
+// mark.
+func closedMarkIssue(t *testing.T, persisting func(*store.Store) docs.VersionedStore, markWait time.Duration) (http.Handler, *store.Store, *docs.Service, string, string) {
+	t.Helper()
+	var service *docs.Service
+	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+		service = docs.New(docs.Deps{
+			Store: database, Persistence: persisting(database), Settle: time.Hour, MarkWait: markWait,
+			Identity: headerIdentity(database),
+		})
+		t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+		return service
+	})
+	issue := createInteractionIssue(t, handler, "TEST", "Closed mark", "The quick brown fox")
+	closeIssue(t, handler, issue.Key)
+	if err := service.Evict(context.Background(), issue.PrimaryArtifactID); err != nil {
+		t.Fatalf("evict the spec's room: %v", err)
+	}
+	return handler, database, service, issue.Key, issue.PrimaryArtifactID
+}
+
+// A comment anchored to a browser's mark on a closed issue reads the mark from the stored document,
+// and the browser's append of it can still be on its way. The comment's transaction finds no mark
+// and waits for nothing under the issue's owner lock; the route waits for the mark outside every
+// transaction under the comment's own mark (docs.WithCommentMarks), which loads the document's
+// room owner-verified on the closed issue, as the comment's anchor does there. The mark that lands
+// meanwhile anchors the comment, answered 201 as a comment on a closed issue is, not 409
+// ISSUE_CLOSED.
+func TestACommentOnAClosedIssueAnchorsABrowserMarkThatLandsWhileItWaits(t *testing.T) {
+	t.Parallel()
+	var late *lateMarkStore
+	handler, database, service, key, artifactID := closedMarkIssue(t, func(database *store.Store) docs.VersionedStore {
+		late = &lateMarkStore{VersionedStore: docs.NewPgVersioned(database)}
+		return late
+	}, 30*time.Second)
+	written := make(chan error, 1)
+	late.write = func() {
+		written <- writeClosedIssueBrowserMark(database, service, artifactID, docs.MarkSpec{
+			Kind: docs.MarkComment, ID: "late-browser-mark", By: model.Actor{Kind: "user", ID: "alice"},
+		}, "quick")
+	}
+	late.room.Store(&artifactID)
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{
+		"body": "why", "anchor": map[string]any{"artifact": "spec", "mark_id": "late-browser-mark"},
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("comment on the closed issue's late browser mark: status=%d body=%s", created.Code, created.Body.String())
+	}
+	if err := testwait.Receive(t, "the browser mark's write", written); err != nil {
+		t.Fatalf("write the browser's mark: %v", err)
+	}
+	comment := decodeBody[model.Comment](t, created)
+	if comment.Anchor == nil || comment.Anchor.MarkID != "late-browser-mark" || comment.Anchor.Quote != "quick" {
+		t.Fatalf("the comment's anchor = %#v, want the late browser mark on quick", comment.Anchor)
+	}
+}
+
+// The same comment, whose browser's mark never reaches the store: the wait outside the transaction
+// ends with its time, and the comment is answered 409 ANCHOR_MISSING, which the browser's margin
+// recovers from by writing the mark again, as it was answered when the wait ran inside the
+// transaction - not 409 ISSUE_CLOSED, since a closed issue still takes a comment.
+func TestACommentOnAClosedIssueWhoseBrowserMarkNeverLandsIsAnchorMissing(t *testing.T) {
+	t.Parallel()
+	handler, database, _, key, _ := closedMarkIssue(t, func(database *store.Store) docs.VersionedStore {
+		return docs.NewPgVersioned(database)
+	}, 50*time.Millisecond)
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{
+		"body": "why", "anchor": map[string]any{"artifact": "spec", "mark_id": "ghost"},
+	}, "alice")
+	if created.Code != http.StatusConflict || !strings.Contains(created.Body.String(), `"code":"ANCHOR_MISSING"`) {
+		t.Fatalf("comment on a closed issue's missing browser mark: status=%d body=%s, want 409 ANCHOR_MISSING", created.Code, created.Body.String())
+	}
+	var comments int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from comments where issue_key = $1`, key).Scan(&comments); err != nil {
+		t.Fatalf("count comments: %v", err)
+	}
+	if comments != 0 {
+		t.Fatalf("the refused comment recorded %d comments", comments)
+	}
+}

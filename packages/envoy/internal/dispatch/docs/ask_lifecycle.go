@@ -181,22 +181,25 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 	if err != nil {
 		return nil, fmt.Errorf("list the issue's documents: %w", err)
 	}
-	// Discover the complete owner-locked list before the first operation can return stale.
-	// This only registers IDs; every fold/admission still runs after the caller rolls back.
-	for _, document := range documents {
-		preparedDocumentFor(ctx, document)
-	}
-	ctx = withLifecycleWrite(withOwnerVerified(ctx))
-	owner := artifactOwner{IssueKey: &issueKey}
-	var unindexed []BlockRef
+	// Every document the writes below reach, read under the owner's lock the caller holds, in the
+	// list's order and before the first of them can find its document stale, so one preparation
+	// outside the transaction reads them all (preparedDocumentFor). A retired document takes no
+	// write, so it is neither prepared nor written.
+	targets := documents[:0]
 	for _, document := range documents {
 		retired, err := retiredUnderOwnerLock(ctx, tx, document)
 		if err != nil {
 			return nil, fmt.Errorf("read whether document %s is retired: %w", document, err)
 		}
-		if retired {
-			continue
+		if !retired {
+			targets = append(targets, document)
+			preparedDocumentFor(ctx, document)
 		}
+	}
+	ctx = withLifecycleWrite(withOwnerVerified(ctx))
+	owner := artifactOwner{IssueKey: &issueKey}
+	var unindexed []BlockRef
+	for _, document := range targets {
 		marked, err := s.writeDocumentAskStates(ctx, tx, document, owner, given, actor, markUnindexed, twoBuilds)
 		if err != nil {
 			return nil, fmt.Errorf("write the ask states of document %s: %w", document, err)
@@ -897,12 +900,12 @@ const (
 // room whose stored history was replaced under it, which the settlement closes for a reload
 // (reloadReplacedRoom) and leaves owing its settlement, so the next attempt warms the room from
 // the head and settles every update. A room another envoy-dispatch process's append left behind
-// is caught up under the settlement's own lock (catchUpRoom), and that settlement goes on. A
-// settlement still short after its last attempt, or once ctx ends or the service stops, which no
-// further attempt would get past, is logged and returned, joined with the others: the document's
-// pending-settlement row keeps the debt, for the room's next load or the resumption
-// (RunSettlementResumption). The budget, the pause and each wait for the appends run on the
-// service's clock (Deps.Clock).
+// is caught up between the settlement's transactions (catchUpOutside), and that settlement goes on
+// in a fresh one. A settlement still short after its last attempt, or once ctx ends or the service
+// stops, which no further attempt would get past, is logged and returned, joined with the others:
+// the document's pending-settlement row keeps the debt, for the room's next load or the
+// resumption (RunSettlementResumption). The budget, the pause and each wait for the appends run
+// on the service's clock (Deps.Clock).
 //
 // It opens a transaction of its own for each settlement, which takes the issue's owner lock, so it
 // is refused inside a transaction: a joined context's, or, for a context the pool tracks, any

@@ -89,6 +89,10 @@ type liveWrite struct {
 	forkSeq    uint64
 	forkHold   *roomHold
 	cold       bool
+	// prepared is the document whose prepared read this write's cold fork took up (adoptPrepared),
+	// nil for every other fork: a fork an operation abandons is built again from what that
+	// preparation keeps (rebuildFork), never by a load of the store inside the transaction.
+	prepared *preparedDocument
 	// rebuilt says the transaction replaced the document's stored history (rebuildUpload,
 	// reseatRebuilt), whose fresh history is updates from rebuiltAt on: the store this
 	// transaction reads still holds the replaced history until it commits, so a fork built again
@@ -465,6 +469,12 @@ var errForkReleased = fmt.Errorf("%w: the transaction can no longer write this d
 // the room still stands at the read point, which forkPoint answers errForkReleased for, without
 // cloning the room it found elsewhere.
 //
+// A cold fork that took up its route's prepared read (adoptPrepared) is built again from that
+// read, which loads nothing inside the transaction: a copy of the base the preparation keeps once
+// an attempt has needed it (preparedDocument.keepBase), as a warm fork copies its room's replica.
+// Without one the attempt is stale, and its next preparation keeps the base, so the attempt
+// after it meets the same abandoned operation with the base in hand.
+//
 // The read point's own mark stays as the fork read left it (warmFork): the room has committed
 // nothing since that read, so a replica standing at the mark has consumed only this write's
 // published updates, which the rebuilt fork holds too. The replica's rendering does not survive,
@@ -477,6 +487,13 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 		// The transaction's stored history is its own rebuild's seed and what followed it; the
 		// store it reads still holds the history the seed replaces (reseatRebuilt).
 		fork, updates = crdt.New(forkOptions(write.clientID)...), write.updates[write.rebuiltAt:]
+	case write.prepared != nil:
+		base := write.prepared
+		if !base.stored || base.doc == nil {
+			base.keepBase = true
+			return nil, base.stale("an operation abandoned the fork the transaction took up from it")
+		}
+		fork = base.doc.Clone(forkOptions(write.clientID)...)
 	case write.cold:
 		loaded, err := s.persistence.Load(ctx, write.artifactID)
 		if err != nil {
@@ -571,7 +588,7 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 			return s.warmFork(write, live)
 		}
 		if prepared != nil && !prepared.stored {
-			return nil, prepared.stale("its room stands behind the stored head")
+			return nil, prepared.staleUnread("its room stands behind the stored head")
 		}
 	}
 	if prepared != nil {
@@ -672,6 +689,7 @@ func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) 
 		hold, point.cursor = &instance.hold, &instance.cursor
 	}
 	write.fork, write.point, write.forkSeq, write.forkHold, write.cold = fork, point, seq, hold, false
+	write.prepared = nil
 	write.forkedFrom, write.forkRead, write.forkMarkdown = weak.Make(live), read.mark, read.markdown
 	return fork, nil
 }
@@ -732,6 +750,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) (*
 	// read and typing into it (TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits) - and the
 	// agent's edit would answer 503 for a conflict Yjs resolves.
 	write.fork, write.point, write.forkSeq, write.cold = fork, roomPoint{}, 0, true
+	write.prepared = nil
 	// A cold fork was read from the store, with no room behind it, so nothing vouches for its
 	// rendering and no replica's state went into it: a margin write on it names no room
 	// (applyMargin) and its operations' renderings are never published (publishedRendering).
@@ -766,11 +785,20 @@ var ErrPreparationStale = errors.New("docs: the document state prepared before t
 // goroutine that runs the route reads or writes it: its preparation runs before each attempt's
 // transaction, and its uses inside that transaction, one after the other.
 //
-// A preparation loads no room and fails none: a document a room of this process holds is read
-// through that room, caught up outside the transaction where it stands behind the stored head
-// (readyRoom); every other is read from the store and decoded (loadPrepared), and the
-// transaction's reads take that read up in place of a room load or a load of the store. So a
-// request today's checks inside the transaction refuse has loaded no room and failed none.
+// A document a room of this process holds is read through that room, which the preparation
+// catches up to the stored head outside the transaction where it stands behind it (readyRoom): a
+// batch the room cannot take fails the room there, as the room's own follower fails it on the
+// same rows (catchUpRoom). Every other document is read from the store and decoded
+// (loadPrepared), which loads no room and fails none, and the transaction's reads take that read
+// up in place of a room load or a load of the store; a read that failed is answered by the
+// transaction's own read of the document, after the checks that come before it. The one room a
+// preparation loads is the room a browser's marker is waited for in (awaitMark), as the
+// transaction's own read of the marker loaded it, and only after an attempt passed every check
+// that comes before that read.
+//
+// What the preparation read, and the weight of the process's admission it holds for it (admit),
+// lasts until the transaction it serves ends (Ledger.endPreparation), not through what the route
+// does once that transaction has committed.
 type Preparation struct {
 	service   *Service
 	documents map[string]*preparedDocument
@@ -781,8 +809,9 @@ type Preparation struct {
 	// joined transaction whose read found it (preparedDocumentFor). Another transaction of the same
 	// request, one that begins once the attempt's own has committed, reads unprepared.
 	ledger *Ledger
-	// admitted stays held through the final transaction, including owner/writer/document waits.
-	// Stored bytes plus a per-document floor consume the existing process-wide read budget.
+	// admitted is the weight of the process's admission of prepared documents this preparation
+	// holds (admit), which it gives back before it waits for more (reserve) and once the
+	// transaction it serves ends (drop).
 	admitted int64
 }
 
@@ -791,7 +820,7 @@ type Preparation struct {
 // stamp names, or err, the failure that read met, which the transaction's read of the document
 // answers where it would have met it unprepared (preparedFailure). doc goes to the write whose
 // fork read takes it up (adoptPrepared), which owns it from then on, or is dropped: by a fork the
-// room serves instead, and with the preparation (Preparation.Release).
+// room serves instead, and when the transaction ends (Preparation.drop).
 type preparedDocument struct {
 	artifactID  string
 	needsStored bool
@@ -800,15 +829,24 @@ type preparedDocument struct {
 	stamp       DocumentStamp
 	err         error
 	verify      *preparedMark
+	// adopted says a fork of the transaction took the stored read up since the last preparation
+	// (adoptPrepared). keepBase says an attempt needed that fork again after an operation
+	// abandoned it (rebuildFork, staleUnread): from then on a fork takes up a copy of the read and
+	// the read stays, the base every rebuild of the fork copies, and admission weighs it twice.
+	adopted, keepBase bool
 }
 
-// preparedMark carries a marker wait out of the transaction that first missed it. The retry
-// performs the existing VerifyMark wait with no locks held, then checks the document anew.
+// preparedMark is a browser's marker a transaction's read missed (VerifyMark), which the next
+// preparation waits for outside every transaction (awaitMark). commentMarks says that read was
+// one of a comment's anchor operations (WithCommentMarks), so the wait reads what that read read
+// - a closed issue's stored document - under the same owner-verified mark. done says the wait has
+// run, so the read missing the marker again answers ErrAnchorMissing, as the wait inside the
+// transaction answered once its time ran out. The wait itself answers nothing.
 type preparedMark struct {
-	kind MarkKind
-	id   string
-	done bool
-	err  error
+	kind         MarkKind
+	id           string
+	commentMarks bool
+	done         bool
 }
 
 type preparationContextKey struct{}
@@ -828,7 +866,7 @@ func preparedDocumentFor(ctx context.Context, artifactID string) *preparedDocume
 		return nil
 	}
 	if prepared.ledger == nil {
-		prepared.ledger = ledger
+		prepared.ledger, ledger.preparation = ledger, prepared
 	} else if prepared.ledger != ledger {
 		return nil
 	}
@@ -848,6 +886,17 @@ func (d *preparedDocument) stale(why string) error {
 	return fmt.Errorf("%w: document %s: %s", ErrPreparationStale, d.artifactID, why)
 }
 
+// staleUnread is stale for a read that finds no stored read prepared. Where a fork of this
+// transaction took that read up already (adopted), an operation abandoned the fork and the
+// transaction needs it again, so the next preparation keeps the read as the fork's base
+// (keepBase), and the attempt after it does not meet this again.
+func (d *preparedDocument) staleUnread(why string) error {
+	if d.adopted {
+		d.keepBase = true
+	}
+	return d.stale(why)
+}
+
 // dropStored lets go of the document's stored read, which nothing then holds.
 func (d *preparedDocument) dropStored() {
 	d.stored, d.doc, d.stamp, d.err = false, nil, DocumentStamp{}, nil
@@ -857,9 +906,11 @@ func (d *preparedDocument) dropStored() {
 // and must roll back and return ErrPreparationStale without answering or publishing. Preparation
 // and discovery are then repeated outside its locks, with no attempt cap or new client refusal.
 // Other preparation failures are reported by the existing document operation, after its guards.
-// A caller already holding a transaction or pooled connection gets no preparation admission.
+// What a preparation read, and its admission, go when the transaction it served ends
+// (Ledger.endPreparation), and whatever is left when attempt returns. A caller already holding a
+// transaction or pooled connection gets no preparation admission.
 func (s *Service) WithPrepared(ctx context.Context, artifactIDs []string, attempt func(context.Context) error) error {
-	prepared, err := s.Prepare(ctx, artifactIDs)
+	prepared, err := s.prepare(ctx, artifactIDs)
 	if err != nil {
 		return err
 	}
@@ -876,14 +927,13 @@ func (s *Service) WithPrepared(ctx context.Context, artifactIDs []string, attemp
 	}
 }
 
-// Prepare prepares artifactIDs once, outside any transaction, for a caller that runs its
-// transaction on the context the preparation gives (Preparation.Context), prepares again where
-// that transaction returns ErrPreparationStale (Preparation.Again) before it runs the transaction
-// again, and releases the preparation once its last transaction has ended (Preparation.Release):
-// WithPrepared for a caller whose transaction is not one function of its own (api's writeIssue).
-// Only ctx's end is an error. A caller already inside a transaction, or holding a pooled
-// connection, gets a preparation of nothing, whose context is the caller's own.
-func (s *Service) Prepare(ctx context.Context, artifactIDs []string) (*Preparation, error) {
+// prepare prepares artifactIDs once, outside any transaction, for WithPrepared, which runs its
+// attempt on the context the preparation gives (Preparation.Context), prepares again where that
+// attempt returns ErrPreparationStale (Preparation.Again), and releases the preparation once its
+// last attempt has returned (Preparation.Release). Only ctx's end is an error. A caller already
+// inside a transaction, or holding a pooled connection, gets a preparation of nothing, whose
+// context is the caller's own.
+func (s *Service) prepare(ctx context.Context, artifactIDs []string) (*Preparation, error) {
 	if _, joined := txFromContext(ctx); joined || store.HoldsPooledConnection(ctx) {
 		return &Preparation{service: s}, nil
 	}
@@ -914,10 +964,14 @@ func (p *Preparation) Context(ctx context.Context) context.Context {
 	return context.WithValue(ctx, preparationContextKey{}, p)
 }
 
-// Again prepares each document, outside any transaction, as its last transaction left it asking:
-// a document whose room stands ready (readyRoom) is read through it, unless an earlier attempt
-// asked for its stored document; every other is read from the store under the process's admission
-// of prepared documents (admit, prepareStored). Only ctx's end stops it.
+// Again prepares each document, outside any transaction, as its last transaction left it asking.
+// It first gives back every read and all the admission the last preparation held (drop), and it
+// refuses a caller holding a transaction or a pooled connection (store.ErrNestedAcquire), so none
+// of its waits holds any of them. For each document it then waits out a browser's marker the last
+// transaction's read missed (awaitMark); a document whose room stands ready (readyRoom) is read
+// through it, unless an earlier attempt asked for its stored document; every other is read from
+// the store (loadPrepared) under the process's admission of prepared documents (admit). Only
+// ctx's end stops it.
 func (p *Preparation) Again(ctx context.Context) error {
 	if _, joined := txFromContext(ctx); joined || store.HoldsPooledConnection(ctx) {
 		return store.ErrNestedAcquire
@@ -926,27 +980,20 @@ func (p *Preparation) Again(ctx context.Context) error {
 		return nil
 	}
 	p.ledger = nil
+	p.drop()
 	s := p.service
-	// A changed history can need a larger grant. Release all old state before re-weighing or
-	// waiting: no retry waits for more admission while retaining its previous grant.
-	for _, d := range p.documents {
-		d.dropStored()
-	}
-	if s.reads != nil {
-		s.reads.releasePrepared(p.admitted)
-	}
-	p.admitted = 0
 	var stored []*preparedDocument
 	for _, artifactID := range p.order {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		d := p.documents[artifactID]
+		d.adopted = false
 		if mark := d.verify; mark != nil && !mark.done {
-			_, mark.err = s.VerifyMark(ctx, artifactID, mark.kind, mark.id)
+			s.awaitMark(ctx, artifactID, mark)
 			mark.done = true
-			if ctx.Err() != nil {
-				return ctx.Err()
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 		}
 		ready := false
@@ -957,7 +1004,6 @@ func (p *Preparation) Again(ctx context.Context) error {
 			}
 		}
 		if ready && !d.needsStored {
-			d.dropStored()
 			continue
 		}
 		stored = append(stored, d)
@@ -966,8 +1012,11 @@ func (p *Preparation) Again(ctx context.Context) error {
 		return err
 	}
 	for {
+		// Each read folds through the store's own bounded row buffer, spool and fold slots
+		// (LoadDocument); a stamp that moves after it is the transaction's to take up or refuse.
 		for _, d := range stored {
-			if err := p.prepareStored(ctx, d); err != nil {
+			s.loadPrepared(ctx, d)
+			if err := ctx.Err(); err != nil {
 				return err
 			}
 		}
@@ -983,49 +1032,65 @@ func (p *Preparation) Again(ctx context.Context) error {
 	}
 }
 
-// preparedWeightStatement is the bytes of the stored histories of the documents $1 names, the
-// weight their prepared reads are admitted by (Preparation.admit).
+// preparedWeightStatement is the weight the documents $1 names are admitted with once read
+// (Preparation.admit): each one's stored history's bytes, at least $3, times $2, how many copies
+// of its read the preparation holds.
 const preparedWeightStatement = `
-	select coalesce(sum(octet_length(update)), 0)::bigint from doc_updates where artifact_id = any($1::uuid[])`
+	select coalesce(sum(greatest(weighed.bytes, $3::bigint) * weighed.copies), 0)::bigint
+	from (
+		select d.copies, coalesce(sum(octet_length(u.update)), 0)::bigint as bytes
+		from unnest($1::uuid[], $2::int[]) with ordinality as d(artifact_id, copies, place)
+		left join doc_updates u on u.artifact_id = d.artifact_id
+		group by d.place, d.copies
+	) weighed`
 
-// admit reserves stored-history bytes, with a per-document concurrency floor, against the
-// process's existing read budget. A larger grant releases all old documents and admission before
-// waiting. A failed size query reserves the whole budget, so it cannot bypass admission.
+// admit reserves the preparation's weight of the process's admission of prepared documents
+// (documentReads.admitPrepared) for docs, the documents it is about to read from the store: each
+// one's stored history's bytes, at least preparedDocumentFloor, and twice that for one whose read
+// stays as a base beside the fork that copies it (keepBase). The stored bytes are a weight, not a
+// bound on the heap a decoded document holds, which is some multiple of them; how many documents
+// fold at once is the fold slots' bound (foldsAtOnce), not this one. A weight that cannot be read
+// reserves the whole of the admission, so a failed read cannot pass it.
 func (p *Preparation) admit(ctx context.Context, docs []*preparedDocument) error {
 	reads := p.service.reads
 	if reads == nil || len(docs) == 0 {
 		return nil
 	}
 	ids := make([]string, 0, len(docs))
+	copies := make([]int32, 0, len(docs))
 	for _, d := range docs {
-		ids = append(ids, d.artifactID)
+		held := int32(1)
+		if d.keepBase {
+			held = 2
+		}
+		ids, copies = append(ids, d.artifactID), append(copies, held)
 	}
 	rooms, err := p.service.store.Pool.Rooms()
 	if err != nil {
-		return p.reserve(ctx, reads.budget)
+		return p.reserve(ctx, reads.preparedBudget)
 	}
-	var bytes int64
-	if err := rooms.QueryRow(ctx, preparedWeightStatement, ids).Scan(&bytes); err != nil {
+	var weight int64
+	if err := rooms.QueryRow(ctx, preparedWeightStatement, ids, copies, int64(preparedDocumentFloor)).Scan(&weight); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return p.reserve(ctx, reads.budget)
+		return p.reserve(ctx, reads.preparedBudget)
 	}
-	return p.reserve(ctx, reads.preparedWeight(bytes, len(docs)))
+	return p.reserve(ctx, weight)
 }
 
-// reserve acquires the entire preparation's admission at once, never waiting while retaining
-// another part of it. This avoids cycles between multi-document mutations.
+// reserve holds weight of the process's admission of prepared documents for the preparation, at
+// most all of it (documentReads.preparedBudget), so a preparation heavier than that is admitted
+// alone rather than refused. It waits for the whole weight at once, and only once it has given
+// back every read and all the admission it held (drop), so no preparation waits holding a part of
+// what another one waits for.
 func (p *Preparation) reserve(ctx context.Context, weight int64) error {
 	reads := p.service.reads
+	weight = min(weight, reads.preparedBudget)
 	if weight <= p.admitted {
 		return nil
 	}
-	for _, d := range p.documents {
-		d.dropStored()
-	}
-	reads.releasePrepared(p.admitted)
-	p.admitted = 0
+	p.drop()
 	if err := reads.admitPrepared(ctx, weight); err != nil {
 		return err
 	}
@@ -1036,9 +1101,10 @@ func (p *Preparation) reserve(ctx context.Context, weight int64) error {
 // readyRoom brings live, artifactID's resident room, to the stored head outside any transaction,
 // as the transaction would otherwise do under the document's lock, catching it up through the
 // shared pool as the follower does, holding no lock (catchUpRoom). It reports whether the room then
-// holds the head the store stood at. It loads no room. A read that fails leaves the room to the
-// transaction, which meets the same failure where it would have met it unprepared; only ctx's end
-// is an error.
+// holds the head the store stood at. It loads no room. A batch the room cannot take fails the
+// room, as the follower's catch-up of the same rows fails it; a read that fails leaves the room to
+// the transaction, which meets the same failure where it would have met it unprepared. Only ctx's
+// end is an error.
 func (s *Service) readyRoom(ctx context.Context, artifactID string, live *crdt.Doc) (bool, error) {
 	head, err := s.readStoredHead(ctx, artifactID)
 	if err != nil {
@@ -1051,14 +1117,6 @@ func (s *Service) readyRoom(ctx context.Context, artifactID string, live *crdt.D
 		return false, ctx.Err()
 	}
 	return s.srv.GetDoc(artifactID) == live && s.roomHoldsHead(live, head), nil
-}
-
-// prepareStored uses the existing fold's bounded row buffer, spool and process-wide fold slots.
-// It never gathers an unbounded catch-up into a slice; a changed stamp is retried by the next
-// transaction outside its locks.
-func (p *Preparation) prepareStored(ctx context.Context, d *preparedDocument) error {
-	p.service.loadPrepared(ctx, d)
-	return ctx.Err()
 }
 
 // loadPrepared reads d's stored document with no transaction open: decoded once (LoadDocument),
@@ -1103,10 +1161,11 @@ func (s *Service) preparedFailure(d *preparedDocument, failRoom bool) error {
 	return fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 }
 
-// Release lets go of what the preparation still holds once its caller's last transaction has
-// ended: each stored read no fork took up, and its weight of the process's admission. A released
-// preparation serves no read (preparedDocumentFor). It may be called more than once.
-func (p *Preparation) Release() {
+// drop lets go of every stored read the preparation holds that no fork took up, and of its
+// weight of the process's admission, keeping what each document's next preparation needs
+// (needsStored, verify, keepBase): the transaction it served has ended (Ledger.endPreparation), or
+// it is about to read again (Again, reserve).
+func (p *Preparation) drop() {
 	for _, d := range p.documents {
 		d.dropStored()
 	}
@@ -1114,6 +1173,13 @@ func (p *Preparation) Release() {
 		p.service.reads.releasePrepared(p.admitted)
 	}
 	p.admitted = 0
+}
+
+// Release lets go of what the preparation still holds once its caller's last attempt has returned
+// (drop) and ends it: a released preparation serves no read (preparedDocumentFor) and prepares
+// nothing more (Again). It may be called more than once.
+func (p *Preparation) Release() {
+	p.drop()
 	p.active = false
 	p.documents, p.ledger = nil, nil
 }
@@ -1141,11 +1207,12 @@ const preparedRowsStatement = `
 // what d read - the head is at or past d's version, and the row at that version is the very row d
 // read there (or d read no row at all) - and the rows past d's version through the head, at most
 // budget bytes of them where budget is not negative, applied to d's document as one merged
-// update, left it parking nothing. It answers false where the history no longer extends d's, where
-// more than budget landed since, or where the rows read cannot be told to run to the head the
-// first read named (their last is not that head's row); a document the rows could not be applied
-// to cleanly is dropped. A compaction that folded rows below d's version leaves the row at it and
-// the state it reads as is. Only a read that fails is an error.
+// update, left it parking nothing it did not park before (parksMore): a stored history can park
+// an item already, which a load of it parks as well. It answers false where the history no longer
+// extends d's, where more than budget landed since, or where the rows read cannot be told to run
+// to the head the first read named (their last is not that head's row); a document the rows could
+// not be applied to cleanly is dropped. A compaction that folded rows below d's version leaves the
+// row at it and the state it reads as is. Only a read that fails is an error.
 func (s *Service) currentPrepared(ctx context.Context, q Queryer, d *preparedDocument, budget int64) (bool, error) {
 	var head DocumentStamp
 	var rowAt string
@@ -1180,11 +1247,12 @@ func (s *Service) currentPrepared(ctx context.Context, q Queryer, d *preparedDoc
 	if last != head {
 		return false, nil
 	}
+	parked := d.doc.PendingStats()
 	merged, err := mergeUpdates(updates)
 	if err == nil {
 		err = crdt.ApplyUpdateV1(d.doc, merged, nil)
 	}
-	if err != nil || parks(d.doc) {
+	if err != nil || parksMore(parked, d.doc.PendingStats()) {
 		d.dropStored()
 		return false, nil
 	}
@@ -1199,10 +1267,12 @@ func (s *Service) currentPrepared(ctx context.Context, q Queryer, d *preparedDoc
 // exactly as coldFork seats the document it loads. Where the preparation holds no stored read, or
 // one that cannot be brought there inside the transaction, the write gets ErrPreparationStale,
 // and nothing is loaded here. A failed read is the fork read's failure, as coldFork answers its
-// load's.
+// load's. The fork is the read itself, unless an earlier attempt needed the fork again after an
+// operation abandoned it (keepBase): then the fork is a copy and the read stays as the base a
+// rebuild of the fork copies (rebuildFork).
 func (s *Service) adoptPrepared(ctx context.Context, q Queryer, write *liveWrite, prepared *preparedDocument) (*crdt.Doc, error) {
 	if !prepared.stored {
-		return nil, prepared.stale("no stored document was prepared")
+		return nil, prepared.staleUnread("no stored document was prepared")
 	}
 	if prepared.err != nil {
 		return nil, s.preparedFailure(prepared, true)
@@ -1215,14 +1285,27 @@ func (s *Service) adoptPrepared(ctx context.Context, q Queryer, write *liveWrite
 		return nil, prepared.stale("its stored history moved past what the transaction catches up")
 	}
 	fork, loaded := prepared.doc, prepared.stamp.Version
-	prepared.doc, prepared.stored = nil, false
+	if prepared.keepBase {
+		fork = prepared.doc.Clone(forkOptions(write.clientID)...)
+	} else {
+		prepared.doc, prepared.stored = nil, false
+	}
+	prepared.adopted = true
 	// As coldFork: the fork's own client ID, the zero point, no replica behind it, and the hold of
 	// the stored updates through the head the read stands at.
 	write.clientID = fork.ClientID()
 	write.fork, write.point, write.forkSeq, write.cold = fork, roomPoint{}, 0, true
+	write.prepared = prepared
 	write.forkedFrom, write.forkRead, write.forkMarkdown = weak.Pointer[crdt.Doc]{}, forkReadMark{}, nil
 	write.forkHold = &roomHold{loaded: loaded}
 	return fork, nil
+}
+
+// parksMore reports whether a document parks more after an update than before it (PendingStats):
+// an item whose origin or predecessor it lacks, or a delete of an item it does not hold, that the
+// update added to what the document already parked.
+func parksMore(before, after crdt.PendingStats) bool {
+	return after.Items > before.Items || after.DeleteRanges > before.DeleteRanges
 }
 
 // preparedStoredTree is the tree of the stored document prepared, brought to the store's state as
@@ -1232,7 +1315,7 @@ func (s *Service) adoptPrepared(ctx context.Context, q Queryer, write *liveWrite
 // take up; the tree is a fresh read of it, the caller's.
 func (s *Service) preparedStoredTree(ctx context.Context, q Queryer, prepared *preparedDocument) (*pmdoc.Node, error) {
 	if !prepared.stored {
-		return nil, prepared.stale("no stored document was prepared")
+		return nil, prepared.staleUnread("no stored document was prepared")
 	}
 	if prepared.err != nil {
 		return nil, s.preparedFailure(prepared, false)
@@ -1657,7 +1740,7 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	write.finished = true
 	write.releaseFork()
 	write.updates, write.renderings, write.marginRooms = nil, nil, nil
-	write.shadow = nil
+	write.shadow, write.prepared = nil, nil
 	state := write.state
 	state.mu.Lock()
 	state.liveWriter = nil

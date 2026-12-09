@@ -224,12 +224,14 @@ func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch []byte) (a
 }
 
 // historyReplacedUnderLock reads, under the document's advisory lock, whether room's stored history
-// is replaced under live's cursor (historyReplaced), for the follower to confirm a verdict before
-// it closes the room. Read without the lock the verdict can be this process's own write between
-// its cursor advance and its commit - a live write records its versions on the cursor before it
-// commits (Ledger.takeRoomCursors), and so does settlement's own repair - which reads as a head
-// below the cursor; under the lock no such write is in flight. The follower calls it holding no
-// catch-up mutex, so the lock order (advisory lock, then that mutex) holds.
+// is replaced under live's cursor (historyReplaced), for the follower (closeReplaced) and a
+// settlement (catchUpOutside) to confirm a catch-up's verdict before they close the room. Read
+// without the lock the verdict can be this process's own write between its cursor advance and its
+// commit - a live write records its versions on the cursor before it commits
+// (Ledger.takeRoomCursors), and so does settlement's own repair - which reads as a head below the
+// cursor; under the lock no such write is in flight. Its callers hold no catch-up mutex, no
+// transaction and no lock of the document's owner, so the lock order (owner, advisory lock, then
+// that mutex) holds.
 func (s *Service) historyReplacedUnderLock(ctx context.Context, room string, live *crdt.Doc) (bool, error) {
 	cursor := s.cursorOf(live)
 	if cursor == nil {

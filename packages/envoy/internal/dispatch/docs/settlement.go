@@ -58,7 +58,10 @@ type settlement struct {
 	tx     pgx.Tx
 	// needsCatchUp ends the read-only attempt before waiting on the room's shared catch-up
 	// mutex or applying any remote history. The next attempt rechecks owner and document state.
+	// readCursor is what the room's cursor held when that attempt found it behind
+	// (catchUpOutside).
 	needsCatchUp bool
+	readCursor   int64
 	owner        artifactOwner
 	latest       latestVersionRow
 	// issueClosed is the document's issue row as this settlement's transaction read it under the
@@ -311,7 +314,7 @@ func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
 	// below do not read it again: that read would be a second pooled connection taken while
 	// this transaction holds one, which is what deadlocks the pool.
 	ctx = withOwnerVerified(ctx)
-	if step, outcome := settle.readLocked(ctx, parent); step != settleOn {
+	if step, outcome := settle.readLocked(ctx); step != settleOn {
 		return outcome
 	}
 	switch step, outcome := settle.applyStamp(ctx); step {
