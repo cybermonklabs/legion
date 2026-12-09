@@ -107,7 +107,10 @@ func TestARelayBackoffAfterARunWhosePullStalledKeepsItsDoubledWait(t *testing.T)
 	fake.Advance(silence)
 	// The pull's clock moves only while that stall is pending, read and begun under one hold of
 	// the fake's lock (SetWhen): a take reads the clock and arms its stall under two holds, so a
-	// move between them would leave a stall armed past the move, which nothing fires.
+	// move between them would leave a stall armed past the move, which nothing fires. The held
+	// request keeps the server silent, but a take can still loop once more: receive leaves its
+	// wake token behind when the take it signals had already found the expiry queued and
+	// returned it.
 	testwait.Until(t, "a move of the pull's clock while its stall is armed", func() (string, bool) {
 		armed, moved := pulls.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 			return now.Add(silence), slices.ContainsFunc(armed, stall.Equal)
