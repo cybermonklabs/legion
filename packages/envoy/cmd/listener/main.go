@@ -1445,6 +1445,12 @@ func main() {
 			log.Fatal(err)
 		}
 	}
+	// The profile server binds beside the API port, on its host, before either port is said to
+	// listen, so a port another program holds refuses the start (profile_server.go).
+	profileServer, err := startProfileServer(cfg.ProfileAddress, logger)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	// Shared state: deps stays nil until the durable consumer binds (/healthz reads it), v1Deps
 	// until /v1 opens (the list gauges read it).
@@ -2057,6 +2063,7 @@ func main() {
 	// to shutdownListener.
 	parts := listenerParts{
 		server:    server,
+		profile:   profileServer,
 		client:    client,
 		lane:      lane,
 		delivery:  delivery,
@@ -2456,12 +2463,14 @@ type listenerLoops struct {
 }
 
 // listenerParts are the parts of a started listener that shut down: server is the /v1 HTTP server,
-// client the main bus connection, lane the role lane, delivery the session-consumer connection,
-// relays the relay of its consumers (nil when it does not run), tasks the task relay, which
-// publishes on that connection too (nil when it does not run), sockets an edge listener's relay
-// sockets (nil on every other listener), and caches the KV caches whose watchers are retired last.
+// profile the profile server (nil when ENVOY_PROFILE_PORT is unset), client the main bus
+// connection, lane the role lane, delivery the session-consumer connection, relays the relay of
+// its consumers (nil when it does not run), tasks the task relay, which publishes on that
+// connection too (nil when it does not run), sockets an edge listener's relay sockets (nil on
+// every other listener), and caches the KV caches whose watchers are retired last.
 type listenerParts struct {
 	server   *http.Server
+	profile  *http.Server
 	client   *bus.Client
 	lane     roleLane
 	delivery *sessionDelivery
@@ -2540,12 +2549,17 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	//    publish a frame, have one acked on the session's done reply (onReply) or nak what it holds
 	//    (sessionRelays.stop). The task relay retires its watcher, which the drain below ends
 	//    (taskRelay.end).
-	// 3. HTTP server — stop accepting new requests, drain in-flight.
+	// 3. HTTP servers — the profile server closes at once, cutting off a profile in flight rather
+	//    than letting it delay the stop by the seconds it asked for; the /v1 server stops
+	//    accepting new requests and drains in-flight.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), stopHTTPGrace)
 	defer cancel()
 	parts.sockets.stop()
 	parts.relays.stop(shutdownCtx)
 	parts.tasks.stop()
+	if parts.profile != nil {
+		_ = parts.profile.Close()
+	}
 	if err := parts.server.Shutdown(shutdownCtx); err != nil {
 		logger.Warn("http shutdown error", slog.String("error", err.Error()))
 	}
