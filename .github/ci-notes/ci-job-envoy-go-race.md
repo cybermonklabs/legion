@@ -39,7 +39,7 @@ Both legs of the `envoy-go-race/store` unit install PostgreSQL 18's client for s
 The store test targets run the apply-order, down-file and seed checks under `--config=race`.
 The action passes `DISPATCH_MIGRATION_BASE` and explicit `DISPATCH_MIGRATION_HEAD` through `--test_env`, so both commit values are test inputs.
 The tests read those commits from the real checkout.
-The CI configuration disables test-result reuse with `--nocache_test_results`.
+Both store test targets carry `no-sandbox`, which `test_tags` (`bazel/sh/defs.bzl`) turns into `external`, so Bazel runs them on each invocation and serves no cached result for them.
 
 Store leg 1 runs the cold-migration command before the store tests and connection sampler use its Postgres service.
 It builds with `-race`, prints `go version -m` as build-mode evidence, and times `Store.Migrate` on an empty database on `ubuntu-24.04-arm`.
