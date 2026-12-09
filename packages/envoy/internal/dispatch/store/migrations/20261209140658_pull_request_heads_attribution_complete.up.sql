@@ -1,0 +1,27 @@
+-- 20261209140658_pull_request_heads_attribution_complete.up.sql
+--
+-- Whether the issue a pull_request_heads row credits was read from every attribution source the
+-- pull request has, so a reader can tell an issue a full read decided from one an incomplete write
+-- left standing.
+--
+--   attribution_complete  true where the write the row holds read every source
+--                         (delivery.PullRequestHead.AttributionComplete), false where it did not:
+--                         a payload that named no head repository, a commit-message read that
+--                         failed, or an envelope the listener cut. Such a write keeps the row's
+--                         issue_key and attribution_source as they stand (UpsertPullRequestHead),
+--                         and false says that a read of every source may credit another issue. A
+--                         write the event-time guard refuses, and a stamp of checked_at alone
+--                         (MarkPullRequestHeadChecked), leave it as it is.
+--
+-- Every row stored before this migration reads true, the column's default: no stored fact says
+-- which of them an incomplete write left, so a row stored incomplete before this release reads
+-- complete until its next write.
+--
+-- Adding a column with a constant default writes the catalog alone, so the statement holds
+-- pull_request_heads' ACCESS EXCLUSIVE lock for milliseconds and rewrites no row, `not null`
+-- included: every stored row reads as the default. The release before this one neither reads nor
+-- writes the column, and its upsert names its columns, so a row it inserts reads true and an update
+-- of its leaves the column as this release last wrote it. That release serves beside this one
+-- unchanged, and rolling back past this migration is an image rollback alone, with no down step
+-- (cmd/dispatch/README.md, "Database migrations").
+alter table pull_request_heads add column attribution_complete boolean not null default true;

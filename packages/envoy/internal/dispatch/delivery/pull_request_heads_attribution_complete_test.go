@@ -1,0 +1,101 @@
+package delivery
+
+import (
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+)
+
+// TestAnUpsertStoresWhetherItsAttributionIsComplete: the row stores the completeness of the write
+// it holds (attribution_complete). A complete write stores true, the insert and the update alike;
+// an incomplete one stores false, an insert included, and over a row a complete write credited it
+// keeps that issue and its source; a complete write over an incomplete row stores true again. A
+// write the event-time guard refuses leaves the row's completeness as it stands, in both
+// directions, and so does a stamp of checked_at alone (MarkPullRequestHeadChecked).
+func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 80)
+	other := seedHeadIssue(t, ctx, pool, 81)
+	broker := events.NewBroker()
+	first := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	second, third := first.Add(time.Minute), first.Add(2*time.Minute)
+
+	complete := func(number int, credited *string, source attributionSource, at time.Time) PullRequestHead {
+		head := attributedHeadRow(number, credited, source)
+		head.EventAt = &at
+		return head
+	}
+	// incomplete is the write an envelope whose commit messages could not be read makes: it
+	// credits nobody, carries no read time and says it did not read every source.
+	incomplete := func(number int, at time.Time) PullRequestHead {
+		head := attributedHeadRow(number, nil, sourceNone)
+		head.AttributionComplete, head.EventAt = false, &at
+		return head
+	}
+	write := func(why string, head PullRequestHead) {
+		t.Helper()
+		if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
+			t.Fatalf("%s: %v", why, err)
+		}
+	}
+	type row struct {
+		complete, checked bool
+		issue, source     string
+	}
+	read := func(number int) row {
+		t.Helper()
+		var got row
+		var credited *string
+		if err := pool.QueryRow(ctx, `
+			select attribution_complete, checked_at is not null, issue_key, attribution_source
+			from pull_request_heads where repo = 'acme/widgets' and number = $1
+		`, number).Scan(&got.complete, &got.checked, &credited, &got.source); err != nil {
+			t.Fatalf("read #%d: %v", number, err)
+		}
+		if credited != nil {
+			got.issue = *credited
+		}
+		return got
+	}
+	expect := func(why string, number int, want row) {
+		t.Helper()
+		if got := read(number); got != want {
+			t.Fatalf("after %s, #%d stores %+v, want %+v", why, number, got, want)
+		}
+	}
+
+	// #180 is written by turns: complete, then incomplete, then complete again.
+	write("the complete insert", complete(180, &issue, sourceTitleBody, first))
+	expect("the complete insert", 180, row{complete: true, issue: issue, source: string(sourceTitleBody)})
+
+	write("the incomplete write over the credited row", incomplete(180, second))
+	expect("the incomplete write over the credited row", 180, row{complete: false, issue: issue, source: string(sourceTitleBody)})
+
+	// A complete write older than the row: the event-time guard refuses it, so neither its issue
+	// nor its completeness reaches the row.
+	write("the refused complete write", complete(180, &other, sourceBranch, first))
+	expect("the complete write the event-time guard refused", 180, row{complete: false, issue: issue, source: string(sourceTitleBody)})
+
+	if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 180, time.Now()); err != nil {
+		t.Fatalf("stamp #180 checked: %v", err)
+	}
+	expect("the stamp of the incomplete row", 180, row{complete: false, checked: true, issue: issue, source: string(sourceTitleBody)})
+
+	write("the complete write over the incomplete row", complete(180, &other, sourceBranch, third))
+	expect("the complete write over the incomplete row", 180, row{complete: true, issue: other, source: string(sourceBranch)})
+
+	// An incomplete write older than the row: refused, so the row stays complete.
+	write("the refused incomplete write", incomplete(180, second))
+	expect("the incomplete write the event-time guard refused", 180, row{complete: true, issue: other, source: string(sourceBranch)})
+
+	if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 180, time.Now()); err != nil {
+		t.Fatalf("stamp #180 checked again: %v", err)
+	}
+	expect("the stamp of the complete row", 180, row{complete: true, checked: true, issue: other, source: string(sourceBranch)})
+
+	// #181's first write is incomplete: the insert stores false, not the column's default.
+	write("the incomplete insert", incomplete(181, first))
+	expect("the incomplete insert", 181, row{complete: false, source: string(sourceNone)})
+}

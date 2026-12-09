@@ -66,7 +66,8 @@ type PullRequestHead struct {
 	// AttributionComplete is whether IssueKey and AttributionSource come from a read of every
 	// source this pull request has, which is what decides whether the write may replace the
 	// attribution the row already holds. Only attributeHead can answer it, so the zero value is
-	// the careful one: a writer that does not set it deletes nobody's issue.
+	// the careful one: a writer that does not set it deletes nobody's issue. The row stores it as
+	// attribution_complete (UpsertPullRequestHead).
 	AttributionComplete bool
 	Title               string
 	URL                 string
@@ -200,6 +201,13 @@ func markHeadNotStored(err error) error {
 // keeping the stored pair costs it nothing.
 // A write that did read every source and found nobody is complete, and clears: GitHub's answer is
 // the whole truth about the row.
+//
+// The row stores the write's completeness (attribution_complete) under the guard every other
+// column is written under: a complete write stores true, and an incomplete one false beside the
+// issue it keeps, so a reader can tell an issue a full read decided from one an incomplete write
+// left standing. A write the guard refuses leaves it as it is, and so does a stamp of checked_at
+// alone (MarkPullRequestHeadChecked). A row stored before the column reads true (migration
+// 20261209140658).
 //
 // Every write replaces the row's read time with its own: checked_at becomes the time of the read
 // the write carries, and none where it carries none. A row with none is unread, and the reconcile
@@ -670,6 +678,8 @@ const unparkLinkedRead = `
 // upsertHeadQuery is upsertHeadRow's statement: its parameters are the head's columns in the
 // order of the insert, then $13 the attribution's completeness, $14 AttributionRuleVersion, $15
 // and $16 the merge commit and time, and $17 whether the state is an event's copy (FromEvent).
+// The row stores $13 itself as attribution_complete, the write's own under the guard, beside the
+// issue and the source that $13 decides.
 //
 // Besides the event-time guard, it refuses any write that says a merged row is not merged. A merge
 // is final and every later event and read says merged, so such a write is from before the merge:
@@ -680,13 +690,15 @@ const unparkLinkedRead = `
 var upsertHeadQuery = `
 	with written as (insert into pull_request_heads as stored (
 		repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
-		title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at
+		title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at,
+		attribution_complete
 	)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16, $13)
 	on conflict (repo, number) do update set
 		(` + headLaidColumns + `) = (` + strings.Join(upsertHeadRules, ", ") + `),
 		attribution_source = case when $13::boolean
 			then excluded.attribution_source else stored.attribution_source end,
+		attribution_complete = excluded.attribution_complete,
 		title = excluded.title,
 		url = excluded.url
 	where ` + upsertHeadGuard + `
@@ -1660,7 +1672,9 @@ const stampPullRequestHeadChecked = `
 // does not hold the batch every pass. It stamps attribution_rule with it, from the constant and
 // not from a parameter, since the row the caller could not read is one the current rule has now
 // been offered: that is the same bound the refresh carries, and without it a merged row credited
-// to nobody whose pull request is gone would come back to the merged arm every pass for ever.
+// to nobody whose pull request is gone would come back to the merged arm every pass for ever. It
+// reads no attribution, so it leaves the row's issue and its attribution_complete as the last
+// write left them (UpsertPullRequestHead).
 func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull string, number int, now time.Time) error {
 	_, err := pool.Exec(ctx, stampPullRequestHeadChecked, repoFull, number, now, AttributionRuleVersion)
 	if err != nil {
