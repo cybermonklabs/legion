@@ -856,6 +856,7 @@ var (
 	FullMemberMissing      = Condition{"caller is not a full member"}
 	MemberInputInvalid     = Condition{"member email or kind is invalid"}
 	MemberStillOwns        = Condition{"member still owns a project or access group"}
+	RegistrationMissing    = Condition{"no administrator's registration of the member stands"}
 	AccessOwnerNotAllowed  = Condition{"new access owner is not a signed-in full member"}
 	PrivateVisibilityOff   = Condition{"private project visibility is not enabled"}
 	ProjectAccessNotOwned  = Condition{"caller does not own the project"}

@@ -78,6 +78,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	default:
 		return bootConfig{}, fmt.Errorf("DISPATCH_PARENT_STATUS_RULE=%q (expected on, off or unset)", rule)
 	}
+	if boot.SignInWorkspaceDomains, err = oidc.ParseWorkspaceDomains("DISPATCH_SIGNIN_WORKSPACE_DOMAINS", env.get("DISPATCH_SIGNIN_WORKSPACE_DOMAINS")); err != nil {
+		return bootConfig{}, err
+	}
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	if err := checkSignInSettings(boot, identityMode); err != nil {
 		return bootConfig{}, err

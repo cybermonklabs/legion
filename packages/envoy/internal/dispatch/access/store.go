@@ -32,6 +32,7 @@ var (
 	ErrSlackChannelsFull  = fmt.Errorf("a project names at most %d Slack channels", MaxSlackChannels)
 	ErrGroupsPerOwnerFull = fmt.Errorf("an owner holds at most %d groups", model.MaxGroupsPerOwner)
 	ErrSlackChannelShared = errors.New("a Slack channel belongs to one closing or private project")
+	ErrNotRegistered      = errors.New("no admin's registration stands for this person")
 )
 
 // The bounds of an access list and of a group.
@@ -118,10 +119,15 @@ func (e *MemberOwns) Message(sees func(string) bool, listsGroups bool) string {
 		". Give these projects or groups to another full member first."
 }
 
-// SetMemberKind registers an email or changes its membership. It reports whether it wrote a row.
-// The transaction must see all projects, not only the acting admin's. A change of a person's kind,
-// and a person registered limited, writes limited-members to bucket before the transaction
-// commits.
+// SetMemberKind registers an email or changes its membership. Every call records the registration
+// (people.registered_at, kept where one stands), which invites the person to sign in from outside
+// the Workspace under Google sign-in with a domain (Invited): a new row, a change of kind, a call
+// naming the kind the row holds, and a call on a signed-in row. It reports whether it wrote a row:
+// a call that finds the kind the same and the registration standing writes nothing. Registering an
+// already-limited owner at that kind keeps their ownership; changing a full owner to limited is
+// refused. The transaction must see all projects, not only the acting admin's. A change of a
+// person's kind, and a new person registered limited, writes limited-members to bucket before the
+// transaction commits.
 func SetMemberKind(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, email string, kind model.MemberKind) (model.Member, bool, error) {
 	login, err := PersonPrincipal(email)
 	if err != nil {
@@ -132,17 +138,13 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, email st
 	}
 	var publicProjects []string
 	if kind == model.MemberRestricted {
-		if err := store.LockMachineLoginApprovals(ctx, tx, login); err != nil {
-			return model.Member{}, false, err
-		}
-		publicProjects, err = lockDowngradeProjects(ctx, tx, login)
-		if err != nil {
+		if publicProjects, err = lockForDowngrade(ctx, tx, login); err != nil {
 			return model.Member{}, false, err
 		}
 	}
 	answer := model.Member{Email: login, MemberKind: MemberKindLabel(kind)}
 	inserted, err := tx.Exec(ctx, `
-		insert into people (email, member_kind, signed_in_at) values ($1, $2, null)
+		insert into people (email, member_kind, signed_in_at, registered_at) values ($1, $2, null, now())
 		on conflict (email) do nothing
 	`, login, kind)
 	if err != nil {
@@ -150,36 +152,26 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, email st
 	}
 	if inserted.RowsAffected() == 0 {
 		var previous model.MemberKind
-		if err := tx.QueryRow(ctx, `select member_kind, `+store.PersonSignedInFilterSQL+` from people where email = $1 for update`, login).Scan(&previous, &answer.SignedIn); err != nil {
+		var registered bool
+		if err := tx.QueryRow(ctx, `select member_kind, registered_at is not null, `+store.PersonSignedInFilterSQL+` from people where email = $1 for update`, login).Scan(&previous, &registered, &answer.SignedIn); err != nil {
 			return model.Member{}, false, fmt.Errorf("lock a member's row: %w", err)
 		}
-		if kind == model.MemberRestricted {
-			// Use a fresh snapshot after taking the row lock: a grant may have committed
-			// while we waited, including one for a project outside our initial lock set.
-			var owned MemberOwns
-			if err := tx.QueryRow(ctx, `
-				select array(select key from projects where owner = $1 order by key),
-					array(select name from access_groups where owner = $1 order by name)
-			`, login).Scan(&owned.Projects, &owned.Groups); err != nil {
-				return model.Member{}, false, fmt.Errorf("read a member's projects and groups: %w", err)
-			}
-			if len(owned.Projects) > 0 || len(owned.Groups) > 0 {
-				return model.Member{}, false, &owned
+		if kind == model.MemberRestricted && previous != kind {
+			if err := refuseOwner(ctx, tx, login); err != nil {
+				return model.Member{}, false, err
 			}
 		}
-		if previous == kind {
+		if previous == kind && registered {
 			return answer, false, nil
 		}
-		if _, err := tx.Exec(ctx, `update people set member_kind = $2 where email = $1`, login, kind); err != nil {
-			return model.Member{}, false, fmt.Errorf("write a person's member kind: %w", err)
+		if _, err := tx.Exec(ctx, `update people set member_kind = $2, registered_at = coalesce(registered_at, now()) where email = $1`, login, kind); err != nil {
+			return model.Member{}, false, fmt.Errorf("register a member: %w", err)
 		}
-		// One of the two kinds is the limited one, so every change of a kind changes
-		// limited-members. It is written before recordDowngradeLosses, which takes
-		// store.RecordReachedProjects' lock, the last advisory lock of the write.
-		if err := bucket.rewrite(ctx, tx, bucketChange{limited: true}); err != nil {
-			return model.Member{}, false, err
+		if previous == kind {
+			// The registration alone is new, which changes what no one sees.
+			return answer, true, nil
 		}
-		if err := recordDowngradeLosses(ctx, tx, login, kind, publicProjects); err != nil {
+		if err := kindChanged(ctx, tx, bucket, login, kind, publicProjects); err != nil {
 			return model.Member{}, false, err
 		}
 	} else if kind == model.MemberRestricted {
@@ -191,6 +183,113 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, email st
 		return model.Member{}, false, err
 	}
 	return answer, true, nil
+}
+
+// RemoveRegistration removes an admin's registration of email: it is what an admin's DELETE of a
+// member writes. A row no sign-in stamped goes. A signed-in row stays, with no registration and the
+// member kind named by kind, the one a sign-in gives with no registration, written as SetMemberKind
+// writes a change of kind. It takes its locks in the order every access write takes them, as
+// SetMemberKind's restricting write does (lockForDowngrade), then email's row for update, and
+// decides from the locked row: no row, or a row with no registration, is ErrNotRegistered. When
+// what it leaves is no full member, a deleted row or a limited one, and email owns a project or a
+// group, it refuses with a *MemberOwns, which matches ErrMemberOwns. Every refusal changes nothing.
+// Each change of who is limited writes limited-members to bucket before the transaction commits.
+// The transaction must see all projects, not only the acting admin's.
+func RemoveRegistration(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, email string, kind model.MemberKind) error {
+	login, err := PersonPrincipal(email)
+	if err != nil {
+		return err
+	}
+	if kind != model.MemberFull && kind != model.MemberRestricted {
+		return ErrMemberKindInput
+	}
+	publicProjects, err := lockForDowngrade(ctx, tx, login)
+	if err != nil {
+		return err
+	}
+	var previous model.MemberKind
+	var registered, signedIn bool
+	err = tx.QueryRow(ctx, `select member_kind, registered_at is not null, `+store.PersonSignedInFilterSQL+` from people where email = $1 for update`, login).Scan(&previous, &registered, &signedIn)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotRegistered
+	}
+	if err != nil {
+		return fmt.Errorf("lock a member's row: %w", err)
+	}
+	if !registered {
+		return ErrNotRegistered
+	}
+	if !signedIn || kind == model.MemberRestricted {
+		if err := refuseOwner(ctx, tx, login); err != nil {
+			return err
+		}
+	}
+	if !signedIn {
+		if _, err := tx.Exec(ctx, `delete from people where email = $1`, login); err != nil {
+			return fmt.Errorf("delete a registered member no sign-in stamped: %w", err)
+		}
+		if previous == model.MemberRestricted {
+			if err := bucket.rewrite(ctx, tx, bucketChange{limited: true}); err != nil {
+				return err
+			}
+		}
+		return store.AnnounceAccessChange(ctx, tx)
+	}
+	if _, err := tx.Exec(ctx, `update people set member_kind = $2, registered_at = null where email = $1`, login, kind); err != nil {
+		return fmt.Errorf("remove a member's registration: %w", err)
+	}
+	if previous == kind {
+		// The registration alone went, which changes what no one sees.
+		return nil
+	}
+	if err := kindChanged(ctx, tx, bucket, login, kind, publicProjects); err != nil {
+		return err
+	}
+	return store.AnnounceAccessChange(ctx, tx)
+}
+
+// lockForDowngrade takes the locks a write that may make login a limited member takes before
+// login's people row, in the order every access write takes them: login's machine-login approval
+// lock, then the owner locks of the public projects and the projects login owns
+// (lockDowngradeProjects). It answers the public projects, which the downgrade can take away.
+func lockForDowngrade(ctx context.Context, tx pgx.Tx, login string) ([]string, error) {
+	if err := store.LockMachineLoginApprovals(ctx, tx, login); err != nil {
+		return nil, err
+	}
+	return lockDowngradeProjects(ctx, tx, login)
+}
+
+// refuseOwner answers a *MemberOwns naming the projects and groups login owns, nil when it owns
+// none, read after login's row lock in a fresh snapshot: a grant may have committed while the
+// write waited, one for a project outside its lock set included.
+func refuseOwner(ctx context.Context, tx pgx.Tx, login string) error {
+	var owned MemberOwns
+	if err := tx.QueryRow(ctx, `
+		select array(select key from projects where owner = $1 order by key),
+			array(select name from access_groups where owner = $1 order by name)
+	`, login).Scan(&owned.Projects, &owned.Groups); err != nil {
+		return fmt.Errorf("read a member's projects and groups: %w", err)
+	}
+	if len(owned.Projects) > 0 || len(owned.Groups) > 0 {
+		return &owned
+	}
+	return nil
+}
+
+// kindChanged writes what a change of login's member kind to kind changes beside the row, which the
+// caller wrote under its row lock, taken after lockForDowngrade's locks where kind is the limited
+// one. One of the two kinds is the limited one, so every change of a kind changes limited-members,
+// which it writes to bucket before recordDowngradeLosses, whose store.RecordReachedProjects takes
+// the last advisory lock of the write. A change to limited records each of public, the public
+// projects the caller locked, that login no longer sees.
+func kindChanged(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, login string, kind model.MemberKind, public []string) error {
+	if err := bucket.rewrite(ctx, tx, bucketChange{limited: true}); err != nil {
+		return err
+	}
+	if kind != model.MemberRestricted {
+		return nil
+	}
+	return recordDowngradeLosses(ctx, tx, login, kind, public)
 }
 
 // recordDowngradeLosses records projects the member no longer sees and revokes machine logins
@@ -249,10 +348,12 @@ func lockDowngradeProjects(ctx context.Context, tx pgx.Tx, login string) ([]stri
 // (store.LockMachineLoginApprovals), then a group's name (LockGroupName), then the project's owner
 // lock (store.LockOwner), then the people rows. Grants take the prospective owner's row for share.
 // Removals take the people who lose their last grant for share, even if they are full members.
-// A downgrade takes no group lock and locks its member's row for update. It either commits before
-// a grant or removal checks the kind, or waits for that write to commit. A removal waits on
-// approval locks before taking group or project locks, so an approval waiting on the broker holds
-// up no project write.
+// A downgrade takes no group lock and locks its member's row for update, and so do an invited
+// sign-in (PrepareInvitedMember) and the removal of a registration (RemoveRegistration), which take
+// its locks (lockForDowngrade) whether or not the locked row then changes a kind. Each either
+// commits before a grant or removal checks the kind, or waits for that write to commit. A removal
+// waits on approval locks before taking group or project locks, so an approval waiting on the
+// broker holds up no project write.
 // It waits only for people that a preliminary read identifies as owing a revocation. The write
 // reads again under the project lock. If it finds another person owes a revocation, it takes that
 // person's approval lock without waiting (store.RecordMachineLoginRevocation) or refuses the write.

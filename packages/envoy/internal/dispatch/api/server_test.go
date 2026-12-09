@@ -383,6 +383,10 @@ type testServerOptions struct {
 	// system store, which the bucket settles on; nil is access.NoBucket, which writes nothing, as
 	// every test but the ones that write the bucket on a hub of their own runs.
 	privateBucket func(system *store.Store) *access.Bucket
+	// registrationKind is Deps.RegistrationKind, the kind a sign-in gives an address no
+	// administrator registered, which a removal of a registration leaves; nil is full for every
+	// address, as a server whose sign-in admits by no domain answers.
+	registrationKind func(email string) model.MemberKind
 	// questionMapETagKeys overrides the derived AES-256 keys for question-map ETags. Nil uses
 	// testSigningKey.Derive(QuestionMapETagKeyInfo).
 	questionMapETagKeys [][]byte
@@ -593,6 +597,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
 		Admins:           options.admins,
 		AccessAccounts:   options.accessAccounts,
+		RegistrationKind: options.registrationKind,
 		NewIssueLabel:    options.newIssueLabel,
 		NewIssueSession:  options.newIssueSession,
 		SpecForm:         specFormOn(t, options.specRoots, origins, documentService),

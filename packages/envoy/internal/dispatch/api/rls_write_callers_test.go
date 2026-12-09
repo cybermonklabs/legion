@@ -643,6 +643,7 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 		return actorRequest{path: map[string]string{"name": newAccessGroup(t, sweep, accessOwner(sweep))}}
 	})))
 	both(http.MethodPut, "/members/{email}", accessScope(fromTour("PUT /api/v2/members/{email}")))
+	both(http.MethodDelete, "/members/{email}", accessScope(fromTour("DELETE /api/v2/members/{email}")))
 
 	visibility := accessScope(onSetup(func(t *testing.T, sweep *actorSweep, who string) actorRequest {
 		return actorRequest{path: map[string]string{"key": newAccessProject(t, sweep, who)}, body: map[string]any{"visibility": "public"}}
@@ -732,7 +733,7 @@ func callerRefusals() map[string]map[string]callerRefusal {
 		"PUT /api/v1/issues/{key}/role-holders", "PUT /api/v2/issues/{key}/role-holder-set", "PUT /api/v2/issues/{key}/role-holder-session-set")
 	refuse(person, http.StatusForbidden, resultsOnlyWhy, "POST /api/v1/projects/{key}/results")
 	refuse(person, http.StatusForbidden, "only a deployment administrator can manage members: requireAdmin refuses callers outside the admin list 403 ADMIN_REQUIRED",
-		"PUT /api/v1/members/{email}", "PUT /api/v2/members/{email}")
+		"PUT /api/v1/members/{email}", "PUT /api/v2/members/{email}", "DELETE /api/v1/members/{email}", "DELETE /api/v2/members/{email}")
 	limited := map[string]callerRefusal{}
 	refuse(limited, http.StatusNotFound, "a priority belongs to the deployment and to no project her list names, so the visibility rule keeps it from a limited member "+
 		"(priority_nodes' policy passes an open viewer alone): her write of one answers as a priority no one wrote",

@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "bustest.go",
         "narrow.go",
+        "private_projects.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/bus/bustest",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -13,6 +14,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/privatebucket",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

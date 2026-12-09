@@ -1360,9 +1360,12 @@ an older image exits 1 when it is given no `DISPATCH_SIGNIN_*` setting, so the a
 start.
 
 `publicOrigin`, unset by default, is Dispatch's canonical address where the deployment serves it from an entrance of its own, such as a Google load balancer, which the deployment builds.
-It is an `https` origin written as a browser writes it, under the rule the `outsideOrigin` paragraph below states for that origin (a trailing slash is trimmed), and it is the `url` output and the app's `DISPATCH_SERVER_URL`.
-With the sign-in group its host must be one Google takes in a redirect URI, as `outsideOrigin`'s must, and the Google client lists `<publicOrigin>/auth/callback`.
-Without the tailnet group the component builds what the sandbox builds and requires `natsInCluster`, refuses `frontDoorReplicas` and `frontDoorPdbMinAvailable`, as the sandbox does, and takes the sign-in group, `signInWorkspaceDomains`, `signInOutside`, `outsideOrigin` and `signInPasskey` as it takes them beside the front door.
+It is an `https` origin written as a browser writes it, and it is the `url` output and the app's `DISPATCH_SERVER_URL`.
+Written as a browser writes it, it has a lowercase scheme, no `:443`, a port (if any) of 1 to 65535 with no leading zero, and no path, user, query or fragment (a trailing slash is trimmed).
+Its host ends in a number only if it is an IPv4 address in its canonical form, and has every label a lowercase DNS label that, where `--` is its third and fourth characters, is an `xn--` label the IDNA lookup profile takes: RFC 5890 section 2.3.1 reserves that form, public certificate authorities refuse to issue for its labels that do not begin with `xn--`, and an `xn--` label that profile refuses is a Fake A-label.
+Dispatch compares the `Origin` a browser sends with it as a string, so another spelling of the same origin is refused rather than rewritten.
+With the sign-in group its host must also be one Google takes in a redirect URI, since the Google client lists `<publicOrigin>/auth/callback`: the component refuses a raw IP address, and a host whose top-level domain is not on the public suffix list, a single label among them ([Redirect URI validation rules](https://developers.google.com/identity/protocols/oauth2/web-server)).
+Without the tailnet group the component builds what the sandbox builds and requires `natsInCluster`, refuses `frontDoorReplicas` and `frontDoorPdbMinAvailable`, as the sandbox does, and takes the sign-in group and `signInWorkspaceDomains` as it takes them beside the front door.
 `allowedNamespaces` is optional there: the entrance forwards to the app's Service `<hostname>` on port 8766, or straight to the app's pods, labelled `app=<hostname>`, through a network endpoint group of that Service.
 
 Beside the tailnet group, `publicOrigin` is the canonical address too, and the front door's name, `https://<hostname>.<tailnetDnsName>`, is a served address, the first entry of `DISPATCH_SERVED_ORIGINS`.
@@ -1392,13 +1395,12 @@ So a former address passes no cookie check, no sign-in and no proof check, and t
 
 No two of the canonical address, the front door's name, `servedOrigins` and `formerOrigins` share a host, compared by name at any port, as Dispatch compares them when it starts.
 Dispatch refuses to start on each such pair, and on an entry spelt otherwise, so the component refuses each of them first, naming the input it resolves later, and renders no pod with a setting that stops it.
-`outsideOrigin` keeps the rule of its own that its paragraph below states.
 Each list is refused beside `clusterOnly`, as every input that configures Dispatch is, and an entry that holds an nkey seed is refused without echoing it.
 With both unset, and no `publicOrigin` beside the front door, the component renders exactly what it rendered before they existed.
 An `envoyImage` whose `envoy-dispatch` predates the two settings ignores them, and serves its canonical address alone.
 
 `trustedProxyRanges`, unset by default, lists the proxies whose `X-Forwarded-For` Dispatch trusts, such as an internal Application Load Balancer's proxy-only subnet.
-It renders `DISPATCH_TRUSTED_PROXY_RANGES` on the app's container, the entries comma-joined in the order given, in every mode that runs the app, after `DISPATCH_SERVER_URL`, the two address lists, `DISPATCH_OUTSIDE_ORIGIN` and `DISPATCH_SIGNIN_PASSKEY` where those render.
+It renders `DISPATCH_TRUSTED_PROXY_RANGES` on the app's container, the entries comma-joined in the order given, in every mode that runs the app, after `DISPATCH_SERVER_URL` and the two address lists where those render.
 For a request whose connection comes from inside a listed range, Dispatch takes the client address that the proxy appended, the second entry from the right of the one `X-Forwarded-For` line, and an IPv6 client by its /64.
 That address keys the broker token's introspection limit and is the `address` of the request's log line.
 A request from such a proxy whose header the proxy could not have written is answered `400 FORWARDED_FOR_INVALID` (`packages/envoy/cmd/dispatch/README.md`, `DISPATCH_TRUSTED_PROXY_RANGES`).
@@ -1451,9 +1453,8 @@ is refused without echoing it. It needs `publicOrigin`, the origin that load bal
 `signInDomain`, the Workspace domain whose accounts may use Dispatch, which Dispatch holds the
 token's `hd` claim to.
 The component refuses it beside the tailnet inputs, since the front door would serve Dispatch at its tailnet name too, where no request carries IAP's signed header.
-It refuses `signInClientId`, `signInClientSecret`, `signInWorkspaceDomains`,
-`signInOutside`, `signInPasskey` and `outsideOrigin`, since IAP signs a person in and a browser
-reaches Dispatch through it alone. It renders `DISPATCH_IDENTITY=iap`,
+It refuses `signInClientId`, `signInClientSecret` and `signInWorkspaceDomains`, since IAP signs a
+person in and a browser reaches Dispatch through it alone. It renders `DISPATCH_IDENTITY=iap`,
 `DISPATCH_IAP_AUDIENCE=<iapAudience>` and `DISPATCH_SIGNIN_DOMAIN=<signInDomain>` on the app's
 container, in the place the sign-in variables hold, right before `DISPATCH_SERVER_URL`, and no
 other `DISPATCH_SIGNIN_*` variable; the Secret
@@ -1470,77 +1471,20 @@ without a header IAP signed for `iapAudience` is refused by that check, and noth
 app refuses it first. Keep `allowedNamespaces` to the namespaces whose pods call Dispatch, and
 `loadBalancerSourceRanges` to the load balancer's own ranges; a `/0` range is refused.
 
-`outsideOrigin` and `signInOutside`, both unset by default, are the component's part of sign-in
-for people from outside the company. Neither is in a group, and with both unset the component
-renders exactly what it rendered before they existed.
-`outsideOrigin` is another origin Dispatch
-is reached at: an `https` origin written as a browser writes it, with a lowercase scheme, no
-`:443`, a port (if any) of 1 to 65535 with no leading zero, and no path, user, query or fragment
-(a trailing slash is trimmed). Its host is not the front door's `<hostname>.<tailnetDnsName>`,
-ends in a number only if it is an IPv4 address in its canonical form, and has every label a
-lowercase DNS label that, where `--` is its third and fourth characters, is an `xn--` label the
-IDNA lookup profile takes: RFC 5890 section 2.3.1 reserves that form, public certificate
-authorities refuse to issue for its labels that do not begin with `xn--`, and an `xn--` label that
-profile refuses is a Fake A-label. Dispatch compares the `Origin` a
-browser sends with it as a string, so another spelling of the same origin is refused rather than
-rewritten. It renders `DISPATCH_OUTSIDE_ORIGIN=<outsideOrigin>` on the app's container, right
-after `DISPATCH_SERVER_URL` and the address lists that render after it, and nothing else.
-Whatever serves that origin and forwards it to the
-app's Service on port 8766 is the deployment's to build, whatever way the people it serves come
-in by; if it runs in this cluster, name its namespace in `allowedNamespaces`, which admits that
-namespace's pods to port 8766 and nothing else. With `outsideOrigin` and the sign-in inputs set,
-and `signInPasskey` unset, the Google client `signInClientId` names must list the rendered
-`DISPATCH_OUTSIDE_ORIGIN` followed by `/auth/callback` as an authorized redirect URI, beside
-`https://<hostname>.<tailnetDnsName>/auth/callback`. So with the sign-in inputs the component
-also refuses a host Google refuses there: a raw IP address, and one whose top-level domain is not
-on the public suffix list, a single label among them ([Redirect URI validation
-rules](https://developers.google.com/identity/protocols/oauth2/web-server)). With `signInPasskey`
-the client lists no callback at that origin, and the check stays for the reason the
-`signInPasskey` paragraph below gives.
-`signInOutside: true` renders `DISPATCH_SIGNIN_OUTSIDE=1` right after `DISPATCH_SIGNIN_DOMAIN`,
-which lets a verified Google account outside `signInDomain` sign in as a restricted member while
-some project's owner or access list names its email directly, never through a group; with it,
-that client's OAuth consent screen's audience must be External, since an Internal one admits no
-account outside the organization. Both inputs need the tailnet group or `publicOrigin`, so the
-sandbox refuses each by name, and `signInOutside` needs the sign-in group too, refused without it
-with the clause naming each sign-in input still unset.
-Without the tailnet group the outside origin's host is not `publicOrigin`'s, as beside the front door it is not the front door's.
-An `envoyImage` whose `envoy-dispatch` predates the two
-settings ignores both, as it ignores every variable its settings table
-(`packages/envoy/cmd/dispatch/settings_<feature>.go`) does not list.
+For Google sign-in with cookie identity, use a Google web client whose OAuth consent screen is External.
+A Workspace account needs an ID token whose `hd` matches `signInDomain` and whose email Google verified.
+An outside Google-verified email needs an invitation: a direct project access entry, membership in a listed group, or an admin registration.
+Invited people start as limited members unless an admin registered them as full.
+Dispatch sends no `hd` hint to Google's account chooser.
 
-`signInPasskey`, unset by default, renders `DISPATCH_SIGNIN_PASSKEY=1` on the app's container,
-right after `DISPATCH_OUTSIDE_ORIGIN`, which turns on Dispatch's passkey sign-in at `outsideOrigin`
-for people from outside the company: the passkey's relying party is that origin, and its relying
-party ID is that origin's host. It needs `outsideOrigin` and is refused without it, naming it. It
-needs the sign-in group too, though it is not in that group: a person from outside enrolls a
-passkey with an invitation a project owner makes while signed in through Google, so without that
-group nobody could invite anyone, and it is refused with the clause naming each sign-in input
-still unset. With it, Google signs in the Workspace's own people alone, and Dispatch answers
-`/auth/start` and `/auth/callback` at `outsideOrigin` with 404, so the Google client lists no
-`<outsideOrigin>/auth/callback`. Leave it out: Google refuses a redirect URI the client does not
-list, so an `envoyImage` that predates the setting cannot sign anyone in through Google at that
-origin either.
-The outside origin's host is still held to the rule the `outsideOrigin` paragraph
-states for a redirect URI's host, since the sign-in inputs are set, and that rule keeps it a
-domain name, never an IP address: a passkey's relying party ID must be a domain name. List every
-other domain the Workspace owns in `signInWorkspaceDomains` (below). Dispatch refuses an
-invitation to an address on `signInDomain`, on a listed domain or on a subdomain of either, and
-takes an address on a domain left out for an outside person's, so a Workspace account on that
-domain could hold a passkey, which Workspace offboarding does not end: suspending or deleting the
-account in the Workspace touches no passkey. It replaces the Google sign-in of people from
-outside that `signInOutside` turns on, so the two are refused together. The sandbox refuses it by
-name, as it refuses `outsideOrigin`, and so does `iapAudience`, since IAP signs a person in. With
-it unset the component renders exactly what it rendered before it existed. An `envoyImage` whose
-`envoy-dispatch` predates the setting ignores it, as it ignores every variable its settings table
-does not list.
+An admin removes a registration with `DELETE /api/v2/members/{email}`.
+See [Registering a member or changing their kind](../cmd/dispatch/README.md#registering-a-member-or-changing-their-kind) for the removal rules.
 
 `signInWorkspaceDomains`, unset by default, lists the other domains the Google Workspace owns
 beside `signInDomain`. It renders `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` on the app's container, the
-entries comma-joined in the order given, right after `DISPATCH_SIGNIN_DOMAIN`, or after
-`DISPATCH_SIGNIN_OUTSIDE` when `signInOutside` is set. Dispatch treats an address on `signInDomain`,
-on one of these domains, or on a subdomain of either as a Workspace address, which no invitation
-or outside sign-in may use, so list every domain the Workspace owns. Dispatch reads the setting
+entries comma-joined in the order given, right after `DISPATCH_SIGNIN_DOMAIN`. Dispatch treats an
+address on `signInDomain`, on one of these domains, or on a subdomain of either as a Workspace
+address, which no invitation may use, so list every domain the Workspace owns. Dispatch reads the setting
 only with Google sign-in, so the input needs the sign-in group, though it is not in that group. It
 is refused without that group, with the clause naming each sign-in input still unset; the sandbox
 and `iapAudience` refuse it by name. Each entry must be one Dispatch takes once it trims the
@@ -1838,7 +1782,7 @@ template does.
 `parentStatusRule`, `false` by default, turns on Dispatch's parent-status rule: `true` renders
 `DISPATCH_PARENT_STATUS_RULE=on` on the `envoy-dispatch` container alone, in every mode that runs
 Dispatch, right after `DISPATCH_SERVER_URL` and the variables that follow it:
-`DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS` where a list renders, `DISPATCH_OUTSIDE_ORIGIN` with `outsideOrigin`, `DISPATCH_SIGNIN_PASSKEY` with `signInPasskey`, then `DISPATCH_TRUSTED_PROXY_RANGES` with `trustedProxyRanges` and `DISPATCH_CONVERSATION_FRAME_ORIGINS` with `conversationFrameOrigins`.
+`DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS` where a list renders, then `DISPATCH_TRUSTED_PROXY_RANGES` with `trustedProxyRanges` and `DISPATCH_CONVERSATION_FRAME_ORIGINS` with `conversationFrameOrigins`.
 With it Dispatch refuses a write that leaves a parent's status out of line with
 its children's, and at boot it runs the one-time fix of the parents and children that break the
 rule. The fix runs once per database, so turning the input off and on again runs nothing: a
@@ -2086,7 +2030,7 @@ server starts and says so.
 Every image must be pinned by SHA-256 digest. Verify an `envoyImage` digest from
 `ghcr.io/cybermonklabs/legion/envoy` before pinning it, with the `gh attestation verify` command
 [Running Dispatch](https://cybermonklabs.github.io/legion/dispatch/running-dispatch/) gives. The
-component refuses invalid hostnames, and holds `hostname` to the rule the `outsideOrigin`
+component refuses invalid hostnames, and holds `hostname` to the rule the `publicOrigin`
 paragraph above states for each label of that origin's host, since the front door puts
 `<hostname>.<tailnetDnsName>` on a certificate. It refuses a hostname that breaks that rule in
 every mode, so a stack in the cluster-only mode or the sandbox keeps a hostname a front door can
@@ -2123,9 +2067,8 @@ listener's own audience (its URL, `http://<hostname>-listener.<namespace>.svc.cl
 `oidcAudience`, `oidcIssuer`, or the keyless Azure form's (`azureFederationAudience`, or
 `api://AzureADTokenExchange` while that is unset); it
 refuses an `agentSecretsUrl` or an `agentSecretsAudience` whose partner input is missing, an
-`oidcIssuer` with no `oidcAudience`, an `outsideOrigin` that breaks the rule the paragraph on it
-above states, a `publicOrigin` that breaks the rule its own paragraph states or is set beside the
-tailnet inputs and `iapAudience`,
+`oidcIssuer` with no `oidcAudience`, a `publicOrigin` that breaks the rule its own paragraph states
+or is set beside the tailnet inputs and `iapAudience`,
 a `servedOrigins` or `formerOrigins` entry that is not an origin written as a browser writes it or that shares a host name with another address of Dispatch's (the canonical address, the front door's name, or an entry before it in either list),
 a `servedOrigins` entry that is `http` or whose host Google refuses in a redirect URI while the sign-in inputs are set,
 a `trustedProxyRanges` entry that is no CIDR written as its network, is an IPv4-mapped IPv6 prefix or is `/0`,
@@ -2133,11 +2076,9 @@ a `conversationFrameOrigins` entry that is not an `https` origin written as a br
 a `preStopSeconds` below 1, a `terminationGracePeriodSeconds` under `preStopSeconds` plus 30,
 a `loadBalancerSourceRanges` or `networkEndpointGroupName` beside the tailnet inputs,
 an `iapAudience` without `publicOrigin` or `signInDomain` or beside
-`signInClientId`, `signInClientSecret`, `signInWorkspaceDomains`, `signInOutside`, `signInPasskey`
-or `outsideOrigin`, and, once it resolves, an `iapAudience` of another form than a backend
-service's, a `signInOutside` without the sign-in inputs, a `signInPasskey` without `outsideOrigin`
-or the sign-in inputs or beside `signInOutside`, a `signInWorkspaceDomains` without the sign-in
-inputs or with an entry Dispatch would refuse, an
+`signInClientId`, `signInClientSecret` or `signInWorkspaceDomains`, and, once it resolves, an
+`iapAudience` of another form than a backend service's, a `signInWorkspaceDomains` without the
+sign-in inputs or with an entry Dispatch would refuse, an
 `appClientId`, `appId`, `appPrivateKeySecretName` or `appPrivateKeySecretKey` set without the
 others (each missing input named), an `appId` that is not digits or is outside 1 to
 9223372036854775807 (Dispatch reads it as an int64), an
@@ -2939,22 +2880,9 @@ JetStream numbers both containers carry; every other property above is unchanged
       streamMaxBytes: 1073741824
 ```
 
-A deployment that lets people from outside the company sign in names the second origin they reach
-it at and turns outside sign-in on; every other property above is unchanged:
-
-```yaml
-      outsideOrigin: https://dispatch-outside.example.com
-      signInOutside: true
-      # Only where what serves that origin runs in this cluster: its namespace.
-      allowedNamespaces: [example-outside]
-```
-
-Its app then carries `DISPATCH_OUTSIDE_ORIGIN=https://dispatch-outside.example.com` and
-`DISPATCH_SIGNIN_OUTSIDE=1` ([Inputs](#inputs-1)). A deployment that signs them in with a passkey
-instead sets `signInPasskey: true` in place of `signInOutside: true`; the component refuses the
-two together. Its app then carries `DISPATCH_SIGNIN_PASSKEY=1` right after
-`DISPATCH_OUTSIDE_ORIGIN`, and no `DISPATCH_SIGNIN_OUTSIDE`. Either deployment lists the other
-domains its Workspace owns, so that Dispatch treats an address on any of them as the Workspace's:
+A deployment whose Google Workspace owns other domains beside `signInDomain` lists them, so that
+Dispatch treats an address on any of them as the Workspace's; every other property above is
+unchanged:
 
 ```yaml
       signInWorkspaceDomains: [example.net, example.org]

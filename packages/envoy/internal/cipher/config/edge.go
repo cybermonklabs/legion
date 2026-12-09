@@ -10,7 +10,6 @@ import (
 	"golang.org/x/net/idna"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -100,32 +99,6 @@ func listenPort(addr string) (int, bool) {
 	}
 	n, err := net.LookupPort("tcp", port)
 	return n, err == nil
-}
-
-// parseWorkspaceDomains reads BROKER_SIGNIN_WORKSPACE_DOMAINS, raw: a list separated by commas,
-// each entry trimmed, and each as oidc.WorkspaceDomainALabel writes it, the A-label form the edge
-// compares an address's domain in. A value blank once trimmed lists none. An entry that is empty,
-// or one oidc.WorkspaceDomainALabel does not take, refuses, named by its position and never
-// quoted (oidc.DomainNameRefusal).
-func parseWorkspaceDomains(raw string) ([]string, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil, nil
-	}
-	entries := strings.Split(raw, ",")
-	domains := make([]string, len(entries))
-	for i, entry := range entries {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			return nil, fmt.Errorf("%s entry %d of %d is empty", workspaceDomainsSetting, i+1, len(entries))
-		}
-		ascii, ok := oidc.WorkspaceDomainALabel(entry)
-		if !ok {
-			return nil, oidc.DomainNameRefusal(fmt.Sprintf("%s entry %d of %d", workspaceDomainsSetting, i+1, len(entries)), entry)
-		}
-		domains[i] = ascii
-	}
-	return domains, nil
 }
 
 // WorkspaceDomains are the domains the Google Workspace owns, as the edge compares an address's

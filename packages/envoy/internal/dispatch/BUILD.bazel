@@ -24,6 +24,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/api:all_files",
         "//packages/envoy/internal/dispatch/api/apicode:all_files",
         "//packages/envoy/internal/dispatch/api/apitest:all_files",
+        "//packages/envoy/internal/dispatch/app:all_files",
         "//packages/envoy/internal/dispatch/architecture:all_files",
         "//packages/envoy/internal/dispatch/architecture/notes:all_files",
         "//packages/envoy/internal/dispatch/asks:all_files",

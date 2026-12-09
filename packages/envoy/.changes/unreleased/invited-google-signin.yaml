@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Google sign-in admits invited Google-verified emails outside the Workspace beside its own accounts.
+  An invitation is a direct project access listing, membership of a listed group, or an admin's registration.
+  An invited person starts limited unless an admin registered them as full.
+  Admins remove registrations with `DELETE /api/v2/members/{email}` without deleting a signed-in person's row or authorship.
+  The hourly check ends every browser session once no invitation stands; a failed invitation read ends nothing and does not serve that request as the person.
+  Application assembly joins the access and authentication writes in one transaction without reversing the module dependency order.
+time: 2026-12-05T18:10:28Z
+custom:
+  Issue: invited-google-signin

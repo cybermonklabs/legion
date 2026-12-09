@@ -1,14 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
@@ -236,20 +239,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, domain("Example.com"), "DISPATCH_SIGNIN_DOMAIN must be a lowercase domain name such as example.com; got a value of 11 characters")
 		refusedWith(t, map[string]string{"DISPATCH_SIGNIN_DOMAIN": "example.com"}, "DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN are both set")
-		// The domain the code flow main discovers names to Google and the router's sign-in
+		// The domain the code flow main discovers signs people in for, and the router's sign-in
 		// admits, against a fake issuer in Google's place so no test calls Google: the domain
-		// resolved under Google's issuer. An account of the domain signs in, anyone else is
-		// refused, and past the hour the membership check main attaches to cookie identity
-		// renews the member's sign-in against the same domain, and signs out an account that
-		// left it.
+		// resolved under Google's issuer. The authorization request asks for offline access with
+		// consent and names no hd, so Google's account chooser is not narrowed to the domain's
+		// accounts. An account of the domain signs in, anyone else is refused, and past the hour
+		// the membership check main attaches to cookie identity renews the member's sign-in
+		// against the same domain, and signs out an account that left it.
 		pool := signInPool(t, "dispatch-client", "client-secret")
 		boot.SignInIssuer = pool.URL()
 		t.Run("router", func(t *testing.T) {
 			people := peopleStore(t)
 			handler := signInRouter(t, boot, people)
 			location, err := url.Parse(startSignIn(t, handler).Header().Get("Location"))
-			if err != nil || location.Query().Get("hd") != "example.com" || location.Query().Get("access_type") != "offline" {
-				t.Errorf("DISPATCH_SIGNIN_DOMAIN=example.com: GET /auth/start redirected to %v (%v), want hd example.com with offline access", location, err)
+			if err != nil || location.Query().Has("hd") || location.Query().Get("access_type") != "offline" || location.Query().Get("prompt") != "consent" {
+				t.Errorf("DISPATCH_SIGNIN_DOMAIN=example.com: GET /auth/start redirected to %v (%v), want offline access with prompt=consent and no hd", location, err)
 			}
 			member := googleSignIn(t, handler, pool, "example.com")
 			if member.Code != http.StatusFound || !sessionCookieSet(member) {
@@ -266,6 +270,73 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			pool.UpdateGrants(func(claims map[string]any) { claims["hd"] = "other.example" })
 			if response := whoamiAfter(handler, member); response.Code != http.StatusUnauthorized {
 				t.Errorf("an account that left example.com, past the hour: whoami answered %d %s, want 401", response.Code, response.Body.String())
+			}
+		})
+	},
+	"DISPATCH_SIGNIN_WORKSPACE_DOMAINS": func(t *testing.T) {
+		google := func(value string) map[string]string {
+			return googleSignInEnvironment(map[string]string{"DISPATCH_SIGNIN_WORKSPACE_DOMAINS": value})
+		}
+		boot, err := resolveBootConfig(envGetter(google(" example.net , example.org ")))
+		if err != nil || !slices.Equal(boot.SignInWorkspaceDomains, []string{"example.net", "example.org"}) {
+			t.Fatalf("SignInWorkspaceDomains = %q (%v), want example.net and example.org", boot.SignInWorkspaceDomains, err)
+		}
+		if blank, err := resolveBootConfig(envGetter(google(" "))); err != nil || blank.SignInWorkspaceDomains != nil {
+			t.Errorf("a blank DISPATCH_SIGNIN_WORKSPACE_DOMAINS: SignInWorkspaceDomains = %q (%v), want none", blank.SignInWorkspaceDomains, err)
+		}
+		// A refusal names the entry by its position and never by its value: the boot log
+		// carries it.
+		for value, naming := range map[string]string{
+			"example.net,Example.org":  "DISPATCH_SIGNIN_WORKSPACE_DOMAINS entry 2 of 2 must be a lowercase domain name such as example.com; got a value of 11 characters",
+			"example.net,,example.org": "DISPATCH_SIGNIN_WORKSPACE_DOMAINS entry 2 of 3 is empty",
+		} {
+			_, err := resolveBootConfig(envGetter(google(value)))
+			if err == nil || !strings.Contains(err.Error(), naming) || strings.Contains(err.Error(), "example.net") || strings.Contains(err.Error(), "xample.org") {
+				t.Errorf("DISPATCH_SIGNIN_WORKSPACE_DOMAINS=%q: err = %v, want a refusal naming %q and no entry", value, err, naming)
+			}
+		}
+		// Only Google sign-in under a domain reads it: header identity, IAP identity, a Cognito
+		// pool's group and a server with no sign-in each refuse it by name.
+		for name, refusal := range map[string]struct {
+			environment map[string]string
+			naming      string
+		}{
+			"header identity":        {headerIdentityEnvironment(map[string]string{"DISPATCH_SIGNIN_WORKSPACE_DOMAINS": "example.net"}), "DISPATCH_SIGNIN_WORKSPACE_DOMAINS must be unset because header identity and Google sign-in cannot share a deployment"},
+			"IAP identity":           {iapIdentityEnvironment(map[string]string{"DISPATCH_SIGNIN_WORKSPACE_DOMAINS": "example.net"}), "DISPATCH_SIGNIN_WORKSPACE_DOMAINS must be unset under DISPATCH_IDENTITY=iap"},
+			"a Cognito pool's group": {signInEnvironment(map[string]string{"DISPATCH_SIGNIN_WORKSPACE_DOMAINS": "example.net"}), "DISPATCH_SIGNIN_WORKSPACE_DOMAINS is read only with Google sign-in under DISPATCH_SIGNIN_DOMAIN"},
+			"no sign-in":             {noSignInEnvironment(map[string]string{"DISPATCH_SIGNIN_WORKSPACE_DOMAINS": "example.net"}), "DISPATCH_SIGNIN_WORKSPACE_DOMAINS is read only with Google sign-in under DISPATCH_SIGNIN_DOMAIN"},
+		} {
+			if _, err := resolveBootConfig(envGetter(refusal.environment)); err == nil || !strings.Contains(err.Error(), refusal.naming) {
+				t.Errorf("%s with DISPATCH_SIGNIN_WORKSPACE_DOMAINS: err = %v, want a refusal naming %q", name, err, refusal.naming)
+			}
+		}
+		// The two domains reach the router's rule, against a fake issuer in Google's place: a
+		// personal Google account, verified and with no hd, on the second domain is refused as
+		// not in the domain though an admin registered its address, since only hd admits an
+		// address of the Workspace; the same registration on an address outside the Workspace
+		// signs its account in. Each registration is the admin's command (member-kind).
+		pool := signInPool(t, "dispatch-client", "client-secret")
+		boot.SignInIssuer = pool.URL()
+		t.Run("router", func(t *testing.T) {
+			database := storetest.Open(t)
+			env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString(), "DISPATCH_NATS_DISABLED": "1"})
+			for _, email := range []string{"pat@example.org", "pat@partner.example"} {
+				var stdout, stderr bytes.Buffer
+				if code := runSubcommand(t.Context(), []string{"member-kind", email, "full"}, env, &stdout, &stderr); code != 0 {
+					t.Fatalf("member-kind %s full: exit %d, %s%s", email, code, stdout.String(), stderr.String())
+				}
+			}
+			people := testPeople{PgPeopleStore: store.NewPgPeopleStore(database.Pool, testSigningKey, nil), pool: database.Pool}
+			handler := routerFor(t, boot, routes.AppContextOptions{SignIn: signInFlow(boot), People: people, Store: database})
+			personal := func(email string) map[string]any {
+				return map[string]any{"sub": "personal-" + email, "email": email, "email_verified": true}
+			}
+			refused := codeFlowSignIn(t, handler, pool, personal("pat@example.org"))
+			if refused.Code != http.StatusForbidden || sessionCookieSet(refused) || !strings.Contains(refused.Body.String(), "pat@example.org is not in the domain that may use Dispatch") {
+				t.Errorf("a registered personal account on example.org: the callback answered %d %s, want 403 not in the domain and no session", refused.Code, refused.Body.String())
+			}
+			if outside := codeFlowSignIn(t, handler, pool, personal("pat@partner.example")); outside.Code != http.StatusFound || !sessionCookieSet(outside) {
+				t.Errorf("a registered personal account on partner.example: the callback answered %d %s, want a signed-in redirect", outside.Code, outside.Body.String())
 			}
 		})
 	},

@@ -37,7 +37,8 @@ docker buildx imagetools inspect ghcr.io/cybermonklabs/legion/envoy:<that commit
 | --- | --- | --- |
 | Postgres | `DATABASE_URL` | Required. Dispatch keeps everything here and applies its own migrations at start. Leave `pool_max_conns` out of the URL; Dispatch refuses it. Dispatch also refuses a URL holding an `@` after its user name and password, naming the variable alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`. A database name holding an `@` is refused however it is written. |
 | A shared agent token | `DISPATCH_AGENT_TOKEN` | Optional. Unset or empty, Dispatch accepts no shared agent token, and every caller presents a credential of its own. A fallback credential for agents; agents normally sign in through the secrets broker, as a person's sign-in on a box (`agent-secrets login`) or a Dispatch sign-in its person approves for chosen scopes (`dispatch login --device --scope`), and otherwise use personal tokens made in Settings. To change it without locking agents out, set the new value followed by the old one, separated by a space, until every agent has moved, then the new one alone. |
-| Google sign-in | `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID`, `DISPATCH_SIGNIN_CLIENT_SECRET`, and `DISPATCH_SIGNIN_GROUP` or `DISPATCH_SIGNIN_DOMAIN` | The OpenID Connect issuer people sign in through, Dispatch's client there and that client's secret, and exactly one of: the group a person must be in, through a Cognito sign-in pool; or the Google Workspace domain whose people may sign in, with Google itself as the issuer. Required for the default cookie sign-in. [Signing people in](#signing-people-in) covers both. |
+| Google sign-in | `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID`, `DISPATCH_SIGNIN_CLIENT_SECRET`, and `DISPATCH_SIGNIN_GROUP` or `DISPATCH_SIGNIN_DOMAIN` | The OpenID Connect issuer, Dispatch's client and its secret, and exactly one of: a Cognito pool's group; or a Google Workspace domain, with Google itself as the issuer. Google sign-in admits the Workspace by `hd` and invited Google-verified emails outside it. Required to sign people in with cookies. [Signing people in](#signing-people-in) covers both. |
+| The Workspace's other domains | `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` | Comma-separated domains the Workspace owns beside `DISPATCH_SIGNIN_DOMAIN`. List every one: addresses on these domains or their subdomains need the Workspace's `hd`, invited or not. Only Google sign-in with a domain accepts this setting. |
 | The browser address | `DISPATCH_SERVER_URL` | Dispatch's canonical address: the exact address people type, such as `https://dispatch.internal.example`. Dispatch's client at the issuer lists this address followed by `/auth/callback` as a callback URL, and does the same for each served address. Dispatch answers a request whose `Host` names none of its other addresses as this one. |
 | More addresses | `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` | The other addresses Dispatch serves, and the addresses it served before and serves no more, each a comma-separated list of origins ([More than one address](#more-than-one-address)). |
 | Sites that may frame the conversation page | `DISPATCH_CONVERSATION_FRAME_ORIGINS` | The `https` origins that may show an issue's conversation page in a frame, comma-separated, none by default; every other page refuses every frame ([Frames and the page policy](#frames-and-the-page-policy)). |
@@ -83,8 +84,13 @@ trying it over plain HTTP on your own machine.
 Set `DISPATCH_ADMINS` to a comma-separated list of lowercase emails to enable the member API for those people.
 The credential must hold both `person` and `approve`.
 A database operator can run `envoy-dispatch member-kind <email> <full|limited>` even when `DISPATCH_ADMINS` is unset.
-Either interface can register an email before its first sign-in.
-The member list shows that email as not yet signed in, and the assignee picker omits it until it signs in.
+Either interface records a registration, before or after the person's first sign-in, even when the kind stays the same.
+Under Google sign-in with a domain, a registration invites a verified Google email outside the Workspace to sign in.
+The registration lasts after sign-in, until an admin removes it with `DELETE /api/v2/members/{email}`.
+A signed-in person keeps their row and authorship, and becomes limited if their address is outside the Workspace under Google sign-in with a domain, full otherwise.
+A row no sign-in has stamped is deleted.
+The route answers `204`, `404 MEMBER_NOT_REGISTERED` when no registration stands, or `409 MEMBER_OWNS` if the removal would leave a project or group owner who is no full member.
+The member list includes registered emails that have not signed in, and the assignee picker omits them until they do.
 
 Set `DISPATCH_ACCESS_ACCOUNTS` to a comma-separated list of verified service-account subjects to let them ask whether a person can see a project or what kind of member they are.
 When the setting is unset, the two [access-answer routes](/legion/dispatch/reference/api/) admit no caller.
@@ -103,39 +109,45 @@ start, naming what is wrong.
   `DISPATCH_SIGNIN_GROUP` names the pool group (`cognito:groups`) a person must be in. Dispatch
   names the person by the email in their pool username, never by the `email` claim, which a
   person can write.
-- **With Google directly**, for one Workspace domain: `DISPATCH_SIGNIN_ISSUER` is
-  `https://accounts.google.com`, the client is a Google OAuth client, and
-  `DISPATCH_SIGNIN_DOMAIN` is the domain, a lowercase name such as `example.com`. A domain under
-  any other issuer, and a group under Google's, refuse the start: only Google's ID tokens carry
-  `hd`, and they carry no group. A person signs in when their ID token's `hd` (the account's
-  Workspace domain) is the domain and Google has verified their `email`; Dispatch names them by
-  that email, lowercased. Anyone else reaches a page saying why: not in the domain, email not
-  verified, or no email. No AWS account is involved.
 
-  Set `DISPATCH_SIGNIN_DOMAIN` to the organization's **primary** domain: Google puts the primary
-  domain in `hd` for every account of the organization, whichever domain its address is on. A
-  secondary domain in the setting admits nobody, and a member whose address is on a secondary
-  domain signs in, named by that address.
+- **With Google directly**: set `DISPATCH_SIGNIN_ISSUER` to `https://accounts.google.com`, use a Google web OAuth client, and set `DISPATCH_SIGNIN_DOMAIN` to the Workspace's primary domain, such as `example.com`.
+  A domain under any other issuer, and a group under Google's, refuse the start.
+  A Workspace account signs in when its ID token's `hd` is that domain and Google has verified its `email`.
+  Dispatch names the person by that email, lowercased; `hd` decides Workspace membership, never the email's domain.
+  Beside the Workspace, a Google-verified email outside it signs in while an invitation stands: a project's access list names the email directly, a listed group holds it, or an admin registered it.
+  Owning a project is no invitation.
+  An invited person starts limited unless an admin registered them as full.
+  Every other account reaches a 403 page saying why: not in the domain, email not verified, no email, or not invited.
+  No AWS account is involved.
 
-The Google client to create, in the Google Cloud console of the organization whose Workspace it
-is, is a **web application** OAuth client with `<DISPATCH_SERVER_URL>/auth/callback` as an
-authorized redirect URI, and `<address>/auth/callback` for each served address ([More than one address](#more-than-one-address)).
-Set its OAuth consent screen's user type to **Internal**, so that only the
-organization's own accounts can complete the sign-in at Google. Google accepts an `https` redirect
-whose host ends in a public suffix, or plain `http` to a loopback address such as
-`http://127.0.0.1:8766/auth/callback` for a server on your own machine. Its client ID and secret
-are `DISPATCH_SIGNIN_CLIENT_ID` and `DISPATCH_SIGNIN_CLIENT_SECRET`. Dispatch asks Google for
-offline access, with consent on every sign-in, so each sign-in returns the refresh token Dispatch
-confirms the person with, and names the domain to Google's account chooser as a hint; the check
-that admits a person is Dispatch's own.
+  Google puts the organization's primary domain in `hd` for every account, whichever domain its address is on.
+  A secondary domain in `DISPATCH_SIGNIN_DOMAIN` admits nobody by `hd`; a Workspace member with a secondary-domain address signs in under that address.
+  List every other domain the Workspace owns in `DISPATCH_SIGNIN_WORKSPACE_DOMAINS`, separated by commas.
+  Dispatch trims each entry and accepts lowercase domain names, including internationalized names in Unicode or A-label form.
+  An empty or invalid entry refuses startup, naming its position rather than its value.
+  An address on `DISPATCH_SIGNIN_DOMAIN`, on a listed domain, or on a subdomain of either is a Workspace address.
+  Such an address needs a token whose `hd` is `DISPATCH_SIGNIN_DOMAIN`, invited or not.
+  Header identity, IAP, a Cognito group and a server with no sign-in refuse `DISPATCH_SIGNIN_WORKSPACE_DOMAINS`.
 
-Either way, Dispatch keeps the issuer's refresh token, sealed, and confirms the person with it at
-least hourly: the first request after the hour refreshes the sign-in and applies the same rule to
-the refreshed ID token. A person the rule no longer admits loses every browser session, and so
-does anyone whose refresh token the issuer refuses as expired or revoked. A refresh the issuer
-does not answer, as in an outage at the issuer, signs nobody out: that request is refused with
-`503 SIGNIN_UNAVAILABLE`, and the person's first request after the issuer answers again refreshes
-and goes through. Logout ends Dispatch's session only, not the issuer's.
+Create a **Web application** OAuth client in the Google Cloud console with `<DISPATCH_SERVER_URL>/auth/callback` as an authorized redirect URI, and `<address>/auth/callback` for each served address ([More than one address](#more-than-one-address)).
+Set its OAuth consent screen's user type to **External**, so invited people outside the Workspace can complete Google's sign-in.
+Dispatch still decides who may sign in.
+Google accepts an `https` redirect whose host ends in a public suffix, or plain `http` to a loopback address such as `http://127.0.0.1:8766/auth/callback`.
+The client's ID and secret are `DISPATCH_SIGNIN_CLIENT_ID` and `DISPATCH_SIGNIN_CLIENT_SECRET`.
+Dispatch asks for offline access with `prompt=consent` on every sign-in, so each returns a refresh token.
+It sends no `hd` hint, so Google's account chooser offers every account.
+
+Dispatch keeps the issuer's refresh token sealed and confirms the sign-in on the first request after its one-hour confirmation lapses.
+The check uses the rule that admitted the person's latest sign-in.
+A Workspace sign-in still needs the Workspace's `hd`, even if the email also holds an invitation.
+An invited sign-in needs Google's refresh to name the same Google account and email, and at least one invitation to stand, whatever `hd` the refreshed token carries.
+The check reads the invitation in the transaction that writes its confirmation, so the hour starts no later than that read.
+Once no invitation stands, the check ends every browser session, including idle cookies at their next request.
+One invitation keeps the person signed in when another goes.
+A failed invitation read ends nothing and does not serve that request as the person; the next request checks again.
+An expired or revoked refresh token also ends the person's browser sessions.
+A refresh the issuer cannot answer ends nothing: that request gets `503 SIGNIN_UNAVAILABLE`, and the first request after the issuer answers again checks and goes through.
+Logout ends Dispatch's sessions only, not the issuer's.
 
 Dispatch does not need the issuer to start. It reads the issuer's settings in the background,
 retrying until the issuer answers, and until then a sign-in answers `503 SIGNIN_UNAVAILABLE` while
@@ -287,13 +299,12 @@ times, each with 30 seconds of clock skew. Set `DISPATCH_IAP_AUDIENCE` to the au
 the **Signed Header JWT Audience** of the load balancer's backend service,
 `/projects/<project number>/global/backendServices/<backend service id>`.
 
-Who may use Dispatch is the same rule as Google sign-in's: set `DISPATCH_SIGNIN_DOMAIN` to the
-organization's primary Workspace domain, and a person is admitted when the assertion's `hd` is that
-domain and it names a Google account, named by the assertion's `email`, lowercased. The other
-`DISPATCH_SIGNIN_*` settings are refused: Dispatch runs no sign-in of its own, so `/auth/start`
-answers `503 SIGNIN_UNCONFIGURED`. Grant IAP access to the people who should reach Dispatch as
-well; Dispatch's own check stands behind IAP's, so a request that bypasses IAP, or carries an
-assertion for another backend service, is refused.
+IAP admits the Workspace alone: set `DISPATCH_SIGNIN_DOMAIN` to the organization's primary Workspace domain.
+A person is admitted when the assertion's `hd` is that domain and it names a Google account, named by the assertion's `email`, lowercased.
+An invitation admits nobody under IAP.
+The other `DISPATCH_SIGNIN_*` settings, including `DISPATCH_SIGNIN_WORKSPACE_DOMAINS`, are refused.
+Dispatch runs no sign-in of its own, so `/auth/start` answers `503 SIGNIN_UNCONFIGURED`.
+Grant IAP access to the people who should reach Dispatch as well; Dispatch's own check stands behind IAP's, so a request that bypasses IAP, or carries an assertion for another backend service, is refused.
 
 IAP signs a fresh assertion for every request, so Dispatch keeps no session for it: a person IAP or
 the domain stops admitting is refused from their next request, and Dispatch's logout signs nobody
@@ -402,13 +413,11 @@ with Docker, Bun, and Go installed:
    it names, with no issuer. Dispatch accepts it only on your own machine, with every address in the
    setup on that machine, and that server needs a database of its own.
 
-To sign in for real instead, replace `DISPATCH_DEV_SIGNIN=1` in step 3 with the issuer, client ID,
-client secret and group or domain settings, and list `http://127.0.0.1:8766/auth/callback` as a
-callback URL of Dispatch's client: the sign-in pool's app client, or a Google web client, with
-`DISPATCH_SIGNIN_ISSUER=https://accounts.google.com` and `DISPATCH_SIGNIN_DOMAIN=example.com` for
-your domain. With Google directly, the server needs no AWS account or credentials. Search by meaning
-needs AWS credentials for Bedrock, or the Azure settings ([What it needs](#what-it-needs)); without
-either, the server logs that meaning search is unavailable and serves everything else.
+To sign in for real, replace `DISPATCH_DEV_SIGNIN=1` in step 3 with the issuer, client ID, client secret and group or domain settings.
+List `http://127.0.0.1:8766/auth/callback` as a callback URL of Dispatch's client: the sign-in pool's app client, or a Google web client with an **External** consent screen.
+For Google, set `DISPATCH_SIGNIN_ISSUER=https://accounts.google.com`, `DISPATCH_SIGNIN_DOMAIN=example.com` for the primary domain, and `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` for any other domains the Workspace owns.
+The server needs no AWS account or credentials for Google sign-in.
+Search by meaning needs AWS credentials for Bedrock, or the Azure settings ([What it needs](#what-it-needs)); without either, the server logs that meaning search is unavailable and serves everything else.
 
 ## First steps after it starts
 

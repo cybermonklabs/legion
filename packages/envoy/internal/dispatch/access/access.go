@@ -16,10 +16,11 @@
 // One home. The rule is written once in SQL (store.PersonSeesProjectSQL, which the store's own
 // writes of a member kind read too, and VisibleProjectsSQL) and once in Go over a person already
 // resolved (CredentialCovers, Credential.Sees), and a test holds the two equal over every
-// combination. The outside sign-in's question, whether some project names an email directly, is
-// listed.go's, the same rule's direct arm read from the other side. Every SQL fragment this
-// package hands a statement, store.PersonSeesProjectSQL among them, starts with Marker and its own
-// name, so a statement that binds one says so wherever its text is read.
+// combination. The sign-in's question, whether an access list or an admin's registration invites
+// an email, is invited.go's (Invited): the rule's person and group arms read from the other side,
+// beside the registration, and never its owner arm. Every SQL fragment this package hands a
+// statement, store.PersonSeesProjectSQL among them, starts with Marker and its own name, so a
+// statement that binds one says so wherever its text is read.
 package access
 
 import (

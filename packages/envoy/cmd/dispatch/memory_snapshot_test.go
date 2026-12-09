@@ -17,6 +17,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -80,7 +82,14 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 		return fmt.Errorf("open the memory seed people store: %w", err)
 	}
 	sessions := store.NewPgSessionStore(database.Pool)
-	identity := requestIdentityFor(boot, signingKey, people, sessions, nil)
+	rule, err := signInRule(boot, app.NewInvitations(database.Pool, access.NoBucket(), people))
+	if err != nil {
+		return fmt.Errorf("build the memory seed sign-in rule: %w", err)
+	}
+	identity, err := requestIdentityFor(boot, rule, signingKey, people, sessions, nil)
+	if err != nil {
+		return fmt.Errorf("build the memory seed request identity: %w", err)
+	}
 	requestPool, err := store.OpenRequestPool(context.Background(), database.Pool)
 	if err != nil {
 		return fmt.Errorf("open the memory seed request pool: %w", err)
@@ -109,7 +118,7 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 
 	app, err := routes.BuildAppContext(appContextOptions(boot, routes.AppContextOptions{
 		Store: request, System: database, People: people, Sessions: sessions, SigningKey: signingKey,
-		Identity: identity, Events: broker, Docs: documents, Lifetime: lifetime,
+		Identity: identity, SignInRule: rule, Events: broker, Docs: documents, Lifetime: lifetime,
 	}))
 	if err != nil {
 		return fmt.Errorf("build the memory seed router: %w", err)

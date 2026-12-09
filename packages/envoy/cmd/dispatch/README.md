@@ -202,10 +202,10 @@ A boot that still sets one of the two settings that did is refused, naming what 
 
 Every project has an owner, and a boot over a project with none refuses to serve until `DISPATCH_PROJECT_OWNER_FALLBACK` names a full member to own it, or an operator gives it one (Giving a project to another owner, below).
 
-`DISPATCH_ADMINS` lists the lowercase email addresses allowed to list, pre-register and change members, separated by commas.
+`DISPATCH_ADMINS` lists the lowercase email addresses allowed to list members, register them, change their kind and remove a registration, separated by commas.
 An invalid address refuses startup.
 The member routes require `person` and `approve`, and answer an otherwise eligible caller `403 ADMIN_REQUIRED` when the list is unset.
-The `member-kind` operator command does not need this setting.
+The `member-kind` operator command does not need this setting, and no operator command removes a registration.
 
 `DISPATCH_ACCESS_ACCOUNTS` lists the verified service-account subjects allowed to read the project and person access answers, separated by commas.
 When it is unset, no caller can read those answers and existing routes behave as before.
@@ -1814,8 +1814,8 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
 `DISPATCH_IDENTITY` controls how browser requests identify a person, always by lowercase email:
 
 - `cookie` (the default) accepts signed `dsession` cookies, which a sign-in issues (OpenID Connect authorization code), through one of two issuers.
-  Beside `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID` and `DISPATCH_SIGNIN_CLIENT_SECRET`, exactly one of `DISPATCH_SIGNIN_GROUP` and `DISPATCH_SIGNIN_DOMAIN` is set;
-  both, some without the others, a domain under any issuer but `https://accounts.google.com`, a group under that one, or a domain that is not a lowercase DNS name refuse the boot, each naming what is wrong (`checkSignInSettings`).
+  Beside `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID` and `DISPATCH_SIGNIN_CLIENT_SECRET`, exactly one of `DISPATCH_SIGNIN_GROUP` and `DISPATCH_SIGNIN_DOMAIN` is set, and `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` only beside the domain;
+  both, `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` with no domain, some without the others, a domain under any issuer but `https://accounts.google.com`, a group under that one, or a domain that is not a lowercase DNS name refuse the boot, each naming what is wrong (`checkSignInSettings`).
 
   With no `DISPATCH_SIGNIN_*` setting at all the server boots and runs no browser sign-in:
   it issues no `dsession` cookie, and it refuses every one it has issued, answering each request that needs a person `401 NO_IDENTITY` (`requestIdentityFor`).
@@ -1838,17 +1838,34 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
 - Through a shared Cognito sign-in pool (`DISPATCH_SIGNIN_GROUP`), the callback names the person by the email in their pool username (`<provider>_<email>`, for a provider the ID token's `identities` names), never by the `email` claim, which a person can write, and signs in only a member of `DISPATCH_SIGNIN_GROUP`;
   anyone else gets a 403 page naming them.
 
-  With Google directly (`DISPATCH_SIGNIN_DOMAIN`, under Google's issuer and a Google web client whose redirect URIs are `<DISPATCH_SERVER_URL>/auth/callback` and `<address>/auth/callback` for each served address), the authorization request asks for offline access with `prompt=consent`, so every exchange returns a refresh token, and names the domain as `hd`, a hint only.
-  The callback signs in a person whose ID token's `hd` is the domain and whose `email_verified` is true (the JSON `true` or the string `"true"`;
-  any other value is false), named by that `email`, lowercased; the token's `hd` decides, never the email's own domain.
-  Anyone else gets a 403 page with the reason: not in the domain, email not verified, or no email.
+- With Google directly, set `DISPATCH_SIGNIN_DOMAIN` under Google's issuer and use a Google web client.
+  Its redirect URIs are `<DISPATCH_SERVER_URL>/auth/callback` and `<address>/auth/callback` for each served address.
+  The authorization request asks for offline access with `prompt=consent`, so every exchange returns a refresh token (`oidc.CodeFlow.AuthURL`).
+  It sends no `hd` hint, so Google's account chooser offers every account.
+  The client's OAuth consent screen is External, since people outside the Workspace sign in too.
+  The callback admits a person by the Workspace rule or by an invitation (`identity.DomainRule`; invited sign-ins, below), named by the ID token's `email`, lowercased.
+  The Workspace rule admits a person whose ID token's `hd` is the domain and whose `email_verified` is true (the JSON `true` or the string `"true"`;
+  any other value is false); the token's `hd` decides, never the email's own domain (`identity.WorkspaceRule`).
+  An address of the Workspace is one on `DISPATCH_SIGNIN_DOMAIN`, on a domain `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` lists, or on a subdomain of either (`oidc.OnWorkspaceDomain`).
+  Only the Workspace rule admits these addresses.
+  An account on such an address whose token carries no `hd`, or another, is refused as not in the domain, invited or not.
+  Set `DISPATCH_SIGNIN_DOMAIN` to the Workspace's primary domain, which Google puts in every account's `hd`.
+  List every other domain the Workspace owns in `DISPATCH_SIGNIN_WORKSPACE_DOMAINS`, separated by commas.
+  Entries are trimmed, lowercase domain names, including internationalized names in Unicode or A-label form.
+  An empty or invalid entry refuses startup by position without printing its value.
+  Only Google sign-in with a domain accepts this setting.
+  A refused account gets a 403 page with the reason: not in the domain, email not verified, no email, not invited, or a sign-in that names no person.
+  Only a verified email outside the Workspace that nothing invites gets the reason not invited.
+  A refused sign-in sets no cookie and inserts or changes no row.
   The code flow reads those claims from the verified token in domain mode alone;
   the shared verifier, which Cognito tokens, pods' tokens and the listener go through, reads none of them.
   A refusal logs `msg="dispatch: sign-in refused" email=<email> hd=<hd> reason=<reason>`, where a pool refusal logs `username=<username>`.
 
-  Either way, Dispatch keeps the issuer's refresh token and confirms the person with it at least hourly, the hour measured on the database's clock (`people.confirmed_at`), so processes whose clocks differ agree on when it lapses.
+- Dispatch keeps the issuer's refresh token and confirms the person with it at least hourly, the hour measured on the database's clock (`people.confirmed_at`), so processes whose clocks differ agree on when it lapses.
   A refresh the issuer refuses (`400` or `401` with the OAuth error `invalid_grant`:
   the token expired, was revoked or is not the client's), or one whose ID token no longer passes the rule or names another email, ends every session they hold.
+  Under a domain the check uses the rule that admitted the person's latest sign-in (`people.invited_sign_in`, `identity.DomainRule.Confirm`).
+  A Workspace sign-in still needs the Workspace's `hd`, invited or not; an invited sign-in is checked as described below.
   A refresh that fails any other way (the issuer undiscovered, down or slow, a `5xx` or `429`, another OAuth error, or an answer without an ID token that verifies) ends nothing:
   the request that found the confirmation lapsed is refused `503 SIGNIN_UNAVAILABLE`, the sessions and the refresh token are kept, and the first request after the issuer answers again refreshes and is served.
   A refresh sends the client's secret to the issuer's token endpoint the way the issuer's discovery document lists in `token_endpoint_auth_methods_supported`.
@@ -1860,9 +1877,38 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
   Google's document names both, which says only what its endpoint supports: a 2026-11-21 probe of the Google Cloud SDK's installed-app client found both accepted, and no web client was probed.
   Logout ends Dispatch's session only, not the issuer's.
 
+- Under Google sign-in with a domain, an invitation admits a Google-verified email outside the Workspace, whatever its domain or its token's `hd` (`identity.DomainRule.Person`).
+  An email is invited while a project's access list names it directly, a listed group holds it, or an admin's registration stands (`access.Invited`; Registering a member or changing their kind, below).
+  Owning a project invites nobody.
+  The callback reads the invitations on the system pool, as the owner of every table, since the person has no viewer yet.
+  An invited person is limited unless an admin registered them as full.
+  The sign-in writes a new row limited, keeps an admin-registered row's kind, and makes a `full` row limited if no registration stands.
+  The person keeps any project or group they own, and still sees projects they own.
+  A sign-in the Workspace rule admits keeps the kind the row holds, `full` for a new row.
+  `app.Invitations.SignIn` records the kind and sign-in in one system-pool transaction through `access.WriteWithBucket`.
+  `access.PrepareInvitedMember` follows the access-write lock order, reads the invitation again under the person's row lock, and writes the kind and bucket changes before the people store records the sign-in.
+  The people store records the Google account's `sub` and the admitting rule in that same transaction; the bucket's `limited-members` entry follows each change of who is limited (The bucket of closing and private projects, below).
+  An invitation withdrawn since the callback's first read refuses the sign-in with the 403 page, and a bucket that does not take the write answers `500 SIGNIN_RECORD_FAILED`;
+  either way no cookie is set and nothing is written.
+  A failed first read of the invitations answers `500 IDENTITY_ERROR`; a failed read in the sign-in transaction answers `500 SIGNIN_RECORD_FAILED`.
+  Neither sets a cookie.
+
+- The hourly check of an invited sign-in needs two facts, whatever `hd` the refreshed token carries: Google's refresh names the same Google account (`sub`) and email, and an invitation still stands.
+  It reads the invitation in the transaction that writes the confirmation (`app.Invitations.Confirm`), so the hour runs from no later than the read that found one.
+  With none standing, the transaction ends every browser session of the person: the session generation rises and the refresh token goes.
+  No cookie, including an idle one, authenticates a later request; a route that needs a person answers `401 NO_IDENTITY`.
+  No request is served as that person more than an hour after the last invitation goes.
+  The last invitation goes when the owner takes the email off the access list, the email leaves a listed group or the list drops the group, or an admin removes the registration.
+  A person who keeps one invitation stays signed in, and a person whose sessions ended signs in again once an invitation stands again.
+  A failed invitation read ends nothing and does not serve that request as the person.
+  It is answered as any failed read of the caller is: `500 IDENTITY_ERROR` on `/auth/whoami`, a `500` on an API route that needs a caller, and the no-credential answer on a route that needs none.
+  The sessions, refresh token and confirmation stay, so the next request checks again.
+
 - A person is their email, so an address passed from one account to another is one person.
   In domain mode `people.sub` records the Google account (`sub`, never reused) that last signed in to the address:
   a sign-in under another `sub` ends every session of the address in the transaction that records the new one (a failed revoke records nothing, so the retry revokes again), logged `msg="dispatch: a sign-in under another Google account ended every session of the address"` at WARN with the email, and the hourly confirmation ends them when the refreshed token's `sub` is not the recorded one.
+  A sign-in of the same account under the other rule, the Workspace's or an invitation, ends no session: each later check judges every cookie of the person by the rule the row records then.
+  The hourly check ends or confirms only the sign-in it read (`auth.PeopleStore.EndSubject`, `ConfirmSubject`): when the address has signed in again while its refresh was in flight, by the same account or another, the check writes nothing, and the request that found the confirmation lapsed is not served as the person.
   A sign-in whose address another account signs in to between its record and its cookie gets `409 SIGNIN_SUPERSEDED` and no cookie:
   after reading the session generation the callback checks that the row still records its `sub`.
   Group mode neither reads nor writes `sub`, so there the old holder of a reassigned address keeps the cookies they have until their cookie expires, 30 days after it was issued, unless the pool user is removed from `DISPATCH_SIGNIN_GROUP` or disabled.
@@ -1877,7 +1923,9 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
 
 - A refresh token stored in plain text (by the release before sealing, or by a task of it still serving during a roll or after a rollback) can be redeemed by anyone holding a copy of the row and the app client's secret until it expires, and forgetting it does not end it, so Dispatch retires it:
   at every boot, after migrations, it revokes each plain-text token at the pool's revocation endpoint (the `revocation_endpoint` the issuer's discovery document names) as the app client, then clears it and its confirmation while the row still holds that value.
-  A sign-in that replaces a plain-text token retires it the same way first.
+  A Cognito sign-in that replaces a plain-text token retires it the same way first.
+  A Workspace or invited sign-in captures the old token under its row lock and revokes it only after the sign-in commits, without clearing the newly stored token.
+  A refused invitation, failed bucket write or failed commit therefore leaves the old token and confirmation unchanged and sends no revocation request.
   A sealed value is never sent to the pool, and a redirect from the revocation endpoint is a failure, never followed.
   A token the boot cannot revoke, the issuer's discovery document not yet read included, stays in its row for the next boot and logs `msg="dispatch: the sign-in pool did not revoke a refresh token stored in plain text"` at ERROR with the email and the error (the pool's HTTP status, when it answered), never the token.
   A sign-in that cannot revoke the token it replaces goes on, since the person just signed in at the pool, and logs `msg="dispatch: a sign-in replaced a refresh token the pool did not revoke; sign this person out at the pool"` at ERROR with the email and the error:
@@ -1906,10 +1954,10 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
   the issuer `https://cloud.google.com/iap`;
   the audience `DISPATCH_IAP_AUDIENCE` (`/projects/<project number>/global/backendServices/<backend service id>` behind a load balancer);
   and `exp` and `iat` (and an `nbf`, which IAP does not write), each with the 30 seconds of clock skew Google documents; a time that is not a number of seconds from 1970 to 9999 is refused as malformed.
-  Who may use Dispatch is the domain sign-in's rule (`identity.DomainRule`), so `DISPATCH_SIGNIN_DOMAIN` is required:
+  Who may use Dispatch is the Workspace rule of Google sign-in (`identity.WorkspaceRule`), so `DISPATCH_SIGNIN_DOMAIN` is required, and no invitation admits anyone:
   a person is admitted when the assertion's `hd` is that domain and its `sub` names a Google account (`accounts.google.com:<id>`), and is named by the assertion's `email`, lowercased.
   An assertion carries no `email_verified`; its `email` is the address of the Google account IAP signed in, which Google tells an app to take as the person.
-  `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID`, `DISPATCH_SIGNIN_CLIENT_SECRET` and `DISPATCH_SIGNIN_GROUP` are refused beside it, and so are dev sign-in and `DISPATCH_IAP_AUDIENCE` under any other identity.
+  `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID`, `DISPATCH_SIGNIN_CLIENT_SECRET`, `DISPATCH_SIGNIN_GROUP` and `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` are refused beside it, and so are dev sign-in and `DISPATCH_IAP_AUDIENCE` under any other identity.
 
   Under `DISPATCH_IDENTITY=iap`, IAP admits a request as the person if the request carries a Google ID token for an OAuth client in its programmatic-access list.
   See [Google: programmatic authentication](https://docs.cloud.google.com/iap/docs/authentication-howto).
@@ -6065,14 +6113,30 @@ An operator can set a member's kind with the database credential alone, even whe
 envoy-dispatch member-kind <email> <full|limited>
 ```
 
-The command uses `DATABASE_URL` and the same transaction as `PUT /api/v1/members/{email}`.
-It exits 0 after a successful change or if the member already has that kind, 2 for invalid arguments or a refused owner downgrade, and 1 on a database, bucket or write failure.
+The command uses `DATABASE_URL` and the same transaction as `PUT /api/v1/members/{email}` (`access.SetMemberKind`).
+Every successful call records an admin's registration of the email (`people.registered_at`), even when the kind stays the same or the person has signed in.
+The registration stands until an admin removes it (below).
+The command exits 0 after a successful write, or when the kind and registration already stand, which writes nothing and says so.
+It exits 2 for invalid arguments or a refused owner downgrade, and 1 on a database, bucket or write failure.
 A change of a member's kind, and an email registered limited, also writes the limited members to the bucket of closing and private projects before it commits, so the command reads and needs the server's bus settings as `project-owner` does, and with `DISPATCH_NATS_DISABLED=1` writes no bucket.
 To make an owner limited, first give each project and group the command names to another full member.
 An email that has never signed in can be pre-registered as either kind.
 Migration `20261128210545_people_pre_registration` lets that `people` row keep `signed_in_at` null until the first sign-in records the time without replacing the member kind.
-Pre-registration neither grants a sign-in nor puts the person in the assignee picker.
+Migration `20261205153954_people_registration` adds `people.registered_at` and `people.invited_sign_in`.
+`registered_at` records an admin's registration; the migration sets it only on rows whose `signed_in_at` is null.
+`invited_sign_in` records whether an invitation admitted the person's latest sign-in; existing rows start false.
+Under Google sign-in with a domain, a registration invites a verified Google email outside the Workspace to sign in at its registered kind (Identity, above).
+It admits no Workspace address, which needs `hd`, and nobody under a Cognito pool or IAP.
+Pre-registration puts nobody in the assignee picker.
 The admin member list includes pre-registered rows and answers `signed_in: false` for them.
+
+An admin removes a registration with `DELETE /api/v2/members/{email}` (Routes, below; `access.RemoveRegistration`), and no operator command does.
+It takes its locks in the order every access write takes them, as a change to limited does, and decides from the person's locked row.
+After removal the email has no registration.
+A signed-in person becomes limited if their address is outside the Workspace under Google sign-in with a domain (`identity.DomainRule.RequiresInvitation`, mapped to a member kind by `routes.registrationKind`), full otherwise.
+A row no sign-in has stamped is deleted; a signed-in person's row stays, so what they wrote keeps its author.
+Without another invitation, an outside person's next sign-in is refused and their browser sessions end at the next hourly check.
+The removal changes nothing if no registration stands, or if it would leave a project or group owner limited or delete their row.
 
 A full member can see public projects.
 A limited member can see only projects they own or whose access list names them directly or through a group.
@@ -6088,6 +6152,7 @@ A listener answers unknown for a key the list names that it does not hold, and f
 A project's key also names `private_since`, the time of the key's first put, from which the project's messages are stored in the private form: Dispatch keeps it in `projects.private_since` and writes it unchanged at each later put of the key, a put into a recreated bucket among them.
 
 An access write that reaches a closing or private project, names a limited member directly or through a group, changes a member's kind or registers a limited member reads and writes the bucket before its transaction commits, and fails when that fails: the start of a switch to private, its end, a switch back to public, an owner change, an access list change or a group write that reaches one, a change of a member's kind and a limited member's registration.
+An invited sign-in that makes someone limited, and a registration removal that changes a kind or deletes a limited member's row, are such writes too.
 It writes each closing or private project's key it reaches even when the value does not change, the end of a switch to private among them, and `limited-members` and the key list only when their values change.
 Before the commit the key list only adds: it names each key of the committed tables and each key the write adds, and still the key of a project the write takes out of the closing or private state.
 Any other write reads and writes nothing of the bucket and needs no bus, so a deployment with no closing or private project and no limited member writes no bucket and has none.
@@ -6098,6 +6163,7 @@ With no other committed key, that list is empty.
 A process that has never seen the bucket creates nothing.
 A write that needs the bucket while the hub refuses it, the server connects by an nkey seed, the hub does not answer within 5 seconds, or the server's bus is not connected is answered `503 PRIVATE_BUCKET_UNAVAILABLE`, and one whose value is larger than the hub's max payload `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`.
 Each answers a fixed message that names no project, since a write can reach the key of a private project its caller does not see (a group's owner changes a group that another owner's private project lists), and the server logs the whole error, which names the key and, for a value too large, both sizes, at WARN (`dispatch: the bucket envoy_private_projects did not take an access write`).
+An invited sign-in the bucket does not take answers the callback `500 SIGNIN_RECORD_FAILED` instead, logged `dispatch: record sign-in failed` at ERROR, and signs nobody in.
 A switch to private's closing state refuses a Slack channel that another closing or private project lists, one its caller does not see among them, `409 SLACK_CHANNEL_SHARED`.
 A switch to public deletes the project's key only after its commit, and then writes the key list without it, and a write that did not commit after it wrote the bucket writes back what the committed tables hold, the key list among them, retrying in the background until it succeeds or the process stops.
 Every write takes one Postgres advisory lock and computes each value from the tables under it, so two processes, two builds of a rolling update among them, never leave a value that misses either's commit.
@@ -8157,7 +8223,16 @@ A search at a cut still stores its record (Search, above), on the server's conte
 On the request pool each read-only transaction of a read at a cut begins with the viewer's settings (Database migrations, above), so a read at a cut sees only what the viewer sees now.
 Each shadow reads its table's present rows under row security, and finds each row's events at the cut through a function that runs as its owner, given that row's key alone (migrations `20261129182417_owner_lookups` and `20261203222830_owner_lookups_item_index`): the events of a row the viewer reads are that row's own, and a read of `events` by an id in its payload keeps its index only as the owner.
 `TestEveryShadowKeepsTheViewer` fails on a shadow that reads rows of another scope with no key the viewer read.
-A meaning search at a cut reads an item that did not change after the cut from its present row, and an item that did from its shadow, each under the viewer's row security on the request pool, and tests the change through an owner lookup given the present row's id (`asof.AskUnchangedAfter`, `asof.CommentUnchangedAfter`, `asof.MessageUnchangedAfter`); its walk reads the windows under row security too, so a search at a cut naming a private project the viewer does not see walks none of its windows, and answers as a search naming a project nobody holds.
+A meaning search at a cut shares each ask's or message's test across its windows (`searchAsOfPostWindows`).
+The materialized map tests each item's present row and version at the cut.
+The windows reuse each item's result.
+
+For comments, `asof.CommentCreatedAndUnchanged` reads events through owner lookups keyed by the visible present row's id.
+It tests whether a creating event exists at the cut and whether any state event is later.
+
+Present-row reads and the window walk take the viewer's row security on the request pool.
+A search at a cut naming a private project the viewer does not see walks none of its windows.
+It answers as a search naming a project nobody holds.
 
 **The headers of an answer at a cut.**
 Each answer (a `2xx` or a `304`) of a route of kind answers to a request at a cut carries `Dispatch-As-Of: <cut>` (`contracts.DispatchAsOfHeader`), the cut in UTC with six fractional digits.
@@ -8586,8 +8661,9 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/auth/start` (GET; none)
 
-  Start Google sign-in at the sign-in issuer:
-  the Cognito sign-in pool, or Google itself for `DISPATCH_SIGNIN_DOMAIN`, asking for offline access with `prompt=consent` and the domain as `hd`, with the sign-in's state in the signed `dispatch_oauth_state` cookie.
+  Start sign-in at the Cognito sign-in pool, or Google itself for `DISPATCH_SIGNIN_DOMAIN`.
+  Under Google, ask for offline access with `prompt=consent` and send no `hd` hint.
+  Keep the sign-in's state in the signed `dispatch_oauth_state` cookie.
   The issuer sends the browser back to the callback of the address the sign-in started at: `DISPATCH_SERVER_URL`'s, or a served address's when the request's `Host` names that address (`DISPATCH_SERVED_ORIGINS`).
   `503 SIGNIN_UNCONFIGURED` on a server with no `DISPATCH_SIGNIN_*`;
   `503 SIGNIN_UNAVAILABLE`, and no cookie, while the issuer's discovery document has not been read;
@@ -8598,8 +8674,10 @@ Each item below names a path with its method and identity, then its purpose.
 
   Exchange the issuer's code and sign in the person `DISPATCH_SIGNIN_GROUP` or `DISPATCH_SIGNIN_DOMAIN` admits:
   under a group, named by the email in their pool username, anyone outside the group refused with a 403 page naming them;
-  under a domain, named by the verified `email` of a Google account whose `hd` is the domain, anyone else refused with a 403 page giving the reason.
+  under a domain, named by the verified `email` of a Google account whose `hd` is the domain, or of a Google account outside the Workspace that an invitation admits (Identity, above), anyone else refused with a 403 page giving the reason.
   Record the person and the refresh token (and, under a domain, the account's `sub`, ending the address's sessions when another account held it), issue the cookie.
+  An invited sign-in writes the member kind, any change to `limited-members`, and the sign-in in one transaction.
+  An invitation withdrawn since the callback's first read refuses the sign-in with the 403 page.
   Any process holding a key of the set completes a sign-in another process started.
   The code exchange names the callback URL of the address the request came to, the one `/auth/start` sent the issuer from that address.
   At a former address's host, at any port, it answers the `404` a path no route serves answers.
@@ -8607,7 +8685,9 @@ Each item below names a path with its method and identity, then its purpose.
   `400 AUTH_PARAMS_INVALID` ("sign-in callback <error>: <description>", or "sign-in callback: <error>" when the issuer sent no description, "missing code or state in callback", or "the callback's code is longer than 2048 bytes"), before any request to the issuer, when the callback carries the issuer's `error` (such as `access_denied`), no code or state, or a code longer than 2048 bytes;
   `503 SIGNIN_UNAVAILABLE` while this process has not read the issuer's discovery document, when the issuer's token endpoint answers the exchange `5xx`, `408` or `429`, answers with a body cut off before it arrives whole, or does not answer, or when the issuer's key set cannot be read to check the ID token;
   `502 SIGNIN_FAILED` for every other answer of the token endpoint (a `4xx` with or without an OAuth error, a `2xx` that names an error or holds no token, or a `3xx`) and every other failure of the sign-in;
-  `500 SIGNIN_RECORD_FAILED` or `500 SESSION_FAILED` when the person or the session generation cannot be recorded;
+  `500 IDENTITY_ERROR` and no cookie when the first invitation read fails;
+  `500 SIGNIN_RECORD_FAILED` when recording the person fails, including a failed invitation read in that transaction or a bucket failure;
+  `500 SESSION_FAILED` when the session generation cannot be recorded;
   `409 SIGNIN_SUPERSEDED` and no cookie when, under a domain, another account signed in to the address between this sign-in's record and its cookie.
 
 - `/auth/logout` (POST; cookie or trusted header)
@@ -9412,6 +9492,9 @@ Each item below names a path with its method and identity, then its purpose.
   An invalid token id is `400 TOKEN_ID_INPUT`.
   Another person's token, or one that does not exist, is `404 NOT_FOUND`.
 
+  - `403 BROWSER_SIGN_IN_REQUIRED`: `PATCH` from a confirmed box sign-in's token.
+    The refusal does not apply to `DELETE`.
+
 - `/api/v1/members` and `/api/v2/members` (GET; cookie, trusted header, or bearer; needs `person` and `approve`)
 
   As an administrator, list `{email, member_kind, signed_in}` rows in email order.
@@ -9425,17 +9508,30 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/members/{email}` and `/api/v2/members/{email}` (PUT; cookie, trusted header, or bearer; needs `person` and `approve`)
 
   As an administrator, set `{member_kind: "full"}` or `{member_kind: "limited"}` and return the member record.
-  Dispatch registers an unknown email without signing that person in.
+  Every successful call records the admin's registration of the email, even when the person has signed in or already has that kind.
+  The registration stands until an admin removes it, and invites a verified Google email outside the Workspace to sign in under Google sign-in with a domain (Identity, above).
+  Registering an unknown email signs nobody in.
   An invalid email or kind is `400 MEMBER_INPUT`, and malformed JSON is `400 INVALID_JSON`.
-  A request to make a project or group owner limited is `409 MEMBER_OWNS`.
+  A request to change a full project or group owner to limited is `409 MEMBER_OWNS`.
+  Registering an owner who is already limited at that same kind succeeds and keeps their ownership.
   The refusal names visible projects and counts projects the caller cannot see.
   It names groups for callers who can list them and counts the groups for other callers.
   Give each project and group to another full member before changing the member to limited.
   A caller whose person is not listed in `DISPATCH_ADMINS` receives `403 ADMIN_REQUIRED`.
   A change of kind the bucket of closing and private projects does not take is `503 PRIVATE_BUCKET_UNAVAILABLE` or `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, and nothing is changed.
 
-  - `403 BROWSER_SIGN_IN_REQUIRED`: `PATCH` from a confirmed box sign-in's token.
-    The refusal does not apply to `DELETE`.
+- `/api/v1/members/{email}` and `/api/v2/members/{email}` (DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
+
+  As an administrator, remove the email's registration and return `204` with no body.
+  A row no sign-in has stamped is deleted.
+  A signed-in person keeps their row and what they wrote, with no registration and the member kind a sign-in gives without one: limited for an address outside the Workspace under Google sign-in with a domain, full otherwise.
+  With no other invitation, an outside person's next sign-in is refused and their browser sessions end at the next hourly check.
+  No registration is `404 MEMBER_NOT_REGISTERED`, and an invalid email is `400 MEMBER_INPUT`.
+  A removal that would leave a project or group owned by someone who is no full member, including someone whose row it would delete, is `409 MEMBER_OWNS`.
+  The refusal lists visible projects and groups and counts those the caller cannot see, as PUT does.
+  A caller whose person is not listed in `DISPATCH_ADMINS` receives `403 ADMIN_REQUIRED`.
+  A bucket failure is `503 PRIVATE_BUCKET_UNAVAILABLE` or `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`.
+  Every refusal leaves the row and registration unchanged, and `MEMBER_OWNS` changes no bucket entry.
 
 - `/api/v1/users` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
@@ -11756,13 +11852,17 @@ Each item below names a status and code, then its meaning.
   The token routes in v1 return `NOT_FOUND` when the token does not match the route's ownership and live-token rules.
   The project token revoke route in v2 returns `PROJECT_TOKEN_NOT_FOUND` when the token is missing, already revoked or does not list the project.
 
+- `404 MEMBER_NOT_REGISTERED`
+
+  The email has no admin's registration to remove; nothing is changed.
+
 - `409 PRIVATE_PROJECTS_OFF`, `409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT`
 
   The project write requests private visibility before that switch ships, or an access removal cannot record a machine-login revocation while another transaction holds the person's approval lock.
 
 - `409 MEMBER_OWNS`
 
-  The member cannot become limited while they own projects or groups.
+  An admin cannot make a project or group owner limited, or remove a registration if that would leave the owner limited or delete their row.
   The `projects` and `groups` fields list only the names the caller may see.
 
 - `503 PRIVATE_BUCKET_UNAVAILABLE`, `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, `409 SLACK_CHANNEL_SHARED`

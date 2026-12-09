@@ -114,6 +114,12 @@ type Deps struct {
 	Admins []string
 	// AccessAccounts are the verified service-account subjects allowed to read access answers.
 	AccessAccounts []string
+	// RegistrationKind is the member kind a sign-in gives email, a canonical login, when no
+	// administrator registered it: the kind an administrator's removal of a registration leaves
+	// on a signed-in person's row (DELETE /api/v2/members/{email}). The router sets it from its
+	// sign-in rule. Nil is a server whose sign-in admits by no domain, where it is full for every
+	// address.
+	RegistrationKind func(email string) model.MemberKind
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -395,6 +401,9 @@ type DepsInput struct {
 	Admins []string
 	// AccessAccounts is the service-account list from DISPATCH_ACCESS_ACCOUNTS. See Deps.
 	AccessAccounts []string
+	// RegistrationKind is the kind a sign-in gives an address no administrator registered; see
+	// Deps.RegistrationKind.
+	RegistrationKind func(email string) model.MemberKind
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -607,6 +616,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentTokens:            input.AgentTokens,
 		Admins:                 input.Admins,
 		AccessAccounts:         input.AccessAccounts,
+		RegistrationKind:       input.RegistrationKind,
 		NewIssueLabel:          newIssue.Label,
 		NewIssueSession:        newIssue.Session,
 		SpecForm:               *specForm,

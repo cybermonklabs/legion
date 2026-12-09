@@ -827,9 +827,18 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		if refused, why := authRefusal(response); refused {
 			t.Fatalf("%s %s is %q but refuses a %s caller with %s: %s", route.Method, route.Pattern, route.Auth, credential, why, response.Body.String())
 		}
-		if (route.Pattern == "/api/v1/members" || route.Pattern == "/api/v1/members/{email}" ||
-			route.Pattern == "/api/v2/members" || route.Pattern == "/api/v2/members/{email}") && response.Code != http.StatusOK {
-			t.Fatalf("%s %s admitted an admin's %s credential but did not succeed: %d %s", route.Method, route.Pattern, credential, response.Code, response.Body.String())
+		if route.Pattern == "/api/v1/members" || route.Pattern == "/api/v1/members/{email}" ||
+			route.Pattern == "/api/v2/members" || route.Pattern == "/api/v2/members/{email}" {
+			// An admin's removal of the probe's email, which no administrator registered, answers 404
+			// MEMBER_NOT_REGISTERED past the gate: the table's order walks both removals before either
+			// PUT registers the email.
+			status, code := http.StatusOK, ""
+			if route.Method == http.MethodDelete {
+				status, code = http.StatusNotFound, apicode.MemberNotRegistered.Name()
+			}
+			if got, _ := answerCode(response); response.Code != status || got != code {
+				t.Fatalf("%s %s admitted an admin's %s credential but answered %d %s, want %d %s", route.Method, route.Pattern, credential, response.Code, response.Body.String(), status, code)
+			}
 		}
 	}
 	expectRefused := func(t *testing.T, route apiRoute, credential string) {

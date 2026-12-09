@@ -35,17 +35,21 @@ type Refresher interface {
 // a confirmation younger than MembershipMaxAge stands, and an older one is renewed by refreshing
 // the person's sign-in. The confirmation's age is the people store's (the database's clock, as
 // auth.PersonMembership.ConfirmedAge says), never this process's clock, so server processes whose
-// clocks disagree still agree on when a confirmation lapses. A refresh the issuer refuses
-// (oidc.ErrGrantRefused), or one whose ID token no longer names this person under Rule, ends
-// every session the person holds: it advances their session generation and forgets their refresh
-// token, so they sign in again or not at all. Under a domain the refreshed token must also name the
-// Google account the address's row records (Subject): an address Google gave to another account,
-// or a row no domain sign-in recorded, ends the same way. A refresh that fails for any other
-// reason (the issuer is down, slow or answers what does not verify: oidc.ErrIssuerUnavailable)
-// ends nothing: the request that found the confirmation lapsed is refused with
-// ErrSignInUnavailable, since no one is served on a lapsed confirmation, and the session
-// generation and refresh token stay, so the first request after the issuer answers again
-// refreshes and is served.
+// clocks disagree still agree on when a confirmation lapses. The refreshed ID token is judged by
+// the rule that admitted the sign-in, as the row records it (SignInRule.Confirm with
+// auth.PersonMembership.InvitedSignIn). A refresh the issuer refuses (oidc.ErrGrantRefused), or one
+// whose ID token Rule refuses or no longer names this person, ends every session the person holds:
+// it advances their session generation and forgets their refresh token, so they sign in again or
+// not at all. Under a domain the refreshed token must also name the Google account the address's
+// row records (Subject): an address Google gave to another account, or a row no domain sign-in
+// recorded, ends the same way. A sign-in an invitation admitted is confirmed only while an
+// invitation stands, which the confirmation's write reads (SignInRule.WriteConfirm), and which,
+// finding none, ends the sign-in itself. A refresh that fails for any other reason (the issuer is
+// down, slow or answers what does not verify: oidc.ErrIssuerUnavailable) ends nothing: the request
+// that found the confirmation lapsed is refused with ErrSignInUnavailable, since no one is served
+// on a lapsed confirmation, and the session generation and refresh token stay, so the first
+// request after the issuer answers again refreshes and is served. A read of the invitations that
+// fails (ErrInvitationsUnreadable) ends nothing either: the request is refused with its error.
 type Membership struct {
 	People   auth.PeopleStore
 	Sessions auth.SessionStore
@@ -103,33 +107,54 @@ func (m *Membership) refresh(ctx context.Context, email string) error {
 		return nil
 	}
 	if !m.Rule.CanRefresh(membership.Subject) {
-		return m.end(ctx, email, membership.Subject, "the address's sign-in recorded no Google account to confirm")
+		return m.end(ctx, email, membership, "the address's sign-in recorded no Google account to confirm")
 	}
 	session, err := m.SignIn.Refresh(ctx, membership.RefreshToken)
 	if errors.Is(err, oidc.ErrGrantRefused) {
-		return m.end(ctx, email, membership.Subject, err.Error())
+		return m.end(ctx, email, membership, err.Error())
 	}
 	if err != nil {
 		slog.Warn("dispatch: the sign-in issuer could not confirm a lapsed membership; the request is refused and the sign-in kept", "email", email, "error", err)
 		return fmt.Errorf("%w: %w", ErrSignInUnavailable, err)
 	}
-	person, err := m.Rule.Person(session.Claims)
+	person, err := m.Rule.Confirm(ctx, session.Claims, membership.InvitedSignIn)
+	if errors.Is(err, ErrRefused) {
+		return m.end(ctx, email, membership, err.Error())
+	}
 	if err != nil {
-		return m.end(ctx, email, membership.Subject, err.Error())
+		return err
 	}
 	if person != email {
-		return m.end(ctx, email, membership.Subject, "the refreshed sign-in names "+person)
+		return m.end(ctx, email, membership, "the refreshed sign-in names "+person)
 	}
-	subject, err := m.Rule.ConfirmSubject(session.Claims, membership.Subject)
+	if err := m.Rule.ConfirmSubject(session.Claims, membership.Subject); err != nil {
+		return m.end(ctx, email, membership, err.Error())
+	}
+	confirmed, err := m.Rule.WriteConfirm(ctx, m.People, email, membership, session.RefreshToken)
+	if errors.Is(err, ErrNotInvited) {
+		// The write found no invitation standing and ended the sign-in in its own transaction.
+		return ErrNoIdentity
+	}
+	if errors.Is(err, ErrInvitationsUnreadable) {
+		slog.Warn("dispatch: the invitations could not be read to confirm a lapsed membership; the request is refused and the sign-in kept", "email", email, "error", err)
+		return err
+	}
 	if err != nil {
-		return m.end(ctx, email, membership.Subject, err.Error())
+		return err
 	}
-	return m.Rule.WriteConfirm(ctx, m.People, email, subject, session.RefreshToken)
+	if !confirmed {
+		// The address signed in again while this refresh was in flight: the request that found
+		// the confirmation lapsed is not served as the newer sign-in, whose own requests are.
+		slog.Info("dispatch: a confirmation wrote nothing: the address has signed in again since", "email", email)
+		return ErrNoIdentity
+	}
+	return nil
 }
 
-// end ends email's sign-in under m.Rule's end policy (SignInRule.End).
-func (m *Membership) end(ctx context.Context, email, subject, reason string) error {
-	return m.Rule.End(ctx, m.People, m.Sessions, email, subject, reason)
+// end ends email's sign-in under m.Rule's end policy (SignInRule.End), only while the row still
+// records the sign-in checked names, the membership this refresh read.
+func (m *Membership) end(ctx context.Context, email string, checked auth.PersonMembership, reason string) error {
+	return m.Rule.End(ctx, m.People, m.Sessions, email, checked, reason)
 }
 
 // fresh reports whether membership's confirmation stands: it exists and the store measures it

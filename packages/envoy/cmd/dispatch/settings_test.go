@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -442,15 +443,16 @@ func routerFor(t *testing.T, boot bootConfig, built routes.AppContextOptions) ht
 // testSigningKey is the one-key set appContextFor gives the router.
 var testSigningKey = auth.SingleSigningKey("signing-key")
 
-// appContextFor is routes.BuildAppContext as main calls it, with the signing key, the session store
-// and the request identity main builds for boot (requestIdentityFor) filled in, so a request
-// carrying signedIn's cookie is that person's. built.People is a store with no database unless the
-// case's requests record people (dev sign-in, a pool sign-in, header identity). built.Store, where
-// a case names one, is the case's own database: as main wires it, the API serves on that
-// database's request store (storetest.Request, the twin of the api package's testDeps), which
-// becomes built.Store, beside the database itself as built.System. A case that gives no document
-// service (built.Docs) gets one over the system store, event broker, identity and server URL,
-// which is shut down once t ends.
+// appContextFor is routes.BuildAppContext as main calls it, with the signing key, the session store,
+// the sign-in rule (signInRule, over invitations on the system store, the case's bucket and its
+// people store) and the request identity main builds for boot (requestIdentityFor) filled in, so a
+// request carrying signedIn's cookie is that person's. built.People is a store with no database
+// unless the case's requests record people (dev sign-in, a pool sign-in, header identity).
+// built.Store, where a case names one, is the case's own database: as main wires it, the API serves
+// on that database's request store (storetest.Request, the twin of the api package's testDeps),
+// which becomes built.Store, beside the database itself as built.System. A case that gives no
+// document service (built.Docs) gets one over the system store, event broker, identity and server
+// URL, which is shut down once t ends.
 func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions) (*routes.AppContext, error) {
 	t.Helper()
 	built.SigningKey = testSigningKey
@@ -461,7 +463,23 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 		built.Store, built.System = storetest.Request(t, built.Store), built.Store
 	}
 	built.Sessions = currentSessions{}
-	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn)
+	var system *store.Pool
+	if built.System != nil {
+		system = built.System.Pool
+	}
+	people, err := pgPeople(built.People)
+	if err != nil {
+		return nil, err
+	}
+	rule, err := signInRule(boot, app.NewInvitations(system, built.PrivateBucket, people))
+	if err != nil {
+		return nil, err
+	}
+	built.SignInRule = rule
+	built.Identity, err = requestIdentityFor(boot, rule, built.SigningKey, built.People, built.Sessions, built.SignIn)
+	if err != nil {
+		return nil, err
+	}
 	options := appContextOptions(boot, built)
 	if options.Docs == nil {
 		if options.Events == nil {
@@ -477,6 +495,19 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 		options.Docs = documents
 	}
 	return routes.BuildAppContext(options)
+}
+
+// pgPeople is the Postgres people store under people, a case's people store, which the invitations
+// record an invited sign-in through as main's do.
+func pgPeople(people auth.PeopleStore) (*store.PgPeopleStore, error) {
+	switch people := people.(type) {
+	case *store.PgPeopleStore:
+		return people, nil
+	case testPeople:
+		return people.PgPeopleStore, nil
+	default:
+		return nil, fmt.Errorf("appContextFor: the people store %T has no Postgres people store for the invitations", people)
+	}
 }
 
 // testPeople is a people store over a fresh test database, with the pool it writes through, so a

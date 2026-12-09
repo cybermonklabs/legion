@@ -341,6 +341,7 @@ LENS_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/lenses
 LENS_KIND_REQUIRED 400 # #4193, a lens invocation names a kind from the lens catalogue
 MACHINE_LOGIN_APPROVAL_IN_FLIGHT 409 # #6135, an access removal while the machine-login approval lock is held
 MEMBER_INPUT 400 # #6135, an invalid member email, kind, or body
+MEMBER_NOT_REGISTERED 404 # #7297, an administrator's removal of a registration where none stands (DELETE /api/v1/members/{email})
 MEMBER_OWNS 409 # #6135, making a member limited while they own projects or groups
 NEAR_COPY_CHECK_ID_INPUT 400 # #4103, record every answer of the near-copy gate
 NEAR_COPY_CHECK_NOT_FOUND 404 # #4103, record every answer of the near-copy gate

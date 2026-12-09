@@ -387,8 +387,6 @@ func TestDispatchWithNoNewInputRendersTheBaseGoldens(t *testing.T) {
 		{"dispatch-pod-with-azure-federation.golden", dispatchArgsWith(setAzureFederation)},
 		{"dispatch-pod-with-azure-answerer.golden", dispatchArgsWith(setAzureChat)},
 		{"dispatch-pod-with-chat-endpoint.golden", dispatchArgsWith(setChatEndpoint)},
-		{dispatchOutsideGolden, dispatchOutsideArgs},
-		{dispatchPasskeyGolden, dispatchPasskeyArgs},
 		{dispatchPublicOriginGolden, dispatchPublicOriginArgs},
 		{dispatchIAPGolden, dispatchIAPArgs},
 		{dispatchServiceIdentityGolden, dispatchServiceIdentityArgs},
@@ -432,9 +430,8 @@ func TestDispatchWithNoNewInputRendersTheBaseGoldens(t *testing.T) {
 
 // Every new input reaches the pod over the wire a consumer's SDK sends it on, through the
 // plugin's own Construct, in a preview: publicOrigin beside the tailnet inputs and the two lists
-// as plain strings and lists of strings, the proxy ranges without signInPasskey, and the drain as
-// two integers, each decoded and rendered as the direct path renders it, with the url output the
-// canonical address.
+// as plain strings and lists of strings, the proxy ranges, and the drain as two integers, each
+// decoded and rendered as the direct path renders it, with the url output the canonical address.
 func TestConstructRendersTheNewInputsInAPreview(t *testing.T) {
 	t.Parallel()
 	inputs := dispatchConstructBaseInputs()

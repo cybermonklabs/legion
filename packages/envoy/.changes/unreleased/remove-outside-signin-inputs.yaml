@@ -1,0 +1,12 @@
+kind: Removed
+body: |-
+  `envoy-infra:gcp:Dispatch` no longer takes the inputs `outsideOrigin`, `signInOutside` and
+  `signInPasskey`, and no longer renders the settings they rendered on the app's container:
+  `DISPATCH_OUTSIDE_ORIGIN`, `DISPATCH_SIGNIN_OUTSIDE` and `DISPATCH_SIGNIN_PASSKEY`. Dispatch reads
+  none of the three. A person from outside the Workspace signs in with Google at Dispatch's own
+  address when an invitation admits them. A program that sets one of the three inputs unsets it
+  before it moves to this release, whose generated SDK has no such field. A program that sets none
+  of them renders exactly what it rendered before.
+time: 2026-12-06T00:02:23.000000000Z
+custom:
+    Issue: remove-outside-signin-inputs

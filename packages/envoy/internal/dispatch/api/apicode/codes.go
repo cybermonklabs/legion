@@ -329,6 +329,7 @@ var (
 	LegionStatusScopeRequired    = both("LEGION_STATUS_SCOPE_REQUIRED", http.StatusForbidden)
 	MachineLoginApprovalInFlight = both("MACHINE_LOGIN_APPROVAL_IN_FLIGHT", http.StatusConflict)
 	MemberInput                  = both("MEMBER_INPUT", http.StatusBadRequest)
+	MemberNotRegistered          = both("MEMBER_NOT_REGISTERED", http.StatusNotFound)
 	MemberOwns                   = both("MEMBER_OWNS", http.StatusConflict)
 	MentionInput                 = both("MENTION_INPUT", http.StatusBadRequest)
 	MessageIDInput               = both("MESSAGE_ID_INPUT", http.StatusBadRequest)

@@ -112,7 +112,8 @@ type Session struct {
 type CodeFlow struct {
 	discovery *discovery[*codeFlowIssuer]
 	// hostedDomain is the Google Workspace domain a domain-mode flow signs people in for; empty in
-	// group mode, a Cognito sign-in pool's.
+	// group mode, a Cognito sign-in pool's. It turns on AuthURL's offline access with consent,
+	// OnlineAuthURL's hd hint and the session's read of the Workspace claims.
 	hostedDomain string
 	// http sends code exchange requests with a wall-clock timeout (tokenClient).
 	http *http.Client
@@ -137,7 +138,8 @@ type codeFlowIssuer struct {
 // NewCodeFlow returns the code flow for the client, and reads nothing: the issuer's discovery
 // document is read by Discover, by Run, or by the first call that needs it. hostedDomain is the
 // Google Workspace domain of a domain-mode flow (Google's issuer), which asks for offline access
-// and reads the Workspace claims; empty, the flow is a Cognito sign-in pool's and does neither.
+// in refresh-keeping mode, names the domain as hd in online mode, and reads the Workspace claims;
+// empty, the flow is a Cognito sign-in pool's and does none of these.
 func NewCodeFlow(issuer, clientID, clientSecret, hostedDomain string) *CodeFlow {
 	return NewCodeFlowOn(issuer, clientID, clientSecret, hostedDomain, clock.Real())
 }
@@ -326,9 +328,10 @@ func (f *CodeFlow) Run(ctx context.Context) { f.discovery.run(ctx) }
 // AuthURL is where a browser starts the sign-in: the issuer's authorization endpoint asking for a
 // code to be sent to redirectURL with state, and an ID token carrying nonce. A domain-mode flow
 // also asks Google for offline access with consent, since Google returns a refresh token only for
-// access_type=offline and, after the first exchange, only with prompt=consent; and it names the
-// domain as hd, a hint for Google's account chooser that the callback does not rely on. It fails
-// with ErrIssuerUnavailable while the issuer is not discovered.
+// access_type=offline and, after the first exchange, only with prompt=consent. It names no hd, the
+// hint that narrows Google's account chooser to the domain's accounts: who may sign in is the
+// caller's rule over the ID token's claims, which Exchange reads, and that rule can admit accounts
+// outside the domain. It fails with ErrIssuerUnavailable while the issuer is not discovered.
 func (f *CodeFlow) AuthURL(ctx context.Context, redirectURL, state, nonce string) (string, error) {
 	issuer, err := f.discovery.discover(ctx)
 	if err != nil {
@@ -336,7 +339,7 @@ func (f *CodeFlow) AuthURL(ctx context.Context, redirectURL, state, nonce string
 	}
 	options := append(redirectTo(redirectURL), gooidc.Nonce(nonce))
 	if f.hostedDomain != "" {
-		options = append(options, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"), oauth2.SetAuthURLParam("hd", f.hostedDomain))
+		options = append(options, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"))
 	}
 	return issuer.config.AuthCodeURL(state, options...), nil
 }
@@ -443,8 +446,9 @@ type OnlineSignIn struct {
 // endpoint asking for a code to be sent to redirectURL with signIn's state, an ID token carrying
 // its nonce, and PKCE with its verifier's S256 challenge. It asks for no offline access and no
 // consent, since an online sign-in keeps no refresh token: the person is signed in once, and signs
-// in again when the caller's own session ends. It names the hosted domain as hd, as AuthURL does,
-// when the flow has one. It fails with ErrIssuerUnavailable while the issuer is not discovered.
+// in again when the caller's own session ends. It names the hosted domain as hd, the hint that
+// narrows Google's account chooser to the domain's accounts, when the flow has one; AuthURL names
+// none. It fails with ErrIssuerUnavailable while the issuer is not discovered.
 func (f *CodeFlow) OnlineAuthURL(ctx context.Context, redirectURL string, signIn OnlineSignIn) (string, error) {
 	issuer, err := f.discovery.discover(ctx)
 	if err != nil {

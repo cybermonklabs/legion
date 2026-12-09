@@ -39,6 +39,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	"DELETE /api/v1/issues/{key}/subscribers/{session_id}",
 	"DELETE /api/v1/me/agent-tokens/{id}",
 	"DELETE /api/v1/me/asks/{id}/snooze",
+	"DELETE /api/v1/members/{email}",
 	"DELETE /api/v1/priorities/{id}",
 	"DELETE /api/v1/projects/{key}/access/groups/{name}",
 	"DELETE /api/v1/projects/{key}/access/people/{email}",

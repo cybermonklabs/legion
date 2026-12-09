@@ -2627,7 +2627,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := loadEdge(&cfg); err != nil {
 		return Config{}, err
 	}
-	if cfg.SignInWorkspaceDomains, err = parseWorkspaceDomains(getenv(workspaceDomainsSetting)); err != nil {
+	if cfg.SignInWorkspaceDomains, err = oidc.ParseWorkspaceDomains(workspaceDomainsSetting, getenv(workspaceDomainsSetting)); err != nil {
 		return Config{}, err
 	}
 	// The broker cluster's own ranges, read whatever the profiles file says: a list the broker

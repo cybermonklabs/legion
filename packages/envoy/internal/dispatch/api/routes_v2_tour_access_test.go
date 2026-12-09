@@ -69,6 +69,13 @@ func accessTourSteps() []tourStep {
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				return tourRequest{As: alice, Path: map[string]string{"email": uuid.NewString() + "@example.com"}, Body: map[string]any{"member_kind": "limited"}}
 			}},
+		{Method: http.MethodDelete, Pattern: "/members/{email}", Status: http.StatusNoContent,
+			Missing: []tourMissing{{Param: "email", Value: "never-registered@example.com", Code: apicode.MemberNotRegistered}},
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				email := uuid.NewString() + "@example.com"
+				tourAccessSetup(t, tour, http.MethodPut, "/api/v1/members/"+email, map[string]any{"member_kind": "limited"})
+				return tourRequest{As: alice, Path: map[string]string{"email": email}}
+			}},
 		{Method: http.MethodGet, Pattern: "/projects/{key}/access", Status: http.StatusOK, Setup: project, Missing: []tourMissing{projectMissing}},
 		{Method: http.MethodPut, Pattern: "/projects/{key}/access", Status: http.StatusOK, Missing: []tourMissing{projectMissing},
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
@@ -141,6 +148,21 @@ func accessTourMemberOwner(t *testing.T, tour *routeTour, request tourRequest) t
 	seedPeople(t, tour.database, email)
 	key := tour.project(t)
 	tourAccessSetup(t, tour, http.MethodPatch, "/api/v1/projects/"+key+"/access", map[string]any{"owner": email})
+	return refusalPath("email", email)(t, tour, request)
+}
+
+// accessTourRegisteredOwner is a tourRefusal's change that names in the path a person an
+// administrator registered, whom no sign-in stamped, and who owns a project: a removal of the
+// registration would delete the row of a project's owner. The owner is written by SQL, as an older
+// build's create leaves one (projects_owner_from_default gives a project its default assignee,
+// whoever it names), since a write of this build gives a project only to a person who signed in.
+func accessTourRegisteredOwner(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	email := uuid.NewString() + "@example.com"
+	tourAccessSetup(t, tour, http.MethodPut, "/api/v1/members/"+email, map[string]any{"member_kind": "full"})
+	if _, err := tour.database.Pool.Exec(t.Context(), `update projects set owner = $1 where key = $2`, email, tour.project(t)); err != nil {
+		t.Fatal(err)
+	}
 	return refusalPath("email", email)(t, tour, request)
 }
 

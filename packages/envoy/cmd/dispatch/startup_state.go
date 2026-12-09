@@ -72,6 +72,7 @@ type startupState struct {
 	fileStore      files.Store
 
 	signIn          *oidc.CodeFlow
+	signInRule      identity.SignInRule
 	people          *store.PgPeopleStore
 	signingKey      auth.SigningKeys
 	sessions        *store.PgSessionStore

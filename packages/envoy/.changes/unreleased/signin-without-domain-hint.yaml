@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch sends no `hd` hint to Google's account chooser and still asks for offline access with `prompt=consent`.
+  Its Google web client needs an External OAuth consent screen so invited people outside the Workspace can sign in.
+  The broker still admits the Workspace alone by `hd` and keeps its `hd` hint, including under a consent screen shared with Dispatch.
+time: 2026-12-05T18:10:28Z
+custom:
+  Issue: signin-without-domain-hint

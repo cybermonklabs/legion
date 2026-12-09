@@ -262,43 +262,11 @@ type DispatchArgs struct {
 	// SignInWorkspaceDomains are the other domains the Google Workspace owns beside signInDomain,
 	// rendered comma-joined, in the order given, as DISPATCH_SIGNIN_WORKSPACE_DOMAINS, which Dispatch
 	// reads to tell a Workspace address from an outside one: it treats an address on any of them, or
-	// on a subdomain of one, as the Workspace's, which no invitation or outside sign-in may use.
+	// on a subdomain of one, as the Workspace's, which no invitation may use.
 	// Dispatch reads it only with Google sign-in, so it needs the sign-in inputs and is no member of
 	// their group; it is refused in the sandbox and beside iapAudience. Each entry is held to
 	// Dispatch's own rule for the setting (workspaceDomainRule). Unset renders nothing.
 	SignInWorkspaceDomains []string `pulumi:"signInWorkspaceDomains,optional"`
-	// OutsideOrigin is a second origin Dispatch is reached at, by people from outside the
-	// company: an https origin weborigin.Parse takes, whose host is not that of Dispatch's own
-	// origin, the front door's or publicOrigin. It renders DISPATCH_OUTSIDE_ORIGIN and nothing
-	// else: whatever serves that origin and forwards it to the app is the deployment's, and the
-	// app's NetworkPolicy admits an in-cluster one only through allowedNamespaces. It needs the
-	// tailnet inputs or publicOrigin: without either the component builds the sandbox, whose own
-	// origin is an in-cluster http:// address where browser sign-in is refused. With the sign-in
-	// inputs set its host must also be one weborigin.GoogleRedirectHost takes: the Google client
-	// then lists its callback, or, with signInPasskey, the host is the passkey's relying party ID,
-	// a domain name. Unset renders nothing.
-	OutsideOrigin string `pulumi:"outsideOrigin,optional"`
-	// SignInOutside renders DISPATCH_SIGNIN_OUTSIDE=1, which lets a verified Google account outside
-	// signInDomain sign in as a restricted member while some project's owner or access list names
-	// its email directly. It needs the sign-in inputs and is no member of their group, so a
-	// deployment that sets them leaves it unset and renders what it always rendered.
-	SignInOutside bool `pulumi:"signInOutside,optional"`
-	// SignInPasskey renders DISPATCH_SIGNIN_PASSKEY=1, which turns on Dispatch's passkey sign-in at
-	// outsideOrigin for people from outside the company: the passkey's relying party is that origin
-	// and its relying party ID that origin's host, so it needs outsideOrigin and renders right after
-	// DISPATCH_OUTSIDE_ORIGIN. It needs the sign-in inputs too, though it is no member of their
-	// group: a person from outside enrolls a passkey with an invitation a project owner makes while
-	// signed in through Google, so without them nobody could invite anyone. It replaces the Google
-	// sign-in of people from outside that signInOutside turns on, so it is refused beside
-	// signInOutside. It is refused beside iapAudience, since IAP signs a person in, and in the
-	// sandbox, which serves no https origin. With it the Google client lists no
-	// <outsideOrigin>/auth/callback, which Dispatch then answers 404; outsideOrigin's host is still
-	// held to weborigin.GoogleRedirectHost, which keeps it a domain name, never an IP address, as a
-	// relying party ID must be. A deployment that sets it lists every other domain its Workspace
-	// owns in signInWorkspaceDomains: Dispatch takes an address on a domain left out for an outside
-	// person's, so a Workspace account there could hold a passkey, which Workspace offboarding does
-	// not end. Unset renders nothing.
-	SignInPasskey bool `pulumi:"signInPasskey,optional"`
 	// ParentStatusRule renders DISPATCH_PARENT_STATUS_RULE=on, which turns on Dispatch's
 	// parent-status rule: Dispatch refuses a write that leaves a parent's status out of line with
 	// its children's, and at boot it runs the one-time fix of the pairs that break the rule. Set it
@@ -333,11 +301,10 @@ type DispatchArgs struct {
 	// and networkEndpointGroupName are refused beside the tailnet inputs. Without the tailnet
 	// inputs the app's pods (labelled app=<hostname>) admit that entrance by
 	// loadBalancerSourceRanges, which the component renders into the app's own NetworkPolicy, or by
-	// a NetworkPolicy of the deployment's own, since policies add up; the sign-in inputs,
-	// signInWorkspaceDomains, signInOutside, outsideOrigin and signInPasskey are taken there,
-	// natsInCluster is required, as it is in the sandbox, and allowedNamespaces is not, since the
-	// entrance admits its own traffic. Unset, Dispatch is reached as it always was: at the front
-	// door's name or, in the sandbox, inside its cluster.
+	// a NetworkPolicy of the deployment's own, since policies add up; the sign-in inputs and
+	// signInWorkspaceDomains are taken there, natsInCluster is required, as it is in the sandbox,
+	// and allowedNamespaces is not, since the entrance admits its own traffic. Unset, Dispatch is
+	// reached as it always was: at the front door's name or, in the sandbox, inside its cluster.
 	PublicOrigin string `pulumi:"publicOrigin,optional"`
 	// ServedOrigins are the other addresses Dispatch serves beside its canonical one, rendered
 	// comma-joined, in the order given, as DISPATCH_SERVED_ORIGINS right after
@@ -394,10 +361,9 @@ type DispatchArgs struct {
 	// origin that load balancer serves, and signInDomain, the Workspace domain whose accounts may
 	// use Dispatch, rendered as DISPATCH_SIGNIN_DOMAIN, which Dispatch holds the signed header's hd
 	// claim to; it is refused beside the tailnet inputs, whose front door serves Dispatch where no
-	// request carries IAP's signed header, and beside signInClientId, signInClientSecret,
-	// signInWorkspaceDomains, signInOutside, signInPasskey and outsideOrigin: IAP signs a person in,
-	// and a browser reaches Dispatch through it alone. Unset renders none of the three variables,
-	// and Dispatch keeps its default identity.
+	// request carries IAP's signed header, and beside signInClientId, signInClientSecret and
+	// signInWorkspaceDomains: IAP signs a person in, and a browser reaches Dispatch through it
+	// alone. Unset renders none of the three variables, and Dispatch keeps its default identity.
 	IapAudience pulumi.StringInput `pulumi:"iapAudience,optional"`
 	// LoadBalancerSourceRanges are the CIDRs the deployment's load balancer reaches the app's pods
 	// from, such as Google's health-check and proxy ranges, which the component renders as ipBlock
@@ -858,7 +824,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"natsAudience", args.NatsAudience},
 		{"signInClientId", args.SignInClientId},
 		{"signInDomain", args.SignInDomain},
-		{"outsideOrigin", args.OutsideOrigin},
 		{"publicOrigin", args.PublicOrigin},
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName},
 		{"agentSecretsUrl", args.AgentSecretsUrl},
@@ -1076,10 +1041,8 @@ type Dispatch struct {
 // terminationGracePeriodSeconds, with their defaults applied (newDispatchDrain).
 // With neither group and no publicOrigin the component is the sandbox: Dispatch is reached in the
 // cluster alone, by readers the app's NetworkPolicy admits, and tailnetDNSName, tags, the
-// tailscale and tools images, outsideOrigin, signIn, signInWorkspaceDomains, signInOutside and
-// signInPasskey are empty, since nothing reads them. signInWorkspaceDomains and signInOutside are
-// set only with signInOn, outsideOrigin is "" when its input is unset, where the component renders
-// no second origin, and signInPasskey is set only with outsideOrigin and signInOn.
+// tailscale and tools images, signIn and signInWorkspaceDomains are empty, since nothing reads
+// them. signInWorkspaceDomains is set only with signInOn.
 // oidcIssuer is "" when its input is unset and oidcAudience is set, where the issuer rendered is
 // the cluster's own, which only the cluster half knows (dispatchCluster.issuer) and so is no
 // field here. existingCluster is the input of that name, its name and location checked
@@ -1106,7 +1069,7 @@ type dispatchSettings struct {
 	clusterOnly                                 bool
 	frontDoor, signInOn                         bool
 	hostname, tailnetDNSName, region, namespace string
-	outsideOrigin, publicOrigin                 string
+	publicOrigin                                string
 	servedOrigins, formerOrigins                []string
 	trustedProxyRanges                          []string
 	conversationFrameOrigins                    []string
@@ -1114,7 +1077,6 @@ type dispatchSettings struct {
 	tags                                        []string
 	images                                      struct{ envoy, tailscale, proxy, tools string }
 	signIn                                      struct{ clientID, domain string }
-	signInOutside, signInPasskey                bool
 	signInWorkspaceDomains                      []string
 	parentStatusRule                            bool
 	legionStatusScope                           bool
@@ -1482,9 +1444,6 @@ func dispatchDatabaseInputs(args *DispatchArgs) []dispatchInput {
 // them gains is refused here without being written down a second time.
 func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 	return slices.Concat(dispatchTailnetInputs(args, true), dispatchSignInInputs(args), []dispatchInput{
-		{"outsideOrigin", args.OutsideOrigin != ""},
-		{"signInOutside", args.SignInOutside},
-		{"signInPasskey", args.SignInPasskey},
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
 		{"parentStatusRule", args.ParentStatusRule},
 		{"legionStatusScope", args.LegionStatusScope},
@@ -1654,11 +1613,9 @@ const dispatchSandboxSignInRefusal = "%s configures browser sign-in, which needs
 // refuseDispatchSandbox judges what the sandbox cannot make good, and requires the two inputs the
 // mode needs. It runs only while the tailnet group is wholly unset and publicOrigin is unset,
 // which is what asks for the mode: no front door is built and no origin is served, so a sign-in
-// input, signInWorkspaceDomains and signInOutside among them, would ask an OAuth provider to
-// redirect to an in-cluster http:// address, signInPasskey would sign people in at a second origin
-// the sandbox cannot have, outsideOrigin would add an origin for outside sign-in to a Dispatch
-// where browser sign-in is refused, and the app's own policy is its only ingress; what any
-// Dispatch without a front door cannot make good is refuseDispatchWithoutFrontDoor's. Each is
+// input, signInWorkspaceDomains among them, would ask an OAuth provider to redirect to an
+// in-cluster http:// address, and the app's own policy is its only ingress; what any Dispatch
+// without a front door cannot make good is refuseDispatchWithoutFrontDoor's. Each is
 // refused by its own name rather than accepted and quietly dropped. The sign-in inputs are refused
 // here, before the sign-in group's own checks, so one sent to a sandbox is refused for being sent
 // at all and not for the rest of its group being missing.
@@ -1668,17 +1625,8 @@ func refuseDispatchSandbox(args *DispatchArgs, signInGroup []dispatchInput) erro
 			return core.InputErrorf(in.input, dispatchSandboxSignInRefusal, in.input, "the sign-in inputs")
 		}
 	}
-	if args.SignInOutside {
-		return core.InputErrorf("signInOutside", dispatchSandboxSignInRefusal, "signInOutside", "signInOutside")
-	}
 	if len(args.SignInWorkspaceDomains) > 0 {
 		return core.InputErrorf("signInWorkspaceDomains", dispatchSandboxSignInRefusal, "signInWorkspaceDomains", "signInWorkspaceDomains")
-	}
-	if args.SignInPasskey {
-		return core.InputErrorf("signInPasskey", "signInPasskey needs outsideOrigin, which needs the tailnet inputs or publicOrigin: without either the component builds the sandbox, whose own origin is an in-cluster http:// address where browser sign-in is refused; unset signInPasskey, or set the tailnet inputs or publicOrigin")
-	}
-	if args.OutsideOrigin != "" {
-		return core.InputErrorf("outsideOrigin", "outsideOrigin needs the tailnet inputs or publicOrigin: without either the component builds the sandbox, whose own origin is an in-cluster http:// address where browser sign-in is refused, and outside sign-in is what a second origin is for; unset outsideOrigin, or set the tailnet inputs or publicOrigin")
 	}
 	if err := refuseDispatchWithoutFrontDoor(args); err != nil {
 		return err
@@ -1863,13 +1811,11 @@ func refuseDispatchTrustedProxyRanges(args *DispatchArgs) error {
 // needs signInDomain, the Workspace domain whose accounts may use Dispatch, which Dispatch holds
 // the signed header's hd claim to by the membership rule its own sign-in uses, and which it
 // refuses to boot without under IAP. And it refuses the Google client (signInClientId,
-// signInClientSecret), signInWorkspaceDomains, signInOutside, signInPasskey and outsideOrigin: IAP
-// signs a person in and a browser reaches Dispatch through it alone, so Dispatch runs no sign-in of
-// its own, by Google or by passkey, and serves no second origin for outside sign-in. Each is
-// refused by its own name, signInPasskey before outsideOrigin, which a consumer sets for it, and
-// all of them before the sign-in group's own checks, which the IAP door does not run, so a client
-// input sent beside IAP is refused for being sent at all. The audience's own value may be another
-// resource's output, so it is judged once it resolves (dispatchIAPAudience).
+// signInClientSecret) and signInWorkspaceDomains: IAP signs a person in and a browser reaches
+// Dispatch through it alone, so Dispatch runs no sign-in of its own. Each is refused by its own
+// name, and all of them before the sign-in group's own checks, which the IAP door does not run, so
+// a client input sent beside IAP is refused for being sent at all. The audience's own value may be
+// another resource's output, so it is judged once it resolves (dispatchIAPAudience).
 func refuseDispatchIAP(args *DispatchArgs) error {
 	if args.PublicOrigin == "" {
 		return core.InputErrorf("iapAudience", "iapAudience needs publicOrigin: IAP runs on the deployment's own load balancer, which serves Dispatch at that origin, and no request through the tailnet front door or into the sandbox carries IAP's signed header; set publicOrigin, or unset iapAudience")
@@ -1878,7 +1824,6 @@ func refuseDispatchIAP(args *DispatchArgs) error {
 	for _, in := range []dispatchInput{
 		{"signInClientId", args.SignInClientId != ""},
 		{"signInClientSecret", args.SignInClientSecret != nil},
-		{"signInOutside", args.SignInOutside},
 	} {
 		if in.set {
 			return core.InputErrorf(in.input, signIn, in.input, in.input)
@@ -1886,12 +1831,6 @@ func refuseDispatchIAP(args *DispatchArgs) error {
 	}
 	if len(args.SignInWorkspaceDomains) > 0 {
 		return core.InputErrorf("signInWorkspaceDomains", signIn, "signInWorkspaceDomains", "signInWorkspaceDomains")
-	}
-	if args.SignInPasskey {
-		return core.InputErrorf("signInPasskey", "signInPasskey is refused beside iapAudience: IAP signs a person in and Dispatch names them from IAP's signed header, so it runs no passkey sign-in of its own; unset signInPasskey, or unset iapAudience")
-	}
-	if args.OutsideOrigin != "" {
-		return core.InputErrorf("outsideOrigin", "outsideOrigin is refused beside iapAudience: a browser reaches Dispatch through IAP alone, at publicOrigin, and a second origin is for outside sign-in, which the IAP door does not run; unset outsideOrigin, or unset iapAudience")
 	}
 	if !dispatchDomainName(args.SignInDomain) {
 		return core.InputErrorf("signInDomain", "signInDomain %q must be a lowercase DNS name with iapAudience: the Workspace domain whose accounts may use Dispatch, which Dispatch holds IAP's signed header's hd claim to and refuses to boot without", args.SignInDomain)
@@ -1979,41 +1918,6 @@ func refuseDispatchWorkspaceDomains(domains []string) error {
 		}
 	}
 	return nil
-}
-
-// refuseDispatchOutsideOrigin judges outsideOrigin where Dispatch serves an origin of its own, the
-// front door's or publicOrigin, the only places it may be set, and returns it with a trailing
-// slash trimmed, as Dispatch trims one: "" when it is unset. ownHost is that origin's host and
-// owner names it in a refusal ("the front door's", "publicOrigin's"). It must be a web origin
-// weborigin.Parse takes, whose refusals it prefixes with the input's name; the component adds that
-// the origin is https, as Dispatch's own is, that its host is not ownHost, whose origin Dispatch
-// already is, and, with the sign-in inputs set, that its host is one weborigin.GoogleRedirectHost
-// takes: without signInPasskey the Google client must then list <outsideOrigin>/auth/callback,
-// and with it, where Dispatch answers that path 404 and the client lists no callback there, the
-// host is the passkey's relying party ID, which must be a domain name, never an IP address. That
-// function's refusals it prefixes with "outsideOrigin's ".
-func refuseDispatchOutsideOrigin(args *DispatchArgs, ownHost, owner string, signInOn bool) (string, error) {
-	if args.OutsideOrigin == "" {
-		return "", nil
-	}
-	origin, err := weborigin.Parse(args.OutsideOrigin)
-	if err != nil {
-		return "", core.InputErrorf("outsideOrigin", "outsideOrigin: %w", err)
-	}
-	if origin.Scheme != "https" {
-		return "", core.InputErrorf("outsideOrigin", "outsideOrigin must be an https origin: browser sign-in at it needs TLS, as %s does", owner)
-	}
-	host := origin.Hostname()
-	if host == ownHost {
-		return "", core.InputErrorf("outsideOrigin", "outsideOrigin's host %s is %s: a second origin needs a host of its own", host, owner)
-	}
-	if !signInOn {
-		return origin.String(), nil
-	}
-	if err := weborigin.GoogleRedirectHost(host); err != nil {
-		return "", core.InputErrorf("outsideOrigin", "outsideOrigin's %w", err)
-	}
-	return origin.String(), nil
 }
 
 // negNameRule is a Compute Engine resource name, which a network endpoint group's is: a lowercase
@@ -2307,9 +2211,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	// own Service where there is neither, then servedOrigins and formerOrigins. Each is refused when
 	// it shares a host with one taken before it (refuseDispatchSharedHost), so no pod is rendered
 	// with a pair of addresses its boot refuses, and the refusal names an input the consumer set.
-	// outsideOrigin keeps the one rule it has, a host other than the front door's or, without the
-	// front door, publicOrigin's (refuseDispatchOutsideOrigin).
-	var outsideOrigin, publicOrigin string
+	var publicOrigin string
 	// servedOrigins is every address Dispatch serves beside its canonical one, in the order
 	// DISPATCH_SERVED_ORIGINS renders them: beside publicOrigin the front door's name first, then
 	// the servedOrigins input's entries.
@@ -2341,10 +2243,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			servedOrigins = []string{dispatchFrontDoorOrigin(args.Hostname, args.TailnetDnsName)}
 			taken = append(taken, dispatchAddress{owner: "publicOrigin's", origin: origin})
 		}
-		var err error
-		if outsideOrigin, err = refuseDispatchOutsideOrigin(args, frontDoorHost, "the front door's", signInOn); err != nil {
-			return dispatchSettings{}, err
-		}
 	case args.PublicOrigin != "":
 		origin, err := refuseDispatchPublicOrigin(args, signInOn)
 		if err != nil {
@@ -2355,9 +2253,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 		publicOrigin = origin.String()
 		taken = []dispatchAddress{{owner: "publicOrigin's", origin: origin}}
-		if outsideOrigin, err = refuseDispatchOutsideOrigin(args, origin.Hostname(), "publicOrigin's", signInOn); err != nil {
-			return dispatchSettings{}, err
-		}
 	default:
 		if err := refuseDispatchSandbox(args, signInGroup); err != nil {
 			return dispatchSettings{}, err
@@ -2392,30 +2287,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		if err := refuseDispatchWorkspaceDomains(args.SignInWorkspaceDomains); err != nil {
 			return dispatchSettings{}, err
 		}
-	} else if args.SignInOutside {
-		return dispatchSettings{}, core.InputErrorf("signInOutside", "signInOutside needs browser sign-in: it lets Google accounts outside signInDomain sign in beside the domain's own people%s",
-			dispatchGroupClause("sign-in", signInGroup))
 	} else if len(args.SignInWorkspaceDomains) > 0 {
 		return dispatchSettings{}, core.InputErrorf("signInWorkspaceDomains", "signInWorkspaceDomains needs browser sign-in: it names the other domains of the Google Workspace that signInDomain names, which Dispatch reads only with Google sign-in; set the sign-in inputs, or unset signInWorkspaceDomains%s",
 			dispatchGroupClause("sign-in", signInGroup))
-	}
-	// Passkey sign-in is served at the second origin alone, whose host the passkey is made for, and
-	// a person from outside enrolls a passkey with an invitation a project owner makes while signed
-	// in through Google, so it needs the sign-in inputs too; their clause names each one still unset.
-	// It replaces the Google sign-in of people from outside that signInOutside turns on, so the two
-	// are refused together. The sandbox and the IAP door have refused it above, each by a rule of
-	// its own.
-	if args.SignInPasskey {
-		if outsideOrigin == "" {
-			return dispatchSettings{}, core.InputErrorf("signInPasskey", "signInPasskey needs outsideOrigin: Dispatch serves passkey sign-in at that origin alone, and a passkey is made for its host; set outsideOrigin, or unset signInPasskey")
-		}
-		if !signInOn {
-			return dispatchSettings{}, core.InputErrorf("signInPasskey", "signInPasskey needs browser sign-in: a project owner, signed in through Google, makes the invitation a person from outside enrolls a passkey with, so without it nobody could invite anyone; set the sign-in inputs, or unset signInPasskey%s",
-				dispatchGroupClause("sign-in", signInGroup))
-		}
-		if args.SignInOutside {
-			return dispatchSettings{}, core.InputErrorf("signInPasskey", "signInPasskey is refused beside signInOutside: passkey sign-in replaces the Google sign-in of people from outside the company that signInOutside turns on; unset signInOutside, or unset signInPasskey")
-		}
 	}
 	if err := refuseDispatchTrustedProxyRanges(args); err != nil {
 		return dispatchSettings{}, err
@@ -2587,11 +2461,8 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	// The domain and each Workspace domain render trimmed, which is what Dispatch reads of them
 	// (dispatchDomainName, workspaceDomainRule).
 	s.signIn.domain = strings.TrimSpace(args.SignInDomain)
-	s.signInOutside = args.SignInOutside
 	s.parentStatusRule = args.ParentStatusRule
 	s.legionStatusScope = args.LegionStatusScope
-	s.outsideOrigin = outsideOrigin
-	s.signInPasskey = args.SignInPasskey
 	if len(args.SignInWorkspaceDomains) > 0 {
 		s.signInWorkspaceDomains = make([]string, len(args.SignInWorkspaceDomains))
 		for i, domain := range args.SignInWorkspaceDomains {

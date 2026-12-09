@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -20,7 +19,7 @@ import (
 // server must.
 func newServedRig(t *testing.T) *signInRig {
 	t.Helper()
-	rig := newSignInRigFor(t, tableCanonical, identity.DomainRule{Domain: rigDomain}, rigDomain)
+	rig := newSignInRigFor(t, tableCanonical, identity.WorkspaceRule{Domain: rigDomain}, rigDomain)
 	rig.issuer.EnableCodeFlow(rig.issuer.PublishKey(t, "served-signing-key"), rigClientID, "dispatch-secret", tableCanonical+"/auth/callback", tableServed+"/auth/callback")
 	rig.options.ServedOrigins = []string{tableServed}
 	rig.options.FormerOrigins = []string{tableFormer}
@@ -28,16 +27,15 @@ func newServedRig(t *testing.T) *signInRig {
 	return rig
 }
 
-// TestServedAddressTakesBrowserWritesAndSignIn (c-l-served 1, 2 and 3): a served address is an
-// origin the server answers as itself, by the request's Host alone: its name in any case or with a
+// TestServedAddressTakesBrowserWritesAndSignIn (c-l-served 1 and 2): a served address is an origin
+// the server answers as itself, by the request's Host alone: its name in any case or with a
 // trailing dot, and its port as a number, the scheme's default (443) equal to none. A cookie write
-// there passes the origin check with that address's Origin, and a write at the canonical Host with
-// the canonical Origin still does; a write at the served Host with the canonical Origin is refused,
-// and so is one at the canonical Host whose X-Forwarded-Host names the served host, since a
-// forwarded header chooses nothing, and one at another port of the served host (8443), which is a
-// host of its own. A Google sign-in started at the served Host sends the issuer that address's
-// callback and ends there with the canonical address's session cookie, host-only; one started at
-// the canonical Host, whatever X-Forwarded-Host says, comes back to the canonical callback.
+// there, by a browser signed in afresh, passes the origin check with that address's Origin, and a
+// write at the canonical Host with the canonical Origin still does; a write at the served Host with
+// the canonical Origin is refused, and so is one at the canonical Host whose X-Forwarded-Host names
+// the served host, since a forwarded header chooses nothing, and one at another port of the served
+// host (8443), which is a host of its own. A sign-in started at the served address is
+// TestSignInAtAServedOriginCallsBackToThatOrigin's.
 func TestServedAddressTakesBrowserWritesAndSignIn(t *testing.T) {
 	t.Parallel()
 	rig := newServedRig(t)
@@ -58,22 +56,6 @@ func TestServedAddressTakesBrowserWritesAndSignIn(t *testing.T) {
 	} {
 		requireWrite(t, "a cookie write with Origin "+write.origin+" to Host "+write.host+" "+headerNames(write.header),
 			signedInWrite(t, rig, write.host, write.origin, write.header), write.admitted)
-	}
-
-	redirectURI, cookie := signInAt(t, rig, "b.example.test")
-	if redirectURI != tableServed+"/auth/callback" {
-		t.Errorf("GET /auth/start at Host b.example.test: redirect_uri %q, want the served address's callback %q", redirectURI, tableServed+"/auth/callback")
-	}
-	if cookie.Name != "dsession" || cookie.Domain != "" || cookie.Path != "/" {
-		t.Errorf("the sign-in at the served address set %s with Domain %q and Path %q, want the canonical address's dsession, host-only at /", cookie.Name, cookie.Domain, cookie.Path)
-	}
-	forwarded := httptest.NewRequest(http.MethodGet, "https://a.example.test/auth/start", nil)
-	forwarded.Header.Set("X-Forwarded-Host", "b.example.test")
-	response := httptest.NewRecorder()
-	rig.handler.ServeHTTP(response, forwarded)
-	location, err := url.Parse(response.Header().Get("Location"))
-	if response.Code != http.StatusFound || err != nil || location.Query().Get("redirect_uri") != tableCanonical+"/auth/callback" {
-		t.Errorf("GET /auth/start at Host a.example.test, X-Forwarded-Host b.example.test: %d to %q, want a redirect_uri of the canonical callback", response.Code, response.Header().Get("Location"))
 	}
 }
 

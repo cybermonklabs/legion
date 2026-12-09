@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` lists the other domains the Workspace owns, separated by commas.
+  An address on `DISPATCH_SIGNIN_DOMAIN`, a listed domain, or a subdomain of either needs the Workspace's `hd`, invited or not.
+  Only Google sign-in with a domain accepts the setting.
+  Entries are trimmed, lowercase domain names, including internationalized names; an empty or invalid entry refuses startup by position without printing its value.
+time: 2026-12-05T18:10:28Z
+custom:
+  Issue: signin-workspace-domains

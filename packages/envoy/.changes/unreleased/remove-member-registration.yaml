@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Admins remove a registration with `DELETE /api/v2/members/{email}` using the same scopes as PUT.
+  Every admin write of a member kind records a registration that lasts until removal, including writes of the existing kind and writes after sign-in.
+  Removal answers `204`, deletes a row that has never signed in, and keeps a signed-in person's row and authorship.
+  The remaining kind is limited for an address outside the Workspace under Google sign-in with a domain, full otherwise.
+  No registration is `404 MEMBER_NOT_REGISTERED`; a removal that would leave a project or group owner who is no full member is `409 MEMBER_OWNS` and changes nothing.
+time: 2026-12-05T18:10:28Z
+custom:
+  Issue: remove-member-registration

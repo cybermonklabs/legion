@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -26,13 +27,12 @@ import (
 func (startup *startupState) prepareServices() {
 	boot, ctx, dataDir := startup.boot, startup.ctx, startup.dataDir
 	database, serverURL := startup.database, startup.serverURL
-	// INFRA-555: neither issuer is read at boot. The sign-in issuer's code flow and the
+	// Neither issuer is read at boot. The sign-in issuer's code flow and the
 	// service-account token verifier each discover their issuer in the background from here, and
 	// until then what needs one answers 503 (SIGNIN_UNAVAILABLE, OIDC_ISSUER_UNAVAILABLE) while
 	// everything else serves; /healthz reports each as `signin` and `service_tokens`.
 	signIn := signInFlow(boot)
 	if signIn != nil {
-		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
 		go signIn.Run(ctx)
 	}
 
@@ -40,6 +40,18 @@ func (startup *startupState) prepareServices() {
 	if err != nil {
 		slog.Error("dispatch: load signing key", "error", err)
 		os.Exit(1)
+	}
+	// Who the sign-in admits, built once over the invitations a Google sign-in under a domain reads
+	// and writes an invited person's sign-in through (on the system pool, as the owner of every
+	// table, with the bucket a change of who is limited writes, and the people store), and handed
+	// to the request identity, the router (configureRuntime) and the boot line.
+	rule, err := signInRule(boot, app.NewInvitations(database.Pool, startup.privateBucket, people))
+	if err != nil {
+		slog.Error("dispatch: build the sign-in rule", "error", err)
+		os.Exit(1)
+	}
+	if signIn != nil {
+		rule.BootLog(boot.SignInIssuer, boot.SignInClientID)
 	}
 	retirePlainRefreshTokens(ctx, people, clock.Real(), plainRefreshTokenRetireTimeout)
 	sessions := store.NewPgSessionStore(database.Pool)
@@ -50,7 +62,11 @@ func (startup *startupState) prepareServices() {
 	if boot.IAPAudience != "" {
 		slog.Info("dispatch: naming people from Identity-Aware Proxy's signed assertion", "audience", boot.IAPAudience, "keys", boot.IAPKeySetURL, "domain", boot.SignInDomain)
 	}
-	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn)
+	requestIdentity, err := requestIdentityFor(boot, rule, signingKey, people, sessions, signIn)
+	if err != nil {
+		slog.Error("dispatch: build the request identity", "error", err)
+		os.Exit(1)
+	}
 
 	broker := events.NewBroker()
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
@@ -76,6 +92,7 @@ func (startup *startupState) prepareServices() {
 	// kept for one release: decisions-step
 	startup.decisionStep.UseDocuments(documentService)
 	startup.signIn = signIn
+	startup.signInRule = rule
 	startup.people = people
 	startup.signingKey = signingKey
 	startup.sessions = sessions
@@ -162,6 +179,7 @@ func (startup *startupState) configureRuntime() {
 		Sessions:       sessions,
 		Identity:       requestIdentity,
 		SignIn:         signIn,
+		SignInRule:     startup.signInRule,
 		Store:          startup.requests,
 		System:         database,
 		ServerURL:      serverURL,
@@ -365,10 +383,10 @@ type bootClock interface {
 }
 
 // appContextOptions is what main hands routes.BuildAppContext: built, what main made from the
-// configuration, with every setting the router takes from boot filled in. The settings tests build
-// the router through it, so dropping any hand-off here fails a case.
+// configuration, the sign-in rule prepareServices built once among them (signInRule, in
+// built.SignInRule), with every setting the router takes from boot filled in. The settings tests
+// build the router through it, so dropping any hand-off here fails a case.
 func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.AppContextOptions {
-	built.SignInRule = signInRule(boot)
 	built.AgentTokens = boot.AgentTokens
 	built.Admins = boot.Admins
 	built.AccessAccounts = boot.AccessAccounts

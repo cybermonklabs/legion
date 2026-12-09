@@ -5,9 +5,11 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -75,6 +77,176 @@ func TestMemberKindAnnouncesOnlyCommittedChanges(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select member_kind from people where email = $1`, email).Scan(&kind); err != nil || kind != model.MemberRestricted {
 		t.Fatalf("after rollback: kind %q (%v), want restricted", kind, err)
 	}
+}
+
+// TestSetMemberKindRecordsTheRegistration: every write of a member kind by an admin registers the
+// person, whose registration then invites them (Invited): a new row, a change of kind, and a write
+// of the kind a signed-in row holds already each record registered_at, report a write and keep the
+// row's sign-in; a repeat once the registration stands writes nothing and reports nothing written.
+// A person a request header or the dev sign-in names (PgPeopleStore.Record) is registered by no
+// one.
+func TestSetMemberKindRecordsTheRegistration(t *testing.T) {
+	ctx := t.Context()
+	database := storetest.Open(t)
+	type row struct {
+		kind                   model.MemberKind
+		registered, signedInAt *time.Time
+	}
+	read := func(t *testing.T, email string) row {
+		t.Helper()
+		var r row
+		if err := database.Pool.QueryRow(ctx, `select member_kind, registered_at, signed_in_at from people where email = $1`, email).Scan(&r.kind, &r.registered, &r.signedInAt); err != nil {
+			t.Fatalf("read %s's row: %v", email, err)
+		}
+		return r
+	}
+	set := func(t *testing.T, email string, kind model.MemberKind) bool {
+		t.Helper()
+		var changed bool
+		if err := inTx(t, database, func(tx pgx.Tx) error {
+			var err error
+			_, changed, err = SetMemberKind(ctx, tx, noBucket(), email, kind)
+			return err
+		}); err != nil {
+			t.Fatalf("set %s %s: %v", email, kind, err)
+		}
+		return changed
+	}
+	signedIn := func(t *testing.T, email string) row {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ($1, 'full')`, email); err != nil {
+			t.Fatalf("sign %s in: %v", email, err)
+		}
+		before := read(t, email)
+		if before.registered != nil || before.signedInAt == nil {
+			t.Fatalf("%s before the write: %+v, want a signed-in row with no registration", email, before)
+		}
+		return before
+	}
+
+	t.Run("new_row", func(t *testing.T) {
+		const email = "new@outside.example"
+		if !set(t, email, model.MemberRestricted) {
+			t.Fatal("a new row reported nothing written")
+		}
+		if got := read(t, email); got.kind != model.MemberRestricted || got.registered == nil || got.signedInAt != nil {
+			t.Fatalf("the new row: %+v, want restricted, registered, never signed in", got)
+		}
+	})
+	t.Run("change_of_kind", func(t *testing.T) {
+		const email = "change@example.com"
+		before := signedIn(t, email)
+		if !set(t, email, model.MemberRestricted) {
+			t.Fatal("a change of kind reported nothing written")
+		}
+		if got := read(t, email); got.kind != model.MemberRestricted || got.registered == nil || !got.signedInAt.Equal(*before.signedInAt) {
+			t.Fatalf("after a change of kind: %+v, want restricted, registered, signed in at %v", got, *before.signedInAt)
+		}
+	})
+	t.Run("same_kind_on_a_signed_in_row", func(t *testing.T) {
+		const email = "same@example.com"
+		before := signedIn(t, email)
+		if !set(t, email, model.MemberFull) {
+			t.Fatal("a registration of the kind the row holds reported nothing written")
+		}
+		if got := read(t, email); got.kind != model.MemberFull || got.registered == nil || !got.signedInAt.Equal(*before.signedInAt) {
+			t.Fatalf("after the kind the row holds: %+v, want full, registered, signed in at %v", got, *before.signedInAt)
+		}
+	})
+	for _, owner := range []struct{ name, project, group string }{
+		{name: "same_kind_on_a_limited_project_owner", project: "OWNED"},
+		{name: "same_kind_on_a_limited_group_owner", group: "owned"},
+	} {
+		t.Run(owner.name, func(t *testing.T) {
+			email := owner.name + "@outside.example"
+			signedIn(t, email)
+			if owner.project != "" {
+				if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ($1, 'Owned', $2)`, owner.project, email); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := database.Pool.Exec(ctx, `insert into access_groups (name, owner) values ($1, $2)`, owner.group, email); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := database.Pool.Exec(ctx, `update people set member_kind = 'restricted' where email = $1`, email); err != nil {
+				t.Fatal(err)
+			}
+			before := read(t, email)
+			if before.kind != model.MemberRestricted || before.registered != nil {
+				t.Fatalf("before registering a limited owner: %+v, want restricted with no registration", before)
+			}
+			ownership := func() ([]string, []string) {
+				t.Helper()
+				var projects, groups []string
+				if err := database.Pool.QueryRow(ctx, `select
+					array(select key from projects where owner = $1 order by key),
+					array(select name from access_groups where owner = $1 order by name)`, email).Scan(&projects, &groups); err != nil {
+					t.Fatal(err)
+				}
+				return projects, groups
+			}
+			projects, groups := ownership()
+			if !set(t, email, model.MemberRestricted) {
+				t.Fatal("registering a limited owner at their own kind reported nothing written")
+			}
+			first := read(t, email)
+			if first.kind != model.MemberRestricted || first.registered == nil || !first.signedInAt.Equal(*before.signedInAt) {
+				t.Fatalf("after registering a limited owner: %+v, want limited, registered, with the same sign-in", first)
+			}
+			if gotProjects, gotGroups := ownership(); !slices.Equal(gotProjects, projects) || !slices.Equal(gotGroups, groups) {
+				t.Fatalf("registration changed ownership from %v / %v to %v / %v", projects, groups, gotProjects, gotGroups)
+			}
+			if set(t, email, model.MemberRestricted) {
+				t.Fatal("repeating a limited owner's registration reported a write")
+			}
+			if err := inTx(t, database, func(tx pgx.Tx) error {
+				return RemoveRegistration(ctx, tx, noBucket(), email, model.MemberRestricted)
+			}); !errors.Is(err, ErrMemberOwns) {
+				t.Fatalf("removing a limited owner's registration = %v, want MEMBER_OWNS", err)
+			}
+			if got := read(t, email); got.kind != first.kind || got.registered == nil || !got.registered.Equal(*first.registered) {
+				t.Fatalf("refused removal changed the kind or registration: %+v, want %+v", got, first)
+			}
+			set(t, email, model.MemberFull)
+			if err := inTx(t, database, func(tx pgx.Tx) error {
+				_, _, err := SetMemberKind(ctx, tx, noBucket(), email, model.MemberRestricted)
+				return err
+			}); !errors.Is(err, ErrMemberOwns) {
+				t.Fatalf("changing a full owner to limited = %v, want MEMBER_OWNS", err)
+			}
+			if got := read(t, email); got.kind != model.MemberFull || got.registered == nil || !got.registered.Equal(*first.registered) {
+				t.Fatalf("refused downgrade changed the kind or registration: %+v, want full and the same registration", got)
+			}
+			if gotProjects, gotGroups := ownership(); !slices.Equal(gotProjects, projects) || !slices.Equal(gotGroups, groups) {
+				t.Fatalf("refused writes changed ownership from %v / %v to %v / %v", projects, groups, gotProjects, gotGroups)
+			}
+		})
+	}
+	t.Run("repeat_writes_nothing", func(t *testing.T) {
+		const email = "repeat@example.com"
+		signedIn(t, email)
+		if !set(t, email, model.MemberFull) {
+			t.Fatal("the first registration reported nothing written")
+		}
+		first := read(t, email)
+		if set(t, email, model.MemberFull) {
+			t.Fatal("a repeat of a standing registration reported a write")
+		}
+		if got := read(t, email); got.kind != model.MemberFull || got.registered == nil || !got.registered.Equal(*first.registered) {
+			t.Fatalf("after the repeat: %+v, want full, registered at %v as before", got, *first.registered)
+		}
+	})
+	t.Run("header_and_dev_records_register_nobody", func(t *testing.T) {
+		const email = "header@example.com"
+		people := store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
+		if err := people.Record(ctx, email); err != nil {
+			t.Fatalf("record %s: %v", email, err)
+		}
+		if got := read(t, email); got.kind != model.MemberFull || got.registered != nil || got.signedInAt == nil {
+			t.Fatalf("a recorded person: %+v, want full, signed in, with no registration", got)
+		}
+	})
 }
 
 // TestOwnerGrantAndMemberDowngradeSerialize checks both orders. The private project is not in

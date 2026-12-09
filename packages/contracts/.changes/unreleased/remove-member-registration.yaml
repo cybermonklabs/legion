@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The Dispatch OpenAPI documents describe `DELETE /api/v1/members/{email}` and `DELETE /api/v2/members/{email}` for an admin's removal of a registration.
+  Success is `204`; no registration is `404 MEMBER_NOT_REGISTERED`, and a removal that would leave a project or group owner who is no full member is `409 MEMBER_OWNS`.
+time: 2026-12-05T18:10:28Z
+custom:
+  Issue: remove-member-registration

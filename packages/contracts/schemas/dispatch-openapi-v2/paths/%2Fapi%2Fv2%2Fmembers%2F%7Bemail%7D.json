@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Set a member's kind to full or limited as an administrator. Register the email if the person has not signed in. Refuse 409 MEMBER_OWNS if making the person limited would leave them owning a project or an access group.",
+    "description": "Set a member's kind to full or limited as an administrator. Every successful call records a registration that invites the email to sign in from outside the Workspace under Google sign-in with a domain, even when the person has signed in or already holds that kind. The registration stands until an administrator removes it. Refuse 409 MEMBER_OWNS if changing a full member to limited would leave them owning a project or an access group.",
     "operationId": "putApiV2MembersByEmail",
     "parameters": [
       {
@@ -116,6 +116,126 @@
       "KEY_REUSED": 422,
       "LOGIN_CHANGED": 409,
       "MEMBER_INPUT": 400,
+      "MEMBER_OWNS": 409,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PRIVATE_BUCKET_UNAVAILABLE": 503,
+      "PRIVATE_BUCKET_VALUE_TOO_LARGE": 422,
+      "PROJECT_SCOPE_DEPLOYMENT": 403,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    },
+    "x-write-scope": "deployment"
+  },
+  "delete": {
+    "description": "Remove the registration of an email as an administrator: the registration no longer invites the email to sign in from outside the Workspace. A person who has signed in keeps their row and what they wrote, and takes the member kind a sign-in gives with no registration: limited for an address outside the Workspace under Google sign-in with a domain, full otherwise. A registration no sign-in stamped is deleted. Answers 204, or 404 MEMBER_NOT_REGISTERED when no registration stands. Refuse 409 MEMBER_OWNS if the removal would leave a person who is no full member owning a project or an access group.",
+    "operationId": "deleteApiV2MembersByEmail",
+    "parameters": [
+      {
+        "name": "email",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "204": {
+        "description": "No Content"
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/MemberOwnsBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-oauth-scopes": [
+      "person",
+      "approve"
+    ],
+    "x-refusal-codes": {
+      "ACTOR_SESSION_MISMATCH": 403,
+      "ADMIN_REQUIRED": 403,
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DATABASE_UNAVAILABLE": 503,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LOGIN_CHANGED": 409,
+      "MEMBER_INPUT": 400,
+      "MEMBER_NOT_REGISTERED": 404,
       "MEMBER_OWNS": 409,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,

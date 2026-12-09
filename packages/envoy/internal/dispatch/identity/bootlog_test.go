@@ -15,7 +15,11 @@ import (
 // written.
 func TestEachRulesBootLineNamesNoCredentialOfTheIssuer(t *testing.T) {
 	const token = "madeUpIssuerToken0123456789"
-	rules := map[string]SignInRule{"the domain rule": DomainRule{Domain: "example.com"}, "the group rule": GroupRule{Group: "dispatch-members"}}
+	domain, err := NewDomainRule("example.com", nil, &stubInvitations{})
+	if err != nil {
+		t.Fatalf("NewDomainRule: %v", err)
+	}
+	rules := map[string]SignInRule{"the Workspace rule": WorkspaceRule{Domain: "example.com"}, "the domain rule": domain, "the group rule": GroupRule{Group: "dispatch-members"}}
 	for ruleName, rule := range rules {
 		for shape, issuer := range map[string]string{
 			"a token in the query":         "https://issuer.example/?token=" + token,

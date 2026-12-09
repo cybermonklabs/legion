@@ -2,65 +2,26 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/privatebucket"
 )
 
-// accessBucketHubMaxPayload is the max payload of the access routes' bucket hub: small, so a
-// project that lists a few hundred people has a value past it, and large enough for every request
-// a write sends.
-const accessBucketHubMaxPayload = 8192
-
 // accessBucketLockSQL is the lock every write of the bucket takes (access's bucketLockSQL), which a
 // row holds to stage two writes behind it.
 const accessBucketLockSQL = `select pg_advisory_xact_lock(hashtext('dispatch-envoy-private-bucket'), 0)`
-
-// startAccessBucketHub starts one nats-server with JetStream and connects two clients to it, as a
-// Dispatch that connects with a service token does: writer, whose user holds every subject, and
-// putDenied, whose user holds every subject but the bucket's keys ($KV.envoy_private_projects.>),
-// so it opens and creates the bucket, and the hub refuses each key it puts.
-func startAccessBucketHub(t *testing.T) (writer, putDenied *bus.Client) {
-	t.Helper()
-	_, uri := testnats.StartConfig(t, fmt.Sprintf(`max_payload: %d
-jetstream {}
-authorization {
-  users = [
-    { user: writer, password: writer, permissions: { publish: { allow: [">"] }, subscribe: { allow: [">"] } } }
-    { user: putdenied, password: putdenied, permissions: { publish: { allow: [">"], deny: ["$KV.%s.>"] }, subscribe: { allow: [">"] } } }
-  ]
-}
-`, accessBucketHubMaxPayload, privatebucket.Bucket), []string{"-js"}, false)
-	connect := func(user string) *bus.Client {
-		t.Helper()
-		target, err := url.Parse(uri)
-		if err != nil {
-			t.Fatalf("parse the hub URL %q: %v", uri, err)
-		}
-		target.User = url.UserPassword(user, user)
-		client, err := bus.Connect([]string{target.String()}, bus.WithName("dispatch-access-bucket-"+user), bus.WithEnvironment(testnats.SeedOnly("")))
-		if err != nil {
-			t.Fatalf("connect %s: %v", user, err)
-		}
-		t.Cleanup(client.Close)
-		return client
-	}
-	return connect("writer"), connect("putdenied")
-}
 
 // settlingPool is the system pool of the rows' bucket, on which the settle of each access write,
 // and nothing else of the server, begins its transaction (access.WriteWithBucket): each begin runs
@@ -105,7 +66,7 @@ func TestTheAccessRoutesAnswerTheBucketNamingNoProjectAndTakeItsLockLast(t *test
 		unavailable = "the bucket envoy_private_projects did not take this access change, so nothing was changed; try again"
 		tooLarge    = "this access change would leave a value of the bucket envoy_private_projects larger than the hub's max payload, so nothing was changed"
 	)
-	writer, putDenied := startAccessBucketHub(t)
+	writer, putDenied := bustest.StartPrivateProjectsHub(t)
 	var client atomic.Pointer[bus.Client]
 	client.Store(writer)
 	handler, database, _ := newTestServer(t, testServerOptions{admins: []string{owner}, privateBucket: func(system *store.Store) *access.Bucket {

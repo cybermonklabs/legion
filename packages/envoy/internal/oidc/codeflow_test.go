@@ -158,8 +158,9 @@ func TestCodeFlowInGroupModeReadsNoWorkspaceClaims(t *testing.T) {
 }
 
 // In domain mode the authorization request asks Google for offline access, so the exchange returns
-// a refresh token, with consent each time, so a second sign-in returns one too, and names the
-// domain as a hint; group mode sends none of the three.
+// a refresh token, with consent each time, so a second sign-in returns one too, and names no hd:
+// who signs in is decided on the ID token's claims, so Google's account chooser is not narrowed to
+// the domain's accounts. Group mode sends none of the three.
 func TestCodeFlowAuthURLAsksGoogleForOfflineAccessInTheDomain(t *testing.T) {
 	_, domainFlow := newCodeFlowForDomain(t, flowDomain)
 	_, groupFlow := newCodeFlowFor(t)
@@ -171,10 +172,13 @@ func TestCodeFlowAuthURLAsksGoogleForOfflineAccessInTheDomain(t *testing.T) {
 		return location.Query()
 	}
 	domain := query(domainFlow)
-	for name, want := range map[string]string{"access_type": "offline", "prompt": "consent", "hd": flowDomain, "client_id": flowClientID, "nonce": "nonce-1", "scope": "openid email profile"} {
+	for name, want := range map[string]string{"access_type": "offline", "prompt": "consent", "client_id": flowClientID, "nonce": "nonce-1", "scope": "openid email profile"} {
 		if got := domain.Get(name); got != want {
 			t.Errorf("domain mode: %s = %q, want %q", name, got, want)
 		}
+	}
+	if domain.Has("hd") {
+		t.Errorf("domain mode: the authorization request carries hd=%q, want none", domain.Get("hd"))
 	}
 	group := query(groupFlow)
 	for _, name := range []string{"access_type", "prompt", "hd"} {
