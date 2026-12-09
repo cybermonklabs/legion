@@ -6440,6 +6440,64 @@
     }
   },
   {
+    "name": "checked-task-holding-only-a-block-level-tag",
+    "markdown": "- [x] <details>\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": true,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<details>",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQ0BAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIDBGh0bWwoAAEDBXZhbHVlAXcJPGRldGFpbHM+KAABAgdibG9ja0lkAXcIYi0wMDAwMDMoAAEBBWxhYmVsAXcD4oCiKAABAQhsaXN0VHlwZQF3BmJ1bGxldCgAAQEGc3ByZWFkAXkoAAEBB2NoZWNrZWQBeCgAAQEHYmxvY2tJZAF3CGItMDAwMDAyKAABAAZzcHJlYWQBeSgAAQAHYmxvY2tJZAF3CGItMDAwMDAxAA==",
+    "rendered_by_milkdown": "* [x] <details>\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "<details>"
+        }
+      ]
+    }
+  },
+  {
     "name": "code-directive-example",
     "markdown": "```markdown\n::: {.callout}\n```\n",
     "pm_json": {
