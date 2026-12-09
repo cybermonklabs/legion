@@ -212,6 +212,56 @@ test("a converted decision is named by its first paragraph, which its body does 
   }
 });
 
+test("a margin decision retains its table with a fresh equivalent tree and draws changed content", async () => {
+  const text =
+    ":::decision{#d-1}\nStore notices in a table.\n\n| Notice | Storage |\n| --- | --- |\n| Restart | Memory |\n:::\n";
+  const card = (marginItem: DecisionMarginItem) => (
+    <MemoryRouter>
+      <DecisionCard
+        isClosed={false}
+        issueKey="CORE-1"
+        item={marginItem}
+        onSelect={() => {}}
+        selected={false}
+        statementExcerpt={NO_EXCERPT}
+      />
+    </MemoryRouter>
+  );
+  const view = render(card(item({ text })));
+  try {
+    const article = screen.getByRole("article", { name: "Decision: Store notices in a table." });
+    const original = await within(article).findByRole("table");
+    expect(within(original).getByRole("cell", { name: "Memory" })).toBeDefined();
+
+    // A fresh record carries a fresh stored tree, even when its Markdown is unchanged.
+    await act(async () => {
+      view.rerender(card(item({ text })));
+    });
+    await waitFor(() => {
+      const table = within(article).getByRole("table");
+      expect(table.closest(".dispatch-markdown")).not.toHaveAttribute("data-markdown-pending");
+      expect(table).toBe(original);
+      expect(original.isConnected).toBe(true);
+    });
+
+    await act(async () => {
+      view.rerender(
+        card(item({ text: text.replace("| Restart | Memory |", "| Delivery | Durable table |") }))
+      );
+    });
+    await waitFor(() => {
+      const table = within(article).getByRole("table");
+      expect(table.closest(".dispatch-markdown")).not.toHaveAttribute("data-markdown-pending");
+      expect(within(table).getByRole("cell", { name: "Delivery" })).toBeDefined();
+      expect(within(table).getByRole("cell", { name: "Durable table" })).toBeDefined();
+      expect(within(article).queryByRole("cell", { name: "Restart" })).toBeNull();
+      expect(within(article).queryByRole("cell", { name: "Memory" })).toBeNull();
+    });
+  } finally {
+    view.unmount();
+  }
+});
+
 // A decision whose words still hold their `Unsure:` paragraph draws that paragraph in the body,
 // and the doubt its node holds is not drawn a second time.
 test("an unconverted decision holds its Unsure: paragraph once", async () => {

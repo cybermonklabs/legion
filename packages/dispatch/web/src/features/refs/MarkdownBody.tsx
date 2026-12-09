@@ -168,7 +168,7 @@ interface MarkdownBodyProps {
    *  field once for every block of it. */
   markdown: string;
   onRendered?: () => void;
-  /** Retains painted block nodes on repaint for the agent live view. Other bodies replace them. */
+  /** Opts into retaining matching painted block nodes on repaint. Other bodies replace them. */
   preservePaintedNodes?: boolean;
   /** The text whose references this body links, where that is not the text it draws: the whole
    *  field a caller is drawing one block of. The references belong to the field - a link's

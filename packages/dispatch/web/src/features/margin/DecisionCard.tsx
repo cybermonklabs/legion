@@ -41,6 +41,7 @@ function MarginDecisionText({
   return (
     <MarkdownBody
       markdown={body.markdown}
+      preservePaintedNodes
       source={source}
       surface="margin-decision-passage"
       tree={body.tree}

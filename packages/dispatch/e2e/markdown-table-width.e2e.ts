@@ -660,14 +660,52 @@ test.describe("the capped Markdown table scrolls inside its frame in each place 
         group as TablePlaceGroup,
         placeTable,
         async (place, table) => {
-          const look = await readPlaceTable(place, table);
-          if (place === SPEC_TABLE_PLACE) {
-            specLook = look;
-            return;
+          if (place === "margin-decision-passage") {
+            await expect(table, `${place}: table is drawn before scrolling`).toBeVisible();
           }
-          if (specLook === undefined) throw new Error(`${place}: spec table was not read first`);
-          for (const [property, value] of Object.entries(specLook)) {
-            expect(look[property], `${place}: ${property}`).toBe(value);
+          const retainedTable =
+            place === "margin-decision-passage" ? await table.elementHandle() : null;
+          try {
+            let scrollLeft = 0;
+            if (place === "margin-decision-passage") {
+              if (retainedTable === null) {
+                throw new Error(`${place}: the drawn table did not produce an element handle`);
+              }
+              scrollLeft = await retainedTable.evaluate(async (element) => {
+                await document.fonts.ready;
+                element.scrollLeft = Math.min(40, (element.scrollWidth - element.clientWidth) / 2);
+                return element.scrollLeft;
+              });
+              expect(
+                scrollLeft,
+                `${place}: table starts with a positive scroll offset`
+              ).toBeGreaterThan(PX_TOLERANCE);
+            }
+            const look = await readPlaceTable(place, table);
+            if (retainedTable !== null) {
+              const retained = await retainedTable.evaluate((element) => ({
+                connected: element.isConnected,
+                scrollLeft: element.scrollLeft,
+              }));
+              expect(retained.connected, `${place}: the original table remains attached`).toBe(
+                true
+              );
+              expectPixels(
+                retained.scrollLeft,
+                scrollLeft,
+                `${place}: the table retains its scroll offset`
+              );
+            }
+            if (place === SPEC_TABLE_PLACE) {
+              specLook = look;
+              return;
+            }
+            if (specLook === undefined) throw new Error(`${place}: spec table was not read first`);
+            for (const [property, value] of Object.entries(specLook)) {
+              expect(look[property], `${place}: ${property}`).toBe(value);
+            }
+          } finally {
+            await retainedTable?.dispose();
           }
         }
       );
