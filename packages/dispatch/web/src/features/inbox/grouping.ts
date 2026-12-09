@@ -15,6 +15,7 @@
 
 import { INBOX_THREAD_TYPES } from "@legion/contracts/dispatch-api-constants";
 
+import type { InboxThreadType } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxFilterField } from "../refs/page-routes";
 import type { InboxDimension, InboxGroupBy, InboxSort } from "../refs/routes";
@@ -89,7 +90,7 @@ export function dimensionValue(
 }
 
 /** The plural name of each row type, as a Type band is headed. */
-const TYPE_GROUP_LABELS: Record<(typeof INBOX_THREAD_TYPES)[number], string> = {
+const TYPE_GROUP_LABELS: Record<InboxThreadType, string> = {
   agent: "Agent messages",
   approval: "Approvals",
   comment: "Comments",
@@ -99,7 +100,7 @@ const TYPE_GROUP_LABELS: Record<(typeof INBOX_THREAD_TYPES)[number], string> = {
 };
 
 /** The singular name of each row type, as the Filter control and a row's own icon name it. */
-export const TYPE_LABELS: Record<(typeof INBOX_THREAD_TYPES)[number], string> = {
+export const TYPE_LABELS: Record<InboxThreadType, string> = {
   agent: "Agent message",
   approval: "Approval",
   comment: "Comment",

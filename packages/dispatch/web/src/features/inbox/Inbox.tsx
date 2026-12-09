@@ -3412,7 +3412,6 @@ function InboxBody({
           // thread takes its ask's type - so while the thread read is out or refused
           // (`threads.answered`) every value is offered with no count, never a 0 or an asks-only
           // count.
-          const counted = threads.answered;
           return (
             <MultiSelect
               {...filterPanel(field)}
@@ -3420,9 +3419,9 @@ function InboxBody({
               key={field}
               label={DIMENSION_LABELS[field]}
               onChange={(next) => chooseField(field, next)}
-              optionDetail={(value) => (counted ? `${counts.get(value) ?? 0}` : undefined)}
+              optionDetail={(value) => (threads.answered ? `${counts.get(value) ?? 0}` : undefined)}
               optionDetailLabel={(value) =>
-                counted ? `${counts.get(value) ?? 0} rows` : undefined
+                threads.answered ? `${counts.get(value) ?? 0} rows` : undefined
               }
               optionLabel={(value) => dimensionValueLabel(field, value)}
               options={fieldOptions(field, candidates, viewer, chosen)}

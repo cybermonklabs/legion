@@ -30,18 +30,13 @@ import { askUrgency } from "./ask-urgency";
 /** One row of the Inbox list: an open ask, or a thread of the reader's own. */
 export type InboxListRow = { kind: "ask"; ask: InboxRow } | { kind: "thread"; thread: MyReplyRow };
 
-/** The id a thread's row carries: its kind and its thread id. */
-function threadRowId(thread: MyReplyRow): string {
-  return `${threadKind(thread)}:${thread.thread_id}`;
-}
-
 /** The row's identity, and exactly what `?item=` carries: an ask by its own id, a thread by its
  *  kind and its thread id, so an ask and a thread can never collide in the address. A thread's
  *  is its kind whatever type it is drawn as, which is the id the dismiss route names it by
  *  (`INBOX_DISMISS_ROW_PREFIXES`). */
 export function rowId(row: InboxListRow): string {
   if (row.kind === "ask") return row.ask.id;
-  return threadRowId(row.thread);
+  return `${threadKind(row.thread)}:${row.thread.thread_id}`;
 }
 
 /** When the row last had something written in it: the thread's own reply, or the ask's newest

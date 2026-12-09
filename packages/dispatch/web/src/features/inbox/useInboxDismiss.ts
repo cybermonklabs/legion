@@ -451,7 +451,6 @@ export function useInboxDismiss({
     },
     request: (input) => {
       const body = inboxDismissBody(input);
-      // By type where the narrowing names the types, else on the dismiss route (`inboxWriteScope`).
       return body.type === undefined ? inboxDismissRequest(body) : inboxDismissByTypeRequest(body);
     },
     subject: (input) => dismissSubject(input.restore === true ? "dismissed" : "inbox"),

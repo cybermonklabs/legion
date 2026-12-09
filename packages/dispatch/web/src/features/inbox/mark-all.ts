@@ -198,7 +198,6 @@ export function useMarkAllRead({
       return { count, threads };
     },
     onSuccess: readAgain,
-    // By type where the body names the types, else by kind (`inboxWriteScope`).
     request: (input) =>
       input.type === undefined ? markInboxReadRequest(input) : markInboxReadByTypeRequest(input),
     target: () => "inbox:read",
