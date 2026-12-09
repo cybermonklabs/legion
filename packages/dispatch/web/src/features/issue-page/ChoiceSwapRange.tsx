@@ -1,16 +1,11 @@
 import { Component, type ReactNode, type RefObject } from "react";
 
+import { HeldFloor } from "../../hooks/held-floor";
+
 interface ChoiceSwapRangeProps {
   readonly entry: string;
   readonly frame: boolean;
   readonly main: RefObject<HTMLElement | null>;
-}
-
-/** The inline floor the hold replaces, so a release gives the box exactly its own style back. */
-interface HeldRange {
-  readonly box: HTMLElement;
-  readonly priority: string;
-  readonly value: string;
 }
 
 /** The lowest bottom margin edge of the page's blocks, without the floor on their parent.
@@ -78,15 +73,26 @@ function standsInRange(box: HTMLElement): boolean {
  * going there or changing the issue's own view is a navigation and ends this hold instead.
  */
 export class ChoiceSwapRange extends Component<ChoiceSwapRangeProps> {
-  private held: HeldRange | null = null;
-  private sizes: ResizeObserver | null = null;
-  private mutations: MutationObserver | null = null;
-  private watched = new Set<Element>();
-  private frame = 0;
+  private readonly floor = new HeldFloor({
+    watchedElements: (box) => {
+      const next = new Set<Element>();
+      const watch = (parent: Element) => {
+        for (const child of parent.children) {
+          if (getComputedStyle(child).display === "contents") watch(child);
+          else next.add(child);
+        }
+      };
+      watch(box);
+      return next;
+    },
+    mutationRoot: (box) => box,
+    mutationOptions: { childList: true, subtree: true },
+    shouldRelease: (box) => !standsInRange(box),
+  });
 
   getSnapshotBeforeUpdate(previous: Readonly<ChoiceSwapRangeProps>): null {
     if (previous.entry !== this.props.entry) {
-      this.release();
+      this.floor.release();
     } else if (previous.frame !== this.props.frame) {
       const box = this.props.main.current;
       const scroll = document.documentElement;
@@ -94,74 +100,19 @@ export class ChoiceSwapRange extends Component<ChoiceSwapRangeProps> {
         const height = scroll.scrollHeight;
         // A second swap measures while the first floor still stands. There is no layout read
         // between releasing it and writing the next, so no intermediate short page is laid out.
-        this.release();
-        this.held = {
-          box,
-          priority: box.style.getPropertyPriority("min-height"),
-          value: box.style.getPropertyValue("min-height"),
-        };
-        box.style.setProperty("min-height", `${height}px`);
+        this.floor.release();
+        this.floor.hold(box, height);
       }
     }
     return null;
   }
 
   componentDidUpdate(): void {
-    const held = this.held;
-    if (held === null || this.sizes !== null) return;
-    this.sizes = new ResizeObserver(this.checkNextFrame);
-    this.mutations = new MutationObserver(this.followContent);
-    this.mutations.observe(held.box, { childList: true, subtree: true });
-    window.addEventListener("scroll", this.checkNextFrame, { capture: true, passive: true });
-    window.addEventListener("resize", this.checkNextFrame);
-    this.followContent();
+    this.floor.watch();
   }
 
   componentWillUnmount(): void {
-    this.release();
-  }
-
-  private followContent = (): void => {
-    const box = this.held?.box;
-    if (box === undefined) return;
-    const next = new Set<Element>();
-    const watch = (parent: Element) => {
-      for (const child of parent.children) {
-        if (getComputedStyle(child).display === "contents") watch(child);
-        else next.add(child);
-      }
-    };
-    watch(box);
-    for (const child of this.watched) if (!next.has(child)) this.sizes?.unobserve(child);
-    for (const child of next) if (!this.watched.has(child)) this.sizes?.observe(child);
-    this.watched = next;
-    this.checkNextFrame();
-  };
-
-  private checkNextFrame = (): void => {
-    if (this.frame !== 0) return;
-    this.frame = requestAnimationFrame(() => {
-      this.frame = 0;
-      const box = this.held?.box;
-      if (box !== undefined && !standsInRange(box)) this.release();
-    });
-  };
-
-  private release(): void {
-    cancelAnimationFrame(this.frame);
-    this.frame = 0;
-    this.sizes?.disconnect();
-    this.sizes = null;
-    this.mutations?.disconnect();
-    this.mutations = null;
-    this.watched.clear();
-    window.removeEventListener("scroll", this.checkNextFrame, { capture: true });
-    window.removeEventListener("resize", this.checkNextFrame);
-    const held = this.held;
-    this.held = null;
-    if (held === null) return;
-    if (held.value === "") held.box.style.removeProperty("min-height");
-    else held.box.style.setProperty("min-height", held.value, held.priority);
+    this.floor.release();
   }
 
   render(): ReactNode {
