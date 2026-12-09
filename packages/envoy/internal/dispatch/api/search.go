@@ -2135,7 +2135,7 @@ func (s *server) readSearchDisplay(ctx context.Context, results []model.SearchRe
 // of the present ranks its keyword half by BM25, so any word of the query may match, and a query
 // that matches nothing holds no word any item holds. A search at a cut runs its own statements
 // (search_as_of.go), which AND the query's words and rank each kind by ts_rank_cd, and a query that
-// matched nothing at the cut answers no results (D2). The page answered is then stamped with the
+// matched nothing at the cut answers no results. The page answered is then stamped with the
 // edit times and the delete marks of its comments and messages (stampSearchPostMarks), one read by
 // id of the page's own posts.
 //
