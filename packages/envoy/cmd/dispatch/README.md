@@ -8308,7 +8308,9 @@ Each item below names a path with its method and identity, then its purpose.
   Each row's `parent` is null where the caller may not read it.
   Every row, on every page, in every order and group and under any hierarchy filter or none, also carries `ancestors`, nearest first, from `issue_resolved.ancestors`, ending before the first issue the caller may not read (`issueListAncestorsCutV2`, read by key in the page's own statement, with no walk).
   So a root and an issue whose parent the caller may not read carry `[]`; `ancestors` is absent only where the stored chain is unknown, and `/api/v1/issues` answers none.
-  Ungrouped creation pages use `issues_created_order` on `(created_at desc, key desc)`; priority and last update sort the filtered rows, with no index on `issues.updated_at`.
+  Ungrouped creation pages use `issues_created_order` on `(created_at desc, key desc)`.
+  On `/api/v2/issues` with no `project`, `sort=rank` and `sort=-created` pages grouped by project or status read `issues_group_project_rank_order`, `issues_group_project_created_order`, `issues_group_status_rank_order` or `issues_group_status_created_order` into the page limit (`groupedIssueListsV2`); a request naming projects, and the project route, sort the filtered rows for those orders.
+  Priority and last update sort the filtered rows, with no index on `issues.updated_at`.
   A project's list answers `404 PROJECT_NOT_FOUND` when the project does not exist or the caller may not see it.
   With `DISPATCH_TEST_HOOKS=1`, each answer of either list carries `Server-Timing: app;dur=<ms>`, from the handler chain's start through its last write.
   The header is absent with test hooks off.

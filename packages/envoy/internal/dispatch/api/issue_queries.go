@@ -219,6 +219,29 @@ var listingOrdersV2 = func() map[issueListOrdering]listingTexts {
 	return texts
 }()
 
+// groupedIssueListsV2 are the texts of each order whose page reads an index of issues held in its
+// order into the page limit, for a request that names no project: rank and newest creation
+// grouped by project or by status, the orders of issues_group_project_rank_order,
+// issues_group_project_created_order, issues_group_status_rank_order and
+// issues_group_status_created_order (migrations 20261209120000 to 20261209120003). They are
+// newIssueOrderedListingTexts' texts with no project predicate, as rankIssueListsV2's rankScopeAll
+// texts are, so the handler drops the project argument. A request that names projects keeps
+// listingOrdersV2's texts: those indexes lead with the group, so a generic plan, which cannot read
+// the projects named, would walk the entries of every project before them. The two status indexes
+// hold issueStatusCase over the column unqualified, so a change to model.IssueStatuses needs two
+// new indexes of its new expression, without which these pages sort again
+// (TestIssueListV2WalksAnIndexForGroupedOrders fails).
+var groupedIssueListsV2 = func() map[issueListOrdering]listingTexts {
+	texts := make(map[issueListOrdering]listingTexts)
+	for _, group := range []string{"project", "status"} {
+		for _, sort := range []querySort{{Field: "rank"}, {Field: "created", Descending: true}} {
+			order := issueListOrdering{sort: sort, group: group}
+			texts[order] = newIssueOrderedListingTexts(true, noProjectPredicate, order).present
+		}
+	}
+	return texts
+}()
+
 // subtreeListingsV2 holds the texts of a Whole-subtree page (ancestor=) by order
 // (subtreeListingTextsV2), each order's built the first time a request of it reads one and kept
 // from then on, so no text is built per read and the process holds only the orders its readers
@@ -439,10 +462,12 @@ const issueResolvedJoin = `left join issue_resolved res on res.issue_key = i.key
 // after them. /api/v1 passes issueListFilters and issuePriorityFilterTerms, /api/v2
 // issueListFiltersV2 and issuePriorityFilterTermsV2, so the two versions run one statement shape.
 // order is the shared page/answer ordering; its zero value keeps the v1/default lifecycle order.
-// A present rank page uses pageFilters to read the ordered index before resolving any issue;
-// its count is a separate read in this statement, under the same snapshot. shape is the version's
-// rows (listingRows): the terms its filters read, the parent each row answers, whether each row
-// answers its cut ancestors, and whether the text is a Whole-subtree page's.
+// A present page that reads an ordered index (newIssueOrderedListingTexts: a rank page, and a
+// /api/v2 page of every project whose order holds an index of its own, groupedIssueListsV2) uses
+// pageFilters to read that index before resolving any issue; its count is a separate read in this
+// statement, under the same snapshot. shape is the version's rows (listingRows): the terms its
+// filters read, the parent each row answers, whether each row answers its cut ancestors, and
+// whether the text is a Whole-subtree page's.
 func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order issueListOrdering, pageFilters string, shape listingRows) string {
 	indexedPage := pageFilters != ""
 	parameter := parameters + 1
@@ -936,6 +961,13 @@ type issueOrderedListingTexts struct {
 	atCut, pagedAtCut string
 }
 
+// newIssueOrderedListingTexts writes the texts of one order whose page reads an index of issues
+// held in that order: a rank listing in a rankScope, and a /api/v2 page of every project whose
+// order holds an index of its own (groupedIssueListsV2). project is the project predicate that
+// replaces the version's project arm (issueListProjectFilter, issueListProjectFilterV2), and
+// noProjectPredicate drops the project argument. Each paged text reads its page from issues in
+// order into the page limit, and its count and every other text read the filters as
+// issueListingQuery writes them.
 func newIssueOrderedListingTexts(v2 bool, project string, order issueListOrdering) issueOrderedListingTexts {
 	filters, projectArm, parameters, rows := issueListFilters, issueListProjectFilter, issueListFiltersParameters, listingRowsV1
 	if v2 {

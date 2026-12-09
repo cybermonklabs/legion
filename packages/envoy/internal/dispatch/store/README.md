@@ -56,6 +56,9 @@ A project-free text omits that predicate; a v2 request naming several projects f
 v1 selects this order with `order=rank`, and both v2 issue lists with `sort=rank` or its exact reverse, `sort=-rank`.
 The default remains lifecycle status first, and a v1 page reports the selected `order`.
 At a historical cut the v1 listing orders the shadow's ranks, which no present-day index can serve.
+`20261209120000` to `20261209120003` add the four grouped-order indexes of a v2 list across every project: `issues_group_project_rank_order (project_key collate "C", rank, created_at, key)`, `issues_group_project_created_order (project_key collate "C", created_at desc, key desc)`, and `issues_group_status_rank_order` and `issues_group_status_created_order`, which lead with the lifecycle's case over `status` exactly as `issueStatusOrderSQL` writes it.
+The same rank-page shape reads them for `group=project` and `group=status` with `sort=rank` or `sort=-created` when the request names no project (`groupedIssueListsV2`); a change to `model.IssueStatuses` needs new status indexes, or those pages sort again.
+Each is a non-unique concurrent build with a `select 0` census, and none takes an update off the heap-only path: each column it reads is already read by another index of `issues`.
 
 **A migration must leave the release before it able to read and write the schema.**
 A Dispatch release rolls, so the old build and the new build run against this schema at once, and nothing at boot refuses a schema newer than the binary knows.

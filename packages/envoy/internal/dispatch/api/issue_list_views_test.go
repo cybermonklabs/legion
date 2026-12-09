@@ -14,8 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // issueViewPage reads the envelope independently of the server's answer type, so a missing
@@ -300,6 +303,15 @@ func assertIssueServerTiming(t *testing.T, response *httptest.ResponseRecorder, 
 var issueViewSorts = []string{"status", "-status", "rank", "-rank", "priority", "-priority", "updated", "-updated", "created", "-created"}
 var issueViewGroups = []string{"none", "project", "status", "priority"}
 
+// issueViewIndexedOrders are the four grouped orders whose page of every project reads an index
+// held in its order (groupedIssueListsV2), each with that index.
+var issueViewIndexedOrders = []struct{ sort, group, index string }{
+	{"rank", "project", "issues_group_project_rank_order"},
+	{"-created", "project", "issues_group_project_created_order"},
+	{"rank", "status", "issues_group_status_rank_order"},
+	{"-created", "status", "issues_group_status_created_order"},
+}
+
 // viewOrderRow is the fixture's independent order oracle, not decoded listing output.
 type viewOrderRow struct {
 	key, project, status, rank string
@@ -404,6 +416,47 @@ func TestIssueListV2SortsAndGroupsJoinOverPages(t *testing.T) {
 		}
 		fixture = append(fixture, row)
 	}
+	// joinsOverPages reads each route's pages of sort and group from handler, seven issues a page,
+	// and holds them joined to the fixture's issues of that route in the order compareViewRows
+	// computes, and each page's total to their count.
+	joinsOverPages := func(t *testing.T, handler http.Handler, sort, group string) {
+		t.Helper()
+		ordered := slices.Clone(fixture)
+		slices.SortFunc(ordered, func(a, b viewOrderRow) int { return compareViewRows(a, b, sort, group) })
+		for _, route := range []struct {
+			path, project string
+			filtered      bool
+		}{
+			{"/api/v2/issues?", "", false}, {"/api/v2/projects/AA/issues?", "AA", false},
+			{"/api/v2/issues?pinned=true&assignee=me&label=keep&without_label=drop&", "", true},
+			{"/api/v2/projects/AA/issues?pinned=true&assignee=me&label=keep&without_label=drop&", "AA", true},
+		} {
+			want := []string{}
+			for _, row := range ordered {
+				if (route.project == "" || route.project == row.project) && (!route.filtered || filteredKeys[row.key]) {
+					want = append(want, row.key)
+				}
+			}
+			joined := []string{}
+			seen := map[string]bool{}
+			for offset := 0; offset <= len(want); offset += 7 {
+				answer := readIssueView(t, handler, fmt.Sprintf("%sadvances=none&sort=%s&group=%s&limit=7&offset=%d", route.path, sort, group, offset), "alice")
+				if answer.Total != len(want) {
+					t.Fatalf("%s total %d, want %d", route.path, answer.Total, len(want))
+				}
+				for _, issue := range answer.Items {
+					if seen[issue.Key] {
+						t.Errorf("duplicate issue %s", issue.Key)
+					}
+					seen[issue.Key] = true
+					joined = append(joined, issue.Key)
+				}
+			}
+			if !slices.Equal(joined, want) {
+				t.Errorf("%s joined %v, want %v", route.path, joined, want)
+			}
+		}
+	}
 	for _, source := range []issueListingSource{listingWalk, listingStored, listingResolved} {
 		t.Run(fmt.Sprintf("source-%d", source), func(t *testing.T) {
 			if _, err := database.Pool.Exec(ctx, `update priority_members_fill set done = $1`, source != listingWalk); err != nil {
@@ -419,41 +472,29 @@ func TestIssueListV2SortsAndGroupsJoinOverPages(t *testing.T) {
 			for _, sort := range issueViewSorts {
 				for _, group := range issueViewGroups {
 					t.Run(sort+"/"+group, func(t *testing.T) {
-						ordered := slices.Clone(fixture)
-						slices.SortFunc(ordered, func(a, b viewOrderRow) int { return compareViewRows(a, b, sort, group) })
-						for _, route := range []struct {
-							path, project string
-							filtered      bool
-						}{
-							{"/api/v2/issues?", "", false}, {"/api/v2/projects/AA/issues?", "AA", false},
-							{"/api/v2/issues?pinned=true&assignee=me&label=keep&without_label=drop&", "", true},
-							{"/api/v2/projects/AA/issues?pinned=true&assignee=me&label=keep&without_label=drop&", "AA", true},
-						} {
-							want := []string{}
-							for _, row := range ordered {
-								if (route.project == "" || route.project == row.project) && (!route.filtered || filteredKeys[row.key]) {
-									want = append(want, row.key)
-								}
-							}
-							joined := []string{}
-							seen := map[string]bool{}
-							for offset := 0; offset <= len(want); offset += 7 {
-								answer := readIssueView(t, handler, fmt.Sprintf("%sadvances=none&sort=%s&group=%s&limit=7&offset=%d", route.path, sort, group, offset), "alice")
-								if answer.Total != len(want) {
-									t.Fatalf("%s total %d, want %d", route.path, answer.Total, len(want))
-								}
-								for _, issue := range answer.Items {
-									if seen[issue.Key] {
-										t.Errorf("duplicate issue %s", issue.Key)
-									}
-									seen[issue.Key] = true
-									joined = append(joined, issue.Key)
-								}
-							}
-							if !slices.Equal(joined, want) {
-								t.Errorf("%s joined %v, want %v", route.path, joined, want)
-							}
-						}
+						joinsOverPages(t, handler, sort, group)
+					})
+				}
+			}
+			// The fixture is a few dozen issues, whose pages the planner sorts rather than read an
+			// index for, so the orders whose page walks an index of its own (issueViewIndexedOrders)
+			// are read again under each plan mode through a server whose connections plan with
+			// sorts off: the index is the one way to that order without a sort, so each page reads
+			// it into its limit, as TestIssueListV2WalksAnIndexForGroupedOrders holds a page to on a
+			// corpus where the planner chooses the index itself. Those pages joined, ties on rank
+			// and creation time among them, are held to the same order.
+			for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+				walking := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+					config.ConnConfig.RuntimeParams["plan_cache_mode"] = mode
+					config.ConnConfig.RuntimeParams["enable_sort"] = "off"
+				})
+				handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: walking, identity: headerIdentity(database)})
+				if got := served.listingSource(ctx, true); got != source {
+					t.Fatalf("listing source %d under %s, want %d", got, mode, source)
+				}
+				for _, order := range issueViewIndexedOrders {
+					t.Run(mode+"/"+order.sort+"/"+order.group, func(t *testing.T) {
+						joinsOverPages(t, handler, order.sort, order.group)
 					})
 				}
 			}
@@ -492,38 +533,121 @@ func TestIssueListV2WalksAnIndexForCreation(t *testing.T) {
 	}
 	_, text := analyzePlan(t, database, listings[0].sql, listings[0].arguments...)
 	var plans []struct {
-		Plan creationPlanNode `json:"Plan"`
+		Plan pagePlanNode `json:"Plan"`
 	}
 	if err := json.Unmarshal([]byte(text), &plans); err != nil || len(plans) != 1 {
 		t.Fatalf("decode the creation plan (%v):\n%s", err, text)
 	}
-	requireCreationPageWalk(t, plans[0].Plan)
+	requirePageWalk(t, plans[0].Plan, "issues_created_order")
 	if t.Failed() {
 		t.Logf("the creation plan:\n%s", text)
 	}
 }
 
-// creationPlanNode is what TestIssueListV2WalksAnIndexForCreation reads of one node of an
-// `EXPLAIN (ANALYZE, FORMAT JSON)` plan: the index it reads, the `with` term it scans or whose
-// subplan it begins, its sort keys, and a one-time filter that proves its input empty.
-type creationPlanNode struct {
-	NodeType      string             `json:"Node Type"`
-	SubplanName   string             `json:"Subplan Name"`
-	IndexName     string             `json:"Index Name"`
-	CTEName       string             `json:"CTE Name"`
-	OneTimeFilter string             `json:"One-Time Filter"`
-	SortKey       []string           `json:"Sort Key"`
-	Plans         []creationPlanNode `json:"Plans"`
+// The first page of each grouped order whose page reads an index held in its order
+// (issueViewIndexedOrders) reads that index into its limit, under the plan made for its arguments
+// and under the generic plan, which Postgres may run from a connection's sixth read of the text:
+// the page's limit reads the index's scan in order (crossRankPageReadsIndex), and page selection
+// holds no Sort it runs (requirePageWalk). The corpus is 30,000 issues over four projects and
+// every status of the lifecycle, with ties on rank and on creation time, enough that a plan that
+// sorted the matching issues would cost far more than the walk. Each order's request is the
+// list's own, with no filter, and the statement it sent is explained with the arguments it sent
+// (explainCrossRankPage) under each plan_cache_mode.
+func TestIssueListV2WalksAnIndexForGroupedOrders(t *testing.T) {
+	t.Parallel()
+	trace := &speedTrace{}
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{tracer: trace})
+	projects := []string{"WALKA", "WALKB", "WALKC", "WALKD"}
+	createTestProject(t, handler, projects...)
+	const issues = 30000
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into issues (key, project_key, number, title, created_by, rank, status, created_at, closed_at)
+		select project || '-' || number, project, number, 'Grouped issue ' || n,
+		       '{"kind":"user","id":"alice"}', rank, status, created,
+		       case when status = 'done' then created end
+		from (
+			select n, ($1::text[])[n % 4 + 1] as project, n / 4 + 1 as number,
+			       ($2::text[])[(n / 4) % cardinality($2::text[]) + 1] as status,
+			       (array['U', 'V', 'a'])[(n / 12) % 3 + 1] as rank,
+			       '2026-01-01'::timestamptz + (n / 8) * interval '1 second' as created
+			from generate_series(1, $3::int) n
+		) fixture`, projects, model.IssueStatuses, issues); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `analyze issues; analyze issue_resolved`); err != nil {
+		t.Fatal(err)
+	}
+	for _, order := range issueViewIndexedOrders {
+		t.Run(order.sort+"/"+order.group, func(t *testing.T) {
+			trace.take()
+			target := "/api/v2/issues?sort=" + order.sort + "&group=" + order.group + "&limit=7"
+			request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
+			request = request.WithContext(context.WithValue(request.Context(), countedRead{}, true))
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
+			}
+			if answer := decodeBody[issueViewPage](t, response); len(answer.Items) != 7 || answer.Total != issues {
+				t.Fatalf("GET %s answered %d issues of %d, want 7 of %d", target, len(answer.Items), answer.Total, issues)
+			}
+			sent, _ := trace.take()
+			listings := slices.DeleteFunc(sent, func(statement speedStatement) bool { return !strings.Contains(statement.sql, "listed.in_page") })
+			if len(listings) != 1 {
+				t.Fatalf("GET %s sent %d listing statements, want one", target, len(listings))
+			}
+			listing := storetest.TracedStatement{SQL: listings[0].sql, Args: listings[0].arguments}
+			for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+				t.Run(mode, func(t *testing.T) {
+					plan, raw := explainCrossRankPage(t, database, listing, mode)
+					var page *analyzedNode
+					for _, node := range plan.everyNode() {
+						if node.SubplanName == "CTE page" {
+							found := node
+							page = &found
+						}
+					}
+					if page == nil || page.NodeType != "Limit" || page.Rows != 7 || !crossRankPageReadsIndex(*page, order.index) {
+						t.Errorf("the page's limit does not read %s in order", order.index)
+					}
+					var plans []struct {
+						Plan pagePlanNode `json:"Plan"`
+					}
+					if err := json.Unmarshal([]byte(raw), &plans); err != nil || len(plans) != 1 {
+						t.Fatalf("decode the plan of %s (%v):\n%s", target, err, raw)
+					}
+					requirePageWalk(t, plans[0].Plan, order.index)
+					if t.Failed() {
+						t.Logf("the plan of %s under %s:\n%s", target, mode, raw)
+					}
+				})
+			}
+		})
+	}
+}
+
+// pagePlanNode is what requirePageWalk reads of one node of an `EXPLAIN (ANALYZE, FORMAT JSON)`
+// plan: the index it reads, the `with` term it scans or whose subplan it begins, its sort keys, a
+// one-time filter that proves its input empty, and how many times it ran.
+type pagePlanNode struct {
+	NodeType      string         `json:"Node Type"`
+	SubplanName   string         `json:"Subplan Name"`
+	IndexName     string         `json:"Index Name"`
+	CTEName       string         `json:"CTE Name"`
+	OneTimeFilter string         `json:"One-Time Filter"`
+	SortKey       []string       `json:"Sort Key"`
+	Loops         float64        `json:"Actual Loops"`
+	Plans         []pagePlanNode `json:"Plans"`
 }
 
 // term is the `with` term whose subplan node begins, if it begins one.
-func (node creationPlanNode) term() (string, bool) {
+func (node pagePlanNode) term() (string, bool) {
 	return strings.CutPrefix(node.SubplanName, "CTE ")
 }
 
 // within visits node and every node below it, stopping at the subplan of another term, whose
 // nodes are that term's own.
-func (node creationPlanNode) within(visit func(creationPlanNode)) {
+func (node pagePlanNode) within(visit func(pagePlanNode)) {
 	visit(node)
 	for _, child := range node.Plans {
 		if _, begins := child.term(); !begins {
@@ -533,15 +657,15 @@ func (node creationPlanNode) within(visit func(creationPlanNode)) {
 }
 
 // reads reports whether node, or a node within it, scans one of the terms in terms.
-func (node creationPlanNode) reads(terms map[string]bool) bool {
+func (node pagePlanNode) reads(terms map[string]bool) bool {
 	found := false
-	node.within(func(below creationPlanNode) { found = found || terms[below.CTEName] })
+	node.within(func(below pagePlanNode) { found = found || terms[below.CTEName] })
 	return found
 }
 
 // provablyEmpty reports whether the planner proved that node answers no row: every input below it
 // ends at a Result whose one-time filter is false, as for a term a request gates off.
-func (node creationPlanNode) provablyEmpty() bool {
+func (node pagePlanNode) provablyEmpty() bool {
 	if node.NodeType == "Result" && node.OneTimeFilter == "false" {
 		return true
 	}
@@ -556,16 +680,19 @@ func (node creationPlanNode) provablyEmpty() bool {
 	return true
 }
 
-// requireCreationPageWalk holds the plan of a creation page to the creation-order paging contract:
-// page selection, the `page` term and every term it reads, reads issues_created_order and holds no
-// Sort. A Sort after page selection is allowed only where its input comes from the selected page:
-// it reads the page or a term that does (the page's rows or rows attached to them), or the planner
-// proved its input empty. No count bounds the rows attached.
-func requireCreationPageWalk(t *testing.T, root creationPlanNode) {
+// requirePageWalk holds the plan of a page read from index to the ordered paging contract: page
+// selection, the `page` term and every term it reads, reads index and holds no Sort. A Sort after
+// page selection is allowed only where its input comes from the selected page: it reads the page
+// or a term that does (the page's rows or rows attached to them), or the planner proved its input
+// empty. No count bounds the rows attached. A Sort the plan never ran sorts no row, and is held to
+// neither rule: the generic plan keeps the terms of every filter, those a request gates off with
+// their Sorts among them, and never runs a gated one, where the plan made for the arguments drops
+// them.
+func requirePageWalk(t *testing.T, root pagePlanNode, index string) {
 	t.Helper()
-	terms := map[string]creationPlanNode{}
-	var collect func(creationPlanNode)
-	collect = func(node creationPlanNode) {
+	terms := map[string]pagePlanNode{}
+	var collect func(pagePlanNode)
+	collect = func(node pagePlanNode) {
 		if name, begins := node.term(); begins {
 			terms[name] = node
 		}
@@ -575,14 +702,14 @@ func requireCreationPageWalk(t *testing.T, root creationPlanNode) {
 	}
 	collect(root)
 	if _, ok := terms["page"]; !ok {
-		t.Fatal("the creation plan computes no page term")
+		t.Fatal("the plan computes no page term")
 	}
 	selection := map[string]bool{"page": true}
 	queue := []string{"page"}
 	for len(queue) > 0 {
 		name := queue[0]
 		queue = queue[1:]
-		terms[name].within(func(node creationPlanNode) {
+		terms[name].within(func(node pagePlanNode) {
 			if _, known := terms[node.CTEName]; known && !selection[node.CTEName] {
 				selection[node.CTEName] = true
 				queue = append(queue, node.CTEName)
@@ -598,24 +725,24 @@ func requireCreationPageWalk(t *testing.T, root creationPlanNode) {
 			}
 		}
 	}
-	index := false
+	read := false
 	for name := range selection {
-		terms[name].within(func(node creationPlanNode) {
-			index = index || node.IndexName == "issues_created_order"
+		terms[name].within(func(node pagePlanNode) {
+			read = read || node.IndexName == index
 		})
 	}
-	if !index {
-		t.Errorf("page selection (terms %v) does not read issues_created_order", slices.Sorted(maps.Keys(selection)))
+	if !read {
+		t.Errorf("page selection (terms %v) does not read %s", slices.Sorted(maps.Keys(selection)), index)
 	}
-	var check func(node creationPlanNode, term string)
-	check = func(node creationPlanNode, term string) {
+	var check func(node pagePlanNode, term string)
+	check = func(node pagePlanNode, term string) {
 		if name, begins := node.term(); begins {
 			term = name
 		}
-		if strings.HasSuffix(node.NodeType, "Sort") {
+		if strings.HasSuffix(node.NodeType, "Sort") && node.Loops > 0 {
 			switch {
 			case selection[term]:
-				t.Errorf("page selection sorts by %v in term %s, want the order of issues_created_order", node.SortKey, term)
+				t.Errorf("page selection sorts by %v in term %s, want the order of %s", node.SortKey, term, index)
 			case !node.reads(fromPage) && !node.provablyEmpty():
 				t.Errorf("a sort by %v in term %q reads neither the selected page nor rows attached to it (terms from the page: %v)",
 					node.SortKey, term, slices.Sorted(maps.Keys(fromPage)))

@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A page of `GET /api/v2/issues` that names no project, grouped by project or by status and sorted by `rank` or
+  `-created` reads an index held in its order into the page limit, on the plan made for its
+  arguments and on the generic plan, rather than sorting every issue the filters match. Four
+  concurrent, non-unique indexes hold those orders: `issues_group_project_rank_order`
+  (`project_key collate "C", rank, created_at, key`), `issues_group_project_created_order`
+  (`project_key collate "C", created_at desc, key desc`), `issues_group_status_rank_order` and
+  `issues_group_status_created_order` (the lifecycle's case over `status`, then the same
+  columns). Every answer is unchanged: the same rows, order, `total` and fields.
+time: 2026-12-09T12:21:53Z
+custom:
+    Issue: INFRA-8202

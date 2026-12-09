@@ -198,8 +198,9 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"A - before any sort reverses its entire order, including tie breakers and priority's null placement. "+
 	"group=none (the default), project, status or priority puts that group's field first in fixed ascending order: "+
 	"project key in byte order, lifecycle status, or resolved priority P0 to P3 then none; a descending sort never "+
-	"reverses the groups. Creation pages without grouping walk issues_created_order; last-update and priority "+
-	"pages sort the filtered rows. "+
+	"reverses the groups. Creation pages without grouping walk issues_created_order, and sort=rank and "+
+	"sort=-created pages grouped by project or status that name no project walk an index held in their "+
+	"order; last-update and priority pages sort the filtered rows. "+
 	"Each is one row: its own fields (%s), its parent null where the reader may not read the parent (the "+
 	"issue then reads as a root), its ancestors on every page, the issues above it nearest first, ending "+
 	"before the first one the reader may not read, so [] for a root and for an issue whose parent the reader "+
@@ -799,6 +800,12 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		order := issueListOrdering{sort: filters.Sort, group: filters.Group}
 		if order.needsPriority() {
 			order.storedPriority = s.issueResolvedFilled(r.Context())
+		}
+		if indexed, held := groupedIssueListsV2[order]; held && len(projects) == 0 {
+			// The texts of every project name no project predicate, as rankScopeAll's do.
+			arguments = arguments[1:]
+			listQuery = indexed.selectText(filters.Pinned, inSQL, source)
+			break
 		}
 		listQuery = listingOrdersV2[order].selectText(filters.Pinned, inSQL, source)
 	}

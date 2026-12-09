@@ -1,0 +1,23 @@
+-- pgmigrate:non-transactional
+-- The index for a page of GET /api/v2/issues grouped by project, newest first (group=project
+-- sort=-created): the project key in byte order, then creation time and key, both newest first,
+-- the order issueListOrdering.sql writes for it (internal/dispatch/api/issue_queries.go). The page
+-- reads it into its limit rather than sorting every issue the filters match, where the request
+-- names no project (groupedIssueListsV2). Its
+-- first column is project_key collate "C" because the groups are in byte order and ascending
+-- whatever the sort's direction, which neither issues_project_rank_order nor issues_created_order
+-- holds; created_at and key are in the order's own collations and directions.
+--
+-- Every insert into issues adds an entry to it, and so does every update Postgres does not write
+-- as heap-only: an update of any indexed column, a status or board move among them. Each of its
+-- columns is indexed already (issues_project_rank_order, issues_created_order), so it takes no
+-- update off the heap-only path: the event append's update of issues, which changes last_seq,
+-- last_event_at, last_event_at_seq and updated_at, changes none of them and stays heap-only.
+--
+-- It is built concurrently because every issue write updates issues: a plain build holds SHARE
+-- while it scans the table and blocks ordinary writes. A concurrent build takes SHARE UPDATE
+-- EXCLUSIVE, which no ordinary read or write waits on. A failed build leaves an INVALID index of
+-- this name, which the runner drops with DROP INDEX CONCURRENTLY and builds again on its next
+-- attempt or boot. No constraint depends on this index.
+create index concurrently if not exists issues_group_project_created_order
+    on issues (project_key collate "C", created_at desc, key desc);
