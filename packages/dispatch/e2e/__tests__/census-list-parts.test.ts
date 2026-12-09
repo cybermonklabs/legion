@@ -932,7 +932,7 @@ const cases: {
     name: "status words reach private span through a comma-wrapped formatter fail",
     file: "features/consumer/Consumer.tsx",
     source:
-      'import {statusLabel} from "../project/board-model"; export const Head = ({status}) => <span>{(0, statusLabel)(status)}</span>;',
+      'import {statusLabel} from "../project/board-model"; export const Head = ({status}) => <span>{(Date.now(), statusLabel)(status)}</span>;',
     hits: ["outside-the-set status"],
   },
   {
