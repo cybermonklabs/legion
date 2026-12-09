@@ -62,12 +62,8 @@ export interface NatsServer {
    * its port. Later stops still remove the container by its unique name and the configuration
    * file, without reading the retired address. A removal error takes precedence over a read or
    * leak error.
-   *
-   * `leftOpen` names clients the caller left open on purpose, as the leak check's control does: the
-   * read then ends the moment the server's clients are exactly those, since a client left open never
-   * leaves, and the stop still throws naming them. With none named, the read ends when none is left.
    */
-  stop(deadline: number, leftOpen?: readonly string[]): Promise<void>;
+  stop(deadline: number): Promise<void>;
   /**
    * The server's own log so far (nats-server writes it to stderr), where it names every publish
    * it refused: `Publish Violation`, then the subject. The `docker logs` call is killed at
@@ -248,25 +244,17 @@ export const NATS_STOP_HOOK_MS = NATS_CLIENTS_READ_MS + NATS_REMOVAL_MS + HOOK_R
 
 /**
  * The names of the clients still connected to the server whose monitor is at `monitor`
- * (`host:port`), read from its /connz once they are exactly `leftOpen` (none, unless a caller left
- * clients open on purpose) or once `window` aborts. A client's close is asynchronous, so one closed
- * a moment ago can still be counted: the read polls the server's own count, which no fake clock
- * advances, until it is what the caller left or the window ends. A client with no name is named by
- * its connection id. `stop` passes a window that ends {@link NATS_REMOVAL_MS} before its deadline.
+ * (`host:port`), read from its /connz once none is left or once `window` aborts. A client's close
+ * is asynchronous, so one closed a moment ago can still be counted: the read polls the server's own
+ * count, which no fake clock advances, until none is left or the window ends. A client with no name
+ * is named by its connection id. `stop` passes a window that ends {@link NATS_REMOVAL_MS} before its
+ * deadline.
  *
  * Each poll's request is cut when `window` aborts. A poll the window cuts after an earlier poll
  * answered gives that earlier answer, so a client left open is named rather than lost to "could not
- * be read"; a first poll that fails throws. It is exported for the three rows of
- * nats-server.test.ts that read a stand-in monitor: a poll the window cuts after an earlier poll
- * answered, a first poll the window cuts, and a read that ends at its first answer because the
- * server's clients are the ones left open.
+ * be read"; a first poll that fails throws.
  */
-export async function connectedClients(
-  monitor: string,
-  window: AbortSignal,
-  leftOpen: readonly string[]
-): Promise<string[]> {
-  const expected = [...leftOpen].sort().join("\n");
+async function connectedClients(monitor: string, window: AbortSignal): Promise<string[]> {
   let last: string[] | undefined;
   for (;;) {
     let open: string[];
@@ -279,7 +267,7 @@ export async function connectedClients(
       if (last !== undefined && window.aborted) return last;
       throw error;
     }
-    if ([...open].sort().join("\n") === expected || window.aborted) return open;
+    if (open.length === 0 || window.aborted) return open;
     last = open;
     await Bun.sleep(100);
   }
@@ -379,7 +367,7 @@ export function natsServerWithConfig(directory: string, configuration: string): 
         })
       ).stdout.split("\n")[0];
     },
-    async stop(deadline, leftOpen = []) {
+    async stop(deadline) {
       // The read ends before the removal's own bound, and the removal runs whatever the read gave.
       const clients =
         monitor === undefined
@@ -388,8 +376,7 @@ export function natsServerWithConfig(directory: string, configuration: string): 
               monitor,
               AbortSignal.timeout(
                 Math.max(1, Math.ceil(deadline - NATS_REMOVAL_MS - performance.now()))
-              ),
-              leftOpen
+              )
             ).catch(
               (error: unknown) => new Error(`its clients could not be read: ${reason(error)}`)
             );
