@@ -1954,7 +1954,7 @@ def invocation_rows(
     entry: dict, rows: list[tuple[str, dict]], invocations: list[Invocation], module: str, include_package,
 ) -> list[InvocationRow]:
     """Match top-level event files first; rank otherwise-unmatched skip counter controls by start."""
-    job = entry["name"]
+    job = HISTORICAL_JOB_NAMES.get(entry["name"], entry["name"])
     by_package = defaultdict(list)
     for inv in invocations:
         for package in inv.packages:
@@ -2274,14 +2274,13 @@ RACE_FORCED_ORDER_JOBS = (
 TEST_JOB = "test / test"
 # The pool's wait step. In a base run from before the Bazel cutover it is how kept finds the
 # jobs that ran harnesses in the pool beside the test job (envoy-go-checks, envoy-session-stall).
-# No Bazel run has it.
 POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
 UPLOAD_EVENTS_STEP = "Upload the go test events"
 # The harnesses a Bazel run runs as steps of their own, outside Bazel, each by its step's
 # name: gh-read.test.sh's --runner-worker case, since a Bazel test has no Runner.Worker among its
 # parents, and lint's two. kept judges such a step at head by its conclusion.
 DIRECT_HARNESS_STEPS = {
-    ".github/scripts/gh-read.test.sh": "Read the job's start off the real Runner.Worker",
+    ".github/scripts/gh-read.test.sh": "Test the wait for a spent API budget and the retry ladder (a stand-in GitHub)",
     ".github/scripts/ci-citations.test.sh": "Test the citation check",
     ".github/scripts/ci-bazel-jobs.test.sh":
         "Check every job's units, step files, lock and pin inputs and Go name lists against the Bazel graph",
@@ -2637,7 +2636,7 @@ class KeptCache:
         return self.jobs[run]
 
     def log_at(self, run: int, job: dict, scratch: Path) -> tuple[KeptLog, str | None]:
-        self.used_jobs[run, job["name"]] = job
+        self.used_jobs[run, HISTORICAL_JOB_NAMES.get(job["name"], job["name"])] = job
         job_id = job["id"]
         if job_id not in self.logs:
             log = JobLog(job_id)

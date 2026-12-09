@@ -301,11 +301,11 @@ The other race lanes use Bazel under `--config=race`, whose objects Bazel's cach
 Every leg's native sizing step also reads the sizing program's objects and modules.
 The `forced-order` unit of `envoy-go-race`
 (`forced_order_test`, `forced_order_linked_test`, `forced_order_v2_15_3_test` and
-`forced_order_v2_10_29_test`) reads the race standard library, the packages it shares with the
+`forced_order_v2_10_29_test`) reads the race standard library, reusable objects from the fill's
 race build, and their vet facts: forced-order.sh runs `go test -tags odatrace -race` on
-`./internal/testnats/hooktest/`, `./internal/testnats/hooktest/skiponly/` (in `forced_order_test`)
-and `./cmd/listener/`, against a hooked copy of nats-server in a new temporary directory. That
-`go test` is the one host-go race reader of this family, as it is of go-daemon's race build
+`./internal/testnats/hooktest/`, `./internal/testnats/hooktest/skiponly/` (in `forced_order_test`),
+`./cmd/listener/` and `./internal/dispatch/legion/`, against a hooked copy of nats-server in a new temporary directory.
+That `go test` is the one host-go race reader of this family, as it is of go-daemon's race build
 (#what-the-go-daemon-fill-builds-on-each-leg). Go keys a compile on the package's directory
 (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
 one cannot share an entry with a build of the checkout: they compile in each run, whatever the
@@ -333,13 +333,11 @@ the version) and compiles everything; the readers' restore-keys carry no version
 the old Go's entry, whose modules they use and whose objects the new toolchain does not, and they
 compile everything too, as every run did before this family.
 
-The four targets of `envoy-go-race`'s `forced-order` unit compile a hooked copy of nats-server
-under `-tags odatrace -race`; this entry gives them the race standard library, the modules
-below nats-server, the 638 packages outside the standard library that they share with the fill
-(with the standard library, 899 packages of the `go list -race -tags odatrace -deps -test` of
-hooktest and cmd/listener that are no test variant and neither belong to nor import nats-server,
-all of them in the fill's race build) and those packages' vet facts, and they compile the hooked
-copy and what imports it in each run (22 build actions for the linked-server run).
+The four targets of `envoy-go-race`'s `forced-order` unit compile a hooked copy of nats-server under `-tags odatrace -race`.
+This entry gives them the race standard library, modules, and reusable objects and vet facts for unchanged dependencies shared with the fill.
+The linked target also compiles `./internal/dispatch/legion/`; its full closure is not covered by the hooktest and cmd/listener measurement below.
+For hooktest and cmd/listener, `go list -race -tags odatrace -deps -test` found 638 shared packages outside the standard library, 899 with it, excluding test variants and packages belonging to or importing nats-server.
+Those runs compiled the hooked copy and what imports it each time (22 build actions for the linked-server run).
 
 Why the fill stays this broad. A fill of only those 899 packages, `go build -race -tags odatrace
 -o /dev/null`, was run in a 2-CPU pod from an empty cache as a trial, and is not what the fill

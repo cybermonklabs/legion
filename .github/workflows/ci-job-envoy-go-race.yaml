@@ -454,7 +454,7 @@ jobs:
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: forced-order
-          flags: --test_timeout=900 --test_env=GO_TEST_TIMEOUT=10m --test_env=DISPATCH_TEST_DATABASE_URL
+          flags: --test_timeout=900 --test_env=GO_TEST_TIMEOUT=10m
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

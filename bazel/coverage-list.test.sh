@@ -498,7 +498,32 @@ cp -R "$script_dir/testdata/coverage-list-native" "$root"
 mkdir -p "$root/.github/scripts" "$root/scripts" "$work/native-bin"
 cp "$script_dir/../.github/scripts/go_legs.py" "$root/.github/scripts/"
 touch "$root/scripts/own.test.sh" "$root/scripts/modelled.test.sh" "$root/scripts/full.test.sh"
-: > "$work/empty-query"
+cat > "$work/native-bin/bazel" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "${1:-}" = query ] || { echo "stand-in bazel: $* is no query" >&2; exit 2; }
+query=
+format=label
+for arg in "$@"; do
+  case $arg in
+    --query_file=*) query=$(cat "${arg#--query_file=}") ;;
+    --output=*) format=${arg#--output=} ;;
+  esac
+done
+case "$query" in
+  'tests("//...")'|'tests("//scripts:modelled_test")')
+    case "$format" in
+      streamed_jsonproto)
+        printf '%s\n' '{"type":"RULE","rule":{"name":"//scripts:modelled_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//scripts:modelled.test.sh"]}]}}'
+        ;;
+      label) printf '%s\n' '//scripts:modelled_test' ;;
+      *) echo "stand-in bazel: unsupported output $format" >&2; exit 2 ;;
+    esac
+    ;;
+  tests\(*) ;;
+  *) echo "stand-in bazel: unexpected query $query" >&2; exit 2 ;;
+esac
+STUB
 cat > "$work/native-bin/go" <<'STUB'
 #!/usr/bin/env bash
 if [ "${NATIVE_INVENTORY_FAIL:-}" = go ]; then exit 42; fi
@@ -514,10 +539,9 @@ cat > "$work/native-bin/bun" <<'STUB'
 if [ "${NATIVE_INVENTORY_FAIL:-}" = bun ]; then exit 43; fi
 printf '{"config":{"rootDir":"%s/web/e2e"},"suites":[{"specs":[{"file":"ask.e2e.ts","tests":[{"projectName":"chromium"},{"projectName":"iphone"}]}]}]}\n' "$NATIVE_ROOT"
 STUB
-chmod +x "$work/native-bin/go" "$work/native-bin/bun"
+chmod +x "$work/native-bin/bazel" "$work/native-bin/go" "$work/native-bin/bun"
 native_list() {
-  PATH="$work/native-bin:$PATH" NATIVE_ROOT="$root" BAZEL="$work/bazel" \
-    STUB_LOG="$work/native-query.log" STUB_QUERY="$work/empty-query" \
+  PATH="$work/native-bin:$PATH" NATIVE_ROOT="$root" BAZEL="$work/native-bin/bazel" \
     python3 "$tool" --from-graph --root "$root" --units "$1"
 }
 status=0
