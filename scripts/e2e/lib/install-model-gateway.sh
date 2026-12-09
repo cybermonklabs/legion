@@ -188,9 +188,9 @@ margin=300
 window=300
 deadline_ms=9500
 # The fastest mint measured on the devbox (hawk-token's Python start and one refresh grant) took
-# 2006 ms, and 2600 ms leaves room for process start under load, so a waiter left with less than
-# this after its wait starts none: it could not finish, and each attempt is another keyring read.
-min_mint_ms=2600
+# 2006 ms, so a waiter left with less than this after its wait starts none: it could not finish,
+# and each attempt is another keyring read.
+min_mint_ms=2000
 case "${1-}" in
 "") preflight= ;;
 --preflight) preflight=1 ;;
