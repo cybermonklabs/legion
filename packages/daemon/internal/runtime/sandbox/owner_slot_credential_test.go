@@ -115,6 +115,60 @@ func TestALegacyLauncherRefusesCredentialProofFrames(t *testing.T) {
 	}
 }
 
+func TestACapableLauncherDisconnectBetweenDiscoveryAndProofStaysPending(t *testing.T) {
+	t.Parallel()
+	for _, replace := range []bool{false, true} {
+		name := "disconnected"
+		if replace {
+			name = "replaced"
+		}
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t, nil, withOptions(func(o *Options) {
+				o.GitHubBundles = appauth.BundlesOf(namedAppBundle("current"))
+			}))
+			loc := g.spawn(rootSpec(t))
+			if err := g.r.SlotHoldsCredential(g.ctx, rootToken, claim.RoleArchitect); err != nil {
+				t.Fatal(err)
+			}
+			pod, uid, err := g.r.slotPod(rootToken)
+			if err != nil || pod == nil {
+				t.Fatalf("slot pod = %v, %v", pod, err)
+			}
+			session := g.r.launchers.credentialChecker(rootToken, loc.Sandbox.PodUID)
+			if session == nil || !session.checksCredential() {
+				t.Fatal("the launcher did not advertise a live credential check")
+			}
+			if replace {
+				g.connectRunning(rootToken, 1)
+			} else {
+				session.close()
+			}
+			if session.checksCredential() {
+				t.Fatal("the old disconnected session can still authorize an App switch")
+			}
+			// Resume the same proof after connection discovery, without selecting a successor.
+			err = g.r.slotHoldsCredential(g.ctx, rootToken, claim.RoleArchitect, pod, uid, session)
+			if !errors.Is(err, runtime.ErrSlotCredentialPending) || errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+				t.Fatalf("%s capable launcher proof = %v, want pending, not a pod update", name, err)
+			}
+			checks := 0
+			for _, frame := range g.sent(rootToken) {
+				if _, ok := frame.(shimwire.LauncherCredentialCheck); ok {
+					checks++
+				}
+			}
+			if checks != 1 {
+				t.Fatalf("received %d checks, want only the initial proof and none on a successor", checks)
+			}
+			if !replace {
+				if _, capable, err := g.r.SlotChecksCredential(testTree, claim.Agent(claim.RoleArchitect)); err != nil || capable {
+					t.Fatalf("disconnected capability = %t, %v", capable, err)
+				}
+			}
+		})
+	}
+}
+
 func TestAnArchitectSlotKeepsItsAppWithoutACheckingLauncher(t *testing.T) {
 	t.Parallel()
 	for _, legacy := range []bool{true, false} {
@@ -655,8 +709,8 @@ func TestSlotCredentialProofChecksRecordedOwnerBeforeMinting(t *testing.T) {
 						t.Fatalf("foreign Secret = %v", err)
 					}
 				default:
-					if err == nil {
-						t.Fatalf("ownerless tree slot = %v, want the recorded-owner error", err)
+					if err == nil || errors.Is(err, runtime.ErrSlotCredentialPending) || errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+						t.Fatalf("ownerless tree slot = %v, want the recorded-owner error, not a wait", err)
 					}
 				}
 			}

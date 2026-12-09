@@ -72,7 +72,7 @@ func (r *Runtime) WriteSlotCredential(ctx context.Context, token claim.Token) er
 //
 // It answers these errors:
 //   - ErrSlotCredentialPending where no live pod or connected launcher is there, where the Secret
-//     or the projection does not hold the token yet, or where the launcher's answer does not come.
+//     or projection is stale, or where the connection ends or changes before its answer.
 //   - ErrAwaitsPodUpdate for a launcher whose hello offered no credential check.
 //   - an error of its own for a Sandbox, Secret or launcher read that fails.
 func (r *Runtime) SlotHoldsCredential(ctx context.Context, token claim.Token, role claim.Role) error {
@@ -90,7 +90,13 @@ func (r *Runtime) SlotHoldsCredential(ctx context.Context, token claim.Token, ro
 	if session == nil {
 		return runtime.ErrSlotCredentialPending
 	}
-	if !session.checksCredential() {
+	return r.slotHoldsCredential(ctx, token, role, pod, uid, session)
+}
+
+// slotHoldsCredential continues with the discovered session. It never sends its proof to a successor.
+func (r *Runtime) slotHoldsCredential(ctx context.Context, token claim.Token, role claim.Role, pod *corev1.Pod, uid types.UID, session *launcherSession) error {
+	// The hello's capability is immutable. A later disconnect is pending, not an old protocol.
+	if !session.credentialCheck {
 		return runtime.ErrAwaitsPodUpdate
 	}
 	slot, ok := token.Slot()

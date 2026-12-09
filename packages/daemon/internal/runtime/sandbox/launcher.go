@@ -407,7 +407,8 @@ func (d *launchers) request(ctx context.Context, token claim.Token, podUID strin
 }
 
 // credentialChecker is token's connected launcher in podUID, including a legacy launcher.
-// The caller uses checksCredential to decide whether that session can answer the new frame.
+// The immutable credentialCheck distinguishes protocols. checksCredential also requires a live
+// connection, so App selection remains fail-closed after a disconnect.
 func (d *launchers) credentialChecker(token claim.Token, podUID string) *launcherSession {
 	d.mu.Lock()
 	session := d.sessions[token]

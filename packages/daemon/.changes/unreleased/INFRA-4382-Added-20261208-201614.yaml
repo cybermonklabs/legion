@@ -5,10 +5,12 @@ body: |-
     It compares the token's SHA-256 digest with the supplied digest.
 
     Sandbox and tmux runtimes gain serialized slot-credential writes and checks using their launch and refresh bundle writers.
+    Tmux checks use each pane's launch directory, including the actual process directory after adoption.
     The daemon calls no slot operations and binds no `runtime.ActsAs`.
     Launches and refreshes keep their App selection.
 
     For older launchers, sandbox's `SlotHoldsCredential` returns `ErrAwaitsPodUpdate` without sending the new frame.
+    A capable launcher's lost or replaced connection returns `ErrSlotCredentialPending`, not `ErrAwaitsPodUpdate`.
     Earlier daemons ignore the hello member and send no checks.
     Earlier launchers advertise no `credentialCheck` capability.
     This release adds no database migration or persisted workflow state.

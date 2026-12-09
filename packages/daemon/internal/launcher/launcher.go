@@ -571,18 +571,17 @@ type startMark struct {
 	connectionEnded <-chan struct{}
 }
 
-// commandQueue is one daemon connection's commands, in the order its reader read them, for serve
-// to handle one at a time. The reader (read) never waits for serve: it queues each frame and reads
-// the next, so a stop is read at once whatever serve is working on and whatever is queued before
-// it (a start that waits for its role's gh files, a workspace read behind that start). It marks
-// each start as it reads it (startMark), and a stop that Validate admits closes the mark of each
-// start of its generation read before it, which ends that start's wait; a stop it refuses closes
-// none, as manager.stop refuses it in turn. When a read fails, as it does once the connection
-// ends, the reader closes ended, which ends the wait of every start of the connection still
-// waiting, since that start's sender is gone. The marks are this connection's alone: an answered
-// start's mark is dropped (answered), a stop drops those it closed, and the queue ends with its
-// connection, whose close ends the reader's read. Nothing bounds the queue: the daemon, its one
-// sender, sends a role a few commands while one start is answered.
+// commandQueue keeps queued commands in the order the connection's reader read them.
+// Credential checks bypass the queue and run asynchronously (read).
+// The reader never waits for serve, so it reads stops even while a start waits for gh files.
+// It marks each start as it reads it (startMark).
+// A stop that Validate admits closes the marks of earlier starts of its generation, ending their waits.
+// Invalid stops close no marks, and manager.stop refuses them too.
+// When a connection read fails, the reader closes ended.
+// This ends every start still waiting on that connection because its sender is gone.
+// Marks belong to this connection. answered drops an answered start's mark, and a stop drops the marks it closed.
+// The queue ends with its connection, whose close ends the reader's read.
+// The queue has no bound: the daemon sends a role only a few commands while a start is answered.
 type commandQueue struct {
 	mu     sync.Mutex
 	frames []readCommand

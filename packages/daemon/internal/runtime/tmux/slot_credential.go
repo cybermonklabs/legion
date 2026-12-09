@@ -1,10 +1,12 @@
 package tmux
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -68,9 +70,10 @@ func (r *Runtime) paneBundle(ctx context.Context, bundles *appauth.Bundles, entr
 // So it never writes the old pane's bundle over the new one. A context that ends before that
 // second build is ErrSlotCredentialPending.
 //
-// A claim with no watched pane is written nothing: its next launch writes its files. A controller
-// whose project has no GitHub owner (runtime.ErrNoGitHubOwner) has no gh files, as at its launch,
-// and is written nothing.
+// A claim with no watched pane receives no write. Its next launch writes its files.
+// A controller with no GitHub owner (runtime.ErrNoGitHubOwner) has no gh files and receives no write.
+// A controller's bundle uses its pane's default owner (withPaneGHDefault).
+// Launched panes keep the recorded owner. Adopted panes use the owner from their process's launch environment.
 func (r *Runtime) WriteSlotCredential(ctx context.Context, token claim.Token) error {
 	if r.newGitHubBundles == nil {
 		return nil
@@ -87,6 +90,11 @@ func (r *Runtime) WriteSlotCredential(ctx context.Context, token claim.Token) er
 		if err != nil {
 			return err
 		}
+		if role == claim.RoleController {
+			if entry, err = r.withPaneGHDefault(entry); err != nil {
+				return err
+			}
+		}
 		bundle, credential, err := r.paneBundle(ctx, r.newGitHubBundles(), entry, role)
 		if err != nil || !credential {
 			return err
@@ -98,16 +106,17 @@ func (r *Runtime) WriteSlotCredential(ctx context.Context, token claim.Token) er
 	}
 }
 
-// SlotHoldsCredential reads the hosts.yml in the directory the watched pane's launch recorded
-// (entry.ghDefault), not the default of a later bundle. It answers nil when that file holds the
-// token of role's App's bundle. It builds the bundle before it takes the launch lock and reads
-// the file under the lock only while the runtime still watches that pane.
+// SlotHoldsCredential reads hosts.yml from the watched pane's GH_CONFIG_DIR (withPaneGHDefault).
+// Launched panes keep entry.ghDefault. Adopted panes use their process's launch directory, never a later bundle's default.
+// It answers nil when that file holds the token of role's App's bundle.
+// It builds the bundle before taking the launch lock.
+// It reads the file under that lock only while the runtime still watches the pane.
 //
-// Where a launch replaced the pane meanwhile, it reads the new pane and builds its bundle again.
-// A file holding another token, a claim with no watched pane, or a context that ends before that
-// second build is ErrSlotCredentialPending. A file that cannot be read is an error of its own. A
-// controller whose project has no GitHub owner (runtime.ErrNoGitHubOwner) has no gh files to
-// hold, as at its launch.
+// If a launch replaced the pane, it reads the new pane and builds its bundle again.
+// A token mismatch, no watched pane, or an adopted process that ended returns ErrSlotCredentialPending.
+// A context that ends before the second build also returns ErrSlotCredentialPending.
+// File-read failures and missing or invalid adopted directory metadata return their own errors.
+// A controller with no GitHub owner (runtime.ErrNoGitHubOwner) has no gh files to hold, as at launch.
 func (r *Runtime) SlotHoldsCredential(ctx context.Context, token claim.Token, role claim.Role) error {
 	if r.newGitHubBundles == nil {
 		return nil
@@ -119,6 +128,10 @@ func (r *Runtime) SlotHoldsCredential(ctx context.Context, token claim.Token, ro
 		entry, ok := r.trackedClaim(token)
 		if !ok {
 			return runtime.ErrSlotCredentialPending
+		}
+		entry, err := r.withPaneGHDefault(entry)
+		if err != nil {
+			return err
 		}
 		bundle, credential, err := r.paneBundle(ctx, r.newGitHubBundles(), entry, role)
 		if err != nil || !credential {
@@ -159,6 +172,99 @@ func (r *Runtime) watchedDirToken(entry trackedProcess, dir string) (token strin
 	if !r.watches(entry) {
 		return "", false, nil
 	}
+	if entry.issue == "" {
+		inc, err := parseIncarnation(entry.locator.Incarnation)
+		if err != nil {
+			return "", true, err
+		}
+		current, err := r.incarnationCurrent(inc)
+		if err != nil {
+			return "", true, err
+		}
+		if !current {
+			return "", true, runtime.ErrSlotCredentialPending
+		}
+	}
 	token, err = ghconfig.DirToken(dir)
 	return token, true, err
+}
+
+// withPaneGHDefault preserves a launch record. For an adopted pane, it resolves only the
+// GH_CONFIG_DIR owner. The copy does not change the watch or its adoption-cleanup marker, issue.
+func (r *Runtime) withPaneGHDefault(entry trackedProcess) (trackedProcess, error) {
+	if entry.issue != "" {
+		return entry, nil
+	}
+	owner, err := r.startedGHDefault(entry)
+	entry.ghDefault = owner
+	return entry, err
+}
+
+// startedGHDefault reads the GH_CONFIG_DIR that panePairs supplied through tmux -e.
+// A start-tick check after the read binds the environment to the recorded incarnation.
+// The value selects a directory, never a repository or an App.
+func (r *Runtime) startedGHDefault(entry trackedProcess) (string, error) {
+	token := entry.locator.Claim
+	inc, err := parseIncarnation(entry.locator.Incarnation)
+	if err != nil {
+		return "", fmt.Errorf("locator %s: %w", token, err)
+	}
+	environ, err := r.readProc(fmt.Sprintf("/proc/%d/environ", inc.pid))
+	if err != nil {
+		if processGone(err) {
+			return "", runtime.ErrSlotCredentialPending
+		}
+		return "", fmt.Errorf("read the environment of the pane of %s: %w", token, err)
+	}
+	current, err := r.incarnationCurrent(inc)
+	if err != nil {
+		return "", fmt.Errorf("read the process of the pane of %s: %w", token, err)
+	}
+	if !current {
+		return "", runtime.ErrSlotCredentialPending
+	}
+	dir, err := environValue(environ, "GH_CONFIG_DIR")
+	if err != nil {
+		return "", fmt.Errorf("the pane of %s: %w", token, err)
+	}
+	root := runtime.GHConfigDir(r.stateDir, token)
+	if dir == root {
+		return "", nil // A controller launched without a GitHub owner reads the empty root.
+	}
+	owner, ok := strings.CutPrefix(dir, root+string(filepath.Separator))
+	if !ok || !ghconfig.IsOwner(owner) {
+		return "", fmt.Errorf("the pane of %s has no GH_CONFIG_DIR for its gh root or a direct owner directory", token)
+	}
+	return owner, nil
+}
+
+func (r *Runtime) incarnationCurrent(inc incarnation) (bool, error) {
+	ticks, alive, err := r.startTicks(inc.pid)
+	return alive && ticks == inc.ticks, err
+}
+
+// environValue scans NUL-delimited entries without splitting or copying the environment.
+// It copies only the requested value. Duplicate entries are ambiguous and must be refused.
+func environValue(environ []byte, name string) (string, error) {
+	var value []byte
+	found := false
+	for len(environ) > 0 {
+		entry := environ
+		if end := bytes.IndexByte(environ, 0); end >= 0 {
+			entry, environ = environ[:end], environ[end+1:]
+		} else {
+			environ = nil
+		}
+		if len(entry) <= len(name) || entry[len(name)] != '=' || string(entry[:len(name)]) != name {
+			continue
+		}
+		if found {
+			return "", fmt.Errorf("its process's environment sets %s twice", name)
+		}
+		value, found = entry[len(name)+1:], true
+	}
+	if !found {
+		return "", fmt.Errorf("its process's environment sets no %s", name)
+	}
+	return string(value), nil
 }

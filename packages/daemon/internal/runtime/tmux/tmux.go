@@ -287,9 +287,9 @@ type Runtime struct {
 // for the controller, whose bundle is asked for by owner; and ghDefault, the default owner its
 // launch wrote, whose directory is the pane's GH_CONFIG_DIR, which is what a controller's refresh
 // asks its bundle for (Options.ControllerCredential). An adopted tree pane's repository is the
-// daemon's record of its claim (Options.ClaimRepository); an adopted controller's default is the
-// first owner, sorted, as its launch took it, since the launch this runtime never saw recorded
-// nothing here.
+// daemon's record of its claim (Options.ClaimRepository). An adopted controller records no owner.
+// The refresher keeps its first-owner selection. Controller slot writes and pane proofs recover
+// the adopted process's actual directory at credential use (withPaneGHDefault).
 // role is the role the live process was launched as, empty if it was adopted.
 type trackedProcess struct {
 	locator   runtime.Locator

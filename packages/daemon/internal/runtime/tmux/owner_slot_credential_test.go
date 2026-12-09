@@ -258,10 +258,11 @@ func TestAControllerPanesSlotCredentialUsesTheOwnerItsLaunchRecorded(t *testing.
 		writeBundle: ghconfig.WriteBundle,
 	}
 	controller := claim.ControllerToken("omp")
+	// The launch record names the controller's window, as openPane records a launched controller.
 	r.track(runtime.Locator{
 		Runtime: runtime.RuntimeTmux, Claim: controller, Incarnation: "4242:1",
 		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"},
-	}, "", ghrepo.Repository{}, "sjawhar", claim.RoleController)
+	}, controllerWindow, ghrepo.Repository{}, "sjawhar", claim.RoleController)
 	root := runtime.GHConfigDir(r.stateDir, controller)
 	if err := r.WriteSlotCredential(ctx, controller); err != nil {
 		t.Fatal(err)
@@ -306,8 +307,7 @@ func TestSlotCredentialOperationsRejectABundleForAnotherRoutedOwner(t *testing.T
 				t.Fatal(err)
 			}
 			if adopted {
-				f.untrack(loc)
-				f.track(loc, "", ghrepo.Repository{}, "acme", "")
+				adoptAfterARestart(t, f, loc)
 				f.claimRepository = func(_ context.Context, token claim.Token) (ghrepo.Repository, error) {
 					if token != spec.Claim {
 						t.Fatalf("repository asked for %s, want %s", token, spec.Claim)
@@ -413,18 +413,27 @@ func TestATreePaneWithoutADefaultOwnerCannotProveACredential(t *testing.T) {
 }
 
 func TestASlotProofRechecksAReplacedOrReleasedPane(t *testing.T) {
-	for _, replace := range []bool{false, true} {
-		name := "released"
-		if replace {
-			name = "replaced"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, state := range []struct {
+		name    string
+		replace bool
+		adopted bool
+	}{
+		{name: "released"},
+		{name: "replaced", replace: true},
+		{name: "adopted released", adopted: true},
+		{name: "adopted replaced", replace: true, adopted: true},
+	} {
+		t.Run(state.name, func(t *testing.T) {
 			gate := newMintGate(t, "first")
 			f := newFakeServerRuntime(t, gate.credential, nil)
 			answerASecondPane(f)
 			spec := f.spec(t, claim.RoleArchitect)
-			if _, err := f.Spawn(t.Context(), spec); err != nil {
+			loc, err := f.Spawn(t.Context(), spec)
+			if err != nil {
 				t.Fatal(err)
+			}
+			if state.adopted {
+				adoptAfterARestart(t, f, loc)
 			}
 			gate.hold()
 			answered := make(chan error, 1)
@@ -433,15 +442,15 @@ func TestASlotProofRechecksAReplacedOrReleasedPane(t *testing.T) {
 			if err := f.Release(t.Context(), runtime.Known{Claim: spec.Claim}); err != nil {
 				t.Fatal(err)
 			}
-			if replace {
+			if state.replace {
 				gate.setLease("replacement")
 				if _, err := f.Spawn(t.Context(), spec); err != nil {
 					t.Fatal(err)
 				}
 			}
 			gate.release()
-			err := testwait.Receive(t, "the proof after the pane was "+name, answered)
-			if replace {
+			err = testwait.Receive(t, "the proof after the pane was "+state.name, answered)
+			if state.replace {
 				if err != nil {
 					t.Fatalf("the replacement's new token was not re-read: %v", err)
 				}
@@ -449,5 +458,249 @@ func TestASlotProofRechecksAReplacedOrReleasedPane(t *testing.T) {
 				t.Fatalf("a released pane proved its old token: %v", err)
 			}
 		})
+	}
+}
+
+// adoptAfterARestart discards the launch record and adopts its locator through boot's path.
+// The fake process reads the -e pairs that Spawn actually handed tmux.
+func adoptAfterARestart(t *testing.T, f *fakeServerRuntime, loc runtime.Locator) {
+	t.Helper()
+	f.untrack(loc)
+	if err := f.ReconcileOrphans(t.Context(), []runtime.Known{{Claim: loc.Claim, Locator: &loc}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := f.trackedClaim(loc.Claim)
+	if !ok || entry.issue != "" || entry.ghDefault != "" || entry.role != "" || !entry.ghRepo.IsZero() {
+		t.Fatalf("adoption retained launch metadata: %+v, watched %t", entry, ok)
+	}
+}
+
+func TestAnAdoptedSlotProofReadsItsActualDirectoryAfterARename(t *testing.T) {
+	moved := false
+	f := newFakeServerRuntime(t, func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		bundle, err := staticCredential(ctx, issue, role, repo)
+		if moved {
+			bundle.Default = "sjawhar"
+			bundle.Pairs = []ghrepo.Rename{ghrepo.MustRename("acme/widgets", "sjawhar/widgets")}
+			bundle.Dirs["acme"] = ghconfig.Render("ghs_actual_directory_current", string(legionApp(role)), staticCredentialExpiry)
+			bundle.Dirs["sjawhar"] = ghconfig.Render("ghs_new_default_current", string(legionApp(role)), staticCredentialExpiry)
+		}
+		return bundle, err
+	}, nil)
+	spec := f.spec(t, claim.RoleArchitect)
+	loc, err := f.Spawn(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adoptAfterARestart(t, f, loc)
+	if err := f.SlotHoldsCredential(t.Context(), spec.Claim, spec.Role); err != nil {
+		t.Fatalf("the adopted pane could not prove its launch credential: %v", err)
+	}
+	root := runtime.GHConfigDir(f.stateDir, spec.Claim)
+	moved = true
+	if _, err := ghconfig.Write(ghconfig.Dir(root, "sjawhar"), ghconfig.Render("ghs_new_default_current", string(legionApp(spec.Role)), staticCredentialExpiry)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SlotHoldsCredential(t.Context(), spec.Claim, spec.Role); !errors.Is(err, runtime.ErrSlotCredentialPending) {
+		t.Fatalf("only the newer default proved an adopted pane: %v", err)
+	}
+	if err := f.WriteSlotCredential(t.Context(), spec.Claim); err != nil {
+		t.Fatal(err)
+	}
+	if got := readHostsToken(t, ghconfig.Dir(root, "acme")); got != "ghs_actual_directory_current" {
+		t.Fatalf("the actual launch directory holds %q", got)
+	}
+	if _, err := ghconfig.Write(ghconfig.Dir(root, "sjawhar"), ghconfig.Render("ghs_wrong_directory", string(legionApp(spec.Role)), staticCredentialExpiry)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SlotHoldsCredential(t.Context(), spec.Claim, spec.Role); err != nil {
+		t.Fatalf("the actual launch directory did not prove the adopted pane: %v", err)
+	}
+}
+
+func TestAnAdoptedControllerUsesItsActualNonFirstOwner(t *testing.T) {
+	var asked []string
+	later := false
+	f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
+		o.ControllerCredential = func(_ context.Context, owner string) (ghconfig.Bundle, error) {
+			asked = append(asked, owner)
+			selected := owner
+			if selected == "" {
+				selected = "sjawhar"
+				if later {
+					selected = "acme"
+				}
+			}
+			app := string(legionApp(claim.RoleController))
+			bundle := ghconfig.Bundle{Default: selected, Dirs: map[string]ghconfig.Rendered{
+				"sjawhar": ghconfig.Render("read-sjawhar-for-"+owner, app, staticCredentialExpiry),
+			}}
+			if later {
+				bundle.Dirs["acme"] = ghconfig.Render("read-acme-for-"+owner, app, staticCredentialExpiry)
+			}
+			return bundle, nil
+		}
+	})
+	spec := controllerSpec(t, "omp")
+	loc, err := f.Spawn(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later = true // The project gained an owner that now sorts before the actual launch owner.
+	adoptAfterARestart(t, f, loc)
+	asked = nil
+	if err := f.SlotHoldsCredential(t.Context(), spec.Claim, spec.Role); !errors.Is(err, runtime.ErrSlotCredentialPending) {
+		t.Fatalf("the adopted controller did not ask by its actual owner: %v", err)
+	}
+	if err := f.WriteSlotCredential(t.Context(), spec.Claim); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SlotHoldsCredential(t.Context(), spec.Claim, spec.Role); err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 3 {
+		t.Fatalf("controller bundle requests = %v, want three actual-owner requests", asked)
+	}
+	for _, owner := range asked {
+		if owner != "sjawhar" {
+			t.Fatalf("controller asked for %q, not the actual non-first owner", owner)
+		}
+	}
+	if got := readHostsToken(t, ghconfig.Dir(runtime.GHConfigDir(f.stateDir, spec.Claim), "sjawhar")); got != "read-sjawhar-for-sjawhar" {
+		t.Fatalf("the adopted controller's actual directory holds %q", got)
+	}
+}
+
+func TestAnAdoptedOwnerlessControllerNeedsNoCredential(t *testing.T) {
+	f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
+		o.ControllerCredential = func(context.Context, string) (ghconfig.Bundle, error) {
+			return ghconfig.Bundle{}, runtime.ErrNoGitHubOwner
+		}
+	})
+	spec := controllerSpec(t, "omp")
+	loc, err := f.Spawn(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adoptAfterARestart(t, f, loc)
+	if err := f.WriteSlotCredential(t.Context(), spec.Claim); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SlotHoldsCredential(t.Context(), spec.Claim, spec.Role); err != nil {
+		t.Fatal(err)
+	}
+	if entries := ghDirEntries(t, runtime.GHConfigDir(f.stateDir, spec.Claim)); len(entries) != 0 {
+		t.Fatalf("an adopted ownerless controller gained gh files: %v", entries)
+	}
+}
+
+func TestAnAdoptedSlotProofRefusesMissingOrInvalidProcessMetadata(t *testing.T) {
+	for _, state := range []string{"missing variable", "empty variable", "empty environment", "duplicate variable", "foreign root", "nested owner", "root only", "missing owner directory", "environment read failure", "stat read failure", "malformed stat", "gone process", "reused pid"} {
+		t.Run(state, func(t *testing.T) {
+			f := newFakeServerRuntime(t, staticCredential, nil)
+			spec := f.spec(t, claim.RoleArchitect)
+			loc, err := f.Spawn(t.Context(), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			adoptAfterARestart(t, f, loc)
+			readProc := f.readProc
+			unreadable := errors.New("the process metadata cannot be read")
+			root := runtime.GHConfigDir(f.stateDir, spec.Claim)
+			f.readProc = func(path string) ([]byte, error) {
+				if path == "/proc/4242/environ" {
+					switch state {
+					case "missing variable":
+						return []byte("OTHER=value\x00"), nil
+					case "empty variable":
+						return []byte("GH_CONFIG_DIR=\x00"), nil
+					case "empty environment":
+						return nil, nil
+					case "duplicate variable":
+						return []byte("GH_CONFIG_DIR=" + ghconfig.Dir(root, "acme") + "\x00GH_CONFIG_DIR=" + ghconfig.Dir(root, "sjawhar") + "\x00"), nil
+					case "foreign root":
+						return []byte("GH_CONFIG_DIR=" + ghconfig.Dir(root+"-other", "acme") + "\x00"), nil
+					case "nested owner":
+						return []byte("GH_CONFIG_DIR=" + filepath.Join(root, "acme", "nested") + "\x00"), nil
+					case "root only":
+						return []byte("GH_CONFIG_DIR=" + root + "\x00"), nil
+					case "missing owner directory":
+						return []byte("GH_CONFIG_DIR=" + ghconfig.Dir(root, "unserved") + "\x00"), nil
+					case "environment read failure":
+						return nil, unreadable
+					case "gone process":
+						return nil, os.ErrNotExist
+					}
+				}
+				if path == "/proc/4242/stat" {
+					switch state {
+					case "stat read failure":
+						return nil, unreadable
+					case "malformed stat":
+						return []byte("not a stat line"), nil
+					case "reused pid":
+						return []byte("4242 (sh) " + strings.Replace(statTail, "1234567", "1234568", 1)), nil
+					}
+				}
+				return readProc(path)
+			}
+			err = f.SlotHoldsCredential(t.Context(), spec.Claim, spec.Role)
+			if state == "gone process" || state == "reused pid" {
+				if !errors.Is(err, runtime.ErrSlotCredentialPending) || errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+					t.Fatalf("%s proof = %v, want pending", state, err)
+				}
+			} else if err == nil || errors.Is(err, runtime.ErrSlotCredentialPending) || errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+				t.Fatalf("%s proof = %v, want a metadata or directory error", state, err)
+			}
+			if (state == "environment read failure" || state == "stat read failure") && !errors.Is(err, unreadable) {
+				t.Fatalf("%s hid the read failure: %v", state, err)
+			}
+		})
+	}
+}
+
+func TestAnAdoptedSlotProofRechecksTheProcessAfterMinting(t *testing.T) {
+	gate := newMintGate(t, "first")
+	f := newFakeServerRuntime(t, gate.credential, nil)
+	spec := f.spec(t, claim.RoleArchitect)
+	loc, err := f.Spawn(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adoptAfterARestart(t, f, loc)
+	gate.hold()
+	answered := make(chan error, 1)
+	go func() { answered <- f.SlotHoldsCredential(t.Context(), spec.Claim, spec.Role) }()
+	testwait.Receive(t, "the adopted proof's mint", gate.minting)
+	readProc := f.readProc
+	f.readProc = func(path string) ([]byte, error) {
+		if path == "/proc/4242/stat" {
+			return []byte("4242 (sh) " + strings.Replace(statTail, "1234567", "1234568", 1)), nil
+		}
+		return readProc(path)
+	}
+	gate.release()
+	if err := testwait.Receive(t, "the proof after pid reuse", answered); !errors.Is(err, runtime.ErrSlotCredentialPending) {
+		t.Fatalf("a replaced process proved the old files: %v", err)
+	}
+}
+
+func TestAnAdoptedPaneWithoutAGitHubSourceNeedsNoCredential(t *testing.T) {
+	f := newFakeServerRuntime(t, nil, nil)
+	spec := f.spec(t, claim.RoleArchitect)
+	loc, err := f.Spawn(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adoptAfterARestart(t, f, loc)
+	f.readProc = func(string) ([]byte, error) {
+		t.Fatal("a runtime without a GitHub source read process metadata for a credential")
+		return nil, os.ErrPermission
+	}
+	if err := f.WriteSlotCredential(t.Context(), spec.Claim); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SlotHoldsCredential(t.Context(), spec.Claim, spec.Role); err != nil {
+		t.Fatal(err)
 	}
 }
