@@ -2,13 +2,15 @@ load("//bazel/bun:defs.bzl", "GENERATE_CONTRACTS", "bun_script_test", "bun_test"
 
 # What the census scripts import beside their directory: envoy-client's Dispatch client and its
 # test helpers (route-answers.ts and keyed-layer.ts, by path), contracts' sources and the API
-# document route-answers.ts reads, and @legion/test-fixtures.
+# document route-answers.ts reads, packages/dispatch/scripts/shell-quote.ts (imported by
+# __tests__/ask-census-window.test.ts), and @legion/test-fixtures.
 _DATA = glob(
     ["**"],
     exclude = ["**/*.test.ts"],
 ) + [
     "//:contracts_generation_inputs",
     "//packages/contracts:srcs",
+    "//packages/dispatch:scripts/shell-quote.ts",
     "//packages/envoy-client:test_support",
     "//packages/test-fixtures:srcs",
 ]

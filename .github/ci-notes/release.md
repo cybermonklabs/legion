@@ -43,13 +43,16 @@ pinned actions its steps use (actions/checkout, actions/setup-node, actions/down
 of the steps that push. release-push.sh handed checks what each build job handed over before
 anything acts on it.
 
-So a release waits for a runner five times: for the ref job, which decides whether the run is on
+So a release waits for a runner six times: for the ref job, which decides whether the run is on
 main; for the four build jobs together; for their names
-jobs; for publish beside worker_image's build; and for worker_image_attest's attestation beside
+jobs; for publish beside worker_image's build; for worker_image_attest's attestation; and for
 worker_image_release. Each stage holds what the one before it may not: publish cannot run in a
 job that built what it publishes, a names job holds the term list no build job may, the image
 build needs the plugin pair legion_build decides, and the attestation, which holds id-token and
 attestations: write, cannot run in the job that ran the Dockerfile.
+
+worker_image_release waits for worker_image_attest because it names the image only once that
+attestation verifies ("What names the worker image on the legion release", below).
 
 Every job condition downstream of a skippable job takes one shape: `always() &&
 needs.<job>.result == 'success' && …` before it reads that job's outputs. GitHub gives an `if:`
@@ -643,7 +646,7 @@ version legion_build decided (`legion_version`; empty when legion_build skips or
 release, which leaves the label `sha-<short>`). This first call of worker-image.yaml builds and
 pushes the image's sha- tag only (`skip_attest`): worker_image_attest attests it and
 worker_image_release tags it with that version and names it on the legion release once publish
-released it.
+released it and that attestation verifies.
 
 ## Why the worker image call declares every scope worker-image.yaml names
 
@@ -653,8 +656,9 @@ PR-authored Dockerfile. This job's permissions must cover every scope `.github/w
 block (the build, with actions: read and checks: write for the ci-ok report its build runs
 only on ci.yaml's merge_group call,
 .github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only) and its `attest` job's (id-token and attestations:
-write, for the image's GitHub attestation). The release note, which needs contents: write,
-and the legion version tag on ghcr.io, which needs packages: write, are the worker_image_release job's.
+write, for the image's GitHub attestation).
+worker_image_release needs contents: write for `gh release edit`, which writes the release note.
+It needs packages: write for the legion version tag on ghcr.io.
 
 ## Image attestation
 
@@ -690,16 +694,31 @@ called.
 Names the worker image on the legion release this run made: tags the image's digest with the
 legion version on ghcr.io, so a version tag still means "released", and writes the digest
 reference into the release notes. It runs when legion released in this run, even when a later
-package in publish failed. It runs beside worker_image_attest, not after it: if the attestation
-fails, the release names a digest that the consumers' `gh attestation verify` refuses, which
-fails closed. It runs no build and no dependency code, only the runner's own `docker buildx
-imagetools`, release-push.sh, gh and the pinned login action, so the scopes it holds never meet
-the Dockerfile worker_image ran.
+package in publish failed, and only once worker_image_attest succeeded: its `if:` is on
+`always()`, so a job skipped upstream does not skip it, and it tests the result of each job it
+needs. So a run whose worker_image_attest call fails or is skipped names no version.
+
+A successful call is no proof that an attestation exists: under `skip_attest` the call's inner
+attest job skips and attests nothing, and the call's own result need not show it. The job's
+"Verify the image's attestation" step refuses that case too. After the registry login and before
+the steps that tag and name the image, it runs the consumers' `gh attestation verify`
+(docs/kubernetes.md, "Pin by digest, never by tag") over the digest worker_image pushed: the
+attestation must name worker-image.yaml at `refs/heads/main` as its signer, `refs/heads/main` as
+its source ref and this run's commit as its source digest, from a GitHub-hosted runner. A digest
+with no such attestation fails that step, and the steps after it, which carry no `if:`, do not
+run, so no version tag and no release section names it. `attestations: read` is the scope that
+read takes. release-push.test.sh reads the job's `needs`, its `if:` and its steps out of this
+workflow and runs the verify step against a stub gh.
+
+It runs no build and no dependency code, only the runner's own `docker buildx imagetools`,
+release-push.sh, gh and the pinned login action, so the scopes it holds never meet the
+Dockerfile worker_image ran.
+The job restores no cache because it holds a credential.
 
 ## Image release condition
 
 The image release job uses `always()` so an upstream skipped job does not skip it.
-Its condition tests the results of both jobs it reads.
+Its condition tests the result of each job it needs, so a failed or skipped attestation call stops it.
 
 ## Image release checkout
 
