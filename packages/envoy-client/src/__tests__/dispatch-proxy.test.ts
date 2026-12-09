@@ -1,6 +1,6 @@
 // packages/envoy-client/src/__tests__/dispatch-proxy.test.ts
 //
-// `dispatch proxy --socket <path> -- <command>` (dispatch://INFRA-4799/spec, R1-R7), run in this
+// `dispatch proxy --socket <path> -- <command>`, run in this
 // test's own process through `runDispatchCli(["proxy", …])`, in a pod's environment under
 // `DISPATCH_TOKEN_BROKER=1`, against a stand-in secrets broker and a stand-in Dispatch. A row
 // starts the proxy with a command that waits for a file the row makes (`DONE_LOOP`), makes its
@@ -30,7 +30,7 @@ import {
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { bearerCredential } from "../bearer";
-import { runDispatchCli } from "../dispatch-cli";
+import { cliRefusals, runDispatchCli } from "../dispatch-cli";
 import { commandName } from "../dispatch-command";
 import { DispatchClient } from "../dispatch-http";
 import { brokerStandIns } from "./broker-stand-ins";
@@ -86,7 +86,7 @@ const DEAD = {
 const BROKER_REFUSAL = "no entry lists the account this token names";
 
 /**
- * Every refusal the proxy makes of its own (R5): 405 for a method or path R2 does not send, 400
+ * Every refusal the proxy makes of its own: 405 for a method or path the proxy does not send, 400
  * for a target that names another host, and 502 for a trade the broker refused and for a
  * Dispatch that does not answer. The proxy never answers 403 or 404 itself, since a tool reads
  * those as Dispatch's, and no code Dispatch answers starts with `PROXY_`.
@@ -107,7 +107,7 @@ const DEAD_FIRST = "/api/v1/dead-first";
 /** 1 MiB and 7 bytes, so a body cut at a power of two fails the length. */
 const BLOB_BYTES = 1024 * 1024 + 7;
 
-/** The proxy's exit line, in its fixed form (R4). */
+/** The proxy's exit line, in its fixed form. */
 function exitLine(requests: number, trades: number, renewed: number): string {
   return `dispatch proxy: ${requests} requests, ${trades} trades, ${renewed} after BROKER_TOKEN_NOT_ACTIVE`;
 }
@@ -939,6 +939,41 @@ test("exits 2, runs no command and names the cause", async () => {
   expect(refusing.trades.length).toBeGreaterThan(0);
   expect(dispatch.received).toEqual([]);
 }, 20_000);
+
+test("checkout warnings stay on stderr before a proxy configuration refusal", async () => {
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = standInDispatch();
+  const pod = podProxyEnvironment(broker.url, dispatch.url);
+  const old = join(stateDir, ".opencode", "envoy.json");
+  mkdirSync(dirname(old), { recursive: true });
+  writeFileSync(old, "{}");
+  const socket = socketPath();
+  const home = makeDirectory("home");
+  const chosen = join(home, "envoy.json");
+  writeFileSync(chosen, JSON.stringify({ dispatch: { enabled: false } }));
+  const { code, stdout, stderr } = await ran(["proxy", "--socket", socket, "--", "true"], {
+    ...pod,
+    DISPATCH_URL: undefined,
+    ENVOY_CONFIG_FILE: chosen,
+    HOME: home,
+  });
+
+  expect(code, stderr).toBe(2);
+  expect(stdout).toBe("");
+  expect(stderr).toStartWith(`dispatch: warning: ${old} is not read: mkdir -p `);
+  const problem = `dispatch: ${chosen} sets dispatch.enabled to false: Dispatch is off`;
+  expect(stderr.split("\n")).toEqual([
+    expect.stringMatching(/^dispatch: warning: /),
+    problem,
+    exitLine(0, 0, 0),
+    "",
+  ]);
+  expect(stderr.split("\n")[1]).not.toStartWith("dispatch: warning: ");
+  expect(cliRefusals(stderr)).toEqual([{ line: problem, command: null }]);
+  expect(existsSync(socket)).toBe(false);
+  expect(broker.trades).toEqual([]);
+  expect(dispatch.received).toEqual([]);
+});
 
 test("trades once for 500 requests under a token that lives an hour, for the session DISPATCH_SESSION_ID names, and counts them in its exit line", async () => {
   const broker = stubBroker(3600);
@@ -2176,7 +2211,7 @@ interface RefusedRequest {
   readonly bodiless?: boolean;
 }
 
-/** The methods and paths R2 does not send, each one of the 405 table's rows. */
+/** The methods and paths the proxy does not send, each one of the 405 table's rows. */
 function refusedRequests(): readonly RefusedRequest[] {
   const json = { "Content-Type": "application/json" };
   const body = JSON.stringify({ body: "Shipped." });
@@ -2473,7 +2508,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   nameArtifactVersion: "api",
 };
 
-/** The methods whose request is the one write that the proxy sends with its key (R2), a comment
+/** The methods whose request is the one write that the proxy sends with its key, a comment
  *  POST on an issue: the walk sends their request with no key, which the proxy refuses. */
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
 
