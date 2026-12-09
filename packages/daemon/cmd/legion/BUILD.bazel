@@ -382,9 +382,7 @@ exports_files(
 # keep
 exports_files(
     [
-        "awaiting_summary_extract.txt",
         "troubleshooting_refusals_extract.txt",
-        "waiting_line_block_extract.txt",
     ],
     visibility = [
         "//packages/daemon/internal/textcheck:__pkg__",

@@ -1,7 +1,5 @@
 package api
 
-// These tests exercise the waiting-line and merge-wait fields and their wire-contract boundaries.
-
 import (
 	"encoding/json"
 	"reflect"

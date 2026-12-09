@@ -8,6 +8,7 @@ body: |-
   A configuration that still sets admission_p0_bound loads with a warning and ignores the key.
   Older state readers receive compatibility fields with no bound in force and the stored history unchanged.
   The run-permit migration includes a project-specific rollback procedure in docs/rollbacks/20261208082032_run_permit.md.
+  Remove stale Bazel test inputs and update test-group names after deleting text extracts and retiring P0 tests.
 time: 2026-12-08T12:11:27Z
 custom:
     Issue: pr8005
