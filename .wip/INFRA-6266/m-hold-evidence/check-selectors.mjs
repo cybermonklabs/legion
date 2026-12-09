@@ -1,0 +1,10 @@
+import fs from 'node:fs';
+const root = process.argv[2];
+const evidence = import.meta.dirname;
+const manifest = JSON.parse(fs.readFileSync(root + '/tests/models/manifest.json'));
+const model = manifest.models.find(m => m.id === 'm-hold');
+const checks = JSON.parse(fs.readFileSync(evidence + '/spec-check-checks.log'));
+const got = checks.filter(c => c.selector.startsWith('m-hold ')).map(c => c.selector).sort();
+const want = model.properties.map(p => 'm-hold ' + p.name).sort();
+if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error('spec-check selectors differ from manifest properties');
+console.log(`Selectors match exactly: ${got.length} properties, no missing or extra checks.`);

@@ -1,0 +1,100 @@
+## Formal models
+
+- `m-hold`: 171.7s total checker time, 208.9s checker CPU (172.4s wall time, sim limit 5m).
+  - stage simulate, +0.0s to +15.5s (15.5s wall)
+  - stage faults, +15.5s to +172.4s (156.8s wall)
+  - simulate (hold samples=1000 steps=9 threads=1): 7.8s (cpu 9.7s), +0.0s to +7.9s (7.8s wall)
+  - simulate (witness samples=1000 steps=9 threads=1): 7.7s (cpu 9.7s), +7.9s to +15.5s (7.7s wall)
+  - simulate fault two-reports-trip (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 5.8s (cpu 7.1s), +15.6s to +21.4s (5.8s wall)
+  - simulate fault release-in-hold (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 6.1s (cpu 7.9s), +21.4s to +27.5s (6.1s wall)
+  - simulate fault admit-in-hold (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 6.4s (cpu 8.2s), +27.5s to +33.9s (6.4s wall)
+  - simulate fault do-not-extend (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 6.1s (cpu 7.6s), +34.0s to +40.1s (6.1s wall)
+  - simulate fault refill-at-end (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 6.3s (cpu 8.0s), +40.1s to +46.3s (6.3s wall)
+  - simulate fault one-claim-trips (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 6.2s (cpu 7.9s), +46.4s to +52.5s (6.2s wall)
+  - simulate fault hold-at-rate-zero (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 5.8s (cpu 7.0s), +52.6s to +58.4s (5.8s wall)
+  - simulate fault hold-exempt (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 6.4s (cpu 7.8s), +58.4s to +64.8s (6.4s wall)
+  - simulate fault redeliver-count (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 6.2s (cpu 7.9s), +64.8s to +70.9s (6.2s wall)
+  - simulate fault recall-running (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 5.9s (cpu 7.1s), +71.0s to +76.9s (5.9s wall)
+  - simulate fault strict-priority (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 7.5s (cpu 8.6s), +76.9s to +84.4s (7.5s wall)
+  - simulate fault join-draws-a-token (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 8.0s (cpu 8.5s), +84.5s to +92.5s (8.0s wall)
+  - simulate fault leave-keeps-place (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 7.2s (cpu 8.3s), +92.5s to +99.7s (7.2s wall)
+  - simulate fault callback-twice (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 6.2s (cpu 7.9s), +99.7s to +105.9s (6.2s wall)
+  - simulate fault mark-to-front (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 6.2s (cpu 7.8s), +105.9s to +112.1s (6.2s wall)
+  - simulate fault jitter-not-charged (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 6.2s (cpu 7.9s), +112.1s to +118.3s (6.2s wall)
+  - simulate fault estimate-ignores-hold (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 6.5s (cpu 7.9s), +118.4s to +124.8s (6.5s wall)
+  - simulate fault restart-keeps-hold (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 6.2s (cpu 7.6s), +124.9s to +131.0s (6.2s wall)
+  - simulate fault log-every-trip (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 6.3s (cpu 8.1s), +131.1s to +137.3s (6.3s wall)
+  - simulate fault count-free-not-waiting (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 5.9s (cpu 7.1s), +137.4s to +143.3s (5.9s wall)
+  - simulate fault state-hides-hold (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 6.9s (cpu 7.5s), +143.3s to +150.2s (6.9s wall)
+  - simulate fault end-no-pass (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 8.3s (cpu 9.3s), +150.3s to +158.6s (8.3s wall)
+  - simulate fault uncharged-reserve (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 7.6s (cpu 8.8s), +158.6s to +166.2s (7.6s wall)
+  - simulate fault bad-burst (samples=1000 steps=9 threads=1 main=ci.qnt module=hold_ci): 6.1s (cpu 7.8s), +166.2s to +172.4s (6.1s wall)
+- `m-hold` / `threeFromTwoStartsAHold` (simulate): **PASS** — no violation of threeFromTwoStartsAHold found; samples=1000; time=7.8s
+- `m-hold` / `noPacedWakeInAHold` (simulate): **PASS** — no violation of noPacedWakeInAHold found; samples=1000; time=7.8s
+- `m-hold` / `noAdmissionInAHold` (simulate): **PASS** — no violation of noAdmissionInAHold found; samples=1000; time=7.8s
+- `m-hold` / `theHoldEndsTwoMinutesAfterItsLastTripMinute` (simulate): **PASS** — no violation of theHoldEndsTwoMinutesAfterItsLastTripMinute found; samples=1000; time=7.8s
+- `m-hold` / `noBurstAtTheEnd` (simulate): **PASS** — no violation of noBurstAtTheEnd found; samples=1000; time=7.8s
+- `m-hold` / `oneClaimStartsNoHold` (simulate): **PASS** — no violation of oneClaimStartsNoHold found; samples=1000; time=7.8s
+- `m-hold` / `rateZeroStartsNoHold` (simulate): **PASS** — no violation of rateZeroStartsNoHold found; samples=1000; time=7.8s
+- `m-hold` / `theControllerIsNotHeld` (simulate): **PASS** — no violation of theControllerIsNotHeld found; samples=1000; time=7.8s
+- `m-hold` / `eachRefusalReachesTheHoldOnce` (simulate): **PASS** — no violation of eachRefusalReachesTheHoldOnce found; samples=1000; time=7.8s
+- `m-hold` / `aRunningRoleKeepsItsTurn` (simulate): **PASS** — no violation of aRunningRoleKeepsItsTurn found; samples=1000; time=7.8s
+- `m-hold` / `eachTurnTakesItsShare` (simulate): **PASS** — no violation of eachTurnTakesItsShare found; samples=1000; time=7.8s
+- `m-hold` / `aWaitingPlaceHasNoToken` (simulate): **PASS** — no violation of aWaitingPlaceHasNoToken found; samples=1000; time=7.8s
+- `m-hold` / `leaveGivesUpOnlyAWaitingPlace` (simulate): **PASS** — no violation of leaveGivesUpOnlyAWaitingPlace found; samples=1000; time=7.8s
+- `m-hold` / `bindAndReleaseKeepTheirContract` (simulate): **PASS** — no violation of bindAndReleaseKeepTheirContract found; samples=1000; time=7.8s
+- `m-hold` / `markMovesToTheBackAndKeepsItsWait` (simulate): **PASS** — no violation of markMovesToTheBackAndKeepsItsWait found; samples=1000; time=7.8s
+- `m-hold` / `theLimiterChargesItsJitter` (simulate): **PASS** — no violation of theLimiterChargesItsJitter found; samples=1000; time=7.8s
+- `m-hold` / `estimatesAndBeforeCountTheHold` (simulate): **PASS** — no violation of estimatesAndBeforeCountTheHold found; samples=1000; time=7.8s
+- `m-hold` / `restartEndsTheInMemoryHold` (simulate): **PASS** — no violation of restartEndsTheInMemoryHold found; samples=1000; time=7.8s
+- `m-hold` / `oneLineAtItsStartAndOneAtItsEnd` (simulate): **PASS** — no violation of oneLineAtItsStartAndOneAtItsEnd found; samples=1000; time=7.8s
+- `m-hold` / `stateGivesTheHoldItsCauseAndCounts` (simulate): **PASS** — no violation of stateGivesTheHoldItsCauseAndCounts found; samples=1000; time=7.8s
+- `m-hold` / `theEndRunsOneAdmissionPass` (simulate): **PASS** — no violation of theEndRunsOneAdmissionPass found; samples=1000; time=7.8s
+- `m-hold` / `limiterKeepsItsBurstAndIdleRules` (simulate): **PASS** — no violation of limiterKeepsItsBurstAndIdleRules found; samples=1000; time=7.8s
+- `m-hold` / witness `aThirdReportFromASecondClaimTrips` (simulate): **PASS** — observed aThirdReportFromASecondClaimTrips; samples=1000; time=7.7s
+- `m-hold` / witness `aPendingTurnIsHeld` (simulate): **PASS** — observed aPendingTurnIsHeld; samples=1000; time=7.7s
+- `m-hold` / witness `anIssueWaitsInTheHold` (simulate): **PASS** — observed anIssueWaitsInTheHold; samples=1000; time=7.7s
+- `m-hold` / witness `aLaterTripMovesTheEnd` (simulate): **PASS** — observed aLaterTripMovesTheEnd; samples=1000; time=7.7s
+- `m-hold` / witness `twoHeldWakesLeaveAtThePace` (simulate): **PASS** — observed twoHeldWakesLeaveAtThePace; samples=1000; time=7.7s
+- `m-hold` / witness `threeOfOneClaimDoNotTrip` (simulate): **PASS** — observed threeOfOneClaimDoNotTrip; samples=1000; time=7.7s
+- `m-hold` / witness `pacingOffLetsAWakeOut` (simulate): **PASS** — observed pacingOffLetsAWakeOut; samples=1000; time=7.7s
+- `m-hold` / witness `aControllerAndAPersonPassTheHold` (simulate): **PASS** — observed aControllerAndAPersonPassTheHold; samples=1000; time=7.7s
+- `m-hold` / witness `aRepeatedCountAddsNothing` (simulate): **PASS** — observed aRepeatedCountAddsNothing; samples=1000; time=7.7s
+- `m-hold` / witness `aRunningPlaceSurvivesTheTrip` (simulate): **PASS** — observed aRunningPlaceSurvivesTheTrip; samples=1000; time=7.7s
+- `m-hold` / witness `secondTakesTheFourthTurn` (simulate): **PASS** — observed secondTakesTheFourthTurn; samples=1000; time=7.7s
+- `m-hold` / witness `aLeftTurnGoesToANewJoin` (simulate): **PASS** — observed aLeftTurnGoesToANewJoin; samples=1000; time=7.7s
+- `m-hold` / witness `aGonePlaceRefusesBind` (simulate): **PASS** — observed aGonePlaceRefusesBind; samples=1000; time=7.7s
+- `m-hold` / witness `theReplacementCallbackRuns` (simulate): **PASS** — observed theReplacementCallbackRuns; samples=1000; time=7.7s
+- `m-hold` / witness `aMarkKeepsItsJoinedTurn` (simulate): **PASS** — observed aMarkKeepsItsJoinedTurn; samples=1000; time=7.7s
+- `m-hold` / witness `aJitteredReservationPushesTheNext` (simulate): **PASS** — observed aJitteredReservationPushesTheNext; samples=1000; time=7.7s
+- `m-hold` / witness `aWaitingEstimateIncludesTheHold` (simulate): **PASS** — observed aWaitingEstimateIncludesTheHold; samples=1000; time=7.7s
+- `m-hold` / witness `reportsTripAgainAfterARestart` (simulate): **PASS** — observed reportsTripAgainAfterARestart; samples=1000; time=7.7s
+- `m-hold` / witness `theHoldLogsItsEndOnce` (simulate): **PASS** — observed theHoldLogsItsEndOnce; samples=1000; time=7.7s
+- `m-hold` / witness `theHeldAdmissionCountIsBoundedByTheLine` (simulate): **PASS** — observed theHeldAdmissionCountIsBoundedByTheLine; samples=1000; time=7.7s
+- `m-hold` / witness `theEndAdmitsTheWaitingIssue` (simulate): **PASS** — observed theEndAdmitsTheWaitingIssue; samples=1000; time=7.7s
+- `m-hold` / witness `aClampedBurstPacesTheSecondJoin` (simulate): **PASS** — observed aClampedBurstPacesTheSecondJoin; samples=1000; time=7.7s
+- `m-hold` / `threeFromTwoStartsAHold` / fault `two-reports-trip` (simulate): **PASS** — caught: threeFromTwoStartsAHold was violated; samples=22; time=5.8s
+- `m-hold` / `noPacedWakeInAHold` / fault `release-in-hold` (simulate): **PASS** — caught: noPacedWakeInAHold was violated; samples=5; time=6.1s
+- `m-hold` / `noAdmissionInAHold` / fault `admit-in-hold` (simulate): **PASS** — caught: noAdmissionInAHold was violated; samples=86; time=6.4s
+- `m-hold` / `theHoldEndsTwoMinutesAfterItsLastTripMinute` / fault `do-not-extend` (simulate): **PASS** — caught: theHoldEndsTwoMinutesAfterItsLastTripMinute was violated; samples=16; time=6.1s
+- `m-hold` / `noBurstAtTheEnd` / fault `refill-at-end` (simulate): **PASS** — caught: noBurstAtTheEnd was violated; samples=145; time=6.3s
+- `m-hold` / `oneClaimStartsNoHold` / fault `one-claim-trips` (simulate): **PASS** — caught: oneClaimStartsNoHold was violated; samples=10; time=6.2s
+- `m-hold` / `rateZeroStartsNoHold` / fault `hold-at-rate-zero` (simulate): **PASS** — caught: rateZeroStartsNoHold was violated; samples=33; time=5.8s
+- `m-hold` / `theControllerIsNotHeld` / fault `hold-exempt` (simulate): **PASS** — caught: theControllerIsNotHeld was violated; samples=7; time=6.4s
+- `m-hold` / `eachRefusalReachesTheHoldOnce` / fault `redeliver-count` (simulate): **PASS** — caught: eachRefusalReachesTheHoldOnce was violated; samples=1; time=6.2s
+- `m-hold` / `aRunningRoleKeepsItsTurn` / fault `recall-running` (simulate): **PASS** — caught: aRunningRoleKeepsItsTurn was violated; samples=1; time=5.9s
+- `m-hold` / `eachTurnTakesItsShare` / fault `strict-priority` (simulate): **PASS** — caught: eachTurnTakesItsShare was violated; samples=31; time=7.5s
+- `m-hold` / `aWaitingPlaceHasNoToken` / fault `join-draws-a-token` (simulate): **PASS** — caught: aWaitingPlaceHasNoToken was violated; samples=2; time=8.0s
+- `m-hold` / `leaveGivesUpOnlyAWaitingPlace` / fault `leave-keeps-place` (simulate): **PASS** — caught: leaveGivesUpOnlyAWaitingPlace was violated; samples=11; time=7.2s
+- `m-hold` / `bindAndReleaseKeepTheirContract` / fault `callback-twice` (simulate): **PASS** — caught: bindAndReleaseKeepTheirContract was violated; samples=11; time=6.2s
+- `m-hold` / `markMovesToTheBackAndKeepsItsWait` / fault `mark-to-front` (simulate): **PASS** — caught: markMovesToTheBackAndKeepsItsWait was violated; samples=62; time=6.2s
+- `m-hold` / `theLimiterChargesItsJitter` / fault `jitter-not-charged` (simulate): **PASS** — caught: theLimiterChargesItsJitter was violated; samples=2; time=6.2s
+- `m-hold` / `estimatesAndBeforeCountTheHold` / fault `estimate-ignores-hold` (simulate): **PASS** — caught: estimatesAndBeforeCountTheHold was violated; samples=5; time=6.5s
+- `m-hold` / `restartEndsTheInMemoryHold` / fault `restart-keeps-hold` (simulate): **PASS** — caught: restartEndsTheInMemoryHold was violated; samples=9; time=6.2s
+- `m-hold` / `oneLineAtItsStartAndOneAtItsEnd` / fault `log-every-trip` (simulate): **PASS** — caught: oneLineAtItsStartAndOneAtItsEnd was violated; samples=16; time=6.3s
+- `m-hold` / `stateGivesTheHoldItsCauseAndCounts` / fault `count-free-not-waiting` (simulate): **PASS** — caught: stateGivesTheHoldItsCauseAndCounts was violated; samples=1; time=5.9s
+- `m-hold` / `stateGivesTheHoldItsCauseAndCounts` / fault `state-hides-hold` (simulate): **PASS** — caught: stateGivesTheHoldItsCauseAndCounts was violated; samples=1; time=6.9s
+- `m-hold` / `theEndRunsOneAdmissionPass` / fault `end-no-pass` (simulate): **PASS** — caught: theEndRunsOneAdmissionPass was violated; samples=1; time=8.3s
+- `m-hold` / `limiterKeepsItsBurstAndIdleRules` / fault `uncharged-reserve` (simulate): **PASS** — caught: limiterKeepsItsBurstAndIdleRules was violated; samples=2; time=7.6s
+- `m-hold` / `limiterKeepsItsBurstAndIdleRules` / fault `bad-burst` (simulate): **PASS** — caught: limiterKeepsItsBurstAndIdleRules was violated; samples=4; time=6.1s
+All selected checks passed.
