@@ -320,14 +320,17 @@ test.each([
       expect(card.section.querySelector("[data-dispatch-ask-asked]")).toBeNull();
       const hosted = card.footer.getByRole("article", { name: `Urgency: ${label}` });
       expect(hosted.dataset.testid).toBe("ask-ask-1");
-      // The asker's name is itself the link to its live view, with its attribution after it
-      // inside the one element that names the agent (the design's Part 5, 22.2 fault 2).
-      const asker = within(hosted).getByRole("link", { name: "Architect for CORE-1" });
+      // The card's byline stands in the block's own header, above the question (root R42). The
+      // asker's name is itself the link to its live view, with its attribution after it inside
+      // the one element that names the agent (the design's Part 5, 22.2 fault 2).
+      const byline = card.section.querySelector<HTMLElement>("[data-ask-block-byline]");
+      if (byline === null) throw new Error("the block's header draws no byline");
+      const asker = within(byline).getByRole("link", { name: "Architect for CORE-1" });
       const agent = asker.closest<HTMLElement>("[data-agent-name]");
       expect(agent?.textContent).toContain("Architect for CORE-1 (for sjawhar)");
       expect(asker.getAttribute("href")).toBe("/agents/01a086ad/live");
       await waitFor(() =>
-        expect(within(hosted).getByText("3 minutes ago", { exact: false })).toBeDefined()
+        expect(within(byline).getByText("3 minutes ago", { exact: false })).toBeDefined()
       );
       // The editor's content is the question; the card does not repeat it.
       expect(within(hosted).queryByText("Should we ship?")).not.toBeInTheDocument();
@@ -989,8 +992,10 @@ test("a hosted block whose ask has no recorded author says when it was asked, wi
     node: askNode({ urgency: "high" }),
   });
   try {
-    const hosted = card.footer.getByRole("article", { name: "Urgency: High" });
-    const meta = (await within(hosted).findByText("asked")).parentElement as HTMLElement;
+    expect(card.footer.getByRole("article", { name: "Urgency: High" })).toBeDefined();
+    const byline = card.section.querySelector<HTMLElement>("[data-ask-block-byline]");
+    if (byline === null) throw new Error("the block's header draws no byline");
+    const meta = (await within(byline).findByText("asked")).parentElement as HTMLElement;
     await waitFor(() => expect(meta).toHaveTextContent("3 minutes ago"));
     expect(meta.textContent?.startsWith("asked")).toBe(true);
   } finally {
@@ -1154,7 +1159,8 @@ const withdrawnAsk: Ask = {
 
 test("a closed issue's resolved block shows its withdrawn row's record and no composer", () => {
   const card = renderCard({
-    ask: withdrawnAsk,
+    // Asked three minutes before this row runs, so the header's age reads as it is written here.
+    ask: { ...withdrawnAsk, created_at: askedThreeMinutesAgo().created_at },
     node: askNode({ state: "resolved" }),
     readOnly: true,
     rowResolution: true,
@@ -1170,7 +1176,14 @@ test("a closed issue's resolved block shows its withdrawn row's record and no co
     // ended: the card a block hosts draws no head of its own, so the block's frame is the one
     // place that can name it (`ask-body/AskHeader.tsx`; the design's Part 2, 9.6).
     expect(card.header.getAllByText("Resolved")).toHaveLength(1);
-    expect(card.section.querySelector("[data-dispatch-ask-asked]")).toBeNull();
+    // Who asked and when stand in the block's own header, above the question the editor holds
+    // between that header and the footer, as every first line does (root R42); the record under
+    // the question says how it ended and names no asker of its own.
+    const asked = card.header.getByText(
+      (_words, element) => element?.hasAttribute("data-dispatch-ask-asked") === true
+    );
+    expect(asked.textContent).toBe("Asked by Architect for CORE-1 (for sjawhar)·3 minutes ago");
+    expect(card.footer.queryAllByRole("link", { name: /Architect for CORE-1/ })).toHaveLength(0);
     expect(getAsk).not.toHaveBeenCalled();
   } finally {
     card.unmount();

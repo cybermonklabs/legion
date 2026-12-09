@@ -47,9 +47,12 @@ export interface AskCardProps {
    *  a block ask's document. `block` is the card hosted inside its own decision block
    *  (`features/doc/AskBlockCard.tsx`): the block shell already draws the frame, the editor
    *  shows the question, the block names its kind, and the block is the link's target, so the
-   *  card renders only what the block lacks — who asked and when, the exchange, and the composer
-   *  or the record. */
+   *  card renders only what the block lacks — who asked and when, in the block's header above
+   *  the question (`bylineIn`), the exchange, and the composer or the record. */
   frame?: AskFrame;
+  /** The element of a decision block's own header that the card's byline stands in, above the
+   *  question (`frame` `block`; `AskBodyProps.bylineIn`). */
+  bylineIn?: HTMLElement | null;
   /** What the frame's head draws beside the kind and the urgency (`AskFrameHead`): the Inbox's
    *  hosts draw the issue's line and its controls; every other host draws the head without them,
    *  since the page it stands on names the issue already. */
@@ -146,6 +149,7 @@ export function AskCard({
   thread = "inline",
   variant = "full",
   frame = "card",
+  bylineIn,
   head = { issueLine: false },
   getAskThread: getThread = getAskThread,
   initialThread,
@@ -354,6 +358,7 @@ export function AskCard({
       approvalState={approvalState}
       artifactSlug={artifactSlug}
       ask={ask}
+      bylineIn={bylineIn}
       documentLink={documentLink}
       documentPanel={documentPanel}
       form={form}

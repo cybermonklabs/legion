@@ -43,12 +43,12 @@ export function PinIcon({ className, pinned }: { className?: string; pinned: boo
  *  Markdown body (`ViewportAnchor` compensates React commits, not that later DOM swap).
  *
  *  `design` is this part's own look, taken by the surfaces its design draws - the issue header,
- *  the issue's sidebar and its history, the margin's pinned list, the Activity tab and a
- *  conversation turn: the design language's one control height (Part 3, 15.1), 28 px from
- *  768 px up and 36 px below it, with the 44 px press square `ds-control` hangs off it as an
- *  `::after` that takes no room in the line. It is a prop and never the component's own, so a
- *  surface this part does not govern - the Agents page, an agent's conversation, the shell's
- *  sidebar - keeps `main`'s box, which an R8 row reads at the base. */
+ *  the issue's sidebar and its history, the margin's pinned list and a conversation turn: the
+ *  design language's one control height (Part 3, 15.1), 28 px from 768 px up and 36 px below
+ *  it, with the 44 px press square `ds-control` hangs off it as an `::after` that takes no room
+ *  in the line. It is a prop and never the component's own, so a surface this part does not
+ *  govern - the Agents page, an agent's conversation, the shell's sidebar - keeps `main`'s box,
+ *  which an R8 row reads at the base. */
 export function PinButton({
   className,
   design = false,

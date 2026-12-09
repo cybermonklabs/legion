@@ -619,9 +619,8 @@ test("the approval entries stand in the sidebar's Review group and read the docu
     await setGatedSteps("GATED", ["criteria", "spec"]);
     await createProject({ key: "PLAIN", name: "Plain" });
 
-    // A root of a project that gates steps: one entry per step, the spec's approval first and
-    // then the project's order (`gated-steps.ts`'s `specFirst`; the design's 11.2, Review),
-    // each reading its own document.
+    // A root of a project that gates steps: one entry per step, in the project's order, each
+    // reading its own document.
     const root = await createIssue({ project: "GATED", spec: "The plan.", title: "Gated root" });
     await requestApproval(root.primary_artifact_id ?? "", { summary: "Read it." });
     await gotoIssue(page, `/issues/${root.key}/conversation`);
@@ -635,7 +634,7 @@ test("the approval entries stand in the sidebar's Review group and read the docu
             entries.map((entry) => entry.getAttribute("data-approval-step"))
           )
       )
-      .toEqual(["spec", "criteria"]);
+      .toEqual(["criteria", "spec"]);
     await expect(approvalEntry(page, "criteria")).toContainText(CONTROL_LABELS.not_requested);
     await expect(
       approvalEntry(page, "spec").getByRole("button", { name: "Awaiting approval" })

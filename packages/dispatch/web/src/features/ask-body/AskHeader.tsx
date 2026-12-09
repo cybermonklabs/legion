@@ -29,9 +29,10 @@ export interface AskHeaderProps {
   ask?: Ask;
   /** What the hosting decision block's own attributes say. */
   block?: AskHeaderBlock;
-  /** The decision block's footer draws a card of its own, which names who asked and when; the
-   *  block's own header then draws neither. It draws the state label and the copy control (or
-   *  the "⋯" menu that holds it) either way: the card a block hosts draws no head of its own. */
+  /** The decision block hosts an ask card of its own, whose byline names who asked and when,
+   *  under this header and above the question (`doc/AskBlockCard.tsx`); the block's own header
+   *  then draws neither. It draws the state label and the copy control (or the "⋯" menu that
+   *  holds it) either way: the card a block hosts draws no head of its own. */
   carded?: boolean;
   /** The host's own part at the head of the line: the block's Decision. */
   leading?: ReactNode;
@@ -156,8 +157,8 @@ interface AskHeaderFacts {
    *  on its button (`CopyRefButton`'s own `className`) to stand it where its layout needs it,
    *  and the header's line for a failed copy's words (`useCopyControl`). */
   readonly copy: (className: string, failureIn: Element | null) => ReactNode;
-  /** Whether this header draws who asked and when: the card below a carded decision block names
-   *  both, so the block's own header then draws neither. */
+  /** Whether this header draws who asked and when: a carded decision block's card names both in
+   *  its byline, under this header, so the block's own header then draws neither. */
   readonly provenance: boolean;
   /** The state label's words and its attributes, which the header draws in a span of its own
    *  classes, or null where this header draws no label. */

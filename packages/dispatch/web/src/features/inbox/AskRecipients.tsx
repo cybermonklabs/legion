@@ -84,6 +84,10 @@ function ownerSubscription(owner: AskOwner): OwnerSubscription | undefined {
 }
 
 export interface AskRecipientsProps {
+  /** Whether the list stands open under a `Reaches N` heading, as the focused node's facts draw
+   *  it (`issue-page/FocusedNodeFacts.tsx`), rather than behind the card's `Reaches N`
+   *  disclosure, which starts closed. */
+  alwaysOpen?: boolean;
   askId: string;
   /** The session holding the claim on the ask's issue, from the same thread read. */
   claimant: string | null;
@@ -221,7 +225,8 @@ type Confirming =
 /**
  * Every session the server routes this ask's answer and replies to, behind a `Reaches N`
  * disclosure, in the popover the asker's chevron opens on the card (`ask-body/AskAsker.tsx`), so
- * the list is one click away and takes no line of the card itself: the
+ * the list is one click away and takes no line of the card itself; the focused node's facts draw
+ * the same list open under a `Reaches N` heading instead (`alwaysOpen`). It lists the
  * ask's followers (every session that wrote to the ask, minus any that unfollowed); then the
  * session holding the issue's claim, under `via claim`, and the session the issue's route reaches,
  * under `via route` (`via route (role:<name>)` for a role's holder; the bare `role:<name>`,
@@ -249,12 +254,13 @@ type Confirming =
  * as offline, lets the controls go then, and the card says
  * why its recipients are not read. A subscriber whose only matching topic is wider than this
  * owner (e.g. `notifications.dispatch.>`) names that topic and has no control, as the header's
- * Subscribed agents panel does. While the subscribers fetch is out, the control reads
- * `Recipients` and counts nobody, since the subscribers it would add are not read yet. When the
- * fetch fails, the card says so with a retry - the shared refilling notice while Envoy's agent
+ * Subscribed agents panel does. While the subscribers fetch is out, the control, or the heading,
+ * reads `Recipients` and counts nobody, since the subscribers it would add are not read yet. When
+ * the fetch fails, the card says so with a retry - the shared refilling notice while Envoy's agent
  * list refills - and counts nobody, instead of passing the follower count off as the whole set.
  */
 export function AskRecipients({
+  alwaysOpen = false,
   askId,
   claimant,
   followers,
@@ -309,7 +315,8 @@ export function AskRecipients({
   // (`human`) holds back no read in the app, since `AuthGate` (`app.tsx`) draws the dashboard
   // only for a signed-in person.
   const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError);
-  const [open, setOpen] = useState(false);
+  const [opened, setOpened] = useState(false);
+  const open = alwaysOpen || opened;
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   // Each is a `DELETE`: made again after one that landed, it finds the session off the ask
   // already (`404 FOLLOWER_NOT_FOUND`, `404 SUBSCRIBER_NOT_FOUND`), which is the change done
@@ -405,19 +412,28 @@ export function AskRecipients({
     return issueReach(sessionId) ?? "Its answer and replies will no longer reach them.";
   };
 
+  const label = counted ? reachLabel({ count, unknownRoute }) : "Recipients";
+
   return (
     <section aria-label="Recipients" className="min-w-0">
-      <button
-        aria-expanded={open}
-        className={`${dsGhostControlStart} ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
-        onClick={() => setOpen((shown) => !shown)}
-        type="button"
-      >
-        <span {...page?.pageChrome}>
-          {counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
-        </span>
-        <ChevronIcon expanded={open} />
-      </button>
+      {alwaysOpen ? (
+        <h3
+          className={`text-xs font-semibold tracking-wide uppercase ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+          {...page?.pageChrome}
+        >
+          {label}
+        </h3>
+      ) : (
+        <button
+          aria-expanded={open}
+          className={`${dsGhostControlStart} ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+          onClick={() => setOpened((shown) => !shown)}
+          type="button"
+        >
+          <span {...page?.pageChrome}>{label}</span>
+          <ChevronIcon expanded={open} />
+        </button>
+      )}
       {!open ? null : (
         <>
           {followers.length === 0 ? null : (

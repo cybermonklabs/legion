@@ -462,24 +462,21 @@ const PLANNERS_NODE: FocusedNode = {
 
 /** What the facts of the planner's question draw from its thread: its edit history, whose one
  *  earlier wording its control counts, and who a person's answer reaches, its follower and the
- *  issue's claimant, which the control of its Recipients counts. Each is the ask card's own
- *  words: the facts draw `AskRecipients` as the card does, its list folded behind that control
- *  (`recipientsListed` opens it). */
+ *  issue's claimant, which the heading of its Recipients counts. Each is the ask card's own
+ *  words: the facts draw `AskRecipients` open, its count a heading and no control, where the
+ *  card folds the list behind its `Reaches N` control. */
 async function threadDrawn(facts: HTMLElement): Promise<void> {
   expect(await within(facts).findByText("Show 1 previous version")).toBeDefined();
   const recipients = within(facts).getByRole("region", { name: "Recipients" });
-  expect(within(recipients).getByRole("button", { name: "Reaches 2" })).toBeDefined();
+  expect(within(recipients).getByRole("heading", { name: "Reaches 2" })).toBeDefined();
 }
 
-/** Opens the Recipients the facts of the planner's question draw, as a reader does, by the control
- *  that counts them, and answers the region once it lists the two sessions that count counts: the
- *  question's follower, and the issue's claimant under `via claim`. */
-async function recipientsListed(facts: HTMLElement): Promise<HTMLElement> {
+/** The Recipients the facts of the planner's question draw open under the heading that counts
+ *  them, answered once it lists the two sessions that heading counts: the question's follower,
+ *  and the issue's claimant under `via claim`. */
+function recipientsListed(facts: HTMLElement): HTMLElement {
   const recipients = within(facts).getByRole("region", { name: "Recipients" });
-  const reaches = within(recipients).getByRole("button", { name: "Reaches 2" });
-  expect(reaches.getAttribute("aria-expanded")).toBe("false");
-  await userEvent.click(reaches);
-  expect(reaches.getAttribute("aria-expanded")).toBe("true");
+  expect(within(recipients).getByRole("heading", { name: "Reaches 2" })).toBeDefined();
   const [follower, ...moreFollowers] = within(
     within(recipients).getByRole("list", { name: "Followers" })
   ).getAllByRole("listitem");
@@ -520,7 +517,7 @@ function FactsInDrawer({
 // question draw its edit history, its recipients and, behind its asker's name, the asking
 // session's copy handles, from that read: they send no read of the question, and no read of the
 // issue's questions of their own. They are drawn inside `NoTooltips`, as the page draws Details
-// (`slots/details.tsx`), where no row of the recipients the reader opens sets a `title`.
+// (`slots/details.tsx`), where no row of the recipients sets a `title`.
 test("a focused question's facts draw its edit history, its recipients and its copy handles from the issue's questions read with their threads, and send no read", async () => {
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(PLANNERS_READ);
   const listIssueAskThreads = spyOn(api, "listIssueAskThreads").mockResolvedValue([]);
@@ -547,7 +544,7 @@ test("a focused question's facts draw its edit history, its recipients and its c
     );
     const facts = screen.getByTestId("focused-node-facts");
     await threadDrawn(facts);
-    const recipients = await recipientsListed(facts);
+    const recipients = recipientsListed(facts);
     expect(
       [...recipients.querySelectorAll("[title]")].map((titled) => titled.getAttribute("title")),
       "a row of the recipients sets a title inside NoTooltips"

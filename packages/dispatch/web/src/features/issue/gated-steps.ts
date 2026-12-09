@@ -31,8 +31,9 @@ export interface StepEntry {
 }
 
 /**
- * The issue's named approval steps, with Spec first as the Review group draws it.
- * The server's approval_gate names the documents; design_gates says which steps hold the tree.
+ * The issue's named approval steps, in the order the project publishes them, which is the order
+ * of the server's approval_gate; that gate names each step's document, and design_gates says
+ * which steps hold the tree.
  * An unnamed primary-document line or an older read with no gate leaves the single chip in place.
  */
 export function gatedStepEntries(issue: IssueDetails | undefined): StepEntry[] {
@@ -51,21 +52,7 @@ export function gatedStepEntries(issue: IssueDetails | undefined): StepEntry[] {
       step,
     });
   }
-  return specFirst(entries);
-}
-
-/** The steps in the order the Review group draws them: the spec's approval first, then each
- *  other gated document in the order the read answers them (the design's 11.2, Review: "The
- *  spec's approval … On a gated issue, each other gated document by name"). The read answers
- *  them in the route's own step order, `criteria` then `spec`, which put Verification above Spec
- *  on every sidebar of the second picture round (`sidebar-1196-new-1440x900-whole-2.png`). The
- *  rest keep that order, so the list is stable for a Dispatch that gates a step this build draws
- *  after the spec. */
-function specFirst(entries: StepEntry[]): StepEntry[] {
-  const spec = entries.filter((entry) => entry.step === "spec");
-  return spec.length === 0
-    ? entries
-    : [...spec, ...entries.filter((entry) => entry.step !== "spec")];
+  return entries;
 }
 
 /** The page's label for a gate line, if this build draws its step. */

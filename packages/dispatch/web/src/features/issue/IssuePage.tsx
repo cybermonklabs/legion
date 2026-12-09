@@ -803,9 +803,19 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             {activatedTabs.collaborators ? <CollaboratorsTab issueKey={issueKey} /> : null}
           </div>
           {/* What references the issue, at the foot of the page (the design's 11.3): one list
-              under the body, where it stood in Details before. */}
-          <IssueReferencedBy issue={issue.data} />
+              under the body, where it stood in Details before. At 760 px and below the sidebar
+              stands after the body (the design's 11.2), so the page's foot is under it and the
+              list stands there instead, after the sidebar below. */}
+          {phoneLayout ? null : <IssueReferencedBy issue={issue.data} />}
         </div>
+        {/* The page's own foot at 760 px and below: the row's last box, after the sidebar, which
+            is `order-last` there too, so it keeps that place; its 8 px over the row's 16 px gap
+            make the 24 px the body's column gives it above 760 px. */}
+        {phoneLayout ? (
+          <div className="order-last">
+            <IssueReferencedBy issue={issue.data} room="mt-2" />
+          </div>
+        ) : null}
       </div>
     </section>
   );

@@ -4870,7 +4870,7 @@ test("a stale approval moves no approval control", async () => {
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["spec", "criteria"]);
+    ).toEqual(["criteria", "spec"]);
     expect(within(steps).getByText("Not requested")).not.toBeNull();
     expect(api.listProjects).toHaveBeenCalledTimes(1);
     expect(actions().length, "the stale approval moved Review's controls").toBeGreaterThan(0);

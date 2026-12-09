@@ -21,6 +21,10 @@ The desktop list starts at 520 px and narrows when needed to leave the reading p
 Avatar initials and their kind badge stay separate inside the row's lead.
 An issue in an ungated project shows its primary document's approval state without a step name; project-document asks and Agent rows show no approval mark.
 Compact-row keys and Medium/Low urgency words use the stronger muted shade on both resting and selected rows.
+Gated documents keep the order the project publishes.
+The focused row's facts show Recipients open; an ask card keeps that list behind its control.
+A decision block names who asked and when above its question, including after the issue closes.
+At 760 px and below, "Referenced by" follows the issue's properties.
 
 Reply previews use `reply.first_line_tree` when the replies read supplies it.
 An older server's response uses the existing client-rendering path.

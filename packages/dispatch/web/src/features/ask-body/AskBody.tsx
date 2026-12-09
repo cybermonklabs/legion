@@ -130,7 +130,12 @@ export interface AskBodyProps {
    *  assignee, which no read of the ask does; what the body draws is the form's fresher
    *  `displayedAsk`. */
   ask: OwnedAsk;
-
+  /** Inside a decision block (`frame` `block`), the element the byline stands in: the block draws
+   *  it in its own header, above the question its editor holds between that header and this
+   *  body (`doc/AskBlockCard.tsx`), since the first line holds the asker and the time above the
+   *  question (root R42; c-fixes row 13). `null` while the block has not drawn that element yet,
+   *  when the body draws no byline. Left out, the byline is the body's own first line. */
+  bylineIn?: HTMLElement | null;
   /** Whether an approval ask's label also links its document and version
    *  (`AskCardProps.documentLink`). */
   documentLink: boolean;
@@ -277,7 +282,7 @@ export function AskBody({
   approvalState,
   artifactSlug,
   ask,
-
+  bylineIn,
   documentLink,
   documentPanel,
   form,
@@ -788,6 +793,14 @@ export function AskBody({
       </span>
     </div>
   );
+  // Inside its decision block the byline stands in the block's own header, above the question
+  // the editor holds there, and not under it at the head of this body (`bylineIn`).
+  const byline =
+    bylineIn === undefined
+      ? sourceLine
+      : bylineIn === null
+        ? null
+        : createPortal(sourceLine, bylineIn);
   // What the card holds under the question in either state: the record and the document.
   const held = (
     <>
@@ -846,7 +859,7 @@ export function AskBody({
           palette={palette}
           quoteRef={quote?.record}
           renderText={renderText}
-          sourceLine={framed ? sourceLine : undefined}
+          sourceLine={framed ? byline : undefined}
         />
         {unsentAnswer === "" ? null : (
           <UnsentBox
@@ -892,7 +905,7 @@ export function AskBody({
 
   const dot = ownPart(marks, <Dot />);
   const firstLine = framed ? (
-    sourceLine
+    byline
   ) : (
     <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs" data-quote-skip="">
       {inBlock ? null : (

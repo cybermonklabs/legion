@@ -988,7 +988,12 @@ test("the reading pane draws its approval in the card and the block draws the bo
   const body = recordPart(pane, data.records.block, "data-ask-body");
   await expect(body).toBeVisible();
   await expect(body.getByText(KIND)).toHaveCount(0);
-  const byline = recordPart(pane, data.records.block, "data-ask-byline");
+  // A decision of that document draws its byline in its own block's header, above its question
+  // (root R42), and no record of its own stands around it there: the byline is this card's where
+  // the nearest record or decision block around it is this card.
+  const byline = ask(pane, data.records.block).locator(
+    `xpath=.//*[@data-ask-byline][ancestor::*[self::article[starts-with(@data-testid, "ask-")] or @data-dispatch-ask-block][1][@data-testid="ask-${data.records.block}"]]`
+  );
   await expect(byline).toBeVisible();
   await expect(byline.getByText(data.plannerName, { exact: true }).first()).toBeVisible();
   await expect(byline.locator("time").first()).toHaveAttribute("datetime", /.+/);

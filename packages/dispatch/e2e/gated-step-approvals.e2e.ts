@@ -158,13 +158,13 @@ test("a root issue of a project gating both steps reads each step's own document
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
 
-    // Two lines, Spec first in the Review group (`gated-steps.ts`), and no second chip beside them.
+    // Two lines, in the order the deployment published them, and no second chip beside them.
     await expect(approvalSteps(page).locator("[data-approval-step]")).toHaveCount(2);
     expect(
       await approvalSteps(page)
         .locator("[data-approval-step]")
         .evaluateAll((entries) => entries.map((entry) => entry.getAttribute("data-approval-step")))
-    ).toEqual(["spec", "criteria"]);
+    ).toEqual(["criteria", "spec"]);
 
     const criteriaEntry = stepEntry(page, "criteria");
     await expect(criteriaEntry).toContainText("Verification");

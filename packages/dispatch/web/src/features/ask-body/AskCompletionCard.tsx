@@ -697,7 +697,9 @@ interface AskCompletionCardProps {
    *  every surface of today's pages draws them, unless the ask body it stands in hands another. */
   renderText?: AskTextRenderer;
   /** The ask card's source line (`AskBody`'s `framed`): who asked and when, above the question,
-   *  in place of the asker's line under it. */
+   *  in place of the asker's line under it; `null` where the host names who asked above the
+   *  question itself, as a closed issue's resolved decision block does in its own header
+   *  (`doc/AskBlockCard.tsx`). Left out, the record names the asker under the question. */
   sourceLine?: ReactNode;
 }
 

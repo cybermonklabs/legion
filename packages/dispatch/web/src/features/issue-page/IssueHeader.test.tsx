@@ -696,13 +696,12 @@ test("the header draws a gated root issue's steps where the header's one chip sa
     // (11.2); they stood in the header's state line before.
     const review = screen.getByTestId("issue-review");
     const steps = await within(review).findByTestId("issue-approval-steps");
-    // One line per gated step: the spec's first, then the rest in the order the deployment
-    // published them (`gated-steps.ts`'s `specFirst`, the design's 11.2, Review).
+    // One line per gated step, in the order the deployment published them.
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["spec", "criteria"]);
+    ).toEqual(["criteria", "spec"]);
     // The primary document keeps today's chip and its review actions, inside its own step.
     expect(within(steps).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(steps).getByRole("button", { name: "Approve" })).not.toBeNull();
@@ -743,7 +742,7 @@ test("the header draws the steps of a root whose parent is in another project", 
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["spec", "criteria"]);
+    ).toEqual(["criteria", "spec"]);
     // Repository still uses the project list; Review gets its gate from the issue read. The list
     // answers `[]` (`stubHeader`), so the steps drawn here come from the issue read alone.
     expect(listProjects).toHaveBeenCalledTimes(1);

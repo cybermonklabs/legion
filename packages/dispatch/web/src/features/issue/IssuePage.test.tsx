@@ -3404,13 +3404,12 @@ test("IssuePage draws a gated root issue's steps where the Review group's one ch
     await screen.findByRole("heading", { level: 1, name: issue.title });
     const review = within(await openIssueDetails(userEvent.setup())).getByTestId("issue-review");
     const steps = await within(review).findByTestId("issue-approval-steps");
-    // One line per gated step: the spec's first, then the rest in the order the deployment
-    // published them (`gated-steps.ts`'s `specFirst`, the design's 11.2, Review).
+    // One line per gated step, in the order the deployment published them.
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["spec", "criteria"]);
+    ).toEqual(["criteria", "spec"]);
     // The primary document keeps today's chip and its review actions, inside its own step.
     expect(within(steps).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(steps).getByRole("button", { name: "Approve" })).not.toBeNull();
@@ -3450,7 +3449,7 @@ test("IssuePage draws the steps of a root whose parent is in another project", a
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["spec", "criteria"]);
+    ).toEqual(["criteria", "spec"]);
     expect(listProjects).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
