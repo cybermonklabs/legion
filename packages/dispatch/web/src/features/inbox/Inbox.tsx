@@ -232,7 +232,14 @@ import {
   RowStatusMark,
   RowUrgencyColumn,
 } from "./RowMarks";
-import { AnsweredQuestion, ownerPlace, RowKey, ShortensAway, ThreadWriterLine } from "./RowParts";
+import {
+  AnsweredQuestion,
+  INBOX_CONTENT_TIMING,
+  ownerPlace,
+  RowKey,
+  ShortensAway,
+  ThreadWriterLine,
+} from "./RowParts";
 import {
   PANE_SCROLLER_SELECTOR,
   type ReadingViewTarget,
@@ -408,8 +415,6 @@ function rowAround(node: Element | null): HTMLElement | null {
 
 /** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
 const MARK_SELECTOR = 'input[type="checkbox"]';
-
-const INBOX_CONTENT_TIMING = { elementtiming: "inbox-content" } as const;
 
 /** A short row's props as the compact row beside the reading column takes them (spec R15). */
 interface CompactRowProps extends ShortRowProps {

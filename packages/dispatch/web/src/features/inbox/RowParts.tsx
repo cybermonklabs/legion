@@ -15,6 +15,10 @@ import { textSourceOf } from "../refs/text-references";
 import type { AnsweredAsk } from "./list-row";
 import { threadWordsTone } from "./ThreadTitle";
 
+/** Makes the element the Inbox's first-screen timing target (`FIRST_SCREEN_TARGETS.inbox` in
+ *  `lib/browser-timings.ts`). */
+export const INBOX_CONTENT_TIMING = { elementtiming: "inbox-content" } as const;
+
 /** Where a row's item is, as the row's key names it: an issue's key, or a project document's
  *  name in its place (spec R9, R15); the owner its hover card reads; and where the key links. */
 export interface RowPlace {

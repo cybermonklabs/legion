@@ -26,6 +26,7 @@ import { AnsweredMarkCheckbox, AskMarkCheckbox, ThreadMarkCheckbox } from "./Mar
 import { RowApprovalMark, RowPriorityTag, RowStatusMark, RowUrgencyColumn } from "./RowMarks";
 import {
   AnsweredQuestion,
+  INBOX_CONTENT_TIMING,
   ownerPlace,
   placeWords,
   type RowPlace,
@@ -141,6 +142,7 @@ function PhoneRowFrame({
             className={`shrink-0 whitespace-nowrap ${textMutedOnSurfaceMuted}`}
             data-inbox-row-age=""
             dateTime={rowLastActivityAt(row)}
+            {...INBOX_CONTENT_TIMING}
           >
             {formatAskAge(rowLastActivityAt(row))}
           </time>
