@@ -147,6 +147,7 @@ import { refPicker } from "./ref-picker";
 import { settledValue } from "./settled";
 import { expect, test } from "./test";
 import {
+  chooseAgent,
   chooserList,
   chooserOption,
   chooserSearch,
@@ -1797,14 +1798,20 @@ test.skip("New thread sends a message to an agent, and the agent's reply comes b
   },
 }, async ({ browser }) => {
   await phase(browser, seedWithParties, async (page, seed) => {
+    const parties = await chooserParties(seed.key);
+    const planner = parties.find((party) => party.target === "role:planner");
+    if (planner === undefined) {
+      throw new Error("the seed's live planner holds no role the chooser offers");
+    }
     await loadThreads(page, seed.key);
     await expectRowsDrawn(page, "All");
     await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).click();
     const panel = newThreadPanel(page);
-    await panel
-      .getByRole("listbox", { exact: true, name: CHOOSER })
-      .locator('[data-thread-party="role:planner"]')
-      .click();
+    await chooseAgent(page, planner.holder);
+    await expect(
+      chooserTrigger(page),
+      "the chooser does not name the planner chosen"
+    ).toHaveAccessibleName(`${CHOOSER} ${planner.holder}`);
     const sent = await sendFromBox(
       page,
       panel,
