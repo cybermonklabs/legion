@@ -32,7 +32,8 @@ from pathlib import Path
 
 import yaml
 
-from ci_router_outputs import EMBEDDED, Evaluator, Refused, input_enabled, interpolate, matrix_rows, runs, text_of
+from ci_router_outputs import (EMBEDDED, Evaluator, Refused, Unknown, Unresolved, input_enabled,
+                               interpolate, resolved_matrix, runs, text_of, workflow_inputs)
 
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
                             merge_group_check_name, one_line)
@@ -577,12 +578,12 @@ def job_cache_steps(job: dict, action: str) -> list:
             if str((step or {}).get("uses", "")).split("@")[0] in actions]
 
 
-def cache_steps(document: dict, action: str) -> list:
-    """Every step of a workflow that restores or saves, as job_cache_steps reads `action`, as (its
-    job, its family, its with:)."""
+def cache_steps(document: dict, action: str, path: str) -> list:
+    """Every expanded step of a workflow that restores or saves, as job_cache_steps reads `action`
+    (actions/cache is one of each), as (its job, its family, its with:)."""
     return [(job_id, family, given)
-            for job_id, job in (document.get("jobs") or {}).items()
-            for family, given in job_cache_steps(job or {}, action)]
+            for _, job_id, job in cache_jobs({path: document})
+            for family, given in job_cache_steps(job, action)]
 
 
 # The composite actions of this repository, whose steps a job runs as its own.
@@ -727,9 +728,10 @@ def input_values(action: dict, call: dict) -> dict:
 
 def resolved(text: str, values: dict) -> str:
     """text with each `${{ inputs.<name> }}` (INPUT_EXPRESSION) whose input takes a value in
-    `values` (input_values) replaced by that value, the name read in any case; one whose input
-    takes none is left as it is."""
-    return INPUT_EXPRESSION.sub(lambda read: values.get(read.group(1).lower(), read.group(0)), text)
+    `values` replaced by its GitHub text, the name read in any case; an unknown input stays as
+    written so the cache-key refusal can name it."""
+    return INPUT_EXPRESSION.sub(lambda read: text_of(values[read.group(1).lower()])
+                                if read.group(1).lower() in values else read.group(0), text)
 
 # Only the two read-only verbs of the existing fill producer can supply a dynamic cache matrix.
 # Its units reader also supplies the selector; this check never derives a second list of jobs.
@@ -752,8 +754,8 @@ def cache_matrix_output(verb: str) -> list:
         raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"{verb}: {detail}")) from failure
 
 
-def cache_matrix_include(document: dict, expression: str) -> list:
-    """Resolve a dynamic include only through the output whose step runs the fill's own producer."""
+def cache_matrix_include(document: dict, expression: str):
+    """Resolve a known fill producer; other runtime outputs remain explicitly unknown."""
     read = re.fullmatch(r"\$\{\{\s*fromJSON\(needs\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)\)\s*\}\}",
                         expression, re.I)
     if read:
@@ -767,48 +769,43 @@ def cache_matrix_include(document: dict, expression: str) -> list:
                 for verb in ("matrix", "platforms"):
                     if f'echo "{step_read.group(2)}=$({CACHE_MATRIX_PROGRAM} {verb})" >> "$GITHUB_OUTPUT"' in lines:
                         return cache_matrix_output(verb)
-    raise RepositoryInputError(CACHE_MATRIX_PROGRAM,
-                               ValueError(f"cannot resolve cache matrix {expression!r} from its output-producing step"))
+    return Unknown(f"cache matrix include {expression!r} has no statically known output-producing step")
 
 
 def cache_matrix_rows(document: dict, job: dict, inputs: dict) -> list:
-    """Resolve native matrix inputs and a dynamic include through the existing producer.
-    The shared matrix reader expands products, exclusions and includes.
+    """Resolve each matrix part independently, using the fill producer for its dynamic include.
     No job's event or changed targets are evaluated here."""
-    matrix = (job.get("strategy") or {}).get("matrix") or {}
-    if not isinstance(matrix, dict):
-        raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"unreadable cache matrix {matrix!r}"))
+    matrix = (job.get("strategy") or {}).get("matrix", {})
     evaluator = Evaluator({"inputs": inputs})
-    axes = {name: interpolate(values, evaluator) if isinstance(values, str) else values
-            for name, values in matrix.items() if name not in ("include", "exclude")}
-    if not all(isinstance(values, list) for values in axes.values()):
-        raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"cache matrix axes are not arrays: {axes!r}"))
-    excluded = matrix.get("exclude")
-    included = matrix.get("include")
-    if isinstance(included, str):
-        included = cache_matrix_include(document, included)
-    if included is not None and (not isinstance(included, list) or not all(isinstance(entry, dict) for entry in included)):
-        raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"cache matrix include is not an object array: {included!r}"))
-    return matrix_rows(axes, included, excluded)
+    try:
+        if isinstance(matrix, dict) and isinstance(matrix.get("include"), str):
+            included = matrix["include"]
+            try:
+                included = interpolate(included, evaluator)
+            except Unresolved:
+                included = cache_matrix_include(document, included)
+            matrix = {**matrix, "include": included}
+        rows, _ = resolved_matrix(matrix, evaluator)
+        return rows
+    except Refused as failure:
+        raise RepositoryInputError(CACHE_MATRIX_PROGRAM, failure) from failure
 
 
 def workflow_cache_inputs(path: str, seen: tuple = ()) -> list:
-    """Each call's workflow inputs, preserving unknown expressions for the cache-key refusal."""
+    """Each call's known typed inputs. Unknown inputs stay absent for the cache-key refusal."""
     if path in seen:
         raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"recursive workflow calls through {path}"))
     workflows = directory_workflows()
     document = workflows.get(path) or {}
-    declared = (events(document).get("workflow_call") or {}).get("inputs") or {}
     calls = []
     for caller_path, caller in workflows.items():
         for job in (caller.get("jobs") or {}).values():
             if str((job or {}).get("uses", "")).removeprefix("./") != path:
                 continue
             for values in workflow_cache_inputs(caller_path, (*seen, path)):
-                given = {name: resolved(value, values) for name, value in
-                         input_values({"inputs": declared}, job).items()}
-                calls.append(given)
-    return calls or [input_values({"inputs": declared}, {})]
+                calls.append({name.lower(): value for name, value in
+                              workflow_inputs(document, job.get("with") or {}, {"inputs": values}).items()})
+    return calls or [{name.lower(): value for name, value in workflow_inputs(document, {}, {}).items()}]
 
 
 @cache
@@ -839,17 +836,21 @@ def cache_unit_runs() -> dict:
         raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"units: {detail}")) from failure
 
 
-def cache_text(value, inputs: dict, matrix: dict) -> str:
-    """Resolve scalar input tokens and matrix expressions with the shared expression reader,
-    preserving all other expressions for the save/restore comparison."""
+def cache_text(value, inputs: dict, matrix):
+    """Resolve known input and matrix tokens, returning the text and unknown matrix reads.
+    Resolving each token independently preserves a known family before an unknown key suffix."""
+    unread = []
+
     def matrix_value(match):
         if not MATRIX_READ.search(match.group(1)):
             return match.group(0)
         try:
             return text_of(interpolate(match.group(0), Evaluator({"matrix": matrix})))
-        except Refused as failure:
-            raise RepositoryInputError(CACHE_MATRIX_PROGRAM, failure) from failure
-    return EMBEDDED.sub(matrix_value, resolved(str(value), inputs))
+        except Unresolved as failure:
+            unread.append(failure)
+            return match.group(0)
+
+    return EMBEDDED.sub(matrix_value, resolved(text_of(value), inputs)), unread
 
 
 
@@ -925,22 +926,36 @@ def cache_jobs(documents: dict):
 
                     relevant = [step for step in shaped if cache_relevant(step, path, values)]
                     if native is not None:
-                        rows = [native["matrix"]]
+                        runtime = native.get("unresolved_matrix") or {}
+                        rows = [Unknown(str(runtime["matrix"]))] if "matrix" in runtime else [
+                            {**native["matrix"], **{key: Unknown(f"matrix.{key} cannot be resolved: {raw}")
+                                                    for key, raw in runtime.items()
+                                                    if key not in ("include", "exclude") and key not in native["matrix"]}}]
                     else:
-                        try:
-                            rows = cache_matrix_rows(document, job, values) if matrix_needed(relevant, values) else [{}]
-                        except Refused:
-                            # A matrix another job's outputs build cannot be expanded here. A
-                            # restore that only its matrix values could give a family stays unread,
-                            # as it was; every other step is still resolved, and refused if it
-                            # needs that matrix.
-                            relevant = [step for step in shaped if cache_relevant(step, path, values, by_matrix=False)]
-                            rows = cache_matrix_rows(document, job, values) if matrix_needed(relevant, values) else [{}]
+                        rows = cache_matrix_rows(document, job, values) if matrix_needed(relevant, values) else [{}]
                     for row in rows:
-                        yield path, job_id, {**job, "steps": [
-                            {**step, "with": {name: cache_text(value, values, row)
-                                             for name, value in (step.get("with") or {}).items()}}
-                            if step in relevant else step for step in shaped]}
+                        expanded = []
+                        for step in shaped:
+                            if step not in relevant:
+                                expanded.append(step)
+                                continue
+                            try:
+                                given, unread = {}, []
+                                for name, value in (step.get("with") or {}).items():
+                                    given[name], unknown = cache_text(value, values, row)
+                                    unread.extend(unknown)
+                            except Refused as failure:
+                                raise RepositoryInputError(CACHE_MATRIX_PROGRAM,
+                                                           ValueError(f"{path} job {job_id}: {failure}")) from failure
+                            step = {**step, "with": given}
+                            if unread and cache_relevant(step, path, values, by_matrix=False):
+                                raise RepositoryInputError(CACHE_MATRIX_PROGRAM,
+                                                           ValueError(f"{path} job {job_id} step {step_label(step)!r}: "
+                                                                      f"cannot resolve cache inputs: {unread[0]}"))
+                            # Only a wholly runtime-selected family remains unread. A known
+                            # family, save or cache action must resolve every matrix input.
+                            expanded.append(step)
+                        yield path, job_id, {**job, "steps": expanded}
 
 
 def action_restores(documents: dict) -> dict:
@@ -1092,11 +1107,12 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     per_file = {where: saves_of(caches, where, problems) for where, caches in fills.items()}
     saves = [(where, *save) for where, file_saves in per_file.items() for save in file_saves]
     saved_anywhere, unread = set(), []
-    for path, document in {**directory_workflows(), **documents}.items():
-        for job_id, job in (document.get("jobs") or {}).items():
-            families, missed = save_families((job or {}).get("steps") or [], f"job {job_id} of {path}")
-            saved_anywhere |= families
-            unread += missed
+    restored_families = []
+    for path, job_id, job in cache_jobs({**directory_workflows(), **documents}):
+        families, missed = save_families(job.get("steps") or [], f"job {job_id} of {path}")
+        saved_anywhere |= families
+        unread += missed
+        restored_families.extend((path, job_id, family) for family, _ in job_cache_steps(job, "restore"))
     for path, action in local_actions().items():
         families, missed = save_families(((action.get("runs") or {}).get("steps")) or [], path)
         saved_anywhere |= families
@@ -1111,11 +1127,10 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                f"writes: the restore misses on every run and nothing fails, the job building from "
                f"nothing what it meant to restore; name a family a save writes "
                f"({', '.join(sorted(saved_anywhere))})")
-    for path, document in {**directory_workflows(), **documents}.items():
-        for job_id, family, _ in cache_steps(document, "restore"):
-            if not family or family in saved_anywhere:
-                continue
-            problems.append(error(path, f"job {job_id} restores cache family {family}, {why}"))
+    for path, job_id, family in restored_families:
+        if not family or family in saved_anywhere:
+            continue
+        problems.append(error(path, f"job {job_id} restores cache family {family}, {why}"))
     for family, calls in action_calls.items():
         if family in saved_anywhere:
             continue
@@ -1312,7 +1327,7 @@ def check_fill_restores(where: str, caches: dict, refilled: set, problems: list)
     """The restores of one fill workflow, as check_cache_round_trip's second paragraph says: one of
     a family it saves under the commit (`refilled`) downloads the newest entry, and every other one
     is a lookup."""
-    for job_id, family, given in cache_steps(caches, "restore"):
+    for job_id, family, given in cache_steps(caches, "restore", where):
         given_lookup = given.get("lookup-only")
         lookup_text = str(given_lookup).strip().lower() if isinstance(given_lookup, bool) else str(given_lookup).strip()
         restore_keys = given.get("restore-keys")

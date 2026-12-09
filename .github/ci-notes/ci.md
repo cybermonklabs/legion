@@ -547,6 +547,12 @@ Every job's log is read too: some tests are in no artifact, only in a step's log
 without `-json`, a harness a step runs by its path, a Bun file with no test case, a Lake library).
 The reader takes a log a line at a time, so no log is held whole in memory.
 `--from-graph` also requires the Go toolchain and an installed Bun workspace with Playwright for native fallback inventories.
+The native reader follows local workflow calls with typed literal inputs and `workflow_call` defaults, preserving known values through nested calls.
+The unit and cache inventories use the same typed workflow-input reader; composite-action inputs remain text.
+A condition proved false from those inputs excludes the called job; an unknown expression stays unknown and cannot exclude it.
+Jobs with modelled Bazel units remain separate from native steps, and a recursive local call is not followed twice.
+Scalar flags use their last assignment, in both `flag value` and `flag=value` form, preserving an empty value.
+In particular, repeated `database-skips.sh --skip` options describe only the last skip pattern, as the script runs it.
 
 ```bash
 # The scheduled run to read, by its id:
@@ -680,6 +686,22 @@ It also holds the refusals, the two jobs' starts, the base step's sole event-onl
 It joins multiple expressions with literal text.
 A single whole expression keeps its native value, so a matrix array remains an array.
 Quoted strings can contain `}}` and doubled single quotes without ending the expression.
+Literal booleans and numbers keep their types too.
+
+The unit and cache readers share the matrix resolver in `.github/scripts/ci_router_outputs.py`.
+It expands the product, removes matching exclusions, then applies includes without replacing original axis values.
+Later includes may replace keys added by earlier includes; includes that match no remaining product row become separate rows.
+Each include or exclude compares its leaves, including leaves of nested mappings and arrays, with GitHub's loose expression equality.
+Strings compare without regard to case; mismatched primitive types convert to numbers, with null, false and the empty string becoming zero, true becoming one, and invalid numeric strings becoming NaN.
+An expression compares arrays and objects only by identity, rather than comparing their contents.
+The leaf matching follows [`MatrixFilter` in the runner](https://github.com/actions/runner/blob/b5b7986cd65e33d3e15cc8c36ea1a72b0638ef0e/src/Sdk/WorkflowParser/Conversion/MatrixBuilder.cs).
+
+A runtime-only matrix dimension remains unknown, not an empty axis.
+An exclusion that depends on it cannot prove that a potential cache user disappears.
+Other finite axes and known exclusions still apply, so an unrelated dynamic dimension cannot prevent checking a known cache family's paths.
+An unknown runner, cache input or build configuration that the reader needs is refused by name; a malformed relevant matrix is refused too.
+A restore whose family is wholly runtime-selected remains unread when no literal family or known matrix value identifies it.
+The cache rules use expanded restores and saves for the family census, key comparison and path comparison alike, without evaluating event gates or changed-target selection.
 
 
 ## A dispatch that names a previous build runs the two-build job alone
@@ -3268,9 +3290,10 @@ needs no container runtime of its own. Then the browser half
 (packages/dispatch/e2e/cross-build.multiprocess.e2e.ts), which runs twice: the browser suite's
 two-process mode with Dispatch B run from the previous build's envoy-dispatch and web dist, and
 from the first-rollout build's, and each direction's page served by one build against the other
-build's server. The two runs are two targets the browser unit runs at once, so each writes under
-a directory of its own beneath e2e/test-results, which a run empties when it starts
-(packages/dispatch/BUILD.bazel). Playwright installs as it does for dispatch-browser-multiprocess,
+build's server. The browser unit runs its two targets sequentially with `--local_test_jobs=1`.
+Each writes under a directory of its own beneath e2e/test-results: Playwright empties its output
+directory when it starts, so a shared directory would let the second run delete the first run's
+artifacts (packages/dispatch/BUILD.bazel). Playwright installs as it does for dispatch-browser-multiprocess,
 and the rows get a database of their own, since they truncate it. The called file's
 dispatch-two-builds-same job also runs the Go suite with this tree's own build as the previous
 build, beside this job and not after it, on the runs its own `if:` admits (that job's comment
