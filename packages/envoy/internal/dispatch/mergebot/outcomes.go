@@ -239,9 +239,10 @@ const (
 	endRecordsNone
 )
 
-// decideEnd uses only the newest required-CI run and its newest attempt. An active
-// run waits; cancellation records none. A removal without a run is left_other at
-// the queue read that observed it gone. A merge at the tested head is conclusive.
+// decideEnd binds an observed departure to the one required-CI run that has a
+// concluded attempt at its group commit, using that run's earliest concluded
+// attempt. Later attempts cannot erase or replace it. A proved removal with
+// no unique ending run is left_other at gone-at, without an invented cause.
 func (b *Bot) decideEnd(ctx context.Context, repo string, h endedHead, state *outcomeState, reads map[string]groupRunRead) (Outcome, endVerdict, error) {
 	outcome := Outcome{Repo: repo, Number: h.entry.Number, Head: h.entry.Head, GroupSHA: h.group, At: h.gone}
 	pr, err := readOutcome(ctx, state, func(readCtx context.Context) (PullRequestState, error) {
@@ -272,7 +273,7 @@ func (b *Bot) decideEnd(ctx context.Context, repo string, h endedHead, state *ou
 	if err != nil && !reads[h.group].listed {
 		return Outcome{}, endWaits, err
 	}
-	run, found := newestRun(runs)
+	run, found := departureRun(runs)
 	if pr.Merged && pr.Head == h.entry.Head {
 		outcome.Kind = OutcomeLanded
 		if !pr.MergedAt.IsZero() {
@@ -289,9 +290,6 @@ func (b *Bot) decideEnd(ctx context.Context, repo string, h endedHead, state *ou
 	}
 	if run.Conclusion == runCancelled {
 		return Outcome{}, endRecordsNone, nil
-	}
-	if !run.Completed {
-		return Outcome{}, endWaits, nil
 	}
 	if failedConclusion(run.Conclusion) {
 		outcome.Kind, outcome.Run = OutcomeLeftOther, run.ID
@@ -326,6 +324,23 @@ func (b *Bot) groupRuns(ctx context.Context, repo, group string, members []Queue
 			return b.GitHub.MergeGroupRuns(readCtx, repo, group)
 		})
 		read.listed = read.err == nil
+		// Read original attempts before their reruns, so a later attempt cannot
+		// consume the whole budget before the departure's cause can progress.
+		slices.SortFunc(read.runs, func(a, b GroupRun) int {
+			if a.ID < b.ID {
+				return -1
+			}
+			if a.ID > b.ID {
+				return 1
+			}
+			if a.Attempt < b.Attempt {
+				return -1
+			}
+			if a.Attempt > b.Attempt {
+				return 1
+			}
+			return 0
+		})
 	}
 	if !read.listed {
 		reads[group] = read
@@ -452,16 +467,25 @@ func failedConclusion(conclusion string) bool {
 	return conclusion == runFailure || conclusion == runTimedOut || conclusion == runStartupFailure
 }
 
-// newestRun is the highest run id, then its newest attempt, regardless of status.
-func newestRun(runs []GroupRun) (GroupRun, bool) {
-	var newest GroupRun
+// departureRun uses GitHub's own run/attempt order, never comparing its clock
+// with the database's queue-read clock. A conclusion does not require a known
+// completion time. Multiple concluded run ids cannot identify which run ended
+// the entry, so only a single run id supplies an ending attempt.
+func departureRun(runs []GroupRun) (GroupRun, bool) {
+	var first GroupRun
 	found := false
-	for _, r := range runs {
-		if !found || r.ID > newest.ID || r.ID == newest.ID && r.Attempt > newest.Attempt {
-			newest, found = r, true
+	for _, run := range runs {
+		if !run.Completed || run.Conclusion == "" {
+			continue
+		}
+		if found && run.ID != first.ID {
+			return GroupRun{}, false
+		}
+		if !found || max(1, run.Attempt) < max(1, first.Attempt) {
+			first, found = run, true
 		}
 	}
-	return newest, found
+	return first, found
 }
 
 // namingTest is the label of the first failed target of cause that number's change alone reaches.

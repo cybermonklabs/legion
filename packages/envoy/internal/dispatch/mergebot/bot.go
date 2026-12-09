@@ -22,7 +22,7 @@ type GitHubReads interface {
 	// PullRequest is pull request number of repo as GitHub holds it now.
 	PullRequest(ctx context.Context, repo string, number int) (PullRequestState, error)
 	// MergeGroupRuns is every attempt of the required ci.yaml workflow's
-	// merge_group runs at sha, none where GitHub made none.
+	// merge_group runs at sha, in a caller-owned slice; none where GitHub made none.
 	MergeGroupRuns(ctx context.Context, repo, sha string) ([]GroupRun, error)
 	// FailedTargets is what run's jobs say of its failure (RunFailures).
 	FailedTargets(ctx context.Context, repo string, run GroupRun) (RunFailures, error)

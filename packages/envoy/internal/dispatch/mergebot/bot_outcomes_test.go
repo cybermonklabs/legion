@@ -202,14 +202,11 @@ func deliverEvaluation(t *testing.T, pool *store.Pool, bot *mergebot.Bot, repo s
 // run that removed it. A read of the queue
 // holds #1 in merge group g1, #2 and #3 together in g2, #4 in g4, #5 in g5 and #6 in g6; the next
 // read holds #6 alone. On GitHub #1 merged; g2's run failed, and its one failed test reads a/a.go,
-// which #3's change touches and neither #1's nor #2's does; g4's run was cancelled; and g5's still
-// runs. The step records #1 landed with g1's run, #3 left_own_failure with that test and #2
-// left_other, both with g2's run and at the moment it completed, and nothing for #4, #5 or #6. A
-// second step records nothing more and reads #4 no more; once g5's run has failed with no
-// failed-target file, a step records #5 left_other with that run. A bot that names every member of
-// a failed run its own failure fails on #2, one that names none on #3, one that records a cancelled
-// run's head fails on #4, one that records a head still in the queue on #6, and one that records a
-// running run's head on #5.
+// which #3's change touches and neither #1's nor #2's does; g4's ending run was
+// cancelled, and g5 has no concluded attempt. Record #1 landed, #3 own failure,
+// #2 non-own failure, and #5's proved removal with no bound run. Record nothing
+// for cancelled #4 or still-queued #6. A later conclusion at g5 records its cause
+// but cannot reclassify or retime that already observed removal.
 func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -254,6 +251,7 @@ func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 		outcomeText(mergebot.Outcome{Number: 1, Kind: mergebot.OutcomeLanded, At: botPassAt.Add(-25 * time.Minute), GroupSHA: "g1", Run: 11}),
 		outcomeText(mergebot.Outcome{Number: 2, Kind: mergebot.OutcomeLeftOther, At: botPassAt.Add(-22 * time.Minute), GroupSHA: "g2", Run: 21}),
 		outcomeText(mergebot.Outcome{Number: 3, Kind: mergebot.OutcomeLeftOwnFailure, At: botPassAt.Add(-22 * time.Minute), GroupSHA: "g2", Run: 21, Test: "//a:a_test"}),
+		outcomeText(mergebot.Outcome{Number: 5, Kind: mergebot.OutcomeLeftOther, At: botPassAt.Add(-20 * time.Minute), GroupSHA: "g5"}),
 	}
 	if got := recordedOutcomes(t, s); !slices.Equal(got, want) {
 		t.Fatalf("after four bounded steps the bot recorded\n  %s\nwant\n  %s\nGitHub was read: %v", strings.Join(got, "\n  "), strings.Join(want, "\n  "), gh.reads())
@@ -268,8 +266,8 @@ func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	if got := recordedOutcomes(t, s); !slices.Equal(got, want) {
 		t.Fatalf("a second step recorded\n  %s\nwant what the first did\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
-	if again := gh.reads()[asked:]; len(again) > 8 || !slices.Contains(again, "pull 5") || !slices.Contains(again, "runs g5") || !slices.Contains(again, "runs g6-again") {
-		t.Fatalf("the steady step read %v; want only bounded ongoing work including the waiting head and queued group", again)
+	if again := gh.reads()[asked:]; len(again) > 8 || slices.Contains(again, "pull 5") || !slices.Contains(again, "runs g5") || !slices.Contains(again, "runs g6-again") {
+		t.Fatalf("the steady step read %v; want bounded group work without re-deciding the recorded head", again)
 	}
 
 	gh.mu.Lock()
@@ -277,15 +275,14 @@ func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	gh.mu.Unlock()
 	expireOutcomeClaim(t, pool)
 	bot.Step(t.Context())
-	want = append(want, outcomeText(mergebot.Outcome{Number: 5, Kind: mergebot.OutcomeLeftOther, At: botPassAt.Add(-5 * time.Minute), GroupSHA: "g5", Run: 51}))
 	if got := recordedOutcomes(t, s); !slices.Equal(got, want) {
-		t.Fatalf("once g5's run failed with no failed-target file the bot recorded\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+		t.Fatalf("a later g5 conclusion reclassified the observed removal\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
 }
 
-// A head back in the queue has not ended, and elapsed time does not turn a running
-// group's head into a known outcome.
-func TestMergeBotRecordsNoOutcomeForAHeadBackInTheQueue(t *testing.T) {
+// A proved exit is recorded even without a concluded run. The accepted first
+// outcome remains when the same head later re-enters the queue or CI concludes.
+func TestObservedExitRemainsWhenTheSameHeadReturns(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	pool := storetest.Open(t).Pool
@@ -304,8 +301,12 @@ func TestMergeBotRecordsNoOutcomeForAHeadBackInTheQueue(t *testing.T) {
 	gh.runs["g8"] = []mergebot.GroupRun{{ID: 81, Attempt: 1}}
 	evaluate(t, pool, bot)
 	bot.Step(t.Context())
-	if got := recordedOutcomes(t, s); len(got) != 0 {
-		t.Fatalf("with both runs running the bot recorded %v; want nothing yet", got)
+	want := []string{
+		outcomeText(mergebot.Outcome{Number: 7, Kind: mergebot.OutcomeLeftOther, At: botPassAt.Add(-170 * time.Minute), GroupSHA: "g7"}),
+		outcomeText(mergebot.Outcome{Number: 8, Kind: mergebot.OutcomeLeftOther, At: botPassAt.Add(-170 * time.Minute), GroupSHA: "g8"}),
+	}
+	if got := recordedOutcomes(t, s); !slices.Equal(got, want) {
+		t.Fatalf("the complete empty queue did not record the unbound exits: %v; want %v", got, want)
 	}
 
 	queueRead(t, pool, botRepo, botPassAt.Add(-160*time.Minute), group("g7-again", 1, 7))
@@ -316,7 +317,7 @@ func TestMergeBotRecordsNoOutcomeForAHeadBackInTheQueue(t *testing.T) {
 	evaluate(t, pool, bot)
 	expireOutcomeClaim(t, pool)
 	bot.Step(t.Context())
-	if got := recordedOutcomes(t, s); len(got) != 0 {
-		t.Fatalf("with #7 back in the queue and g8 still running the bot recorded %v; want none", got)
+	if got := recordedOutcomes(t, s); !slices.Equal(got, want) {
+		t.Fatalf("re-entry or a later CI conclusion replaced an established outcome: %v; want %v", got, want)
 	}
 }
