@@ -811,7 +811,8 @@ func (f *roleForwarder) streamReadWindow() time.Duration {
 // for a forward the stream acknowledged or one an error ends for good (roleForwardEnded). A
 // refusal under a rule proves that this forward stored nothing, and nothing of an earlier one: a
 // message an earlier answer of which left a stored copy possible (roleHeld.copyPossible) is not
-// reported lost (R6 of dispatch://INFRA-8449). While the listener runs it ends as a failed forward
+// reported lost, so a possibly stored copy is never reported unstored. While the listener runs it
+// ends as a failed forward
 // with no exception (finishRoleForward), and at the stop under the stop rule, as stop_unknown with
 // its one ERROR line (endUnderTheStopRule). Every other refusal is the delivery_failed a stale
 // holder is answered with.
@@ -826,8 +827,8 @@ func (f *roleForwarder) endForward(forward roleForward, err error) {
 // endRefused ends item, which a rule refused on its way to a holder - a keep a rule refuses, or a
 // holder that does not take its delivery mode - with outcome, its end and the exception that tells
 // its sender, as endForward ends a forward's refusal: a message an earlier answer of which left a
-// stored copy possible (roleHeld.copyPossible) publishes no exception (R6 of
-// dispatch://INFRA-8449), since the refusal proves nothing of that copy, which its holder may
+// stored copy possible (roleHeld.copyPossible) publishes no delivery-failed exception, since the
+// refusal proves nothing of that copy, which its holder may
 // read. While the listener runs it ends as outcome says with no exception, and at the stop under
 // the stop rule as stop_unknown, with cause, the refusal, on its line. An outcome with no
 // exception - an echo, a repeat - ends as it is.
@@ -981,8 +982,8 @@ type streamCapturesRead func(ctx context.Context, subject string, window time.Du
 // still names it, whose copy is neither withdrawn nor counted delivered (errPinnedHolderClaims),
 // held until the holder's record is back, the claim
 // moves, or the stop. At the stop each ends under the stop rule as stop_unknown. No keep or forward
-// to another holder is made while its last forward's outcome is unknown (R5 of
-// dispatch://INFRA-8449), at the cost of a slot held that long.
+// to another holder is made while its last forward's outcome is unknown, so no second copy can be
+// stored, at the cost of a slot held that long.
 //
 // A listener that stops parks the message until the lane's own client has drained (keepHeldNow),
 // so the handler's keeps of the messages the subscription still holds go first. Each parked
@@ -1081,7 +1082,7 @@ const roleKeepRefusedLine = "listener role message refused by its keep"
 // A message a forward of which may already be stored (roleHeld.pinned) makes that forward once more
 // first (forwardPinnedOnceMore), and is kept only once that forward's copy is withdrawn, which
 // drops the pin: no path keeps a message, or forwards it to another holder, while the outcome of
-// its last forward is unknown (R5 of dispatch://INFRA-8449). A forward once more that ended the
+// its last forward is unknown, keeping at most one stored copy. A forward once more that ended the
 // message ends it. One that leaves the outcome unknown again - an answer that settles nothing, a
 // read of the pinned holder's record that failed, a stop that leaves no time for a forward, a
 // hold bound already passed, or a duplicate window that would end before it - makes no keep: at
