@@ -704,6 +704,7 @@ filegroup(
         "//packages/daemon/internal/sim/fit:all_files",
         "//packages/daemon/internal/sim/queue:all_files",
         "//packages/daemon/internal/sim/raw:all_files",
+        "//packages/daemon/internal/sim/recon:all_files",
         "//packages/daemon/internal/sim/window:all_files",
         "//packages/daemon/internal/sim/windowfeed:all_files",
         "//packages/daemon/internal/startwalk:all_files",

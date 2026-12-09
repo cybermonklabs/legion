@@ -30,6 +30,7 @@ go_test(
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/signals",
         "//packages/daemon/internal/sim",
+        "//packages/daemon/internal/sim/collect",
         "//packages/daemon/internal/sim/fit",
         "//packages/daemon/internal/sim/raw",
         "//packages/daemon/internal/sim/window",
