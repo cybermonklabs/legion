@@ -1419,6 +1419,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specgraph$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraphtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specreport$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/checkrunjob$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apicode$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture/notes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/routefile$
