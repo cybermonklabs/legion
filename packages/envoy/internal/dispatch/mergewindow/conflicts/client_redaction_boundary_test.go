@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,12 +11,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAConflictWorkerTransportErrorDoesNotExposeACredential(t *testing.T) {
 	t.Parallel()
 	const token = "ghs_transport_boundary_fixture_credential_must_not_leak"
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,14 +40,16 @@ func TestAConflictWorkerTransportErrorDoesNotExposeACredential(t *testing.T) {
 		_, _ = fmt.Fprintf(conn, "HTTP/1.1 %s\r\n\r\n", token)
 	}()
 
-	client := conflicts.NewClient("http://"+listener.Addr().String(), nil)
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	client := conflicts.NewClient("http://"+listener.Addr().String(), &http.Client{Transport: transport})
 	_, err = client.Conflicts(t.Context(), conflicts.Request{
 		Repo:       "acme/widgets",
 		FetchToken: token,
 		Base:       strings.Repeat("a", 40),
 		Questions:  []conflicts.Question{{Head: strings.Repeat("1", 40), Protected: strings.Repeat("2", 40)}},
 	})
-	<-served
+	testwait.Receive(t, "the peer to finish its malformed status line", served)
 	if err == nil {
 		t.Fatal("malformed HTTP status line succeeded, want transport error")
 	}

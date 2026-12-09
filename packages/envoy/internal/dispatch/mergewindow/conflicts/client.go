@@ -83,7 +83,7 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 		return fmt.Errorf("the conflict worker answered %s %s: %s", req.URL.Path, status, strings.TrimSpace(clip(scrub(clip(text, end)), reasonBytes)))
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, maxResponseBytes)).Decode(response); err != nil {
-		return fmt.Errorf("read the conflict worker's answer: %w", err)
+		return fmt.Errorf("read the conflict worker's answer: %s", scrub(err.Error()))
 	}
 	return nil
 }

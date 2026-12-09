@@ -1,6 +1,7 @@
 package conflicts_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -438,6 +440,55 @@ func TestAConflictWorkerClientScrubsConcurrentRequestsWithTheirOwnCredentials(t 
 		if err != nil && (strings.Contains(err.Error(), conflictToken) || strings.Contains(err.Error(), forwardToken)) {
 			t.Error("a shared client exposed a concurrent request's credential")
 		}
+	}
+}
+
+func TestAConflictWorkerAnswerReadErrorDoesNotExposeACredential(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_answer_read_boundary_fixture_credential_must_not_leak"
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		req, err := http.ReadRequest(bufio.NewReader(conn))
+		if err == nil {
+			_, _ = io.Copy(io.Discard, req.Body)
+			_ = req.Body.Close()
+		}
+		_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n%s\r\n\r\n", token)
+	}()
+
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	client := conflicts.NewClient("http://"+listener.Addr().String(), &http.Client{Transport: transport})
+	_, err = client.Conflicts(t.Context(), conflicts.Request{
+		Repo:       "acme/widgets",
+		FetchToken: token,
+		Base:       strings.Repeat("a", 40),
+		Questions:  []conflicts.Question{{Head: strings.Repeat("1", 40), Protected: strings.Repeat("2", 40)}},
+	})
+	testwait.Receive(t, "the peer to finish its malformed chunked trailer", served)
+	if err == nil || !strings.Contains(err.Error(), "read the conflict worker's answer") {
+		t.Fatalf("worker answer-read error = %v, want answer-read error", err)
+	}
+	if strings.Contains(err.Error(), token) {
+		t.Fatal("conflict client answer-read error exposed the request fetch credential")
+	}
+	if !strings.Contains(err.Error(), "[redacted]") {
+		t.Fatalf("worker answer-read error = %q, want [redacted] marker", err.Error())
+	}
+	if unwrapped := errors.Unwrap(err); unwrapped != nil {
+		t.Fatalf("worker answer-read error unexpectedly unwrapped to %T", unwrapped)
 	}
 }
 
