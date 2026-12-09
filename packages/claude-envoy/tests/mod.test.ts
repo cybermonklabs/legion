@@ -57,6 +57,7 @@ import {
   type ModResultsBody,
   RECOVERY_MARKER_PREFIX,
   unreadRowPrompt,
+  WITHDRAWABLE_MESSAGE_LIMIT,
 } from "../hooks/mod-protocol"
 import { type ModLink, startModLink } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
@@ -1061,6 +1062,63 @@ test("session.state answers the interactive flag, current main-loop turn and unr
     expect((await server.request("session.state", undefined)).unread).toEqual([MESSAGE])
     await runStep({ turnId: "state-turn", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
     expect((await server.request("session.state", undefined)).unread).toEqual([])
+  })
+})
+
+// Distinct Dispatch ids matter: the mod counts a person's unread messages, not engine rows.
+// A refused event must remain writable after a request frees capacity, rather than replaying
+// a write receipt for a message the engine never took.
+test("a person's message past the bound of unread person rows is refused unwritten until a request reads them", async () => {
+  const { server } = started()
+  const person = modSession({ link: server, warn: () => undefined })
+  const failures: unknown[] = []
+  const messageId = (n: number): string => `44444444-4444-4444-8444-${String(n).padStart(12, "0")}`
+  const text = (n: number): string => `queued person message ${n}`
+  const deliver = (n: number): Promise<string | undefined> =>
+    person.deliver({
+      text: text(n),
+      messageId: messageId(n),
+      content: [{ text: text(n), type: "text" }],
+      eventId: `evt-bound-${n}`,
+      failed: (error) => failures.push(error),
+    })
+  const unread = async () => (await server.request("session.state", undefined)).unread
+  const sent = submits.length
+  const stored = appends.length
+  const turnId = "turn-bound"
+  const held = Array.from({ length: WITHDRAWABLE_MESSAGE_LIMIT }, (_, at) => at + 1)
+  const past = WITHDRAWABLE_MESSAGE_LIMIT + 1
+
+  expect(await unread()).toEqual([])
+  await turn(turnId, 0, async () => {
+    // These messages arrive before this turn's first model request.
+    for (const n of held) expect(await deliver(n)).toBe(appendedRow(stored + n))
+    expect(await unread()).toEqual(held.map(messageId))
+
+    expect(await deliver(past)).toBeUndefined()
+    expect(failures).toHaveLength(1)
+    expect(String(failures[0])).toContain(
+      `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
+    )
+    expect(appends.slice(stored)).toEqual(
+      held.map((n) => ({ uuid: appendedRow(stored + n), text: text(n) })),
+    )
+    expect(submits).toHaveLength(sent)
+    expect(await unread()).toEqual(held.map(messageId))
+
+    // The first request reads all admitted rows; turn.complete then has nothing to point at.
+    await runStep({ turnId, index: 0, model: MODEL_WITH_EFFORT, messageCount: held.length + 1 })
+    expect(await unread()).toEqual([])
+  })
+  expect(await deliver(past)).toBeUndefined()
+  expect(submits.slice(sent)).toEqual([{ asUser: true, text: text(past) }])
+  expect(appends).toHaveLength(stored + WITHDRAWABLE_MESSAGE_LIMIT)
+  expect(failures).toHaveLength(1)
+  await turn("turn-after-bound", 1)
+  expect(await server.request("session.state", undefined)).toEqual({
+    interactive: true,
+    idle: true,
+    unread: [],
   })
 })
 
