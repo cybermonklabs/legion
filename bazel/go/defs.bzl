@@ -20,11 +20,11 @@ the module's directory (written by bazel/tree-aggregates.sh), which lists the `g
 package under it outside a Go module of its own below it. A package whose rules are written by hand
 under such a directory calls all_files().
 
-Each also declares its package's `go_test_files`, once: every Go test file of the package outside
-testdata. The host go reads each Go file's package clause, imports and build constraints when it
-loads a package, test files included, and loads no package under testdata, so a test whose host go
-loads a module's packages holds, beside its `go_tree`, the `go_test_tree` of the module's directory
-(written by bazel/tree-aggregates.sh), which lists the `go_test_files` of the same packages.
+Each also declares its package's `go_test_files`, once: every Go test file of the package. The
+listener's tests run the host go over the packages they import, and go reads the package clause,
+imports and build constraints of each test file of a package it loads, so their target holds the
+`go_test_tree` of the module's directory (written by bazel/tree-aggregates.sh), which lists the
+`go_test_files` of the same packages as `go_tree`.
 
 go_test also holds its package's `all_files` and //:bazel_pins (.bazelversion and .bazelrc) in its
 data. rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
@@ -52,8 +52,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 
 def all_files():
-    """The package's `all_files`, `context_files`, `go_files` and `go_test_files`, each unless an
-    earlier rule of the package declared it."""
+    """Declares each file group below, unless an earlier rule of the package declared it."""
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
@@ -76,7 +75,7 @@ def all_files():
     if not native.existing_rule("go_test_files"):
         native.filegroup(
             name = "go_test_files",
-            srcs = native.glob(["**/*_test.go"], exclude = ["**/testdata/**"], allow_empty = True),
+            srcs = native.glob(["**/*_test.go"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
 

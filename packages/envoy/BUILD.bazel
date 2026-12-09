@@ -2,7 +2,6 @@ load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
-# This package's all_files, context_files, go_files and go_test_files (bazel/go/defs.bzl).
 all_files()
 
 # Files the tests of other packages read, each named in the data of that test.
