@@ -454,9 +454,9 @@ func (r *renderer) block(n *Node, prefix string) {
 		label := attrsOf[FootnoteAttrs](n.Attrs.Core).Label.Value()
 		r.footnoteLineAt, r.footnoteLabel = r.b.Len(), escapeFootnoteLabel(label)
 		if r.definitionOpensOnALaterLine() {
-			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]:\n" + prefix + definitionIndent)
+			r.writeSyntax("[^" + r.footnoteLabel + "]:\n" + prefix + definitionIndent)
 		} else {
-			r.writeSyntax("[^" + escapeFootnoteLabel(label) + "]: ")
+			r.writeSyntax("[^" + r.footnoteLabel + "]: ")
 		}
 		// The browser editor's parser reads the lines of a definition a list item holds as the
 		// item's, so in a tight item a blank line between two of its blocks would spread the item.
@@ -1039,19 +1039,13 @@ func escapeTableHTMLPipes(value string, escapePipes bool) string {
 // it would escape.
 // A label that reads back as written stays as it is.
 func escapeFootnoteLabel(label string) string {
-	// spaceFirst reports whether rest opens with white space, which is written as a reference
-	// below. It reads no further than that white space, which ends before the next backslash, so
-	// the checks of all the label's backslashes read each byte of it once at most.
-	spaceFirst := func(rest string) bool {
-		return len(strings.TrimLeftFunc(rest, unicode.IsSpace)) < len(rest)
-	}
 	var written strings.Builder
 	written.Grow(len(label))
 	for index, char := range label {
 		switch {
 		case char == '[' || char == ']' || char == '|':
 			written.WriteByte('\\')
-		case char == '\\' && (index+1 == len(label) || isASCIIPunctuation(label[index+1]) || spaceFirst(label[index+1:])):
+		case char == '\\' && (index+1 == len(label) || isASCIIPunctuation(label[index+1]) || unicode.IsSpace(firstRune(label[index+1:]))):
 			written.WriteByte('\\')
 		case char == '&' && characterReferenceLength(label, index) > 0:
 			written.WriteByte('\\')

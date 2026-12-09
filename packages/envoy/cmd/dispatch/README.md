@@ -2779,8 +2779,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The room may already cache that rendering.
   Numbered historical versions retain their stored bytes.
 
-  `ParseForWrite` and `ParseInline` normalize physical CRLF and lone CR before character references decode.
-  Exchange code and front matter bodies keep their original bytes.
+  `ParseForWrite` and `ParseInline` normalize CR LF and lone carriage returns with `pmdoc.LineFeeds` before decoding character references.
+  A carriage return decoded from a reference stays in the text.
+  An exchange's code and front matter bodies keep their bytes, carriage returns included.
 
 - **Stored documents: the document socket, and ygo's encoding.**
   A page's document socket is writable by the whole fleet's numbers (`internal/dispatch/docs/socket_admission.go`, `authorize`):

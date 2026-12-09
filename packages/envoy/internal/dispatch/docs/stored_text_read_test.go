@@ -233,9 +233,6 @@ func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testin
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedSettledDocument(t, service, artifactID, looseList)
-			// Stamped with this build's renderer version, the respelled version is served as it is
-			// stored, since the document still stands where the version was written: the stamp alone
-			// keeps the read below from answering it.
 			respellLatestVersion(t, service.store, artifactID, respelledLooseList, pmdoc.RendererVersion)
 			if markdown, _, err := service.TextWithToken(context.Background(), artifactID); err != nil || markdown != respelledLooseList {
 				t.Fatalf("with this build's renderer version the read answered %q (%v), want the stored %q",

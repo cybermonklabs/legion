@@ -1731,14 +1731,6 @@ func TestWriteBackKeepsCarriageReturnsInLinksAndImages(t *testing.T) {
 	linked := func(href string, title Attr[string]) *Node {
 		return &Node{Type: "text", Text: "x", Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: title}}}}}
 	}
-	link := func(inline *Node) LinkAttrs {
-		for _, mark := range inline.Marks {
-			if mark.Type == "link" {
-				return attrsOf[LinkAttrs](mark.Attrs.Core)
-			}
-		}
-		return LinkAttrs{}
-	}
 	for _, test := range []struct {
 		name   string
 		inline *Node
@@ -1748,7 +1740,7 @@ func TestWriteBackKeepsCarriageReturnsInLinksAndImages(t *testing.T) {
 		{
 			name:   "a link title (titleSuffix)",
 			inline: linked("u", Some("a\rb")),
-			place:  func(inline *Node) string { return link(inline).Title.Value() },
+			place:  func(inline *Node) string { return linkOf(inline.Marks).title },
 		},
 		{
 			name:   "an image alt (imageAlt)",
@@ -1758,7 +1750,7 @@ func TestWriteBackKeepsCarriageReturnsInLinksAndImages(t *testing.T) {
 		{
 			name:   "a link destination after a backslash (escapeDestination)",
 			inline: linked("a\\\rb", Null[string]()),
-			place:  func(inline *Node) string { return link(inline).Href.Value() },
+			place:  func(inline *Node) string { return linkOf(inline.Marks).href },
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1832,18 +1824,6 @@ func TestWriteBackKeepsABackslashBeforeWhiteSpaceInAFootnoteLabel(t *testing.T) 
 				paragraph("d-p", &Node{Type: "text", Text: "d"}),
 			}}
 			doc := &Node{Type: "doc", Children: []*Node{paragraph("p", &Node{Type: "text", Text: "x"}, reference), test.place(definition)}}
-			// labels is each footnote label read holds, the reference's and the definition's, in
-			// document order.
-			labels := func(read *Node) []string {
-				var held []string
-				Walk(read, func(node *Node) bool {
-					if node.Type == "footnote_reference" || node.Type == "footnote_definition" {
-						held = append(held, attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value())
-					}
-					return true
-				})
-				return held
-			}
 			want := []string{test.label, test.label}
 			markdown := mustRender(t, doc)
 			if later := strings.Contains(markdown, "]:\n"); later != test.laterLine {
@@ -1853,11 +1833,11 @@ func TestWriteBackKeepsABackslashBeforeWhiteSpaceInAFootnoteLabel(t *testing.T) 
 			if err != nil {
 				t.Fatalf("ParseForWrite(%q) = %v", markdown, err)
 			}
-			if got := labels(written); !slices.Equal(got, want) {
+			if got := footnoteLabelsInDocument(written); !slices.Equal(got, want) {
 				t.Errorf("ParseForWrite(%q) reads back the labels %q, want %q", markdown, got, want)
 			}
 			exchange, read := roundTripExchange(t, test.name, doc)
-			if got := labels(read.Doc); !slices.Equal(got, want) {
+			if got := footnoteLabelsInDocument(read.Doc); !slices.Equal(got, want) {
 				t.Errorf("the exchange %q reads back the labels %q, want %q", exchange, got, want)
 			}
 		})

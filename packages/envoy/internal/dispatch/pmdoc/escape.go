@@ -86,9 +86,9 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 		// Before a character written as a reference, a backslash would escape its `&`; before a
 		// line feed it would form a hard break.
 		return offset+1 < len(value) && isASCIIPunctuation(value[offset+1]) ||
-			offset+1 < len(value) && value[offset+1] == '\n' ||
+			offset+1 < len(value) && (value[offset+1] == '\n' || value[offset+1] == '\r') ||
 			offset+1 == len(value) && context.followed ||
-			offset+1 < len(value) && (value[offset+1] == ' ' || value[offset+1] == '\t' || value[offset+1] == '\r') &&
+			offset+1 < len(value) && (value[offset+1] == ' ' || value[offset+1] == '\t') &&
 				needsInlineEscape(value, offset+1, rune(value[offset+1]), context)
 	case '*':
 		return (blockStart(value, textLineStart, offset) && markerTerminator(value, offset+1)) ||
@@ -808,17 +808,13 @@ func orderedListMarkerPunctuation(value string, offset int, lineStart int) bool 
 // form holds a raw carriage return, which a reader that normalizes line endings (LineFeeds) reads
 // as a line feed.
 //
-// An alt holding no ASCII punctuation, no line feed and no carriage return is written as it
-// stands, without reading it back at all: it holds no `]`, no `|` and no carriage return, so the
-// written form is the alt itself, and the escaped form below is the alt itself as well, since that
-// loop writes a character reference only for a line feed or a carriage return and an escape only
-// for ASCII punctuation. The two forms being the same string, they read back to the same depth,
-// and the writer keeps the written form whatever that depth is - so the two reads back it costs to
-// find that out are two parses of a document whose answer is known, about 30 microseconds of the
-// writer's work per alt (plainAlt).
+// An alt holding no ASCII punctuation and no line feed takes the fast path (plainAlt), with each
+// carriage return written as `&#13;`. With no punctuation to escape and no line feed to rewrite,
+// both the written and fallback forms below produce that same string. Their read-back depths
+// are therefore equal, so the writer keeps the written form without reading either back.
 func imageAlt(alt string, context inlineContext) string {
 	if plainAlt(alt) {
-		return alt
+		return strings.ReplaceAll(alt, "\r", "&#13;")
 	}
 	written := escapeTablePipes(strings.ReplaceAll(strings.ReplaceAll(alt, "]", "\\]"), "\r", "&#13;"), context.tableCell)
 	writtenDepth := altReadsBackFn(written, alt, context)
@@ -847,7 +843,7 @@ func imageAlt(alt string, context inlineContext) string {
 
 func plainAlt(alt string) bool {
 	for index := range len(alt) {
-		if isASCIIPunctuation(alt[index]) || alt[index] == '\n' || alt[index] == '\r' {
+		if isASCIIPunctuation(alt[index]) || alt[index] == '\n' {
 			return false
 		}
 	}
