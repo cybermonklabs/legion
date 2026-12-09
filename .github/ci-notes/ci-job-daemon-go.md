@@ -92,9 +92,10 @@ measurements:
   cores nor Postgres, it took 194.5 s, but the other leg then held every Postgres package, and
   internal/store took 407.4 s there and the leg 611 s of job.
 - **The race step takes four legs.** internal/daemon takes three, a group of its tests each
-  ([below](#why-internaldaemons-tests-run-in-three-legs)), and the other race packages one, whose
-  time is internal/launcher's: 292 s, where internal/intake took 134 s with its tests beside each
-  other.
+  ([below](#why-internaldaemons-tests-run-in-three-legs)), and the other race packages one.
+  In the original four-package measurement (internal/intake, internal/launcher,
+  internal/sessionproxy and internal/shimwire), internal/launcher set that leg's time at 292 s.
+  internal/intake took 134 s with its tests beside each other.
 
 The rules the legs keep under Bazel:
 
@@ -193,6 +194,14 @@ unit beside internal/intake's, and daemon-go-legs' `daemon-go/legs` unit subtrac
 
 None of the three has a test that only a plain build runs (a `//go:build !race` file, or a test
 whose body reads raceEnabled), so no target of theirs stays in the plain unit, as one of
-internal/launcher's does. They add no runner: in run 46432973142 their plain go test runs took
-122, 27 and 13 s (daemon-go jobs 141914505749 and 141914505687), against internal/launcher's 154 s
-under the detector in the same run (job 141914505767).
+internal/launcher's does.
+They run on daemon-go-race-rest's existing runner, which already runs internal/intake,
+internal/launcher, internal/sessionproxy and internal/shimwire under the detector, so they add no
+runner. Their own race times are not measured. Run 46432973142 measured their plain `go test`
+runs, 122, 27 and 13 s (daemon-go jobs 141914505749 and 141914505687), beside internal/launcher's
+154 s under the detector in that run (job 141914505767). A package's plain run is no measure of
+its race run, so those three times bound neither the step nor the job.
+
+daemon-go-race-rest installs the pinned Oh My Pi because internal/answer's and
+internal/answerloop's rigs run it: each takes its path from `testbin.OMP`, which fails the test on
+GitHub Actions where LEGION_TEST_OMP names no binary (.github/actions/install-omp sets it).
