@@ -502,13 +502,17 @@ const SKILL_FILES = {
   [`${SKILL}/question.md`]: "Ship the release today?",
 };
 
-/** The text of the previous turn's one tool call, which `request` carries back; a call that
- *  failed, or none, throws, naming what came back. */
+/** The host's bash tool adds this line, after blank lines, to the result of a call that ran long;
+ *  it is the host's footer, not the command's output, and its presence follows the runner's speed. */
+const WALL_TIME_FOOTER = /\n+Wall time: \d+(?:\.\d+)? seconds(?=\n|$)/u;
+
+/** The text of the previous turn's one tool call, which `request` carries back, without the host's
+ *  wall-time footer; a call that failed, or none, throws, naming what came back. */
 function previousResult(request: Request): string {
   const result = toolResultsIn(request).at(-1);
   if (result === undefined || result.is_error)
     throw new Error(`the previous turn's call gave no result: ${JSON.stringify(result)}`);
-  return result.text;
+  return result.text.replace(WALL_TIME_FOOTER, "");
 }
 
 const fileSha256 = async (file: string) =>
