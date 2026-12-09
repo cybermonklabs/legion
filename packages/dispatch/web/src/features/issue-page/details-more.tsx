@@ -13,6 +13,7 @@ import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router
 
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
+import { useDelayedFocus } from "../../components/reader-acts";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
@@ -44,7 +45,7 @@ import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { useOutlineReads } from "./outline-reads";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, issueStatusWord, STATE_LINES } from "./page-words";
-import { detailsDialogOpeningFocus, useDelayedFocus, useFollowingReaderActs } from "./reader-acts";
+import { detailsDialogOpeningFocus, useFollowingReaderActs } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
 import { useFollowing } from "./slots/following";
 import { useIssueSubscribers } from "./useIssueSubscribers";

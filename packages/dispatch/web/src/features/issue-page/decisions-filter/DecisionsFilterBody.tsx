@@ -14,6 +14,7 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import type { Artifact, IssueDetails } from "../../../api/types";
+import { abortOnReaderAct, focusForFollowing } from "../../../components/reader-acts";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import {
   focusVisibleRing,
@@ -48,7 +49,6 @@ import {
   STATE_LINES,
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
-import { abortOnReaderAct, focusForFollowing } from "../reader-acts";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { FAILED_READ_RETRY } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";

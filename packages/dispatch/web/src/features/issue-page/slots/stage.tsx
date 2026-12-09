@@ -2,12 +2,13 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useStat
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
+import { focusForFollowing, useDelayedFocus } from "../../../components/reader-acts";
 import { focusIsLoose, focusOnDocument, isPageMainFocus } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import type { Preset } from "../page-words";
-import { focusForFollowing, useDelayedFocus, useFollowingReaderActs } from "../reader-acts";
+import { useFollowingReaderActs } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../tree-focus";
 import { BodySlot } from "./body";

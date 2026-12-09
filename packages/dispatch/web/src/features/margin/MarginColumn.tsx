@@ -1,7 +1,7 @@
 import { lazy, type ReactNode, Suspense, useLayoutEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
-import { abortOnReaderAct } from "../issue-page/reader-acts";
+import { abortOnReaderAct } from "../../components/reader-acts";
 import type { MarginProps } from "./Margin";
 import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
 

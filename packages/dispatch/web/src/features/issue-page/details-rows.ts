@@ -1,10 +1,11 @@
 import { useCallback } from "react";
 
+import { useDelayedFocus } from "../../components/reader-acts";
 import { placeInView } from "../doc/readers-place";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { freeze } from "./page-structure";
-import { detailsDialogOpeningFocus, useDelayedFocus } from "./reader-acts";
+import { detailsDialogOpeningFocus } from "./reader-acts";
 import { firstUsable, firstUsableIn } from "./usable-control";
 
 /** The attribute each row of Details carries, by the property it holds (`IssueMargin.tsx`), so

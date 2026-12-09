@@ -11,6 +11,7 @@ import {
 } from "react";
 import { isAnchorMissing } from "../../api/client";
 import { causedByReader, firstFocusableIn, focusLost } from "../../components/focus-place";
+import { useFocusGrant } from "../../components/reader-acts";
 import type { AnchorRefusal, ComposerAnchor, ComposerKind } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import type { HeldSend, HeldSends } from "../conversation/held-sends";
@@ -24,7 +25,7 @@ import type {
   RetypeOutcome,
   RetypeRefusal,
 } from "../doc/editor";
-import { detailsDialogOpeningFocus, useFocusGrant } from "../issue-page/reader-acts";
+import { detailsDialogOpeningFocus } from "../issue-page/reader-acts";
 import { SendStoppedError } from "../writes/keyed-write";
 import type { MarkPlacement } from "./useMarginItems";
 

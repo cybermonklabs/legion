@@ -32,6 +32,7 @@ import type {
   CreateCommentInput,
 } from "../../api/types";
 import { useHeldThroughAnswer } from "../../components/held-press";
+import { useFocusGrant } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
@@ -51,7 +52,6 @@ import {
   useFormRefusal,
   useRefusalSurface,
 } from "../doc/form-refusals";
-import { useFocusGrant } from "../issue-page/reader-acts";
 import { isViewer } from "../refs/actor";
 import { ownWords } from "../threads/quote-reply";
 import { stoppedNote } from "../writes/useKeyedWrite";

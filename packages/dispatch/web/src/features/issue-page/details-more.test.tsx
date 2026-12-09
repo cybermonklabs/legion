@@ -52,6 +52,7 @@ import type {
   Subscriber,
   UserState,
 } from "../../api/types";
+import { abortOnReaderAct } from "../../components/reader-acts";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { answeredWithErrorGuidance, queuedWait } from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
@@ -106,7 +107,7 @@ import {
   STATE_LINES,
   sentenceCase,
 } from "./page-words";
-import { abortOnReaderAct, FollowingReaderActsProvider } from "./reader-acts";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";

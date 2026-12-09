@@ -3,147 +3,19 @@ import {
   createElement,
   type ReactNode,
   type RefObject,
-  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
 } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { watchFocusLeaving } from "../shell/roving";
+import { useDelayedFocus } from "../../components/reader-acts";
 import { dialogOpenWithin } from "../shell/useDialog";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { type ContinuedFollowing, useFollowing } from "./slots/following";
 import type { IssuePageChoice } from "./stored-choice";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
-
-/** A reader's own acts, any of which ends the page's own placing of the focus - the tree's
- *  (`IssueTree.tsx`), and the caret's in the row being edited (`useNodeEditing.ts`): a key, a
- *  press, a wheel and a touch. */
-export const READER_ACTS = ["keydown", "pointerdown", "wheel", "touchstart"] as const;
-
-/** A controller the reader's first act (`READER_ACTS`, read on the window in the capture phase)
- *  aborts, calling `then` after it. Aborted any other way, it calls nothing. `belongs` accepts
- *  only an act that continues this still-pending landing; it never renews an aborted one. */
-export function abortOnReaderAct(
-  then?: () => void,
-  belongs?: (event: Event) => boolean
-): AbortController {
-  const acts = new AbortController();
-  for (const type of READER_ACTS) {
-    window.addEventListener(
-      type,
-      (event) => {
-        if (belongs?.(event) === true) return;
-        acts.abort();
-        then?.();
-      },
-      { capture: true, signal: acts.signal }
-    );
-  }
-  return acts;
-}
-
-/** One focus landing a reader's own act grants (`useFocusGrant`): opened at the act, and taken at
- *  most once. */
-export interface FocusGrant {
-  /** Opens the landing, ending the one before; its signal ends at expiry or consumption so an
-   *  opening gesture can share that lifetime. `destination` accepts its own opening stops. */
-  readonly grant: (
-    destination?: (into: Node) => boolean,
-    belongs?: (event: Event) => boolean
-  ) => AbortSignal;
-  /** True once while the landing is open, which spends it; false after that. */
-  readonly take: () => boolean;
-}
-
-/**
- * A focus landing that the reader's own act grants to what it draws: their submit that offers a
- * choice, their compose. `useDelayedFocus` watches the source and the caller's opening stops,
- * while `take` spends the landing once. See the module doc of `components/focus-place.ts`.
- */
-export function useFocusGrant(): FocusGrant {
-  const granted = useRef<AbortController | undefined>(undefined);
-  const watch = useDelayedFocus();
-  return useMemo<FocusGrant>(
-    () => ({
-      grant: (destination, belongs) => {
-        const landing = watch((into) => destination?.(into) === true, undefined, belongs);
-        granted.current = landing;
-        return landing.signal;
-      },
-      take: () => {
-        const open = granted.current;
-        if (open === undefined || open.signal.aborted) return false;
-        open.abort();
-        return true;
-      },
-    }),
-    [watch]
-  );
-}
-
-/**
- * Starts each delayed landing at its act and ends the previous one, or the last at unmount.
- * `destination` names the act's stops beside its source; `focusForFollowing` marks placements
- * by the same following. See `components/focus-place.ts`'s module doc. Its signal also ends it.
- */
-export function useDelayedFocus(): (
-  destination: (into: Node) => boolean,
-  following?: AbortSignal,
-  belongs?: (event: Event) => boolean
-) => AbortController {
-  const pending = useRef<AbortController | undefined>(undefined);
-  useEffect(() => () => pending.current?.abort(), []);
-  return useCallback((destination, following, belongs) => {
-    pending.current?.abort();
-    const source = document.activeElement;
-    const landing = abortOnReaderAct(undefined, belongs);
-    pending.current = landing;
-    const stop = watchFocusLeaving(
-      (into) =>
-        into === source || isFollowingFocus(following ?? landing.signal, into) || destination(into),
-      () => landing.abort()
-    );
-    landing.signal.addEventListener("abort", stop, { once: true });
-    if (following?.aborted === true) landing.abort();
-    else {
-      following?.addEventListener("abort", () => landing.abort(), {
-        once: true,
-        signal: landing.signal,
-      });
-    }
-    return landing;
-  }, []);
-}
-
-let focusingFollowing: AbortSignal | undefined;
-let followingTarget: HTMLElement | undefined;
-
-/** Marks a view's synchronous placement for its following's watch, without renewing permission;
- * see the module doc of `components/focus-place.ts`. */
-export function focusForFollowing(
-  following: AbortSignal | undefined,
-  element: HTMLElement,
-  options?: FocusOptions
-): void {
-  const previousFollowing = focusingFollowing;
-  const previousTarget = followingTarget;
-  focusingFollowing = following;
-  followingTarget = element;
-  try {
-    element.focus(options);
-  } finally {
-    focusingFollowing = previousFollowing;
-    followingTarget = previousTarget;
-  }
-}
-
-function isFollowingFocus(following: AbortSignal | undefined, element: Node): boolean {
-  return following !== undefined && following === focusingFollowing && element === followingTarget;
-}
 
 type ReaderActs = RefObject<AbortController | undefined>;
 
