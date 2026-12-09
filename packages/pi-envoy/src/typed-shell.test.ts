@@ -19,6 +19,7 @@ import {
   SHELL_OUTPUT_MAX,
   shellCommandFrom,
 } from "@legion/contracts/agent-stream";
+import { moduleScratch, shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -215,7 +216,7 @@ describe("running a person's command", () => {
   test("starts no login shell, so a profile answers nothing in the command's place", async () => {
     const directory = scratch();
     const home = scratch();
-    const profile = `printf 'banner\\n'\ncd ${home}\nTYPED_SHELL_TEST_PROFILE=read\n`;
+    const profile = `printf 'banner\\n'\ncd ${shellQuote(home)}\nTYPED_SHELL_TEST_PROFILE=read\n`;
     await Bun.write(join(home, ".profile"), profile);
     await Bun.write(join(home, ".zprofile"), profile);
     const before = process.env.HOME;
@@ -251,7 +252,7 @@ describe("running a person's command", () => {
     const directory = scratch();
     const home = scratch();
     const startup = join(home, "startup.sh");
-    await Bun.write(startup, `printf 'banner\\n'\ncd ${home}\n`);
+    await Bun.write(startup, `printf 'banner\\n'\ncd ${shellQuote(home)}\n`);
     const beforeBashEnv = process.env.BASH_ENV;
     const beforeEnv = process.env.ENV;
     process.env.BASH_ENV = startup;
@@ -286,28 +287,29 @@ describe("running a person's command", () => {
   // the command with the host's shell prefix before it, so the row reads the first two
   // arguments rather than the whole list.
   test("passes `-f` to a zsh, whose `.zshenv` no environment closes", async () => {
-    const directory = scratch();
-    const shell = join(directory, "zsh");
-    await Bun.write(
-      shell,
-      ["#!/bin/sh", 'for argument in "$@"; do printf "%s\\n" "$argument"; done', ""].join("\n")
-    );
-    chmodSync(shell, 0o755);
-    const printed = join(directory, "argv");
-    const runner = join(directory, "runner.ts");
-    await Bun.write(
-      runner,
-      [
-        `import { runShellCommand } from ${JSON.stringify(join(import.meta.dir, "typed-shell.ts"))};`,
-        'const result = await runShellCommand("printf hi", {',
-        `  cwd: ${JSON.stringify(directory)},`,
-        "  limitMs: 10_000,",
-        "});",
-        `await Bun.write(${JSON.stringify(printed)}, result.output);`,
-        "process.exit(0);",
-      ].join("\n")
-    );
+    // Bun cannot load runner.ts from a path containing '?' or a literal '\'.
+    const directory = moduleScratch(import.meta.dir, "typed-shell-test-");
     try {
+      const shell = join(directory, "zsh");
+      await Bun.write(
+        shell,
+        ["#!/bin/sh", 'for argument in "$@"; do printf "%s\\n" "$argument"; done', ""].join("\n")
+      );
+      chmodSync(shell, 0o755);
+      const printed = join(directory, "argv");
+      const runner = join(directory, "runner.ts");
+      await Bun.write(
+        runner,
+        [
+          `import { runShellCommand } from ${JSON.stringify(join(import.meta.dir, "typed-shell.ts"))};`,
+          'const result = await runShellCommand("printf hi", {',
+          `  cwd: ${JSON.stringify(directory)},`,
+          "  limitMs: 10_000,",
+          "});",
+          `await Bun.write(${JSON.stringify(printed)}, result.output);`,
+          "process.exit(0);",
+        ].join("\n")
+      );
       const runs = Bun.spawn([process.execPath, runner], {
         env: { ...process.env, SHELL: shell },
         stderr: "pipe",
@@ -662,26 +664,27 @@ describe("running a person's command", () => {
     { how: "is killed by SIGKILL", end: 'process.kill(process.pid, "SIGKILL");', code: null },
   ]) {
     test(`leaves nothing running when the process that started the command ${how} first`, async () => {
-      const directory = scratch();
-      const pidFile = join(directory, "pid");
-      const runner = join(directory, "runner.ts");
-      await Bun.write(
-        runner,
-        [
-          `import { runShellCommand } from ${JSON.stringify(join(import.meta.dir, "typed-shell.ts"))};`,
-          `void runShellCommand(${JSON.stringify("echo $$ > pid; exec sleep 600")}, {`,
-          `  cwd: ${JSON.stringify(directory)},`,
-          "  limitMs: 600_000,",
-          "});",
-          "// Gone as soon as the command is really running, with six hundred seconds of its limit",
-          "// left and nothing but this process holding a handle on its group.",
-          `while (!(await Bun.file(${JSON.stringify(pidFile)}).text().catch(() => "")).trim()) {`,
-          "  await Bun.sleep(10);",
-          "}",
-          end,
-        ].join("\n")
-      );
+      // Bun cannot load runner.ts from a path containing '?' or a literal '\'.
+      const directory = moduleScratch(import.meta.dir, "typed-shell-test-");
       try {
+        const pidFile = join(directory, "pid");
+        const runner = join(directory, "runner.ts");
+        await Bun.write(
+          runner,
+          [
+            `import { runShellCommand } from ${JSON.stringify(join(import.meta.dir, "typed-shell.ts"))};`,
+            `void runShellCommand(${JSON.stringify("echo $$ > pid; exec sleep 600")}, {`,
+            `  cwd: ${JSON.stringify(directory)},`,
+            "  limitMs: 600_000,",
+            "});",
+            "// Gone as soon as the command is really running, with six hundred seconds of its limit",
+            "// left and nothing but this process holding a handle on its group.",
+            `while (!(await Bun.file(${JSON.stringify(pidFile)}).text().catch(() => "")).trim()) {`,
+            "  await Bun.sleep(10);",
+            "}",
+            end,
+          ].join("\n")
+        );
         const runs = Bun.spawn([process.execPath, runner], { stderr: "pipe", stdout: "ignore" });
         await runs.exited;
         expect(await new Response(runs.stderr).text()).toBe("");
