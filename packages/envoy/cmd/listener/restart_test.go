@@ -37,6 +37,7 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 	// listener's cache to list it, failing as round's write when it never does.
 	subscribe := func(round int) {
 		writer := testnats.Connect(t, uri)
+		t.Cleanup(writer.Close)
 		registry, err := store.Open(t.Context(), writer)
 		if err != nil {
 			t.Fatalf("restart %d: open the interest registry as another listener: %v", round, err)
@@ -46,6 +47,7 @@ func TestListenerFollowsTheInterestRegistryAcrossNATSRestarts(t *testing.T) {
 		if _, err := registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "other-listener"}, []string{"notifications.agent." + sessionID}); err != nil {
 			t.Fatalf("restart %d: subscribe through another listener: %v", round, err)
 		}
+		registry.EndWatch(ctx)
 		writer.Close()
 		testwait.Until(t, "restart "+strconv.Itoa(round)+": the listener's interest cache to list the subscription another listener wrote", func() (bool, bool) {
 			listed := listsInterest(t, ctx, listener.port, sessionID)

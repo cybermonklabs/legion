@@ -3059,6 +3059,7 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	legacyConn := testnats.Connect(t, uri)
+	t.Cleanup(legacyConn.Close)
 	legacyJS, err := legacyConn.JetStream()
 	if err != nil {
 		t.Fatalf("open legacy JetStream: %v", err)
@@ -4352,7 +4353,11 @@ func TestHealthzConsumerLag(t *testing.T) {
 	const consumer = "listener-healthz-lag"
 	// Leave deliveries unacknowledged: the durable stops delivering at its existing limit,
 	// so one more publish leaves distinct, nonzero pending and acknowledgement counts.
-	get := setupUnboundDurableFixture(t, client, consumer, func(*natsgo.Msg) {})
+	deps := openHealthzDeps(t, client, consumer, func(*natsgo.Msg) {})
+	// No verdict here reads healthzBudget, so it is armed on a clock held to the give-up: a late
+	// answer on a loaded machine costs the row time, not its 200.
+	deps.clock = heldToTheGiveUp(t)
+	get := serveHealthz(deps)
 	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
 	defer cancel()
 	payload := []byte("held for lag")
@@ -5303,6 +5308,7 @@ func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T
 	}
 
 	writer := testnats.Connect(t, client.Conn.ConnectedUrl())
+	t.Cleanup(writer.Close)
 	other, err := store.Open(t.Context(), writer, store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open a second registry: %v", err)

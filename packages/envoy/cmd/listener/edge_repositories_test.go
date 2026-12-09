@@ -444,7 +444,9 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 		}
 
 		server, uri := testnats.Start(t)
-		frozen, err := jetstream.New(testnats.Connect(t, uri))
+		conn := testnats.Connect(t, uri)
+		t.Cleanup(conn.Close)
+		frozen, err := jetstream.New(conn)
 		if err != nil {
 			t.Fatalf("a jetstream context on the server that stops answering: %v", err)
 		}
