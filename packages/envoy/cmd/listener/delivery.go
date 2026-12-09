@@ -99,7 +99,7 @@ type listenerDeliveryHandlerConfig struct {
 	// the forward is not known to have left this process. A cancel of ctx ends the publish where it
 	// is and the wait at once: the role lane passes its stop context (roleForwarder.stopCtx), so a
 	// forward in flight at the stop does not run out its window.
-	forwardRole func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (wait func() (bus.StoredAck, error), err error)
+	forwardRole func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (wait func() (bus.StoredAck, error), err error)
 	// roleForwards runs the role lane's forwards off its handler (roleForwarder); every delivery
 	// path hands its forwards to it, so it is always set: wireRoleForwarder builds it from the
 	// configuration it reports through, once that configuration is otherwise built, and main.go
@@ -929,7 +929,7 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 	if lane, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
 		cfg.registry.ReadRole(lane, roles.Valid)
 	}
-	deliverRoleMessage(context.Background(), cfg, item, roleHeld{since: cfg.now()})
+	deliverRoleMessage(cfg.roleForwards.handlerCtx, cfg, item, roleHeld{since: cfg.now()})
 	message.finalize(false)
 }
 
@@ -1009,7 +1009,7 @@ func deliverRoleMessage(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			cfg.roleForwards.keepWhenTheLaneHasDrained(item, held.pinned, held, nil)
 			return
 		}
-		cfg.roleForwards.keepHeld(item, held, roleKeptAtShutdown, nil, time.Time{})
+		cfg.roleForwards.keepHeld(cfg.roleForwards.handlerCtx, item, held, roleKeptAtShutdown, nil, time.Time{})
 		return
 	}
 	if held.pinned != "" {

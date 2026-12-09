@@ -143,10 +143,10 @@ func TestADrainThatEndedBetweenItsForwardAndItsConfirmLeavesTheHolderOneStoredCo
 	ctx := testwait.Context(t)
 	claimRoleWith(t, harness, holder, role, entry)
 	var handed []string
-	record := func(cfg listenerDeliveryHandlerConfig, after func()) func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
+	record := func(cfg listenerDeliveryHandlerConfig, after func()) func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
 		forward := cfg.forwardRole
-		return func(ctx context.Context, subject string, forwarded contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
-			wait, err := forward(ctx, subject, forwarded, msgID, timeout)
+		return func(ctx context.Context, subject string, forwarded contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
+			wait, err := forward(ctx, subject, forwarded, msgID, timeout, bound)
 			if err != nil {
 				return nil, err
 			}

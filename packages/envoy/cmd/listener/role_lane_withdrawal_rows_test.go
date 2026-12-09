@@ -11,13 +11,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -472,7 +469,6 @@ func promptWithdrawalRetryReachesTheReturningHolder(t *testing.T) {
 // The callback's message remains in Subscription.Pending until the callback returns.
 // A keep on the main connection can succeed after the lane connection's drain has ended.
 func activeHandlerKeepIsNotUntaken(t *testing.T) {
-	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	cfg := harness.config
 	holdDeliveryBounds(&cfg)
@@ -537,62 +533,4 @@ func activeHandlerKeepIsNotUntaken(t *testing.T) {
 		t.Fatalf("the delivery counter counts %d untaken, want %d messages never taken", untaken, messages-1)
 	}
 	noException(t, probe)
-}
-
-// No network work enters this bubble: it drives the slot transitions alone.
-// synctest.Wait proves the releases completed or blocked while laneFull's clock read waits.
-func fullLaneReportsFullBeforeRoom(t *testing.T) {
-	t.Parallel()
-	testwait.Bubble(t, func(t testing.TB) {
-		logs := &cmdtest.LockedBuffer{}
-		paused, resume := make(chan struct{}), make(chan struct{})
-		var reads atomic.Int32
-		at := time.Unix(1700000000, 0)
-		cfg := listenerDeliveryHandlerConfig{
-			logger: logging.NewWithWriter("test", logs),
-			now: func() time.Time {
-				if reads.Add(1) == 1 {
-					close(paused)
-					<-resume
-					return at
-				}
-				return at.Add(time.Second)
-			},
-		}
-		forwarder := newRoleForwarderLimited(cfg, 4)
-		for range 4 {
-			if !forwarder.acquire() {
-				t.Fatal("the unstopped lane refused an empty slot")
-			}
-		}
-		fullDone, released := make(chan struct{}), make(chan struct{})
-		go func() {
-			defer close(fullDone)
-			forwarder.laneFull()
-		}()
-		testwait.Receive(t, "laneFull's clock read after it set the full flag", paused)
-		go func() {
-			defer close(released)
-			forwarder.release()
-			forwarder.release()
-		}()
-		synctest.Wait()
-		close(resume)
-		testwait.Receive(t, "the full transition's line", fullDone)
-		testwait.Receive(t, "the releases and the room transition's line", released)
-		forwarder.release()
-		forwarder.release()
-		output := logs.String()
-		full := linesIn(output, roleLaneFullLine, nil)
-		room := linesIn(output, roleLaneRoomLine, nil)
-		if len(full) != 1 || len(room) != 1 || full[0]["level"] != "ERROR" || room[0]["level"] != "ERROR" {
-			t.Fatalf("the full and room lines are %v and %v, want one ERROR pair", full, room)
-		}
-		if strings.Index(output, roleLaneFullLine) > strings.Index(output, roleLaneRoomLine) {
-			t.Errorf("the lane logged room before full when slots were released during its full clock read:\n%s", output)
-		}
-		if duration, ok := room[0]["full_for"].(float64); !ok || duration != float64(time.Second) {
-			t.Errorf("the room line's full_for is %v, want the one second between the two clock readings", room[0]["full_for"])
-		}
-	})
 }

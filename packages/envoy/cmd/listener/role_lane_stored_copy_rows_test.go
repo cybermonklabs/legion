@@ -74,7 +74,7 @@ func TestAWithdrawalMarkPastTheScanBoundStillReachesTheReturningHolderOnce(t *te
 	}
 
 	back := comeBack(t, rig, a, role, message, frame.seq, true)
-	heardOnce(t, back, a+", back with the role", message, item.EventID)
+	heardOnce(t, rig, back, a, role, a+", back with the role", message, item.EventID)
 	if past := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); past != 1 {
 		t.Fatalf("%s's subject holds %d forwards past the withdrawn frame, want 1:\n%s", a, past, rig.harness.logs.String())
 	}
@@ -124,7 +124,7 @@ func TestAHolderWhoseRecordIsLostWhileItKeepsItsClaimReceivesTheMessageOnce(t *t
 	if got := rig.holder(role); got != a {
 		t.Fatalf("the claim of %s names %q, want %s: the row keeps it with A throughout", role, got, a)
 	}
-	got := append(first, framesOf(crashDrain(holder, 2*time.Second), message)...)
+	got := append(first, framesOf(rig.throughHandover(holder, a, role), message)...)
 	if len(got) != 1 {
 		t.Fatalf("%s received the message %d times, want once:\n%s", a, len(got), rig.harness.logs.String())
 	}
@@ -187,7 +187,7 @@ func TestAHolderThatClaimsBackBeforeItsRelayMeetsItsWithdrawnFrameReceivesTheMes
 	rig.claim(rig.mux, a, role)
 	letRelayRead()
 	awaitAcked(t, rig.consumers, a, frame.seq)
-	heardOnce(t, back, a+", back with the role", message, item.EventID)
+	heardOnce(t, rig, back, a, role, a+", back with the role", message, item.EventID)
 	if past := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); past != 1 {
 		t.Fatalf("%s's subject holds %d forwards past the withdrawn frame, want 1:\n%s", a, past, rig.harness.logs.String())
 	}
@@ -240,7 +240,7 @@ func TestAMessageWhoseForwardOnceMoreAtTheStopIsUnknownIsNotKept(t *testing.T) {
 	if got := lost.Load(); got != 2 {
 		t.Fatalf("the lane made %d forwards of the message, want 2: the first and its forward once more at the stop", got)
 	}
-	heardOnce(t, next, "the role's holder "+b, message, item.EventID)
+	heardOnce(t, rig, next, b, role, "the role's holder "+b, message, item.EventID)
 	requireOneCopyOn(t, rig, a, item.EventID, false, "the forward to "+a)
 	if copies := keptCopiesOf(t, rig, role, item.EventID); copies != 1 {
 		t.Fatalf("the kept lane holds %d copies of %s, want the take-over's alone:\n%s", copies, item.EventID, rig.harness.logs.String())
@@ -282,7 +282,7 @@ func TestALaterRefusalOfAMessageWhoseEarlierForwardMayBeStoredSendsNoDeliveryFai
 	forwarder.keepHeldNow()
 	forwarder.settled(t)
 
-	heardOnce(t, holder, "the role's holder "+a, message, item.EventID)
+	heardOnce(t, rig, holder, a, role, "the role's holder "+a, message, item.EventID)
 	if got := forwards.Load(); got != 2 {
 		t.Fatalf("the lane made %d forwards, want 2: the first and its forward once more at the stop", got)
 	}
@@ -343,7 +343,7 @@ func TestADuplicateWhoseWithdrawalReadFailsStaysWithItsHolderWhenTheRoleMoves(t 
 	if code := claimedB.Load(); code != http.StatusOK {
 		t.Fatalf("%s's claim of %s answered %d, want 200", b, role, code)
 	}
-	heardOnce(t, next, "the role's holder "+b, message, item.EventID)
+	heardOnce(t, rig, next, b, role, "the role's holder "+b, message, item.EventID)
 	requireOneCopyOn(t, rig, b, item.EventID, true, "the walk's copy for "+b)
 	if got := forwards.Load(); got != 2 {
 		t.Fatalf("the lane made %d forwards of the message, want 2: both to %s:\n%s", got, a, rig.harness.logs.String())
@@ -379,8 +379,8 @@ func TestAnAcknowledgedForwardWhoseWithdrawalStallsAtTheStopEndsBeforeTheDrainsW
 		return keep(ctx, subject, item, msgID)
 	}
 	real := startRoleForward(harness.client, clock.Real())
-	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
-		wait, err := real(ctx, subject, item, msgID, timeout)
+	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
+		wait, err := real(ctx, subject, item, msgID, timeout, bound)
 		if err != nil || forwards.Add(1) > 1 {
 			return wait, err
 		}
@@ -401,9 +401,8 @@ func TestAnAcknowledgedForwardWhoseWithdrawalStallsAtTheStopEndsBeforeTheDrainsW
 	forwarder.stopHolding()
 	waitEnds := forwarder.keepHeldNow()
 	forwarder.settled(t)
-	ended := time.Now()
-
 	logs := harness.logs.String()
+	ended := terminalLineTime(t, logs, item.EventID)
 	if got := countLogged(logs, hourForwardLine, item.EventID) + endsOf(logs, item.EventID); got != 1 {
 		t.Fatalf("the message ended %d times, want once: forwarded, kept, or the line that it was not:\n%s", got, logs)
 	}

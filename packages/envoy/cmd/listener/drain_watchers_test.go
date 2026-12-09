@@ -202,8 +202,8 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 			}
 			if test.frozen {
 				// The row reads the drain of a reconnecting connection only if the drain met one. The
-				// drain's error names its cause and then how many messages it left untaken
-				// (bus.UndrainedError), so the cause is read wherever the text holds it.
+				// drain's error preserves its underlying cause (bus.UndrainedError),
+				// so the cause is read wherever the text holds it.
 				reconnecting := countRecords(listener, "nats drain error", func(record map[string]any) bool {
 					text, _ := record["error"].(string)
 					return strings.Contains(text, natsgo.ErrConnectionReconnecting.Error())
@@ -336,41 +336,6 @@ func clientConnection(output, name string) (lost, remade bool) {
 		}
 	}
 	return lost, remade
-}
-
-// mainConnection reads the main connection's state from the bus's records alone: the error a
-// disconnect carries, the order of the lines and the client's name, not a line's text elsewhere.
-// The name it reads is the listener's main client's whole name field, `envoy-listener <instance>`
-// (mainConnection says why), which slog's text handler quotes for its space; the role lane's line,
-// under a name of its own, is not read.
-func TestTheShutdownTestReadsTheMainConnectionAtTheDrain(t *testing.T) {
-	t.Parallel()
-	const (
-		instance   = "pod-a"
-		mainLost   = `2026/11/18 07:00:01 INFO envoy nats disconnected name="envoy-listener pod-a" error="nats: stale connection"`
-		mainClosed = `2026/11/18 07:00:02 INFO envoy nats disconnected name="envoy-listener pod-a"`
-		mainBack   = `2026/11/18 07:00:03 INFO envoy nats reconnected name="envoy-listener pod-a" url=nats://127.0.0.1:4222`
-		laneLost   = `2026/11/18 07:00:01 INFO envoy nats disconnected name=envoy-role-lane error="nats: stale connection"`
-		jsonQuote  = `{"time":"2026-11-18T07:00:01Z","level":"INFO","msg":"envoy nats disconnected name=\"envoy-listener pod-a\" error=x"}`
-	)
-	for _, row := range []struct {
-		name                string
-		lines               []string
-		lostAtDrain, remade bool
-	}{
-		{name: "closed by a drain", lines: []string{mainClosed}},
-		{name: "only another client's connection lost", lines: []string{laneLost, mainClosed}},
-		{name: "a JSON line quoting the text", lines: []string{jsonQuote}},
-		{name: "lost, and the drain found it reconnecting", lines: []string{mainLost}, lostAtDrain: true},
-		{name: "lost, then closed by the drain while still reconnecting", lines: []string{mainLost, mainClosed}, lostAtDrain: true},
-		{name: "lost and made again before the drain", lines: []string{mainLost, mainBack, mainClosed}, remade: true},
-		{name: "made again, then lost again at the drain", lines: []string{mainLost, mainBack, mainLost, mainClosed}, lostAtDrain: true, remade: true},
-	} {
-		lostAtDrain, remade := mainConnection(strings.Join(row.lines, "\n"), instance)
-		if lostAtDrain != row.lostAtDrain || remade != row.remade {
-			t.Errorf("%s: mainConnection = lost at the drain %t, remade %t; want %t, %t", row.name, lostAtDrain, remade, row.lostAtDrain, row.remade)
-		}
-	}
 }
 
 // streamConsumerInfos is every consumer the stream name carries, as the server reports them

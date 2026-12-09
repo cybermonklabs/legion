@@ -72,7 +72,7 @@ func (r pinRig) deleteClaim(t *testing.T) {
 
 // deliver hands one role message to the lane through forward and waits until the lane holds
 // nothing, returning the message.
-func (r pinRig) deliver(t *testing.T, eventID string, forward func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error)) contracts.Envelope {
+func (r pinRig) deliver(t *testing.T, eventID string, forward func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error)) contracts.Envelope {
 	t.Helper()
 	cfg := r.harness.config
 	cfg.forwardRole = forward
@@ -98,14 +98,14 @@ func (r pinRig) streamOf(t *testing.T) *crashRig {
 // forwardNotSentFirst is the listener's own forward (startRoleForward), except that the first
 // forward is made with its window already spent, so it leaves nothing on the wire and fails with
 // the window error a forward the process stalled before its publish meets; before runs first.
-func forwardNotSentFirst(client *bus.Client, forwards *atomic.Int32, before func()) func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
+func forwardNotSentFirst(client *bus.Client, forwards *atomic.Int32, before func()) func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
 	real := startRoleForward(client, clock.Real())
-	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
 		if forwards.Add(1) == 1 {
 			before()
-			return real(ctx, subject, item, msgID, 0)
+			return real(ctx, subject, item, msgID, 0, bound)
 		}
-		return real(ctx, subject, item, msgID, timeout)
+		return real(ctx, subject, item, msgID, timeout, bound)
 	}
 }
 
@@ -180,7 +180,7 @@ func TestTheHoldOfAForwardWhoseWindowEndedBeforeItsPublishSaysSo(t *testing.T) {
 
 	lateWindow := newPinRig(t, "pin-window-text", "ses_pin_window_text")
 	var lateForwards atomic.Int32
-	item = lateWindow.deliver(t, "pin-window-text", func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
+	item = lateWindow.deliver(t, "pin-window-text", func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
 		if lateForwards.Add(1) > 1 {
 			return func() (bus.StoredAck, error) { return bus.StoredAck{}, nil }, nil
 		}

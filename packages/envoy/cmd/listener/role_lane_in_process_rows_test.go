@@ -18,10 +18,10 @@ import (
 // of the same Nats-Msg-Id and its call then ended (publishPastInProcess). ended is that error:
 // a resend that left nothing on the wire, or a context that ended while waiting after the last
 // refusal. after runs between the store and that report.
-func forwardEndingInProcessFirst(client *bus.Client, forwards *atomic.Int32, ended error, after func()) func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
+func forwardEndingInProcessFirst(client *bus.Client, forwards *atomic.Int32, ended error, after func()) func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
 	real := startRoleForward(client, clock.Real())
-	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
-		wait, err := real(ctx, subject, item, msgID, timeout)
+	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, bound holdBound) (func() (bus.StoredAck, error), error) {
+		wait, err := real(ctx, subject, item, msgID, timeout, bound)
 		if err != nil {
 			return nil, err
 		}

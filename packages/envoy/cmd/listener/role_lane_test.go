@@ -50,7 +50,7 @@ func TestRoleLaneForwarderPublishesEachHoldersForwardsInOrderWithoutWaitingForOu
 	published := map[string][]string{}
 	var settled atomic.Int32
 	cfg := harness.config
-	cfg.forwardRole = func(_ context.Context, subject string, item contracts.Envelope, _ string, _ time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(_ context.Context, subject string, item contracts.Envelope, _ string, _ time.Duration, _ holdBound) (func() (bus.StoredAck, error), error) {
 		mu.Lock()
 		published[subject] = append(published[subject], item.EventID)
 		mu.Unlock()
@@ -182,7 +182,7 @@ func holderRegistration(sessionID string) string {
 // run last in, first out) and no renewal is posted to a listener being stopped. A renewal that
 // fails is reported with t.Errorf, naming the session and the error, unless the cleanup has
 // stopped the loop, which is then what ended the renewal's request.
-func keepRegistered(t *testing.T, listener *listenerProcess, sessionID string) {
+func keepRegistered(t *testing.T, listener *listenerProcess, sessionID string) func() {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -201,12 +201,13 @@ func keepRegistered(t *testing.T, listener *listenerProcess, sessionID string) {
 			}
 		}
 	}()
-	t.Cleanup(func() {
+	finish := sync.OnceFunc(func() {
 		stop()
-		// Cancellation ends its ticker wait and any in-flight HTTP request.
-		// Join that goroutine even after a gathering wait spent the test context.
+		// Join even after a gathering wait spent the test context.
 		<-done
 	})
+	t.Cleanup(finish)
+	return finish
 }
 
 // renewRegistration posts sessionID's registration (holderRegistration) to listener's

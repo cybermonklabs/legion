@@ -49,9 +49,11 @@ type stopRig struct {
 	client    *bus.Client
 	publisher *natsgo.Conn
 
-	mu         sync.Mutex
-	relayed    map[string]map[string]int
-	exceptions [][]byte
+	mu                sync.Mutex
+	relayed           map[string]map[string]int
+	exceptions        [][]byte
+	exceptionBarriers chan string
+	stopRenew         func()
 }
 
 // newStopRig starts a listener process as machine behind a stall proxy, with env added to its
@@ -59,17 +61,22 @@ type stopRig struct {
 func newStopRig(t *testing.T, machine string, env []string, claimed bool) *stopRig {
 	t.Helper()
 	uri := testnats.URL(t)
-	r := &stopRig{t: t, uri: uri, proxy: startStallProxy(t, uri), relayed: map[string]map[string]int{}}
+	r := &stopRig{t: t, uri: uri, proxy: startStallProxy(t, uri), relayed: map[string]map[string]int{}, exceptionBarriers: make(chan string, 1)}
 	r.standIn = startBurstStandIn(t, uri, 8*stopRowMessages)
 	r.listener = startRoleLaneListeners(t, r.proxy.url, env, machine)[0]
 	r.role = machine + "-" + id.New()
 	if claimed {
 		r.holder = claimRoleThrough(t, r.listener, r.role)
+		r.stopRenew = keepRegistered(t, r.listener, r.holder)
 	}
 	r.client = connectPublisher(t, uri)
 	r.publisher = testnats.Connect(t, uri)
 	t.Cleanup(r.publisher.Close)
 	exceptions, err := r.client.Conn.Subscribe(bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+">", func(msg *natsgo.Msg) {
+		if marker := msg.Header.Get("X-Test-Exception-Barrier"); marker != "" {
+			r.exceptionBarriers <- marker
+			return
+		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.exceptions = append(r.exceptions, msg.Data)
@@ -149,6 +156,9 @@ func (r *stopRig) awaitHeld(items []contracts.Envelope) map[string]map[string]an
 // its output.
 func (r *stopRig) stop() string {
 	r.t.Helper()
+	if r.stopRenew != nil {
+		r.stopRenew()
+	}
 	r.listener.Terminate(r.t)
 	r.listener.WaitExit(r.t, "SIGTERM")
 	output := r.listener.Output.String()
@@ -227,53 +237,24 @@ func (r *stopRig) relayedTo(sessionID, eventID string) int {
 	return r.relayed[sessionID][eventID]
 }
 
-// publishedExceptions is every delivery exception the listener published, read once the
-// listener has exited and a round trip of the rig's own connection has come back, so each one the
-// server routed before it is in.
-func (r *stopRig) publishedExceptions() []daemonReadException {
+// publishedExceptions waits for a marker on the same callback subscription after
+// the listener exits. A flush alone cannot order completion of that callback.
+func (r *stopRig) publishedExceptions() [][]byte {
 	r.t.Helper()
+	marker := id.New()
+	msg := &natsgo.Msg{Subject: bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + r.role, Data: []byte(marker), Header: natsgo.Header{"X-Test-Exception-Barrier": {marker}}}
+	if err := r.client.Conn.PublishMsg(msg); err != nil {
+		r.t.Fatal(err)
+	}
 	if err := r.client.Conn.FlushWithContext(testwait.Context(r.t)); err != nil {
-		r.t.Fatalf("flush the exception subscription: %v", err)
+		r.t.Fatal(err)
+	}
+	if got := testwait.Receive(r.t, "the exception callback to read its post-exit marker", r.exceptionBarriers); got != marker {
+		r.t.Fatalf("exception callback barrier=%q, want %q", got, marker)
 	}
 	r.mu.Lock()
-	raw := append([][]byte(nil), r.exceptions...)
-	r.mu.Unlock()
-	read := make([]daemonReadException, len(raw))
-	for i, data := range raw {
-		read[i] = readExceptionAsTheDaemonDoes(r.t, data)
-	}
-	return read
-}
-
-// daemonReadException is what the Legion daemon's notice consumer reads of one delivery exception
-// (roleLaneException, packages/daemon/internal/daemon/notice_exceptions.go).
-type daemonReadException struct {
-	eventID, originalTopic, reason, dedupeKey string
-}
-
-// readExceptionAsTheDaemonDoes decodes data as the Legion daemon's notice consumer does (rehold):
-// an envelope the listener sent, source envoy with an event id, whose payload decodes to the
-// exception and names a reason, and fails the row on one that consumer would refuse as malformed.
-func readExceptionAsTheDaemonDoes(t *testing.T, data []byte) daemonReadException {
-	t.Helper()
-	var envelope struct {
-		EventID string `json:"event_id"`
-		Source  string `json:"source"`
-		Payload string `json:"payload"`
-	}
-	if err := json.Unmarshal(data, &envelope); err != nil || envelope.Source != "envoy" || strings.TrimSpace(envelope.EventID) == "" {
-		t.Fatalf("a delivery exception the daemon's consumer refuses as malformed: envelope %q from source %q (%v): %s", envelope.EventID, envelope.Source, err, data)
-	}
-	var exception struct {
-		OriginalTopic string `json:"original_topic"`
-		EventID       string `json:"event_id"`
-		Reason        string `json:"reason"`
-		DedupeKey     string `json:"dedupe_key"`
-	}
-	if err := json.Unmarshal([]byte(envelope.Payload), &exception); err != nil || exception.Reason == "" {
-		t.Fatalf("a delivery exception the daemon's consumer refuses as malformed: payload of %s (%v): %s", envelope.EventID, err, envelope.Payload)
-	}
-	return daemonReadException{eventID: exception.EventID, originalTopic: exception.OriginalTopic, reason: exception.Reason, dedupeKey: exception.DedupeKey}
+	defer r.mu.Unlock()
+	return append([][]byte(nil), r.exceptions...)
 }
 
 // noStopRuleCounts fails the row when the stopped listener counted any end under the stop rule.
@@ -314,7 +295,22 @@ func TestAListenerProcessStoppedWhileItHoldsRoleMessagesKeepsOrForwardsEach(t *t
 	// Not parallel: each held message ends under the stop's 1.75 s deadline (roleForwarder.keepBy), which listener processes beside it would spend.
 	r := newStopRig(t, "stop-holds", nil, true)
 	var lifted atomic.Bool
+	var passed atomic.Int32
+	var attemptsMu sync.Mutex
+	attempts := map[string]int{}
+	r.proxy.onRoleUnsubscribe(func() { lifted.Store(true) })
 	r.proxy.stallWith(func(op natsClientOp) stallAct {
+		if r.toHolder(op) {
+			var item contracts.Envelope
+			if json.Unmarshal(op.body(), &item) == nil {
+				attemptsMu.Lock()
+				attempts[item.EventID]++
+				attemptsMu.Unlock()
+			}
+			if lifted.Load() {
+				passed.Add(1)
+			}
+		}
 		if r.toHolder(op) && !lifted.Load() {
 			return stallSwallow
 		}
@@ -323,8 +319,27 @@ func TestAListenerProcessStoppedWhileItHoldsRoleMessagesKeepsOrForwardsEach(t *t
 	items := r.messages(stopRowMessages)
 	r.publish(items)
 	r.awaitHeld(items)
+	attemptsMu.Lock()
+	before := make(map[string]int, len(attempts))
+	for event, count := range attempts {
+		before[event] = count
+	}
+	attemptsMu.Unlock()
+	testwait.Until(t, "r3_stop_unsub: one further proxy-observed attempt of every held message before SIGTERM", func() (int, bool) {
+		attemptsMu.Lock()
+		defer attemptsMu.Unlock()
+		seen := 0
+		for _, item := range items {
+			if attempts[item.EventID] > before[item.EventID] {
+				seen++
+			}
+		}
+		return seen, seen == len(items)
+	})
+	if n := passed.Load(); n != 0 {
+		t.Fatalf("r3_stop_unsub: %d forwards passed before SIGTERM, want zero", n)
+	}
 
-	lifted.Store(true)
 	output := r.stop()
 
 	for _, item := range items {
@@ -377,11 +392,12 @@ func TestAListenerProcessStoppedWithAFullStreamEndsEachKnownUnstoredMessageUnder
 	}
 	exceptions := r.publishedExceptions()
 	excepted := map[string]int{}
-	for _, exception := range exceptions {
-		if exception.reason != "delivery_failed" || exception.originalTopic != contracts.RoleTopicPrefix+r.role {
-			t.Fatalf("an exception names reason %q and topic %q, want delivery_failed on %s", exception.reason, exception.originalTopic, contracts.RoleTopicPrefix+r.role)
+	for _, raw := range exceptions {
+		exception := assertStopExceptionFixtureShape(t, raw)
+		if exception.Reason != "delivery_failed" || exception.OriginalTopic != contracts.RoleTopicPrefix+r.role {
+			t.Fatalf("an exception names reason %q and topic %q, want delivery_failed on %s", exception.Reason, exception.OriginalTopic, contracts.RoleTopicPrefix+r.role)
 		}
-		excepted[exception.eventID]++
+		excepted[exception.EventID]++
 	}
 	for _, item := range items {
 		if excepted[item.EventID] != 1 {
@@ -422,6 +438,7 @@ func TestAListenerProcessStoppedWhileAForwardsOutcomeIsUnknownSendsNoDeliveryFai
 		return relayed, relayed >= 1
 	})
 
+	r.relayBarrier(r.holder)
 	output := r.stop()
 
 	kept, forwarded, stopRule := r.endsOf(unknown)
@@ -505,6 +522,7 @@ func TestAListenerProcessStoppedWhileAKeepsOutcomeIsUnknownSendsNoDeliveryFailed
 
 	next := startRoleLaneListeners(t, r.uri, nil, "stop-keep-unknown-next")[0]
 	nextHolder := claimRoleThrough(t, next, r.role)
+	keepRegistered(t, next, nextHolder)
 	testwait.Until(t, fmt.Sprintf("the next holder's relay to deliver each of the %d kept copies", stopRowMessages), func() (int, bool) {
 		delivered := 0
 		for _, item := range items {
@@ -514,6 +532,7 @@ func TestAListenerProcessStoppedWhileAKeepsOutcomeIsUnknownSendsNoDeliveryFailed
 		}
 		return delivered, delivered == stopRowMessages
 	})
+	r.relayBarrier(nextHolder)
 	if stored := storedOnSubjects(t, r.client, contracts.LegacyAgentSubject(nextHolder), nextHolder); stored != stopRowMessages {
 		t.Errorf("the next holder's subject holds %d copies, want one of each of the %d kept", stored, stopRowMessages)
 	}
@@ -593,4 +612,19 @@ func TestAListenerProcessStoppedWithRoleMessagesItsDrainLeavesUntakenCountsThem(
 	if exceptions := r.publishedExceptions(); len(exceptions) != 0 {
 		t.Fatalf("the listener published %d delivery exceptions, want none: %v", len(exceptions), exceptions)
 	}
+}
+
+func (r *stopRig) relayBarrier(sessionID string) {
+	r.t.Helper()
+	subject := contracts.LegacyAgentSubject(sessionID)
+	marker := newEnvelope("agent", subject, "a consumer delivery marker")
+	ack, err := r.client.PublishStoredAck(testwait.Context(r.t), subject, marker, marker.EventID)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	testwait.Until(r.t, "the real session consumer to relay its stored marker", func() (int, bool) {
+		n := r.relayedTo(sessionID, marker.EventID)
+		return n, n == 1
+	})
+	awaitAcked(r.t, observeConsumers(r.t, r.uri), sessionID, ack.Sequence)
 }

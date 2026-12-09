@@ -17,13 +17,12 @@
   Set `LEGION_TEST_PG_DSN` to that loopback test server, with permission to create and drop databases, and `TMPDIR` to the Job's scratch volume.
   Needs `go`, `bun`, `curl`, `jq`, `flock`, `python3` with libpq, GNU coreutils, and download access for the Go and Bun dependencies.
   The script builds the listener and e2e Go driver from the checkout and installs the checkout's pinned `nats-server`; `ROLE_PUBLISH_NATS_BIN` may name an already built copy.
-  The NATS client and monitoring ports, the fault proxy, the control service and both listener HTTP sockets are kernel-chosen ports bound on loopback.
-  The three NATS route ports are picked unanswered below the kernel's ephemeral range, since every cluster member must name every route at its start.
+  The NATS client, route and monitoring ports, the three route fronts (`dev-airlock-stands front`), the fault proxy, the control service and both listener HTTP sockets are kernel-chosen ports bound on loopback.
+  Each NATS member listens for routes on `127.0.0.1:-1`, reports its port in its log, and has its pre-bound front pointed at that port, while naming all three fronts in `routes`.
   The open listener starts once every NATS member shows each stream the listener's start made, with its leader and its three members (`listener-streams.txt` in the evidence).
   The control service registers again on a 503 naming `consumer_error`, `no_grant` or `consumer_limit` or with `Retry-After`, after envoy-client's 250 ms pause, for one live window or to its deadline.
   No Docker, model credential, shared NATS server or live sessions database is used.
   `ROLE_PUBLISH_WORK` may name the run's build scratch (binaries, NATS stores, configs), `ROLE_PUBLISH_EVIDENCE` its logs and verdicts alone (default `ROLE_PUBLISH_WORK/evidence`), so a Job uploads the evidence without the build scratch, and `ROLE_PUBLISH_GO_LOCK` its Go lock.
   Every Go build takes that lock with `GOGC=20`, `GOMAXPROCS=2`, `-p 1`, `-gcflags='all=-N -l -dwarf=false'` and `-ldflags='-w -s'`, and each daemon driver holds it for its whole `go test` run.
   The script keeps its evidence under `ROLE_PUBLISH_EVIDENCE`, preserves every test command's exit status, requires each named test's verdict and prints one verdict per case and publisher.
-  `--nats-only` boots the three-server cluster, proves its meta group formed, and stops it, with no Go build, Bun or PostgreSQL when `ROLE_PUBLISH_NATS_BIN` names a `nats-server`.
   It exits 0 only when every live row and the four contract tests pass.

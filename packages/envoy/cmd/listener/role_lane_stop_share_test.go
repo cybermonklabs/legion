@@ -27,7 +27,7 @@ func TestAPinnedMessageTheStopLeavesNoTimeToForwardEndsAtOnceUnderTheStopRule(t 
 	entered, release := make(chan struct{}), make(chan struct{})
 	var forwards atomic.Int32
 	cfg := harness.config
-	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
 		if forwards.Add(1) > 1 {
 			return func() (bus.StoredAck, error) { return bus.StoredAck{}, nil }, nil
 		}

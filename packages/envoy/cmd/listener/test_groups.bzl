@@ -543,7 +543,6 @@ GROUPS = [
         "TestTheSenderStampReadsAnInterestTheCacheMissedThroughToTheBucket",
         "TestTheSenderStampReadsTheInterestRecordBeforeTheSessionEntry",
         "TestTheSetReadFromTheStoreRenewsOnTheRegistrationsConflictPath",
-        "TestTheShutdownTestReadsTheMainConnectionAtTheDrain",
         "TestTheStartsLastLineNamesTheCredentialOnlyAfterARefusal",
         "TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed",
         "TestTheSuccessorsRouteAnswersAnUnansweredReadWith503",

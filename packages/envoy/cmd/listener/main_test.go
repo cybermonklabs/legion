@@ -3619,7 +3619,7 @@ func newBoundRig(t *testing.T, harness listenerDeliveryHarness, role, holder str
 	rig := &boundRig{harness: harness, role: role, now: clocktest.New(took), waits: clocktest.New(took), took: took}
 	cfg := harness.config
 	cfg.now, cfg.clock = rig.now.Now, rig.waits
-	cfg.forwardRole = func(_ context.Context, _ string, _ contracts.Envelope, _ string, window time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(_ context.Context, _ string, _ contracts.Envelope, _ string, window time.Duration, _ holdBound) (func() (bus.StoredAck, error), error) {
 		rig.mu.Lock()
 		rig.forwards = append(rig.forwards, boundForward{at: rig.now.Now(), window: window})
 		forwards := len(rig.forwards)
@@ -3790,6 +3790,7 @@ func TestListenerDeliveryHandler_TheLaneHandlerWaitsForASlotWhileEveryOneIsHeld(
 		return nil
 	})
 	forwarder := newRoleForwarderLimited(cfg, limit)
+	cleanupRoleForwarder(t, forwarder)
 	cfg.roleForwards = forwarder
 	handler := coreNATSDeliveryHandler(cfg)
 	items := make([]contracts.Envelope, limit+1)
@@ -3986,6 +3987,8 @@ func TestListenerDeliveryHandler_RoleForwardDedupeSkipsCapabilityRecheckOnRedeli
 // (startRoleForward), so none is reported receipt_timeout.
 func TestListenerDeliveryHandler_RoleForwardFailureEndsOnlyUnderARule(t *testing.T) {
 	t.Parallel()
+	t.Run("pinned_settlement_retains_earlier_provenance", func(t *testing.T) { pinnedCaptureReadRetainsEarlierProvenance(t, false) })
+	t.Run("pinned_stop_retains_earlier_provenance", func(t *testing.T) { pinnedCaptureReadRetainsEarlierProvenance(t, true) })
 	noResponders := fmt.Errorf("%w: %w", bus.ErrForwardNotStored, natsgo.ErrNoResponders)
 	cases := []struct {
 		name       string
@@ -4018,6 +4021,8 @@ func TestListenerDeliveryHandler_RoleForwardFailureEndsOnlyUnderARule(t *testing
 		{"a refused envelope", fmt.Errorf("forward: %w", bus.ErrRefused), false, true},
 		{"a denied subject", fmt.Errorf("forward: %w", bus.ErrPublishDenied), false, true},
 		{"an earlier attempt in process followed by a denied resend", fmt.Errorf("%w: %w", errEarlierAttemptInProcess, bus.ErrPublishDenied), false, false},
+		{"earlier_in_process_uncaptured_no_responders", fmt.Errorf("%w: %w", errEarlierAttemptInProcess, noResponders), true, false},
+		{"earlier_in_process_uncaptured_zero_sequence", fmt.Errorf("%w: %w: %w", errEarlierAttemptInProcess, bus.ErrForwardNotStored, bus.ErrDuplicateWithoutSequence), true, false},
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4082,6 +4087,9 @@ func TestListenerDeliveryHandler_RoleForwardFailureEndsOnlyUnderARule(t *testing
 					t.Fatalf("want one forwarded line for the resend and still the one failed line:\n%s", logs)
 				}
 			} else {
+				if countLogged(logs, roleHeldLine, item.EventID) != 1 || countLogged(logs, "listener role forward failed", item.EventID) != 0 {
+					t.Fatalf("%s: the lane must hold the possible earlier copy without a failed-forward end:\n%s", tc.name, logs)
+				}
 				noException(t, probe)
 				if got := forwards.Load(); got != 2 {
 					t.Fatalf("forward attempts = %d, want 2: the held message is forwarded again", got)
@@ -4702,7 +4710,24 @@ func durableTestHandler(t *testing.T, cfg listenerDeliveryHandlerConfig) natsgo.
 // overrode, so its forwards go through that seam.
 func wireTestRoleForwarder(t *testing.T, cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {
 	t.Helper()
-	return wireRoleForwarder(cfg)
+	cfg = wireRoleForwarder(cfg)
+	cleanupRoleForwarder(t, cfg.roleForwards)
+	return cfg
+}
+
+// cleanupRoleForwarder stops holding, releases parked settlement, and joins owned
+// work before the enclosing rig closes, including on a failed test path.
+func cleanupRoleForwarder(t *testing.T, f *roleForwarder) {
+	t.Helper()
+	t.Cleanup(func() {
+		f.stopHolding()
+		f.keepHeldNow()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if !f.wait(ctx) {
+			t.Errorf("test role forwarder cleanup left %d outstanding messages", f.outstanding())
+		}
+	})
 }
 
 // settled waits until every forward the forwarder holds has been reported: a test reads what a
@@ -4762,8 +4787,8 @@ func (h listenerDeliveryHarness) registerConsumerTarget(t *testing.T, sessionID,
 // inlineForward is a role forward seam (listenerDeliveryHandlerConfig.forwardRole) whose publish
 // always succeeds and whose wait is forward: a test that stands in for the stream's answer. It
 // reads no context, so a stop does not cut it; a row about the stop writes its own seam.
-func inlineForward(forward func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) error) func(context.Context, string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
-	return func(_ context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+func inlineForward(forward func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) error) func(context.Context, string, contracts.Envelope, string, time.Duration, holdBound) (func() (bus.StoredAck, error), error) {
+	return func(_ context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, _ holdBound) (func() (bus.StoredAck, error), error) {
 		return func() (bus.StoredAck, error) { return bus.StoredAck{}, forward(subject, item, msgID, timeout) }, nil
 	}
 }

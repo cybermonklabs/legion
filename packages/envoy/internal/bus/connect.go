@@ -339,9 +339,9 @@ type connectCallbacks struct {
 	// client keeps written with the close, so a failed start that waits for the close also waits on
 	// written for the close's lines (closeSettled).
 	closed func(*nats.Conn, <-chan struct{})
-	// asyncErr, when not nil, takes each error the connection reports on its own, once that error's
-	// line is handed to the writer (Client.onAsyncError).
-	asyncErr func(*nats.Conn, error)
+	// asyncErr records an error before logging and can suppress a terminal
+	// role-channel slow-consumer incident. Other errors remain visible.
+	asyncErr func(*nats.Conn, *nats.Subscription, error) bool
 	// state, when not nil, is told at each of those events whether the connection is connected: a
 	// connect or a reconnect reports it up, a disconnect or a close reports it down. It is what a
 	// client keeps its lock-free connected flag by (Client.noteConnection), since nats.go holds
@@ -485,6 +485,9 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		lines.handClose(written, slog.LevelInfo, "envoy nats connection closed", slog.String("name", name))
 	}
 	opts.AsyncErrorCB = func(nc *nats.Conn, sub *nats.Subscription, err error) {
+		if callbacks.asyncErr != nil && !callbacks.asyncErr(nc, sub, err) {
+			return
+		}
 		if sub == nil && handshakeReadFailed(err) && handshaking(nc) {
 			// A reconnect's CONNECT and PING handshake whose reply the client cannot read - a
 			// server that closes the connection (a server restarting, or one that accepted the dial
@@ -497,9 +500,6 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 			// when the callback runs, and every other async error, the same read error on a
 			// connected connection included, stays an ERROR.
 			reconnectAttemptFailed(err)
-			if callbacks.asyncErr != nil {
-				callbacks.asyncErr(nc, err)
-			}
 			return
 		}
 		level := slog.LevelError
@@ -519,9 +519,6 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 			lines.hand(level, "envoy nats async error", slog.String("name", name), slog.String("subject", sub.Subject), slog.String("error", natsconn.ConnectionClass(err)))
 		} else {
 			lines.hand(level, "envoy nats async error", slog.String("name", name), slog.String("error", natsconn.ConnectionClass(err)))
-		}
-		if callbacks.asyncErr != nil {
-			callbacks.asyncErr(nc, err)
 		}
 	}
 	return opts

@@ -31,9 +31,9 @@ const (
 	// possible, so its holder, or the role's next one, may still read it: it publishes no
 	// exception, since a delivery_failed would tell its sender a message is lost that may not be.
 	roleStopUnknownStatus = "stop_unknown"
-	// roleStopUntakenStatus: a message the drain left in the lane's subscription, counted by the
-	// drain's count of them (bus.UndrainedError.Pending), which names none, so no exception can
-	// name it either.
+	// roleStopUntakenStatus: an accepted role message left untaken in the lane's owned receive
+	// channel and FIFO at the drain's terminal cut (bus.RoleLaneDrain.Untaken), excluding any
+	// worker-owned running callback; nothing names it, so no exception is published.
 	roleStopUntakenStatus = "stop_untaken"
 )
 
