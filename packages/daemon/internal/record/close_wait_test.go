@@ -17,8 +17,10 @@ import (
 
 // The commits the close's facts name: the issue's newest merge (cwMergeSHA, the merge commit of
 // pull request 7, whose final reviewed head is cwMergeHead), an earlier merge of the same issue,
-// the merge commit of the pull request that landed an integration branch on main, and the head of
-// another pull request of the issue that is still open.
+// the merge commit of the pull request that landed an integration branch on main, the head of
+// another pull request of the issue that is still open, and a later merge on main whose history
+// holds the newest merge (cwLaterSHA, the merge commit of an independent repair whose final head
+// is cwRepairHead).
 const (
 	cwRepo        = "acme/widgets"
 	cwLinkedRepo  = "acme/infra"
@@ -27,6 +29,8 @@ const (
 	cwLandingSHA  = "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"
 	cwMergeHead   = "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
 	cwOtherHead   = "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+	cwLaterSHA    = "6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f"
+	cwRepairHead  = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
 	cwArtifact    = "art-verification"
 	cwGeneration  = uint64(2)
 	cwReleasePost = "c-release-post-is-up"
@@ -196,21 +200,25 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 		return passing(CheckReadAnswer{Results: cwResults(check),
 			Approval: cwApproval([]dispatch.DocumentBlock{cwBlock("c-after", approvedMarks)}, []dispatch.DocumentBlock{cwBlock("c-after", currentMarks)})})
 	}
-	// summarized is answer beside an architect's handoff summary "done" in the issue's log, which
-	// the stored read carries as one more key no reader of the close takes.
-	summarized := func(answer CheckReadAnswer) CloseFacts {
-		facts := passing(answer)
+	// planted is facts whose stored answer also holds value under key. It writes the key into the
+	// answer's raw JSON, as the stored read keeps it, so a row needs no Go field for the key.
+	planted := func(facts CloseFacts, key string, value any) CloseFacts {
 		var raw map[string]any
 		if err := json.Unmarshal(facts.Read.Answer, &raw); err != nil {
 			t.Fatalf("decode the read's answer: %v", err)
 		}
-		raw["log"] = []map[string]string{{"kind": "handoff", "role": "architect", "summary": "done"}}
+		raw[key] = value
 		encoded, err := json.Marshal(raw)
 		if err != nil {
 			t.Fatalf("encode the read's answer: %v", err)
 		}
 		facts.Read.Answer = encoded
 		return facts
+	}
+	// summarized is answer beside an architect's handoff summary "done" in the issue's log, which
+	// the stored read carries as one more key no reader of the close takes.
+	summarized := func(answer CheckReadAnswer) CloseFacts {
+		return planted(passing(answer), "log", []map[string]string{{"kind": "handoff", "role": "architect", "summary": "done"}})
 	}
 	withdrawn, merged := cwEntered.Add(10*time.Minute), cwEntered.Add(20*time.Minute)
 	linkedMerge := cwMerge()
@@ -221,6 +229,30 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 	// current deploy of more than one program in the issue's repository.
 	live := cwAfterMerge("c-live", cwStands(dispatch.PassStandsUnknown, dispatch.PassStandsReasonProgramNotNamed))
 	live.Subject = dispatch.CheckSubjectProduction
+	// ancestry is one proof that the close read stores under the answer's key merge_ancestry: a
+	// directed comparison in repo found that basisMerge, a merge on the base branch base, holds
+	// recordedMerge in its history.
+	ancestry := func(repo, base, recordedMerge, basisMerge string) map[string]any {
+		return map[string]any{"repo": repo, "base": base, "recorded_merge": recordedMerge, "basis_merge": basisMerge}
+	}
+	// proved is answer as passing reads it, with proofs under merge_ancestry. A row writes each
+	// proof as raw JSON, so it names no field of the answer's type.
+	proved := func(answer CheckReadAnswer, proofs ...map[string]any) CloseFacts {
+		return planted(passing(answer), "merge_ancestry", proofs)
+	}
+	// bound is the proof that the later merge holds the newest merge, bound to the newest merge's
+	// repository and base branch, its commit and the later merge commit.
+	bound := ancestry(cwRepo, "main", cwMergeSHA, cwLaterSHA)
+	// afterLater is an after_merge check compared with main at the later merge.
+	afterLater := func(id string, stands dispatch.PassStands) dispatch.CheckBlock {
+		return cwCheck(id, dispatch.CheckAfterMerge, stands, cwBranch("main", cwLaterSHA))
+	}
+	// repaired is a read whose before_merge check has one subject: the final head of the
+	// independent repair, where the check passes. Its read at the newest merge's own final head
+	// (atPrimaryHead) holds no result for the check.
+	atPrimaryHead := cwResults(cwCheck("c-before", dispatch.CheckBeforeMerge, cwNoResult, dispatch.CheckBasis{Kind: dispatch.CheckBasisNamed, Commit: cwMergeHead}))
+	repaired := CheckReadAnswer{Results: cwResults(cwBeforeMerge("c-before", cwSubject(cwRepairHead, 12, true, dispatch.PassStandsYes, "", "r-repair"))),
+		AtMergeHead: &atPrimaryHead}
 
 	for _, tc := range []struct {
 		name  string
@@ -398,6 +430,123 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 					Text: "Reopened after an early close: the export drops its header", Role: "person", ReportedAt: cwEntered}}
 			}),
 			want: CloseWait{Requests: []string{"44"}}},
+		// Each row from C01 on holds the close to a basis that can name a later merge on the newest
+		// merge's base branch. An after_merge check counts at such a basis only where the stored
+		// answer holds a proof under merge_ancestry that binds the newest merge's repository, base
+		// branch and commit to the basis's merge commit. A basis at the newest merge needs no proof,
+		// and a check of another class takes none.
+		//
+		// C01: the basis names the newest merge, and the read holds no proof. The check counts.
+		{name: "C01_exact_merge_without_proof", facts: passing(oneCheck(cwAfterMerge("c-after", cwPass)))},
+		// C02: the basis of c-after names the repository and the merge commit in capitals, and it
+		// counts. The basis of c-branch names the base branch Main, which is not main, so no basis of
+		// that check is on the merge's base branch.
+		{name: "C02_repository_and_sha_case_preserved",
+			facts: passing(CheckReadAnswer{Results: cwResults(
+				cwCheck("c-after", dispatch.CheckAfterMerge, cwFail, cwLinkedBranch(strings.ToUpper(cwRepo), "main", strings.ToUpper(cwMergeSHA))),
+				cwCheck("c-branch", dispatch.CheckAfterMerge, cwPass, cwBranch("Main", cwMergeSHA)),
+			)}),
+			want: CloseWait{Checks: []CheckWait{{Check: "c-after", State: CheckStateFail, Answer: dispatch.PassStandsNo,
+				Reason: dispatch.PassStandsReasonFail, Result: "r-fail", Commit: cwMergeSHA}}, Unread: true}},
+		// C03: a basis that names no repository is of the issue's own, which is the merge's. The
+		// close reads the first basis of that repository on main. The basis of c-after counts at the
+		// newest merge, after a basis of another repository. The basis of c-hidden names an earlier
+		// merge with no proof, so that check does not count, although a later basis of the issue's
+		// repository holds the bound proof.
+		{name: "C03_omitted_basis_repository_fallback",
+			facts: proved(CheckReadAnswer{Results: cwResults(
+				cwCheck("c-after", dispatch.CheckAfterMerge, cwFail, cwLinkedBranch(cwLinkedRepo, "main", cwEarlierSHA), cwBranch("main", cwMergeSHA)),
+				cwCheck("c-hidden", dispatch.CheckAfterMerge, cwPass, cwBranch("main", cwEarlierSHA), cwLinkedBranch(cwRepo, "main", cwLaterSHA)),
+			)}, bound),
+			want: CloseWait{Checks: []CheckWait{{Check: "c-after", State: CheckStateFail, Answer: dispatch.PassStandsNo,
+				Reason: dispatch.PassStandsReasonFail, Result: "r-fail", Commit: cwMergeSHA}}, Unread: true}},
+		// C05: the basis names the later merge, and the bound proof says that it holds the newest
+		// merge. The check counts with Dispatch's pass. The production check of the newest merge
+		// still meets the production term, so the close waits for nothing.
+		{name: "C05_proved_later_basis_counts", facts: proved(oneCheck(afterLater("c-after", cwPass)), bound)},
+		// C13: a read stored with no proof, whose basis names the later merge. The check does not
+		// count.
+		{name: "C13_old_answer_without_proof", facts: passing(oneCheck(afterLater("c-after", cwPass))), want: CloseWait{Unread: true}},
+		// C14: two entries that bind nothing. One says ahead and contains with none of the four
+		// fields, and one has each of the four fields empty.
+		{name: "C14_unbound_proof",
+			facts: proved(oneCheck(afterLater("c-after", cwPass)), map[string]any{"status": "ahead", "contains": true}, ancestry("", "", "", "")),
+			want:  CloseWait{Unread: true}},
+		// C15: a proof of another repository than the newest merge's.
+		{name: "C15_proof_repository_mismatch",
+			facts: proved(oneCheck(afterLater("c-after", cwPass)), ancestry(cwLinkedRepo, "main", cwMergeSHA, cwLaterSHA)),
+			want:  CloseWait{Unread: true}},
+		// C16: a proof of another base branch, and a proof of the base branch Main. A branch is the
+		// same branch only where its name is the same.
+		{name: "C16_proof_base_mismatch",
+			facts: proved(oneCheck(afterLater("c-after", cwPass)), ancestry(cwRepo, "release", cwMergeSHA, cwLaterSHA), ancestry(cwRepo, "Main", cwMergeSHA, cwLaterSHA)),
+			want:  CloseWait{Unread: true}},
+		// C17: a proof made for an earlier merge of the issue, not for its newest merge.
+		{name: "C17_proof_recorded_merge_mismatch",
+			facts: proved(oneCheck(afterLater("c-after", cwPass)), ancestry(cwRepo, "main", cwEarlierSHA, cwLaterSHA)),
+			want:  CloseWait{Unread: true}},
+		// C18: a proof of another basis merge, and the bound pair in reverse, which says that the
+		// newest merge holds the later merge.
+		{name: "C18_proof_basis_merge_mismatch",
+			facts: proved(oneCheck(afterLater("c-after", cwPass)), ancestry(cwRepo, "main", cwMergeSHA, cwLandingSHA), ancestry(cwRepo, "main", cwLaterSHA, cwMergeSHA)),
+			want:  CloseWait{Unread: true}},
+		// C19: the record knows no repository of the newest merge, so no basis is of it. A proof of
+		// no repository and the bound proof do not change that.
+		{name: "C19_recorded_repository_absent",
+			facts: with(proved(oneCheck(afterLater("c-after", cwPass)), ancestry("", "main", cwMergeSHA, cwLaterSHA), bound),
+				func(f *CloseFacts) { f.Merge.Repo = "" }),
+			want: CloseWait{Unread: true}},
+		// C20: the record knows no base branch of the newest merge. A proof of no base branch and the
+		// bound proof do not change that.
+		{name: "C20_recorded_base_absent",
+			facts: with(proved(oneCheck(afterLater("c-after", cwPass)), ancestry(cwRepo, "", cwMergeSHA, cwLaterSHA), bound),
+				func(f *CloseFacts) { f.Merge.Base = "" }),
+			want: CloseWait{Unread: true}},
+		// C21: the record knows no commit of the newest merge. A proof of no recorded merge and the
+		// bound proof do not change that. Production checking is off, so the wait shows the read
+		// alone: no production check is of a merge whose commit is unknown.
+		{name: "C21_recorded_merge_absent",
+			facts: with(proved(oneCheck(afterLater("c-after", cwPass)), ancestry(cwRepo, "main", "", cwLaterSHA), bound),
+				func(f *CloseFacts) { f.Merge.SHA, f.ProductionOn = "", false }),
+			want: CloseWait{Unread: true}},
+		// C22: the first basis on main names no merge commit, so the check is not fresh yet. A later
+		// basis at the newest merge does not count in its place, and a proof whose basis merge is
+		// also empty does not either.
+		{name: "C22_basis_merge_absent",
+			facts: proved(oneCheck(cwCheck("c-after", dispatch.CheckAfterMerge, cwPass, cwBranch("main", ""), cwBranch("main", cwMergeSHA))),
+				ancestry(cwRepo, "main", cwMergeSHA, "")),
+			want: CloseWait{Unread: true}},
+		// C24: the passing subject is the final head of the independent repair, not the newest
+		// merge's own final head. The close takes the read at the newest merge's head, where the
+		// check has no result. The bound proof of the repair's merge does not change a before_merge
+		// check.
+		{name: "C24_repair_head_does_not_replace_primary_head", facts: proved(repaired, bound),
+			want: CloseWait{Checks: []CheckWait{{Check: "c-before", State: CheckStateNoResult, Answer: dispatch.PassStandsNo,
+				Reason: dispatch.PassStandsReasonNoResult}}}},
+		// C25: a default_branch check whose basis on main names the later merge. The bound proof is
+		// for after_merge checks alone, so the check does not count.
+		{name: "C25_default_branch_not_authorized_by_ancestry",
+			facts: proved(oneCheck(cwCheck("c-trunk", dispatch.CheckDefaultBranch, cwPass, cwBranch("main", cwLaterSHA))), bound),
+			want:  CloseWait{Unread: true}},
+		// C26: the basis of c-after names the newest merge, and Dispatch could not place the check's
+		// newest result. The close lists Dispatch's unknown state for it. The basis of c-later names
+		// the later merge with no proof. The close lists no state for that check, and the read is
+		// unread.
+		{name: "C26_dispatch_unknown_is_not_unknown_ancestry",
+			facts: passing(CheckReadAnswer{Results: cwResults(
+				cwAfterMerge("c-after", cwStands(dispatch.PassStandsUnknown, dispatch.PassStandsReasonNotPlaced)),
+				afterLater("c-later", cwPass),
+			)}),
+			want: CloseWait{Checks: []CheckWait{{Check: "c-after", State: CheckStateUnknown, Answer: dispatch.PassStandsUnknown,
+				Reason: dispatch.PassStandsReasonNotPlaced}}, Unread: true}},
+		{name: "proved later basis preserves repository and SHA case folding",
+			facts: proved(oneCheck(cwCheck("c-after", dispatch.CheckAfterMerge, cwPass,
+				cwLinkedBranch(strings.ToUpper(cwRepo), "main", strings.ToUpper(cwLaterSHA)))),
+				ancestry(strings.ToUpper(cwRepo), "main", strings.ToUpper(cwMergeSHA), cwLaterSHA))},
+		{name: "proved later basis retains Dispatch unknown",
+			facts: proved(oneCheck(afterLater("c-after", cwStands(dispatch.PassStandsUnknown, dispatch.PassStandsReasonNotPlaced))), bound),
+			want: CloseWait{Checks: []CheckWait{{Check: "c-after", State: CheckStateUnknown, Answer: dispatch.PassStandsUnknown,
+				Reason: dispatch.PassStandsReasonNotPlaced}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := CloseWaitOf(tc.facts)

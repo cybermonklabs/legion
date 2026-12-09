@@ -1,0 +1,140 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "specgraph",
+    srcs = [
+        "approved.go",
+        "changes.go",
+        "checkout.go",
+        "checkstate.go",
+        "citations.go",
+        "codenames.go",
+        "compare.go",
+        "derive.go",
+        "digest.go",
+        "doc.go",
+        "gocode.go",
+        "gotest.go",
+        "history.go",
+        "loops.go",
+        "members.go",
+        "modelcode.go",
+        "nodes.go",
+        "place.go",
+        "read.go",
+        "read_cache.go",
+        "results.go",
+        "rules.go",
+        "scenario.go",
+        "selector.go",
+        "statementstate.go",
+        "strictjson.go",
+        "tie.go",
+        "types.go",
+        "waits.go",
+        "workflowjobs.go",
+    ],
+    embedsrcs = ["schema/spec-node.schema.json"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/specgraph",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_santhosh_tekuri_jsonschema_v6//kind",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+        "@org_golang_x_text//language",
+        "@org_golang_x_text//message",
+    ],
+)
+
+go_test(
+    name = "specgraph_test",
+    srcs = [
+        "authors_test.go",
+        "cached_test.go",
+        "carry_test.go",
+        "changes_test.go",
+        "checkcase_test.go",
+        "checkstate_production_test.go",
+        "checkstate_test.go",
+        "citations_test.go",
+        "codenames_test.go",
+        "compare_test.go",
+        "derive_test.go",
+        "documentsweep_test.go",
+        "faultpath_test.go",
+        "filebound_test.go",
+        "gocode_test.go",
+        "gotest_test.go",
+        "graphsubject_test.go",
+        "history_test.go",
+        "imports_test.go",
+        "lineartime_test.go",
+        "members_test.go",
+        "models_test.go",
+        "nodes_test.go",
+        "place_test.go",
+        "read_cache_test.go",
+        "read_test.go",
+        "rules_test.go",
+        "scenariofiles_test.go",
+        "schema_test.go",
+        "selector_test.go",
+        "statementstate_test.go",
+        "strictjson_test.go",
+        "sweep_test.go",
+        "sweepbases_test.go",
+        "sweepfloors_test.go",
+        "sweepjudgment_test.go",
+        "tie_test.go",
+        "tree_test.go",
+        "waits_test.go",
+        "workflowjobs_test.go",
+        "yamlinput_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        ":specgraph",  # keep
+        "//packages/envoy/cmd/spec-check:files_testdata_all",  # keep
+    ],
+    embed = [":specgraph"],
+    # Its tests run the host go, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/cputest",
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/specgraph/specgraphtest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testexec",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_testdata_all",
+    srcs = glob(["testdata/**"]),
+    visibility = [
+        "//packages/envoy/cmd/spec-check:__pkg__",
+    ],
+)
+
+# The spec node schema and the cases e2e/__tests__/spec-node-schema.test.ts of //packages/dispatch
+# compiles and reads.
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = glob([
+        "schema/**",
+        "testdata/**/*.yaml",
+        "testdata/nodes/**",
+    ]) + [
+        "testdata/fixtures.decoded.json",
+        "testdata/schema-cases.json",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
