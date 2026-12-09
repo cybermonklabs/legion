@@ -55,11 +55,6 @@
 // A final fresh tmux-side session, not a daemon role, observes native pi-legion package removal.
 package daemon
 
-//ci:reads packages/pi-shared/src/role-skills.json roleSkillRows reads each role's row of the skill table
-//ci:reads skills/** newRoleProfileExpectations finds each Legion skill's SKILL.md and reads the reviewer's structure audit
-//ci:reads packages/pi-legion/agents/** newRoleProfileExpectations reads each task agent definition
-//ci:reads packages/envoy-client/src/dispatch-first.ts newRoleProfileExpectations reads the dispatch-first marker
-
 import (
 	"bytes"
 	"context"

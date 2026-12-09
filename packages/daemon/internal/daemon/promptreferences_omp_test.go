@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The load probe resolves every task agent and skill Legion's prompts name through the real Oh My
@@ -228,13 +230,14 @@ func packedPlugin(t *testing.T, name string) string {
 // and would otherwise outlive the run.
 func packedRelease(t *testing.T, name string) string {
 	t.Helper()
+	repository := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
 	packs.Lock()
 	held := packs.byName[name]
 	if held == nil {
 		held = &packedTarball{done: make(chan struct{})}
 		packs.byName[name] = held
 		go func() {
-			held.dir, held.tarball, held.err = packRelease(name)
+			held.dir, held.tarball, held.err = packRelease(name, repository)
 			close(held.done)
 		}()
 	}
@@ -282,12 +285,12 @@ type packedTarball struct {
 // directory, which is where the script requires it: a tarball inside the checkout is one jj would
 // snapshot. It answers that directory and the tarball in it. It takes no *testing.T, since it
 // runs on a goroutine of its own, where a t.Fatal would end a test that is not waiting on it.
-func packRelease(name string) (dir, tarball string, err error) {
+func packRelease(name, repository string) (dir, tarball string, err error) {
 	dir, err = os.MkdirTemp("", "legion-pack-"+name+"-")
 	if err != nil {
 		return "", "", err
 	}
-	pack := exec.Command("bash", filepath.Join("..", "..", "..", "..", "scripts", "e2e", "lib", "pack-plugin.sh"), name, dir)
+	pack := exec.Command("bash", filepath.Join(repository, "scripts", "e2e", "lib", "pack-plugin.sh"), name, dir)
 	var stderr bytes.Buffer
 	pack.Stderr = &stderr
 	// The script's one line of standard output is the tarball's path; every step's own output is

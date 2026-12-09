@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "advice": {
+      "$ref": "#/components/schemas/DocumentWriteAdvice"
+    },
+    "artifact": {
+      "$ref": "#/components/schemas/ArtifactV2"
+    },
+    "version": {
+      "$ref": "#/components/schemas/Version"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "artifact",
+    "version"
+  ],
+  "type": "object"
+}

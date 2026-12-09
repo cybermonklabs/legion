@@ -1,0 +1,82 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "prompts",
+    srcs = [
+        "prompts.go",
+        "repository_role.go",
+        "sections.go",
+    ],
+    embedsrcs = [
+        "roles/architect-root.md",
+        "roles/architect.md",
+        "roles/core/common.md",
+        "roles/core/implementer.md",
+        "roles/core/reviewer.md",
+        "roles/core/tester.md",
+        "roles/implementer.md",
+        "roles/merger.md",
+        "roles/planner.md",
+        "roles/reviewer.md",
+        "roles/tester.md",
+        "roles/architect-child.md",
+        "roles/claude-mechanics.md",
+        "roles/controller-headless.md",
+        "roles/controller-interactive.md",
+        "roles/controller.md",
+        "roles/pod.md",
+        "roles/sub-owner.md",
+        "roles/acceptance-protocol.md",
+        "roles/acceptance.md",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/prompts",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/promptrefs",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_test(
+    name = "prompts_test",
+    srcs = [
+        "profile_test.go",
+        "prompts_test.go",
+        "repository_role_test.go",
+        "roles_test.go",
+        "size_test.go",
+    ],
+    data = [
+        "//packages/pi-legion:tree",  # keep
+    ],
+    embed = [":prompts"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/promptrefs",
+        "//packages/daemon/internal/runtime",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_all_any_md",
+    srcs = glob(["**/*.md"]),
+    visibility = [
+        "//packages/envoy/internal/textcheck:__pkg__",
+    ],
+)
+
+# Every prompt, for the plugins' suites that resolve the skill:// links the prompts use
+# (packages/pi-shared's skills-partition.test.ts, the skills' guards of pi-envoy and pi-legion).
+# keep
+filegroup(
+    name = "markdown",
+    srcs = glob(["**/*.md"]),
+    visibility = [
+        "//packages/pi-envoy:__pkg__",
+        "//packages/pi-legion:__pkg__",
+        "//packages/pi-shared:__pkg__",
+    ],
+)
