@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import type { Server } from "bun";
+import { LIVE_SOCKET_WEB_BUILD_PARAM } from "../../../packages/contracts/src/dispatch-api";
 import { fixtureSecret } from "../../../packages/test-fixtures/src/fixture-secret";
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
@@ -48,76 +49,87 @@ async function run(
   };
 }
 
-test("the live event probe resumes after rotation and stops once an event matches", async () => {
-  const upgrades: string[] = [];
-  const subscriptions: unknown[] = [];
-  let connections = 0;
-  const server = Bun.serve({
-    fetch(request, srv) {
-      if (new URL(request.url).pathname !== "/ws/live")
-        return new Response("not found", { status: 404 });
-      upgrades.push(request.headers.get("x-dispatch-user") ?? "");
-      return srv.upgrade(request) ? undefined : new Response("upgrade failed", { status: 400 });
-    },
-    hostname: "127.0.0.1",
-    port: 0,
-    websocket: {
-      message(socket, raw) {
-        const frame = JSON.parse(String(raw));
-        subscriptions.push(frame);
-        connections += 1;
-        if (connections === 1) {
-          socket.send(JSON.stringify({ since: "5", sub: "events", type: "events_start" }));
+test.each([
+  { build: "dev", flags: [], name: "default" },
+  { build: "probe-build", flags: ["--web-build", "probe-build"], name: "explicit" },
+])(
+  "the live event probe resumes after rotation with a $name build and stops once an event matches",
+  async ({ build, flags }) => {
+    const subscriptions: unknown[] = [];
+    let connections = 0;
+    const server = Bun.serve({
+      fetch(request, srv) {
+        const url = new URL(request.url);
+        if (url.pathname !== "/ws/live") return new Response("not found", { status: 404 });
+        if (request.headers.get("x-dispatch-user") !== "alice@example.com") {
+          return new Response("forbidden", { status: 403 });
+        }
+        const webBuild = url.searchParams.get(LIVE_SOCKET_WEB_BUILD_PARAM);
+        if (!webBuild || (flags.length > 0 && webBuild !== build)) {
+          return Response.json({ code: "WEB_BUILD_REQUIRED" }, { status: 400 });
+        }
+        return srv.upgrade(request) ? undefined : new Response("upgrade failed", { status: 400 });
+      },
+      hostname: "127.0.0.1",
+      port: 0,
+      websocket: {
+        message(socket, raw) {
+          const frame = JSON.parse(String(raw));
+          subscriptions.push(frame);
+          connections += 1;
+          if (connections === 1) {
+            socket.send(JSON.stringify({ since: "5", sub: "events", type: "events_start" }));
+            socket.send(
+              JSON.stringify({
+                event: { id: 6, type: "issue.updated" },
+                id: "6",
+                sub: "events",
+                type: "event",
+              })
+            );
+            socket.close(4001, "max age");
+            return;
+          }
+          socket.send(JSON.stringify({ since: "6", sub: "events", type: "events_start" }));
           socket.send(
             JSON.stringify({
-              event: { id: 6, type: "issue.updated" },
-              id: "6",
+              event: { id: 7, note: "needle", type: "issue.updated" },
+              id: "7",
               sub: "events",
               type: "event",
             })
           );
-          socket.close(4001, "max age");
-          return;
-        }
-        socket.send(JSON.stringify({ since: "6", sub: "events", type: "events_start" }));
-        socket.send(
-          JSON.stringify({
-            event: { id: 7, note: "needle", type: "issue.updated" },
-            id: "7",
-            sub: "events",
-            type: "event",
-          })
-        );
+        },
       },
-    },
-  });
-  servers.push(server);
+    });
+    servers.push(server);
 
-  const result = await run(
-    "--url",
-    `http://127.0.0.1:${server.port}`,
-    "--user",
-    "alice@example.com",
-    "--until",
-    "needle",
-    "--timeout",
-    "5"
-  );
+    const result = await run(
+      "--url",
+      `http://127.0.0.1:${server.port}`,
+      "--user",
+      "alice@example.com",
+      ...flags,
+      "--until",
+      "needle",
+      "--timeout",
+      "5"
+    );
 
-  expect(result.code).toBe(0);
-  expect(result.stderr).toBe("");
-  expect(upgrades).toEqual(["alice@example.com", "alice@example.com"]);
-  expect(subscriptions).toEqual([
-    { sub: "events", type: "subscribe", view: { kind: "events" } },
-    { resume: { since: "6" }, sub: "events", type: "subscribe", view: { kind: "events" } },
-  ]);
-  expect(result.stdout).toEqual([
-    { event: { id: 6, type: "issue.updated" } },
-    { close: 4001, reason: "max age" },
-    { resubscribed: "6" },
-    { event: { id: 7, note: "needle", type: "issue.updated" } },
-  ]);
-});
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(subscriptions).toEqual([
+      { sub: "events", type: "subscribe", view: { kind: "events" } },
+      { resume: { since: "6" }, sub: "events", type: "subscribe", view: { kind: "events" } },
+    ]);
+    expect(result.stdout).toEqual([
+      { event: { id: 6, type: "issue.updated" } },
+      { close: 4001, reason: "max age" },
+      { resubscribed: "6" },
+      { event: { id: 7, note: "needle", type: "issue.updated" } },
+    ]);
+  }
+);
 
 test("the live event probe subscribes again from its cursor when Dispatch ends the feed", async () => {
   const subscriptions: unknown[] = [];
@@ -374,103 +386,138 @@ test("the live event probe prints Dispatch's refusal of the feed and exits 1", a
   expect(result.stdout).toEqual([]);
 });
 
-test("the live event probe authenticates with a bearer file and exits at its timeout", async () => {
-  const directory = scratch();
-  const bearerFile = join(directory, "bearer");
-  writeFileSync(bearerFile, "test-bearer\n", { mode: 0o600 });
-  const server = Bun.serve({
-    fetch(request, srv) {
-      if (new URL(request.url).pathname !== "/ws/live")
-        return new Response("not found", { status: 404 });
-      if (request.headers.get("authorization") !== "Bearer test-bearer") {
-        return new Response("forbidden", { status: 403 });
-      }
-      return srv.upgrade(request) ? undefined : new Response("upgrade failed", { status: 400 });
-    },
-    hostname: "127.0.0.1",
-    port: 0,
-    websocket: {
-      message(socket) {
-        socket.send(JSON.stringify({ since: "0", sub: "events", type: "events_start" }));
+test.each([
+  { code: 0, flags: ["--until", "needle"], name: "consumes a matching event", timeout: "2" },
+  { code: 1, flags: [], name: "exits at its timeout", timeout: "0.1" },
+])(
+  "the live event probe authenticates with a bearer file without a build and $name",
+  async ({ code, flags, timeout }) => {
+    const directory = scratch();
+    const bearerFile = join(directory, "bearer");
+    writeFileSync(bearerFile, "test-bearer\n", { mode: 0o600 });
+    const server = Bun.serve({
+      fetch(request, srv) {
+        const url = new URL(request.url);
+        if (url.pathname !== "/ws/live") return new Response("not found", { status: 404 });
+        if (request.headers.get("authorization") !== "Bearer test-bearer") {
+          return new Response("forbidden", { status: 403 });
+        }
+        if (url.searchParams.has(LIVE_SOCKET_WEB_BUILD_PARAM)) {
+          return new Response("a bearer probe needs no build", { status: 400 });
+        }
+        return srv.upgrade(request) ? undefined : new Response("upgrade failed", { status: 400 });
       },
-    },
-  });
-  servers.push(server);
+      hostname: "127.0.0.1",
+      port: 0,
+      websocket: {
+        message(socket) {
+          socket.send(JSON.stringify({ since: "0", sub: "events", type: "events_start" }));
+          if (code === 1) return;
+          socket.send(
+            JSON.stringify({
+              event: { id: 1, note: "needle", type: "issue.updated" },
+              id: "1",
+              sub: "events",
+              type: "event",
+            })
+          );
+        },
+      },
+    });
+    servers.push(server);
 
-  const result = await run(
-    "--url",
-    `http://127.0.0.1:${server.port}`,
-    "--bearer-file",
-    bearerFile,
-    "--timeout",
-    "0.1"
-  );
+    const result = await run(
+      "--url",
+      `http://127.0.0.1:${server.port}`,
+      "--bearer-file",
+      bearerFile,
+      ...flags,
+      "--timeout",
+      timeout
+    );
 
-  expect(result.code).toBe(1);
-  expect(result.stderr).toBe("");
-  expect(result.stdout).toEqual([]);
-});
+    expect(result.code).toBe(code);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toEqual(
+      code === 0 ? [{ event: { id: 1, note: "needle", type: "issue.updated" } }] : []
+    );
+  }
+);
 
 // INFRA-292's production check: the probe starts its feed where a page does, at whoami's
 // event_head, and a write committed after whoami answered and before the socket opened reaches it.
-test("--from-whoami resumes the feed from whoami's event_head under the cookie it was given", async () => {
-  const directory = scratch();
-  const cookieFile = join(directory, "cookie");
-  writeFileSync(cookieFile, "dispatch_session=signed-cookie\n", { mode: 0o600 });
-  const cookies: (string | null)[] = [];
-  const subscriptions: unknown[] = [];
-  const server = Bun.serve({
-    fetch(request, srv) {
-      const path = new URL(request.url).pathname;
-      cookies.push(request.headers.get("cookie"));
-      if (path === "/auth/whoami") {
-        return Response.json({ event_head: "41", kind: "user", login: "alice@example.test" });
-      }
-      if (path !== "/ws/live") return new Response("not found", { status: 404 });
-      return srv.upgrade(request) ? undefined : new Response("upgrade failed", { status: 400 });
-    },
-    hostname: "127.0.0.1",
-    port: 0,
-    websocket: {
-      message(socket, raw) {
-        subscriptions.push(JSON.parse(String(raw)));
-        socket.send(JSON.stringify({ since: "41", sub: "events", type: "events_start" }));
-        socket.send(
-          JSON.stringify({
-            event: { id: 42, note: "committed while loading", type: "comment.created" },
-            id: "42",
-            sub: "events",
-            type: "event",
-          })
-        );
+test.each([
+  { build: "dev", flags: [], name: "default" },
+  { build: "cookie-probe-build", flags: ["--web-build", "cookie-probe-build"], name: "explicit" },
+])(
+  "--from-whoami resumes the feed from whoami's event_head under its cookie with a $name build",
+  async ({ build, flags }) => {
+    const directory = scratch();
+    const cookieFile = join(directory, "cookie");
+    writeFileSync(cookieFile, "dispatch_session=signed-cookie\n", { mode: 0o600 });
+    const subscriptions: unknown[] = [];
+    const server = Bun.serve({
+      fetch(request, srv) {
+        const url = new URL(request.url);
+        if (request.headers.get("cookie") !== "dispatch_session=signed-cookie") {
+          return new Response("not signed in", { status: 401 });
+        }
+        if (url.pathname === "/auth/whoami") {
+          return Response.json({ event_head: "41", kind: "user", login: "alice@example.test" });
+        }
+        if (url.pathname !== "/ws/live") return new Response("not found", { status: 404 });
+        const webBuild = url.searchParams.get(LIVE_SOCKET_WEB_BUILD_PARAM);
+        if (!webBuild || (flags.length > 0 && webBuild !== build)) {
+          return Response.json({ code: "WEB_BUILD_REQUIRED" }, { status: 400 });
+        }
+        return srv.upgrade(request) ? undefined : new Response("upgrade failed", { status: 400 });
       },
-    },
-  });
-  servers.push(server);
+      hostname: "127.0.0.1",
+      port: 0,
+      websocket: {
+        message(socket, raw) {
+          subscriptions.push(JSON.parse(String(raw)));
+          socket.send(JSON.stringify({ since: "41", sub: "events", type: "events_start" }));
+          socket.send(
+            JSON.stringify({
+              event: { id: 42, note: "committed while loading", type: "comment.created" },
+              id: "42",
+              sub: "events",
+              type: "event",
+            })
+          );
+        },
+      },
+    });
+    servers.push(server);
 
-  const result = await run(
-    "--url",
-    `http://127.0.0.1:${server.port}`,
-    "--cookie-file",
-    cookieFile,
-    "--from-whoami",
-    "--subscribe-after",
-    "0.2",
-    "--until",
-    "committed while loading"
-  );
+    const result = await run(
+      "--url",
+      `http://127.0.0.1:${server.port}`,
+      "--cookie-file",
+      cookieFile,
+      ...flags,
+      "--from-whoami",
+      "--subscribe-after",
+      "0.2",
+      "--until",
+      "committed while loading",
+      "--timeout",
+      "5"
+    );
 
-  expect(result.code).toBe(0);
-  expect(cookies).toEqual(["dispatch_session=signed-cookie", "dispatch_session=signed-cookie"]);
-  expect(subscriptions).toEqual([
-    { resume: { since: "41" }, sub: "events", type: "subscribe", view: { kind: "events" } },
-  ]);
-  expect(result.stdout).toEqual([
-    { whoami: { event_head: "41", login: "alice@example.test" } },
-    { subscribing_in: 0.2 },
-    { event: { id: 42, note: "committed while loading", type: "comment.created" } },
-  ]);
-});
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(subscriptions).toEqual([
+      { resume: { since: "41" }, sub: "events", type: "subscribe", view: { kind: "events" } },
+    ]);
+    expect(result.stdout).toEqual([
+      { whoami: { event_head: "41", login: "alice@example.test" } },
+      { subscribing_in: 0.2 },
+      { event: { id: 42, note: "committed while loading", type: "comment.created" } },
+    ]);
+  }
+);
 
 // The coordinator's ruling on the review of 81d860a8f7: a whoami answer with no event_head is named
 // in one line with the credential the probe sent redacted, as the Dispatch client names a body
@@ -527,6 +574,8 @@ test("--from-whoami signs in as a person and reads its own start", async () => {
     [["--bearer-file", bearerFile, "--from-whoami"], "give --cookie-file or --user"],
     [["--user", "alice", "--from-whoami", "--since", "4"], "it takes no --since"],
     [["--user", "alice", "--subscribe-after", "5"], "it needs --from-whoami"],
+    [["--user", "alice", "--web-build", ""], "--web-build is required"],
+    [["--bearer-file", bearerFile, "--web-build", ""], "--web-build is required"],
   ] as const) {
     const result = await run("--url", "http://127.0.0.1:1", ...args);
     expect(result.code).toBe(2);

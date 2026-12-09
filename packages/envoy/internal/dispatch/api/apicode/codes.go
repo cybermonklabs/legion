@@ -466,10 +466,8 @@ var (
 	// that names one, of the form of The Spec's read of a version in either version (spec_form.go),
 	// which /api/v1 answers under the same name, and of the version a Define body names
 	// (definitions.go) in both.
-	VersionNotFound = both("VERSION_NOT_FOUND", http.StatusNotFound)
-	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest)
-	// WebBuildRequired refuses a signed-in page's live socket before upgrade when web_build is
-	// absent or empty. Token-authenticated callers do not need a page build.
+	VersionNotFound  = both("VERSION_NOT_FOUND", http.StatusNotFound)
+	WaitInput        = both("WAIT_INPUT", http.StatusBadRequest)
 	WebBuildRequired = both("WEB_BUILD_REQUIRED", http.StatusBadRequest)
 )
 

@@ -235,15 +235,7 @@ func (rig *liveSocketRig) dialBuild(t *testing.T, build string, header http.Head
 // refused dials the socket and answers the status Dispatch refused the upgrade with.
 func (rig *liveSocketRig) refused(t *testing.T, header http.Header) int {
 	t.Helper()
-	conn, response, err := dialLive(t, gws.DefaultDialer, rig.url, header)
-	if err == nil {
-		_ = conn.Close()
-		t.Fatal("the upgrade succeeded; want it refused")
-	}
-	if response == nil {
-		t.Fatalf("dial: %v, with no response", err)
-	}
-	return response.StatusCode
+	return rig.refusedBuild(t, "", header)
 }
 
 // refusedBuild dials the socket naming build in contracts.LiveSocketWebBuildParam and answers the

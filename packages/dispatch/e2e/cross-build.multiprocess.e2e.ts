@@ -1,6 +1,6 @@
 /** @stack real a page one build of Dispatch served talks to the other build's server, two processes
- *  behind the round-robin proxy, and each direction's comment, answer, document edit and Delivery
- *  socket is read back from the other build */
+ *  behind the round-robin proxy. Each direction reads back its comment, answer and document edit;
+ *  Delivery receives a snapshot or no live frames after the historical page's backend refusal. */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +25,7 @@ import {
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
 import { firstRolloutCommit, firstRolloutRefusal, type LiveFleet } from "./first-rollout";
+import { harnessPorts } from "./harness-ports";
 import {
   apiPinCookie,
   binaryB,
@@ -44,7 +45,14 @@ import {
   watchAnswers,
   watchWrites,
 } from "./keyed-writes";
-import { connect, isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch";
+import {
+  connect,
+  isLiveSocketUrl,
+  type LiveSocketHandshakes,
+  probeLiveSocketUpgrade,
+  watchLiveSocketHandshakes,
+  watchLiveSockets,
+} from "./live-socket-watch";
 import { startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { refuseLabelSave } from "./refused-label-write";
@@ -67,11 +75,13 @@ import { signIn } from "./users";
  * a comment, answers an ask, opens the issue's document - where that server admits the page
  * writable it types and sees the edit saved and shown in a context of the other build's page, and
  * where it admits the page read-only the page says so and the stored document is untouched
- * (`pageWritable`) - and opens the Delivery page, whose live socket subscribes to the timeline and
- * is answered a snapshot. Every selector is one both builds' own browser suites use. Each
- * direction then reads the entry chunk its page loaded and holds it to the one that build's own
- * `index.html` names (`entryChunkOf`), so a direction whose server is the previous release but
- * whose page this tree served is a failure here rather than a row that passes unnoticed.
+ * (`pageWritable`) - and opens the Delivery page. A page that names its build on `/ws/live`
+ * subscribes to the timeline and receives a snapshot. A historical page that names no build
+ * receives no live frames from this tree's server. The proxy eagerly accepts browser upgrades;
+ * a direct backend probe of the browser's URL proves HTTP 400 `WEB_BUILD_REQUIRED` before upgrade.
+ * Every selector is one both builds' own browser suites use. Each direction then reads the entry
+ * chunk its page loaded and holds it to the one that build's own `index.html` names (`entryChunkOf`),
+ * so serving either direction the wrong build's page fails here.
  *
  * With `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` set (CI's second run of this spec;
  * e2e/first-rollout.ts), Dispatch B is the first-rollout build, the newest release before the
@@ -364,9 +374,11 @@ for (const pageProcess of dispatchProcesses) {
     await seedDeliveryFixture();
 
     const context = await splitContext(browser, pageProcess, server);
+    let handshakes: LiveSocketHandshakes | undefined;
     try {
       const page = await context.newPage();
       const live = watchLiveSocket(page);
+      handshakes = await watchLiveSocketHandshakes(page);
 
       // The project's issue list, and the issue from it. Each build's list renders exactly one
       // link carrying `data-issue-link` per issue, and that is what this names: a list row of a
@@ -438,28 +450,71 @@ for (const pageProcess of dispatchProcesses) {
         }
       }
 
-      // The Delivery page on the fixture's day: the page's live socket subscribes to the timeline
-      // view, and the other build's server answers that subscription with a snapshot.
+      // A build-aware page receives a Delivery snapshot. For the historical buildless page,
+      // CDP sees the proxy's eager HTTP 101 and its subsequent close, not the backend's refusal.
+      // Probe that same path and query directly on the selected backend with the page's cookie.
+      const namesItsBuild = assetsContain(webDistOf(pageProcess), LIVE_SOCKET_WEB_BUILD_PARAM);
       await page.goto(`/delivery?${deliveryWindow}`);
       await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
-      await expect
-        .poll(() =>
-          live.sent.flatMap((frame) => (frame.type === "subscribe" ? [frame.view.kind] : []))
-        )
-        .toContain("timeline");
-      await expect
-        .poll(() => {
-          const timeline = live.sent.flatMap((frame) =>
-            frame.type === "subscribe" && frame.view.kind === "timeline" ? [frame.sub] : []
-          );
-          return live.received.some(
-            (frame) => frame.type === "snapshot" && timeline.includes(frame.sub)
-          );
-        })
-        .toBe(true);
+      if (server === "a" && !namesItsBuild) {
+        await expect
+          .poll(
+            () => handshakes?.attempts.some((attempt) => attempt.status === 101 && attempt.closed),
+            { message: "the proxy accepted and then closed the historical page's live socket" }
+          )
+          .toBe(true);
+        expect(
+          handshakes.attempts.every(
+            (attempt) => !new URL(attempt.url).searchParams.has(LIVE_SOCKET_WEB_BUILD_PARAM)
+          )
+        ).toBe(true);
+        expect(
+          handshakes.attempts.every(
+            (attempt) => attempt.status === undefined || attempt.status === 101
+          )
+        ).toBe(true);
+
+        const attempted = handshakes.attempts[0];
+        if (attempted === undefined) throw new Error("the historical page attempted no /ws/live");
+        const attemptedUrl = new URL(attempted.url);
+        const backend = new URL(
+          `${attemptedUrl.pathname}${attemptedUrl.search}`,
+          `http://127.0.0.1:${harnessPorts().dispatchA.port}`
+        );
+        const cookies = await context.cookies(baseUrl);
+        const origin = new URL(baseUrl);
+        const refusal = await probeLiveSocketUpgrade(backend, {
+          Cookie: cookies.map(({ name, value }) => `${name}=${value}`).join("; "),
+          Host: origin.host,
+          Origin: origin.origin,
+        });
+        expect(refusal.status, "Dispatch A refused the page's actual buildless upgrade URL").toBe(
+          400
+        );
+        expect(JSON.parse(refusal.body) as { code: string }).toMatchObject({
+          code: "WEB_BUILD_REQUIRED",
+        });
+        expect(live.received, "the historical page received no live frames").toEqual([]);
+      } else {
+        await expect
+          .poll(() =>
+            live.sent.flatMap((frame) => (frame.type === "subscribe" ? [frame.view.kind] : []))
+          )
+          .toContain("timeline");
+        await expect
+          .poll(() => {
+            const timeline = live.sent.flatMap((frame) =>
+              frame.type === "subscribe" && frame.view.kind === "timeline" ? [frame.sub] : []
+            );
+            return live.received.some(
+              (frame) => frame.type === "snapshot" && timeline.includes(frame.sub)
+            );
+          })
+          .toBe(true);
+      }
 
       // The split held: every asset came from the page's process, and the document and live
-      // sockets went to the other. Read before the other build's context opens a page of its own.
+      // socket attempts went to the other. Read before the other build's context opens its page.
       const assets = (await proxiedRequests()).filter((request) =>
         request.path.startsWith("/assets/")
       );
@@ -469,9 +524,9 @@ for (const pageProcess of dispatchProcesses) {
         await fetch(new URL("/_proxy/sockets", baseUrl))
       ).json()) as ProxiedSocket[];
       for (const path of ["/ws/doc/", "/ws/live"]) {
-        const opened = sockets.filter((socket) => socket.path.startsWith(path));
-        expect(opened.length, `a ${path} socket opened`).toBeGreaterThan(0);
-        expect(opened.filter((socket) => socket.upstream !== server)).toEqual([]);
+        const attempted = sockets.filter((socket) => socket.path.startsWith(path));
+        expect(attempted.length, `a ${path} socket was attempted`).toBeGreaterThan(0);
+        expect(attempted.filter((socket) => socket.upstream !== server)).toEqual([]);
       }
 
       // And the page this whole row ran on is that process's own build's: the entry chunk the
@@ -505,6 +560,7 @@ for (const pageProcess of dispatchProcesses) {
         await otherBuild.close();
       }
     } finally {
+      await handshakes?.stop();
       await context.close();
     }
   });

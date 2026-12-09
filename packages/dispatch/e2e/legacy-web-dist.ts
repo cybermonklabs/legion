@@ -1,5 +1,5 @@
-/** Provisions and serves the real pre-#6421 Dispatch web bundle (the last commit before pages
- *  named their build on `/ws/live` and in `Dispatch-Web-Build`) for browser proof of the cutover.
+/** Provisions and serves a pinned historical Dispatch web bundle from before pages named their
+ *  build on `/ws/live` and in `Dispatch-Web-Build`, for browser proof of the cutover.
  *
  *  The caller may hand a prebuilt `web/` directory (with sibling `COMMIT`) through
  *  `DISPATCH_E2E_LEGACY_WEB_DIST`; otherwise this module reuses or builds one under `os.tmpdir()`
@@ -26,8 +26,7 @@ import type { Page } from "./test";
 import { loadsDocument } from "./traffic";
 import { type Dist, distCommit, readDist } from "./two-builds-pair";
 
-/** First parent of #6421's merge commit (`b84ac4499bdb1ac3521f2fbbe8ca9d69c4b75086`): the real
- *  historical bundle that opens `/ws/live` without `web_build`. */
+/** The pinned historical bundle opens `/ws/live` without `web_build`. */
 export const LEGACY_PRE_6421_COMMIT = "03f954138111f057bddf7dec881eeadbc4a57966";
 
 /** Optional explicit path to a prebuilt `web/` directory (with sibling `COMMIT`) of
@@ -114,7 +113,7 @@ function verifyLegacyCommit(webDir: string, label: string): void {
   }
 }
 
-/** Returns the real pre-#6421 web dist, reusing `DISPATCH_E2E_LEGACY_WEB_DIST` or a `$TMPDIR`
+/** Returns the pinned historical web dist, reusing `DISPATCH_E2E_LEGACY_WEB_DIST` or a `$TMPDIR`
  *  cache when complete, and otherwise building it from `LEGACY_PRE_6421_COMMIT` via
  *  `build-dispatch-build.sh --web-only`. The caller aborts `signal` when its row ends. */
 export async function ensureLegacyPre6421WebDist(signal: AbortSignal): Promise<LegacyWebDist> {

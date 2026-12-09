@@ -1,8 +1,6 @@
 /** @stack real the `/ws/live` socket's own behaviour */
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
 import { join } from "node:path";
 import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
@@ -43,6 +41,7 @@ import {
   isLiveSocketUrl,
   type LiveSocketHandshakes,
   type LiveSockets,
+  probeLiveSocketUpgrade,
   watchLiveSocketHandshakes,
   watchLiveSockets,
 } from "./live-socket-watch";
@@ -742,35 +741,6 @@ async function loadedModuleScripts(page: Page): Promise<string[]> {
   );
 }
 
-async function bearerLiveSocketStatusWithoutBuild(): Promise<number> {
-  const target = new URL("/ws/live", baseUrl);
-  const { promise, resolve, reject } = Promise.withResolvers<number>();
-  const request = target.protocol === "https:" ? httpsRequest : httpRequest;
-  const req = request(
-    target,
-    {
-      headers: {
-        Authorization: `Bearer ${e2eAgentToken}`,
-        Connection: "Upgrade",
-        "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
-        "Sec-WebSocket-Version": "13",
-        Upgrade: "websocket",
-      },
-    },
-    (res) => {
-      res.resume();
-      resolve(res.statusCode ?? 0);
-    }
-  );
-  req.on("upgrade", (res, socket) => {
-    socket.destroy();
-    resolve(res.statusCode ?? 0);
-  });
-  req.on("error", reject);
-  req.end();
-  return await promise;
-}
-
 async function expectFeedStartsWithBuild(
   sockets: LiveSockets,
   handshakes: LiveSocketHandshakes,
@@ -852,7 +822,11 @@ test.describe("page names its build", () => {
     const issue = await createIssue({ project: "CORE", title: "Live socket build attribution" });
 
     expect(
-      await bearerLiveSocketStatusWithoutBuild(),
+      (
+        await probeLiveSocketUpgrade(new URL("/ws/live", baseUrl), {
+          Authorization: `Bearer ${e2eAgentToken}`,
+        })
+      ).status,
       "a bearer caller opening /ws/live with no build is served (HTTP 101)"
     ).toBe(101);
 
@@ -977,7 +951,7 @@ test.describe("page names its build", () => {
   });
 });
 
-// SLOW(>=2s): provisions (when uncached) and serves the real pre-#6421 web bundle, primes a real
+// SLOW(>=2s): provisions (when uncached) and serves the pinned historical web bundle, primes a real
 // question-map read, advances through the 120 s refusal window, and verifies unsent work and zero
 // automatic reloads or post-refusal question-map reads.
 test("old bundle keeps unsent work when its upgrade is refused", async ({
@@ -1059,7 +1033,7 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
         .toBeGreaterThan(0);
       await waitForReads(pending);
 
-      // Provenance: the browser ran the exact unmodified pre-#6421 HTML and entry chunk bytes.
+      // The browser ran unmodified HTML and entry chunk bytes from before build attribution.
       expect(await loadedModuleScripts(page)).toEqual([legacy.dist.entry]);
       expect(routed.navigationCount).toBe(1);
       await expect.poll(() => loadedEntrySha256).toBe(expectedEntrySha256);
@@ -1073,14 +1047,14 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
         .not.toBeUndefined();
       expect(
         handshakes.attempts.find((attempt) => attempt.status !== undefined)?.status,
-        "Dispatch refused the first answered pre-6421 live socket upgrade"
+        "Dispatch refused the historical bundle's first answered live socket upgrade"
       ).toBe(400);
       await expect
         .poll(
           () =>
             handshakes.attempts.filter((attempt) => attempt.status === 400 && attempt.closed)
               .length,
-          "Dispatch refused the pre-6421 bundle's /ws/live upgrade with HTTP 400"
+          "Dispatch refused the historical bundle's /ws/live upgrade with HTTP 400"
         )
         .toBeGreaterThan(0);
       expect(handshakes.attempts.every((attempt) => attempt.status !== 101)).toBe(true);

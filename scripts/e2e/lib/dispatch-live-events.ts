@@ -162,7 +162,11 @@ async function optionsFrom(argv: readonly string[]): Promise<Options> {
     until: values.until,
     url,
     webBuild:
-      values["web-build"] === undefined ? undefined : required(values["web-build"], "--web-build"),
+      values["web-build"] === undefined
+        ? bearerFile === undefined
+          ? "dev"
+          : undefined
+        : required(values["web-build"], "--web-build"),
   };
 }
 

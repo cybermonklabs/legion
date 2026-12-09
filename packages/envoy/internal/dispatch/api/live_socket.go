@@ -481,11 +481,9 @@ func (socket *liveSocket) writeFrame(frame any) bool {
 
 // serveLiveSocket serves GET /ws/live to a signed-in person or an agent's bearer, keeping what
 // that caller's credential may do: a frame carries no credential, so the credential the caller
-// proved here is what each of its views is answered against (liveSocket.credential). A signed-in
-// person's upgrade must name its page's build in contracts.LiveSocketWebBuildParam or is refused
-// 400 WEB_BUILD_REQUIRED before upgrade; token callers (shared bearer, personal token, broker
-// session, service token) need none. The upgrade keeps gorilla's same-origin check, so another
-// site's page cannot open the socket with a person's cookie.
+// proved here is what each of its views is answered against (liveSocket.credential). The upgrade
+// keeps gorilla's same-origin check, so another site's page cannot open the socket with a person's
+// cookie.
 func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	actor, signedIn, err := s.optionalActor(r)
 	if err != nil {

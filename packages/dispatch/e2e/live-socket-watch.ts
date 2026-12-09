@@ -1,3 +1,7 @@
+import { randomBytes } from "node:crypto";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+
 import type { WebSocket as BrowserWebSocket, Page, WebSocketRoute } from "@playwright/test";
 
 import type { LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
@@ -125,4 +129,48 @@ export async function watchLiveSocketHandshakes(page: Page): Promise<LiveSocketH
       await cdp.detach().catch(() => undefined);
     },
   };
+}
+
+export interface LiveSocketUpgradeResponse {
+  readonly body: string;
+  readonly status: number;
+}
+
+/** Makes a real HTTP upgrade request to `target`, returning a refusal's body or closing an
+ *  accepted socket immediately. A direct backend target exposes refusals that an eagerly
+ *  upgrading proxy would otherwise hide behind its own HTTP 101 response. */
+export async function probeLiveSocketUpgrade(
+  target: URL,
+  headers: Record<string, string>
+): Promise<LiveSocketUpgradeResponse> {
+  const { promise, resolve, reject } = Promise.withResolvers<LiveSocketUpgradeResponse>();
+  const request = target.protocol === "https:" ? httpsRequest : httpRequest;
+  const req = request(
+    target,
+    {
+      headers: {
+        ...headers,
+        Connection: "Upgrade",
+        "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
+        "Sec-WebSocket-Version": "13",
+        Upgrade: "websocket",
+      },
+    },
+    (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => {
+        body += chunk;
+      });
+      res.on("end", () => resolve({ body, status: res.statusCode ?? 0 }));
+      res.on("error", reject);
+    }
+  );
+  req.on("upgrade", (res, socket) => {
+    socket.destroy();
+    resolve({ body: "", status: res.statusCode ?? 0 });
+  });
+  req.on("error", reject);
+  req.end();
+  return await promise;
 }
