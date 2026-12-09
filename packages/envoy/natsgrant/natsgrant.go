@@ -492,14 +492,14 @@ func KVWrite(bucket string) []string {
 //     takes again, and its js.StreamInfo), the copy and leader waits (internal/bus/start_wait.go,
 //     awaitStream, from ensureKeyValue's awaitReplicasCurrent and awaitStreamLeader), the handle's
 //     open (internal/bus/kv.go, wrapKeyValue), the read of an age raise, an update's read-back
-//     (internal/bus/stream.go, updateStream) and the keeper's raise (kv_ensure.go, raiseReplicas,
-//     from internal/bus/keeper.go, bus.Client.keepPass): nats.go's (*js).StreamInfo in jsm.go and
-//     jetstream's (*jetStream).Stream in jetstream/jetstream.go.
+//     (internal/bus/stream.go, updateStream) and the keeper's read of the bucket it raises
+//     (kv_ensure.go, readBucketStream, from internal/bus/keeper.go, bus.Client.keepPass): nats.go's
+//     (*js).StreamInfo in jsm.go and jetstream's (*jetStream).Stream in jetstream/jetstream.go.
 //   - $JS.API.STREAM.CREATE.KV_envoy_listener: the create of an absent bucket (internal/bus/
 //     kv_create.go, createBucketStream, from ensureKeyValue's createBucket): nats.go's AddStream in
 //     jsm.go, from (*js).CreateKeyValue in nats.go's kv.go.
 //   - $JS.API.STREAM.UPDATE.KV_envoy_listener: the copy raise (ensureKeyValue to raiseStream to
-//     updateStream), the age raise, the keeper's raise (raiseReplicas to raiseStream) and nats.go's
+//     updateStream), the age raise, the keeper's raise (keepPass to raiseStream) and nats.go's
 //     update of a bucket another pod created first (nats.go's CreateKeyValue): UpdateStream in
 //     nats.go's jsm.go.
 //   - $JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.<key>, one subject for each key family
@@ -661,6 +661,12 @@ func DispatchDurables() []string {
 // listener_ready on the wake topic (cmd/listener/wake.go). It keeps every session's agent subject
 // too (contracts.LegacyAgentSubject): Dispatch queues a person's targeted message there for a
 // session no store of the listener's holds (internal/dispatch/api/message_queue_publish.go).
+//
+// Dispatch may publish and subscribe on the document-room subjects (bus.RoomSubjectPrefix).
+// Replies stay under that prefix, so Dispatch needs neither allow_responses nor publish
+// access to _INBOX.>. No other grant in this package reaches the room subjects. A user
+// whose permissions a deployment writes itself (the hub components' permissions input)
+// has the deployment's grant and is outside this rule.
 func Dispatch(machineID string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane)
 	publish := listener.Publish
@@ -673,10 +679,10 @@ func Dispatch(machineID string) Permissions {
 		)
 	}
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
-	publish = append(publish, contracts.AgentStreamControlSubject("*"))
+	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
 	return Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*")),
+		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	}
 }

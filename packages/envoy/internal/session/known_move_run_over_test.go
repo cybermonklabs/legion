@@ -22,6 +22,7 @@ import (
 // store, arms the retry. The listener's hook reads the same rule for its WARN
 // (cmd/listener, TestTheKnownSessionHookLogsNothingForARunThatIsOver).
 func TestAMoveWhoseRunIsOverArmsNoRetry(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// arrange puts the store's connection in the case's state and returns the move's context.
@@ -58,6 +59,7 @@ func TestAMoveWhoseRunIsOverArmsNoRetry(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			srv, uri := testnats.Start(t)
 			// No store creates a bucket a listener copies: the server is given them first, as
 			// `envoy-infra buckets` gives a deployment's, so the store opens the bucket it finds and a

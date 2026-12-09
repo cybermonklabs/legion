@@ -1,8 +1,8 @@
 // Run this file from packages/envoy-client with `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`.
-// That script is the command the envoy-session-stall job's step queues in the job's harness pool
-// (.github/scripts/harness-pool.sh), which runs it with the step's LEGION_E2E_ENVOY_STACK: its
-// `--timeout` is the one guard of the file's hooks and rows, and it loads the row-deadline
-// preload (`@legion/test-fixtures/row-deadline`) their waits end by.
+// That script is the command this package's target bun_test_nats_stall runs in the
+// envoy-session-stall job, with LEGION_E2E_ENVOY_STACK set: its `--timeout` is the one guard of
+// the file's hooks and rows, and it loads the row-deadline preload
+// (`@legion/test-fixtures/row-deadline`) their waits end by.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { connect, Events, StringCodec } from "nats";
@@ -35,9 +35,9 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
   beforeAll(async () => {
     const start = startStoppableEnvoyStack({ work: stackDirectory });
     stopStack = start.stop;
-    // What can hang is the stack's start, which builds natsd and the listener or starts them from
-    // the directory `LEGION_ENVOY_STACK_BIN` names, and waits for each to serve: the start the live
-    // describes of pi-envoy and claude-envoy make.
+    // What can hang is the stack's start, which builds natsd, fixturebuckets and the listener or
+    // uses them from the directory `LEGION_ENVOY_STACK_BIN` names, and waits for natsd and the
+    // listener to serve: the start the live describes of pi-envoy and claude-envoy make.
     stack = await settled("the Envoy stack's start", start.started);
   });
   afterAll(async () => {

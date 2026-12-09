@@ -109,6 +109,12 @@ type Ledger struct {
 	// took the block of out of that document, by ask id (answerDroppedAnsweredAsks), which the
 	// version the write leaves states on the ask's node (removalsOf).
 	removals map[string]map[string]heldRemoval
+	// stepRebuilt is each document whose history a decisions step write of this transaction
+	// rebuilt past the decode cap (rebuildUpload), which the step reports once its pass has
+	// committed, or ended as a dry run (DecisionStep.restoreIssue).
+	//
+	// kept for one release: decisions-step
+	stepRebuilt []RebuiltDocument
 	// queue is the transaction's write phase (WriteStep): every write its operations and its
 	// caller made, in the order they made them, which Commit sends as one batch before it commits.
 	// sealed is set once the write phase has begun or the ledger was discarded, after which
@@ -348,7 +354,9 @@ func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error
 	l.sealed = true
 	queue := l.queue
 	l.queue = nil
-	var batch store.WriteBatch
+	// The batch is built for ctx, so the write phase is made for the run of the command bar ctx
+	// carries (store.WithRun), and the store's writers that queue on it name what it changed.
+	batch := store.NewWriteBatch(ctx)
 	for _, step := range queue {
 		if err := step(&batch); err != nil {
 			return batch.SendFailed(ctx, l.writer, err)

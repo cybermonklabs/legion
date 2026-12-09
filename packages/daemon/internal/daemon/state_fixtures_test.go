@@ -1,8 +1,5 @@
 package daemon
 
-//ci:reads packages/contracts/fixtures/daemon-api/* TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds (testgolden.Check, paths from apifixture.Path)
-//ci:reads packages/daemon/internal/api/state_golden_test.go apiSettings (stringConstant parses apiGoldenFile, ../api/state_golden_test.go, for its settingsFixtureFile and minimalSettingsFile)
-
 import (
 	"bytes"
 	"context"
@@ -417,6 +414,23 @@ func (s *seeding) published(project string, at time.Time) {
 		_, err := tx.Exec(ctx, `insert into state_publication (project, last_seq, last_at, store_id) values ($1, 43, $2, $3)`,
 			project, at, "7c1e9a4d-3b52-4f08-a6d1-2e9b0c5f8a37")
 		return err
+	})
+}
+
+// ranked seeds the last decision Dispatch returned for the fixture's waiting line and holders,
+// read for the line's keys in waiting, the first of which in the decision's line is first. The
+// fixtures' returned issues stand in one band, so the bands give them in the line's own order.
+func (s *seeding) ranked(project string, readAt time.Time, first string, waiting []string, holders []record.RankHolder, bands ...record.RankBand) {
+	s.t.Helper()
+	var returned []string
+	for _, band := range bands {
+		returned = append(returned, band.Returned...)
+	}
+	s.in("the delivery rank decision", func(ctx context.Context, tx pgx.Tx) error {
+		return s.records.PutRankState(ctx, tx, project, record.RankState{Decision: &record.RankDecision{
+			Project: project, Setting: record.PriorityFirst, ReadAt: readAt, Bands: bands, First: first, Holders: holders,
+			Waiting: waiting, Returned: returned,
+		}})
 	})
 }
 

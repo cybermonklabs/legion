@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "fake",
+    srcs = [
+        "conn.go",
+        "fake.go",
+        "podupdate.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/runtime/fake",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/shimwire",
+    ],
+)
+
+go_test(
+    name = "fake_test",
+    srcs = ["fake_test.go"],
+    embed = [":fake"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/shimwire",
+    ],
+)

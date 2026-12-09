@@ -1,7 +1,5 @@
 package intake_test
 
-//ci:builds packages/envoy ./cmd/listener ./cmd/dispatch ./internal/testnats/cmd/fixturebuckets seedRedeliveredIssue testbuild.EnvoyBinary, and testbuild.ProvisionFixtureBuckets (`packages/daemon/internal/testbuild/testbuild.go#ProvisionFixtureBuckets`), which run go build ./cmd/listener, ./cmd/dispatch and ./internal/testnats/cmd/fixturebuckets in packages/envoy (`packages/daemon/internal/testbuild/testbuild.go#buildEnvoy`)
-
 import (
 	"bytes"
 	"context"

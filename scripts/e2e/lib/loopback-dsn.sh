@@ -63,7 +63,7 @@
 # localhost as well. A WHATWG URL ends the user name at the last `@` and starts the query at the
 # first `?`, so it reads the hosts 10.1.2.3 and evil.example, and a run that connects with its
 # reading writes another machine. lib/loopback-dsn.py holds the answer, and its own section of
-# scripts/e2e/README.md says what it reads and what it refuses.
+# scripts/e2e/docs/lib/loopback-dsn.md says what it reads and what it refuses.
 #
 # So the client the run connects with must be this one. A proof that reads the DSN with a second
 # parser decides the host twice, and the host it connects to is the second answer. Each of the
@@ -80,7 +80,7 @@
 # pinned pgx reads these shapes as libpq does, because pgx v5.11.0's own pgconn/parse_url.go is
 # written to match libpq's URI parser and says so in its first comment. And all four run
 # Dispatch with DISPATCH_DEV_SIGNIN=1, whose boot reads the host again with pgx and refuses one
-# that is not loopback (loopbackDatabase, packages/envoy/cmd/dispatch/main.go:1270-1284).
+# that is not loopback (loopbackDatabase, packages/envoy/cmd/dispatch/boot_config_features.go).
 #
 # Nothing enforces that pin. The pin is `github.com/jackc/pgx/v5 v5.11.0` in
 # packages/envoy/go.mod:31 and packages/daemon/go.mod:13, with its checksum in each go.sum.
@@ -88,7 +88,7 @@
 # and no CI job runs `go mod tidy`, `go mod verify` or any other check that reads which pgx
 # version is in use. dispatch://INFRA-2338 tracks that gap. A raise is a deliberate edit of those
 # files, and this comment is the one text that says what such a raise moves:
-# scripts/e2e/README.md and packages/daemon/internal/testpg/testdb/testdb_test.go point here
+# scripts/e2e/docs/lib/loopback-dsn.md and packages/daemon/internal/testpg/testdb/testdb_test.go point here
 # rather than write it again. Whoever raises pgx moves the safety of those four proofs, and of
 # the rewrite check the next paragraph names, and must drive this guard's own cases
 # (lib/loopback-dsn.test.ts) and that check's own cases
@@ -145,7 +145,7 @@ require_loopback_env() {
 #
 # lib/loopback-dsn.py does the work: it rebuilds the connection string from the keywords libpq
 # reads of DSN, rather than appending a `?dbname=` to the DSN's own text. Its docstring and
-# scripts/e2e/README.md's lib/loopback-dsn.py section say what it refuses and why it rebuilds.
+# scripts/e2e/docs/lib/loopback-dsn.md's lib/loopback-dsn.py section say what it refuses and why it rebuilds.
 # A keyword the DSN sets in its query outranks the same keyword in its path for libpq and for
 # pgx, so `?dbname=other` names the database a text join of server, database and parameters
 # would leave in place. The rebuilt string carries one dbname, which is DATABASE.

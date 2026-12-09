@@ -8,8 +8,9 @@ import { z } from "zod";
 
 // Destructured: claude-envoy's typecheck, which compiles this file, forbids `process.env.X`.
 // LEGION_ENVOY_STACK_BIN names an absolute directory holding natsd, fixturebuckets and listener
-// built from this checkout. The stall job builds them once before its suites start. Each stack
-// uses those binaries without running Go.
+// built from this checkout. The stall job links them once before its Bazel step, which passes the
+// directory to each target it runs (--test_env=LEGION_ENVOY_STACK_BIN). Each stack uses those
+// binaries without running Go, so none links them beside rows that read real clocks.
 const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
 
 /**
@@ -114,7 +115,9 @@ export interface GoBuild {
   readonly packages: readonly string[];
   /** The rig, as "the <stack> stack" in the error a missing `go` raises. */
   readonly stack: string;
-  /** What that same error says the rig would have built ("natsd and the listener"). */
+  /**
+   * What that same error says the rig would have built ("natsd, fixturebuckets and the listener").
+   */
   readonly binaries: string;
   /** Aborted to stop the build: `go` is sent SIGINT, and the build throws. */
   readonly signal?: AbortSignal;
