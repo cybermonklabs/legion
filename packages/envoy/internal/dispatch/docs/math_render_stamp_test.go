@@ -882,3 +882,46 @@ func TestMathUnchangedUploadKeepsTheWriterGrammarAcrossBuilds(t *testing.T) {
 		}
 	}
 }
+
+// A version's windows use its stored grammar even while its live document is ahead. A display
+// formula saved by either build keeps its source and block id on either reader; reading its
+// lines as a base-grammar paragraph would flatten the source and leave no covered block.
+func TestMathHeldVersionBlocksReadTheVersionInItsGrammar(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	const formula = "$$\nx\n$$\n"
+	for _, writer := range mathBuilds {
+		for _, reader := range mathBuilds {
+			t.Run("saved on the "+writer.name+", windowed on the "+reader.name, func(t *testing.T) {
+				service, artifactID := seedHoldingMath(t, formula)
+				formulaID := liveTree(t, service, artifactID).Children[0].ID()
+				func() {
+					if writer.creating {
+						defer pmdoc.CreateStagedForTest()()
+					}
+					snapshotAndCommitVersion(t, service, artifactID, model.Actor{Kind: "user", ID: "alice"})
+				}()
+				version := latestVersionNumber(t, service, artifactID)
+				if stored := versionMarkdown(t, service.store, artifactID, version); stored != formula {
+					t.Fatalf("version %d holds %q, want %q", version, stored, formula)
+				}
+				leaveTheWritersBuild(t, service, artifactID)
+				onMathBuild(t, reader.creating)
+				editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+					tree.Children = append(tree.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Later."}}})
+					return tree
+				})
+				waitForLandedAppends(t, service, artifactID)
+				closeDocumentRoom(t, service, artifactID)
+
+				markdown, blocks := heldBlocksOf(t, service, artifactID)
+				if markdown != formula {
+					t.Errorf("the held version renders %q, want the formula as version %d stores it, %q", markdown, version, formula)
+				}
+				if len(blocks) != 1 || blocks[0].ID != formulaID ||
+					strings.TrimSpace(markdown[blocks[0].From:blocks[0].To]) != strings.TrimSpace(formula) {
+					t.Errorf("the held version's blocks are %#v over %q, want one block %s holding the formula", blocks, markdown, formulaID)
+				}
+			})
+		}
+	}
+}
