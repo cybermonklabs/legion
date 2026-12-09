@@ -1,0 +1,14 @@
+kind: Fixed
+body: >-
+  Each physical line of an unread checkout `.opencode/envoy.json` notice
+  printed by the `dispatch` CLI, the three Dispatch census scripts, and the
+  operator-dispatch helper now starts with `dispatch: warning: `. Deployed
+  line readers already recognize that warning category, while raw warning text,
+  path bytes, and quoted rename commands remain unchanged. This fixes false
+  refusals in `cliRefusals` for checkout paths holding spaces, LF, CR, CRLF,
+  U+2028, or U+2029, as well as the cross-filesystem comma fault that affected
+  every path, while tightening the legacy single-line recognizer with fixed
+  endings so genuine path-led refusals remain counted.
+time: 2026-12-09T05:42:52Z
+custom:
+  Issue: pr8074
