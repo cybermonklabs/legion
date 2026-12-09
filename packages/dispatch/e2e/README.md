@@ -550,10 +550,31 @@ A `MANIFEST` line holds one distinct transform-cache state a process started in,
 The `RECORD` and `OBSERVATION` lines name their context, and a process start names its manifest; the `END` footer holds the SHA-256 of the header and every payload, each followed by LF, and the count of each kind.
 A frame is a line that begins with `DISPATCH_E2E_MODULE_TIMING_` as it was written, or after one GitHub Actions envelope and its one space (`<timestamp> `, or `gh run view --log`'s `<job>\t<step>\t<timestamp> `), with ANSI codes, a trailing CR, and one U+FEFF at the line's start or just before its `<timestamp>` removed.
 The marker anywhere else, as in quoted JSON metadata or after an indentation, is ordinary output; an unknown kind at the start of a message is malformed framing.
-Existing job logs retain this raw evidence, including invocations without a successful-run artifact upload.
+CI browser runs through `.github/actions/bazel-test` retain each target's complete output, whether it passes or fails.
+In `.github/workflows/dispatch-browser.yaml`, calls that pass `ci-ok-changes` use this action for the Bazel browser targets.
+Download the job's `bazel-bep-<job>-<unit>-<leg>` artifact.
+Each complete log is at `testlogs/<package>/<target>/test.log`, for example `testlogs/packages/dispatch/e2e_multiprocess/test.log`.
+With `--test_output=errors` in `.bazelrc`, a passing target's output is absent from the GitHub job log.
+A failed target's complete log appears there.
+
+For the full-lane `e2e_multiprocess` target, download `bazel-bep-dispatch-browser-multiprocess-1`.
+The two cross-build targets run through the `bazel-test` action in `.github/workflows/ci-job-dispatch-two-builds.yaml`.
+Their complete logs are in `bazel-bep-dispatch-two-builds-browser-1`.
+
+The call in `.github/workflows/dispatch-browser-nightly.yaml` passes no `ci-ok-changes`.
+Its by-name `bazel test --config=ci` steps upload no BEP artifact and retain no passing target's `test.log`.
+Native browser commands outside Bazel print their output in the GitHub job log.
+The `ask-card` job's `bun run e2e:ask-card:run` command has no early preload and remains outside complete collector coverage.
+
+The Bazel browser targets with an early timing preload inherit five CI identity fields through `env_inherit` in `packages/dispatch/BUILD.bazel`.
+The fields are `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`, `RUNNER_NAME` and `GITHUB_SHA`.
+They come from the real Bazel client environment.
+The `.bazelrc` CI configuration passes `CI` and `GITHUB_ACTIONS`, but not the five identity fields.
+
 The sequence ledger, worker-fork inventory, process completions, span pairs, module-load pairs and final counts make missing or killed imports unknown rather than empty successful observations.
 The five CI identity fields must all be non-empty when CI provenance is claimed; only explicit local provenance accepts an all-null identity.
-`bun e2e/tools/module-timing-records.ts <job-log-file>` validates a whole raw or timestamp-prefixed log and prints every invocation as JSON.
+`bun e2e/tools/module-timing-records.ts <log-file>` validates one whole raw or timestamp-prefixed log and prints every invocation as JSON.
+Use a retained target `test.log` or a complete job log that contains the timing block.
 One invalid invocation, unknown frame kind, or unknown or redefined context or manifest anywhere in the log fails the whole read.
 Its JSON gives each record and observation the `role`, `pid`, `nodeVersion`, `workerIndex` and `parallelIndex` of its context and its own `seq`, and each process start the `cacheEntries` of its manifest; the invocation's `argv`, `ci` and `provenance` are the block's own.
 It refuses missing, late, malformed, partial, gapped, checksum-corrupt and overlapping billable evidence.

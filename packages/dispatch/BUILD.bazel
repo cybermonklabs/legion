@@ -251,6 +251,16 @@ filegroup(
     ],
 )
 
+# Forward the five CI identity fields to the browser targets with an early timing preload.
+# The reader refuses CI evidence if any field is missing.
+_CI_IDENTITY = [
+    "GITHUB_RUN_ID",
+    "GITHUB_RUN_ATTEMPT",
+    "GITHUB_JOB",
+    "RUNNER_NAME",
+    "GITHUB_SHA",
+]
+
 # The shard job's legs: six a lane (its matrix, `shard: [1, 2, 3, 4, 5, 6]`), each running
 # .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <connections> <legs> with four
 # Playwright workers, whose own --shard=<shard>/<legs> splits the lane's rows, so a spec added
@@ -279,6 +289,7 @@ _SHARDS = 6
             "//.github/scripts:dispatch-browser-shard-suite.sh",
         ],
         directory = "packages/dispatch",
+        env_inherit = _CI_IDENTITY,
         tags = [
             "cpu:4",
             "no-sandbox",
@@ -311,6 +322,7 @@ _SHARDS = 6
             "//.github/scripts:dispatch-browser-samples.sh",
         ],
         directory = "packages/dispatch",
+        env_inherit = _CI_IDENTITY,
         tags = ["no-sandbox"],
     )
     for project in [
@@ -343,6 +355,7 @@ step_test(
     ],
     data = [":e2e_data"],
     directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
@@ -372,6 +385,7 @@ step_test(
     ],
     data = [":e2e_data"],
     directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
@@ -392,6 +406,7 @@ step_test(
     ],
     data = [":e2e_data"],
     directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
@@ -410,6 +425,7 @@ step_test(
     ],
     data = [":e2e_data"],
     directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
@@ -449,6 +465,7 @@ step_test(
         "//.github/scripts:dispatch-browser-visual-suite.sh",
     ],
     directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY,
     tags = [
         "no-sandbox",
         "requires-network",
