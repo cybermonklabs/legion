@@ -270,17 +270,17 @@ const countsPassWorkers = 4
 
 // countsRecountWorkers is how many transactions a recount runs at once, fewer than a fill's: a
 // recount starts every six minutes (recountSchedule at coverageRecountTimeout, five minutes) beside
-// the writes it counts, and its reads write too. The first
-// read of a row version no vacuum has seen prunes its page and sets its hint bits, and with data
-// checksums on the first such change of a page since a checkpoint writes the whole page to the
-// log. In coverage-scale.sh's state all, where every page of embeddings holds such a version, the
-// first reads of 32 document_block parts (8,911 rows) at scale 0.1 wrote 7,230 WAL records on a
-// test Postgres, where the same reads in state fresh wrote 83. At scale 4, in state all, a recount
-// of four transactions at once read every page in 26.2 s where one connection took 93.4 s, and
-// the scale test's two writers of window rows and its fold beside it each took up to 1.04 s,
-// within 3 ms of one another, where beside the recount on one connection none took over 92.8 ms.
-// Two halve the rate of those writes; the fill, which runs once and leaves nothing to serve until
-// it ends, keeps countsPassWorkers.
+// the writes it counts, and its reads write too. The first read of a row version no vacuum has
+// seen prunes its page and sets its hint bits, which dirties the page, and once shared_buffers is
+// full the recount's own backends write those pages out to make room. In coverage-scale.sh's
+// state all, where every page of embeddings holds such a version, at scale 4 on its server
+// (shared_buffers 256 MB, fsync, full_page_writes and synchronous_commit off): with four
+// transactions at once the scale test's two writers of window rows and its fold each took up to
+// 1.04 s, where beside a recount on one connection none took over 92.8 ms; with two, the fold
+// took at most 69.1 ms and a writer 1.24 s once. pg_stat_activity, sampled every 100 ms, showed
+// that writer waiting on a WAL write (IO WalWrite, and the other writer on LWLock WALWrite) while
+// both recount transactions waited on writing out data pages (IO DataFileWrite). The fill, which
+// runs once and leaves nothing to serve until it ends, keeps countsPassWorkers.
 const countsRecountWorkers = 2
 
 // passTransactions runs one pass's transactions, at most limit at once. start runs a transaction
