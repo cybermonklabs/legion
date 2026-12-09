@@ -455,6 +455,12 @@ func waitsForSlot(stand Stand) bool {
 	return stand.Waiting && !stand.Holds && stand.Demand != SlotExempt
 }
 
+// waitsOnlyForSlot is reading (a), unlike the broad waiter population above.
+// Blocked includes a pending start's non-capacity timing constraint.
+func waitsOnlyForSlot(stand Stand) bool {
+	return waitsForSlot(stand) && !stand.PastReview && !stand.Blocked
+}
+
 // occupancy is a count's integral in issue-hours over a span and its largest value over any
 // stretch of it.
 type occupancy struct {
@@ -579,10 +585,9 @@ func (s *sweep) apply(old, stand Stand) {
 	// Reading (a) of R4 is the started work not past its review whose wait has ended and that
 	// waits only for a slot, and reading (b) every started issue before its review that holds
 	// no slot, its waits on other issues included. Work past its review is counted apart.
-	onlySlot := func(st Stand) bool { return waitsForSlot(st) && !st.PastReview && !st.Blocked }
 	withoutSlot := func(st Stand) bool { return st.InFlight && !st.PastReview && !st.Holds }
 	count(&s.inFlight, old.InFlight, stand.InFlight)
-	count(&s.waitOnlyForSlot, onlySlot(old), onlySlot(stand))
+	count(&s.waitOnlyForSlot, waitsOnlyForSlot(old), waitsOnlyForSlot(stand))
 	count(&s.startedWithoutSlot, withoutSlot(old), withoutSlot(stand))
 	count(&s.pastReviewHolding, old.PastReview && old.Holds, stand.PastReview && stand.Holds)
 	count(&s.pastReviewNotHolding, old.PastReview && !old.Holds, stand.PastReview && !stand.Holds)

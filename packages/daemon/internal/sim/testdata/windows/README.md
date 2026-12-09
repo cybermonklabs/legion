@@ -37,6 +37,10 @@ Only a recorded close or park ends a stage.
 That end comes after the work and the queue stays of the stage end, and after the recorded time from the last of them to the close.
 `slotHours.inTurn` is the hours a slot is held while a worker of its issue is in a turn, and `slotHours.noTurn` the hours it is held while none is.
 `waitOnlyForSlot` counts a started issue not past its review that runs no turn, holds no slot, waits on nothing else and is not proven slot-exempt.
+Non-running work counts only once its next start is due; already-running slotless work remains eligible between turns.
+The record uses native entry into the current phase visit, carried physical state or work already under way, not the eventual slot or worker start.
+Where that readiness is unestablished, only the affected span's `waitOnlyForSlot` average, maximum and hours are unavailable, with the first day clipped separately.
+An ended segment alone supplies no eligibility for the next start.
 `startedWithoutSlot` still counts every started issue before its review that holds no slot.
 `waitingPods.hours` counts the pod-hours of slotless waiting work only where its rule does not prove an exemption; a wait on another issue alone is not an exemption.
 Under `main`, merging work with no simulated approval binding needs no slot.
@@ -418,16 +422,25 @@ The record is the run under `priority-first`, the order the daemon's line ran, s
 ACME-1, at P2 and board rank `a0`, implements for half an hour from 10:00, is accepted from 10:30, is sent back at 11:00, implements again from 11:30 and is accepted again from 12:00.
 ACME-2, at P0 and board rank `b0`, reaches the line at 11:00 and implements for an hour.
 The window was recorded under `legion-v20.42.5`, which keeps no slot past the review: ACME-1 gives its slot back at 10:30 when its acceptance begins and takes one again for each implementing round.
-The run under that rule and the `rank` order: ACME-1 implements 10:00 to 10:30 with a slot, is accepted 10:30 to 11:00 with none, waits from 11:00 for the slot ACME-2 took at 11:00, starts again at 12:00 and is accepted again 12:30 to 13:00.
+The run under that rule and the `rank` order: ACME-1 implements 10:00 to 10:30 with a slot, is accepted 10:30 to 11:00 with none, keeps its implementing due time of 11:30, starts again at 12:00 and is accepted again 12:30 to 13:00.
 ACME-2 is done at 12:00 and ACME-1 at 13:00.
 The hours in flight are three for ACME-1 and one for ACME-2, so `inFlight.hours` is 4, the average is 1 and the maximum is 2.
 Slots are held in a turn for half an hour by ACME-1 before its acceptance, half an hour after it comes back and one hour by ACME-2, two in all.
-ACME-1 stands past its review with no slot for the two half hours of acceptance, so `pastReview.notHolding.hours` is 1, and it waits only for a slot from 11:00 to 12:00, an hour.
+ACME-1 stands past its review with no slot for the two half hours of acceptance, so `pastReview.notHolding.hours` is 1.
+Its next implementing piece retains the 90-minute offset from the stage's first start at 10:00.
+From 11:00 to 11:30 it is not yet due, so free capacity could not start it.
+At 11:30 it becomes runnable, but ACME-2 holds the slot until 12:00.
+Thus `waitOnlyForSlot.hours` changes from 1 to 0.5 and the average from 0.25 to 0.125 in both runs.
+The maximum in this fixture is still 1 because of that positive half hour.
+The broader `startedWithoutSlot.hours` remains the whole hour from 11:00 to 12:00; priority pairs, pod residence and line-wait samples keep that broader interval too.
 Its pod stands to 11:10, ten minutes after the turn of its first acceptance ends, so `waitingPods.hours` is 10/60 = 0.16666666666666666 in both runs; it was 1 while a run gave every issue in flight a pod.
 Its later starts waited 0, 60 and 0 minutes, whose median is 0 and whose 90th percentile is 60, and the send-back's round runs from the move at 11:00 to its return into accepting at 12:30, an hour and a half.
 From 11:00 to 12:00 ACME-2 holds the slot and ACME-1 waits for one: in the recorded releases' order the work that came back stands first, so the pair is inverted and `priorityTaken.rank` is 1/4 = 0.25, and in today's banded order the P0 holder stands above the P2 waiter, so `priorityTaken.priorityFirst` is 0.
 The run under `priority-first` gives the same work and the same measures, but its own order is the banded one, so `priorityTaken` is 0 while `priorityTaken.rank` stays 0.25.
 The record shows ACME-1 waiting only from 11:00 to 11:30 and its later work half an hour earlier: 3.5 hours in flight, half an hour waiting only for a slot, a round of one hour, and an inversion of half an hour, 0.125.
+The record's native accepting-to-implementing move at 11:00 independently establishes eligibility for that visit.
+Its later segment and slot start at 11:30 is not an eligibility timestamp.
+So the recorded half hour remains positive while the run's due offset excludes its own first half hour.
 
 ## delivery-rank
 
@@ -503,6 +516,8 @@ The hours in flight are 1.5, 2 and 3.5, so `inFlight.hours` is 7 and the average
 Slots are held in a turn for one hour by ACME-1, half an hour and half an hour by ACME-2 and an hour and a half by ACME-3, so `slotHours.inTurn` is 3.5 and no slot is held outside a turn.
 ACME-2 holds no slot from 10:30 to 11:30 and stands before its review, so `startedWithoutSlot.hours` is 1.
 ACME-2 waits only for a slot from 11:00 to 11:30, so `waitOnlyForSlot.hours` is 0.5, its average is 0.125 and its maximum is 1.
+The native implementing-to-testing move at 10:30 establishes readiness before the worker and slot start at 11:30.
+The link independently excludes 10:30 to 11:00; the positive half hour after its release must not be removed by using the eventual start as readiness.
 ACME-3's slotless stretch without a turn from 12:20 to 14:00 is past its review in merging, so reading (a) counts it apart in `pastReview.notHolding`.
 ACME-2 has a pod throughout its half hour of slot-only waiting and its blocked half hour from 10:30, so `waitingPods.hours` stays at 1; ACME-3's pod ended at 12:20.
 ACME-1 stands past its review with no slot for half an hour and ACME-3 for the two hours from 12:00, so `pastReview.notHolding.hours` is 2.5.

@@ -86,8 +86,8 @@ type Stand struct {
 	// Demand distinguishes a proven slot requirement or exemption from unavailable state.
 	// Unknown demand is counted conservatively, not read as an exemption (assumptions 33, 34).
 	Demand SlotDemand
-	// Holds says the issue holds one of the cap's slots and Blocked that a wait stands over it:
-	// a hold, a design gate, an unfinished blocked_by link or an open child.
+	// Holds says the issue holds one of the cap's slots. Blocked is a non-capacity
+	// constraint: a hold, gate, unfinished link or child, or a pending start not yet due.
 	Holds   bool
 	Blocked bool
 	// PastReview says the issue stands past its review, in accepting, retro or merging.
@@ -190,7 +190,8 @@ func recordTimeline(w window.Window) Timeline {
 	recorded := recordedRules(w, Rules)
 	for _, key := range slices.Sorted(maps.Keys(w.Issues)) {
 		in := w.Issues[key]
-		course := recordCourse(w, in, tl.End, recorded)
+		course, gaps := recordCourse(w, in, tl.End, recorded)
+		tl.Incomplete = append(tl.Incomplete, gaps...)
 		if len(in.Timeline.Segments) == 0 {
 			tl.NeverStarted++
 		}
@@ -209,7 +210,7 @@ func recordTimeline(w window.Window) Timeline {
 
 // recordCourse is one issue's course as its record shows it: flights and slots each
 // keep their own boundaries, including a slot held after the issue leaves the workflow.
-func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map[string]slotRule) *Course {
+func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map[string]slotRule) (*Course, []ProjectionGap) {
 	course := &Course{Todo: arrivalOf(in)}
 	stages := stagesOf(in, course.Todo, end, nil)
 	flights := recordedStageFlights(stages, end)
@@ -223,11 +224,17 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map
 	course.Done, course.InLine = recordedDone(in), stoodInLine(w, in)
 	course.Priority = urgentPriority(in, course.Todo, firstOf(course.Slots, end))
 	if len(flights) == 0 && len(in.Timeline.Slots) == 0 {
-		return course
+		return course, nil
 	}
 
 	stood := phaseCourse(in)
+	readiness := recordedSlotReadiness(in, stages, end)
+	var gaps []ProjectionGap
 	moments := recordTreeFacts(w, in, end)
+	moments = append(moments, w.From, end)
+	for _, state := range readiness {
+		moments = append(moments, state.at)
+	}
 	for _, part := range w.Parts {
 		moments = append(moments, part.From)
 		if !part.To.IsZero() {
@@ -268,7 +275,12 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map
 	}
 	slices.SortFunc(moments, time.Time.Compare)
 	moments = slices.Compact(moments)
-	for _, at := range moments {
+	ready, nextReady := false, 0
+	for moment, at := range moments {
+		for nextReady < len(readiness) && !readiness[nextReady].at.After(at) {
+			ready = readiness[nextReady].ready
+			nextReady++
+		}
 		inPhase := stood.in(at)
 		stand := Stand{
 			InFlight:   inSpans(flights, at, func(f window.Span) (time.Time, time.Time) { return f.From, f.To }),
@@ -292,6 +304,123 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map
 			stand.Place = recordPlace(w, in, root, at, stand)
 		}
 		course.add(at, stand)
+		if !ready && waitsOnlyForSlot(stand) && moment+1 < len(moments) {
+			from, to := maxTime(at, w.From), minTime(moments[moment+1], end)
+			if to.After(from) {
+				if last := len(gaps) - 1; last >= 0 && gaps[last].To.Equal(from) {
+					gaps[last].To = to
+				} else {
+					gaps = append(gaps, ProjectionGap{
+						Input: window.UnreadableInput{Kind: "slot-readiness", Subject: in.Key,
+							Reason: "unestablished-readiness",
+							Detail: "non-capacity eligibility of the current generation's phase visit is unestablished"},
+						From: from, To: to, Measures: []string{"waitOnlyForSlot"},
+					})
+				}
+			}
+		}
+	}
+	return course, gaps
+}
+
+// slotReadiness is evidence for the current recorded visit, not the next
+// segment's eventual start or the merger's slot-release Ready mark.
+type slotReadiness struct {
+	at    time.Time
+	ready bool
+}
+
+// recordedSlotReadiness prepares the timing course once per issue. A native
+// phase entry (including a retained carried physical observation) establishes
+// eligibility before a later slot/worker start. Work already under way also
+// establishes it between turns. A segment's end alone establishes neither the
+// next visit nor its eligibility; each exit and new generation fences old proof.
+func recordedSlotReadiness(in *window.Issue, stages []*stage, end time.Time) []slotReadiness {
+	const (
+		workEnd = iota
+		exit
+		entry
+		move
+		workStart
+	)
+	type boundary struct {
+		at         time.Time
+		kind, work int
+		workerless bool
+	}
+	boundaries := make([]boundary, 0, 2*len(in.Timeline.Segments)+len(stages)+len(in.Timeline.Entries)+len(in.Timeline.Moves))
+	segments := in.Timeline.Segments
+	byStart := func(a, b window.WorkSegment) int { return a.Start.Compare(b.Start) }
+	if !slices.IsSortedFunc(segments, byStart) {
+		segments = slices.Clone(segments)
+		slices.SortStableFunc(segments, byStart)
+	}
+	identity := 0
+	for _, stage := range stages {
+		if !stage.exit.IsZero() {
+			boundaries = append(boundaries, boundary{at: stage.exit, kind: exit})
+		}
+		for _, piece := range stage.pieces {
+			if !piece.recEnd.After(piece.recStart) || !stage.exit.IsZero() && piece.recStart.After(stage.exit) {
+				continue
+			}
+			identity++
+			workerless := false
+			if index, found := slices.BinarySearchFunc(segments, piece.recStart, func(segment window.WorkSegment, at time.Time) int {
+				return segment.Start.Compare(at)
+			}); found {
+				workerless = segments[index].Workerless
+			}
+			boundaries = append(boundaries,
+				boundary{at: piece.recStart, kind: workStart, work: identity, workerless: workerless},
+				boundary{at: minTime(piece.recEnd, end), kind: workEnd, work: identity})
+		}
+	}
+	for index, entered := range in.Timeline.Entries {
+		// The first entry can be the reach's synthetic boundary for carried
+		// physical state. Later generations cannot inherit that observation.
+		if entered.Reopen || index > 0 && entered.Generation != in.Timeline.Entries[index-1].Generation {
+			boundaries = append(boundaries, boundary{at: entered.At, kind: entry})
+		}
+	}
+	for _, entered := range in.Timeline.Moves {
+		if entered.To != "" && entered.From != entered.To {
+			kind := move
+			if entered.To == string(phase.Done) {
+				kind = exit
+			}
+			boundaries = append(boundaries, boundary{at: entered.At, kind: kind})
+		}
+	}
+	slices.SortStableFunc(boundaries, func(a, b boundary) int {
+		if order := a.at.Compare(b.at); order != 0 {
+			return order
+		}
+		return a.kind - b.kind
+	})
+	course := make([]slotReadiness, 0, len(boundaries))
+	ready, working := false, 0
+	for _, boundary := range boundaries {
+		switch boundary.kind {
+		case workEnd:
+			if working != boundary.work {
+				continue // A new visit or generation already retired this work.
+			}
+			ready, working = false, 0
+		case exit, entry:
+			ready, working = false, 0
+		case move:
+			ready, working = true, 0
+		case workStart:
+			working = boundary.work
+			ready = ready || !boundary.workerless
+		}
+		state := slotReadiness{at: boundary.at, ready: ready}
+		if last := len(course) - 1; last >= 0 && course[last].at.Equal(boundary.at) {
+			course[last] = state
+		} else {
+			course = append(course, state)
+		}
 	}
 	return course
 }

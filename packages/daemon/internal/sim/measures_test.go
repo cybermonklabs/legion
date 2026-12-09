@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -188,6 +189,11 @@ func segments(t *testing.T, each ...any) []window.WorkSegment {
 func TestEveryMeasureOfR4IsInTheOutput(t *testing.T) {
 	t.Parallel()
 	w := scoredWindow(t)
+	// This presence test supplies an independent ongoing-work witness through
+	// the window's end. The original scoredWindow retains an ended review with
+	// no following phase entry; its capacity-only tail is unknown.
+	w.Issues["ACME-3"].Timeline.Segments[3].End = w.To
+	w.Issues["ACME-3"].Timeline.Segments[3].EndedBy = "open"
 	report, err := RunSeeds(w, Options{Admission: "main+cap=2", Merge: "recorded", Priority: "rank",
 		Seeds: []uint64{1, 2, 3}})
 	if err != nil {
@@ -306,6 +312,17 @@ func TestTheRecordsScorecardNeedsNoSimulation(t *testing.T) {
 	if card.Source != "record" {
 		t.Errorf("the scorecard's source is %q; want \"record\"", card.Source)
 	}
+	if !card.lacks("waitOnlyForSlot") || len(card.Incomplete) != 1 ||
+		!card.Incomplete[0].From.Equal(at(t, "17:00")) || !card.Incomplete[0].To.Equal(at(t, "20:00")) ||
+		card.Incomplete[0].Input.Subject != "ACME-3" ||
+		!slices.Equal(card.Incomplete[0].Measures, []string{"waitOnlyForSlot"}) {
+		t.Errorf("ended review without the next visit's evidence must withhold only capacity waiting: %+v", card.Incomplete)
+	}
+	for _, measured := range MeasuresOf(card) {
+		if strings.HasPrefix(measured.Name, "waitOnlyForSlot.") {
+			t.Errorf("unestablished reviewing tail emitted %s=%g", measured.Name, measured.Value)
+		}
+	}
 	measured := map[string]float64{}
 	for _, each := range MeasuresOf(card) {
 		measured[each.Name] = each.Value
@@ -321,7 +338,6 @@ func TestTheRecordsScorecardNeedsNoSimulation(t *testing.T) {
 		{"inFlight.max", 2},
 		{"slotHours.inTurn", 8},
 		{"slotHours.noTurn", 5},
-		{"waitOnlyForSlot.hours", 7},
 		{"startedWithoutSlot.hours", 7},
 		{"pastReview.holding.hours", 0},
 		{"pastReview.notHolding.hours", 0},
@@ -1128,4 +1144,409 @@ func inFlightWindow(t *testing.T, others string) window.Window {
 		w.Issues[issue.Key] = issue
 	}
 	return w
+}
+
+// The due wake, not the eventual start, changes reading (a). The record's
+// implementing start is 11:30; the cap remains full until the run starts it at noon.
+func TestCapacityOnlyWaitingStartsAtDueWithoutMovingWork(t *testing.T) {
+	t.Parallel()
+	w, _, err := window.Read("testdata/windows/both-orders.json", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.TickInterval = 0 // No periodic pass can stand in for the 11:30 due wake.
+	opts := Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1}
+	r, err := prepare(w, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := r.issues["ACME-1"].stages[0]
+	if stage.pieces[2].due != 90*time.Minute || !stage.pieces[2].recStart.Equal(at(t, "11:30")) {
+		t.Fatalf("the implementing due offset moved: %+v", stage.pieces[2])
+	}
+	if err := r.loop(); err != nil {
+		t.Fatal(err)
+	}
+	requireIssues(t, r.result(opts), map[string]IssueResult{
+		"ACME-1": ran(t, "10:00", []string{"10:00-10:30", "12:00-12:30"}, "13:00"),
+		"ACME-2": ran(t, "11:00", []string{"11:00-12:00"}, "12:00"),
+	})
+	tl := r.timeline()
+	for _, row := range []struct {
+		name     string
+		from, to time.Time
+		hours    float64
+	}{
+		{"before due and due at exclusive To", at(t, "11:00"), at(t, "11:30"), 0},
+		{"exactly due", at(t, "11:30"), at(t, "11:30").Add(time.Nanosecond), time.Nanosecond.Hours()},
+		{"after due", at(t, "11:45"), at(t, "12:00"), 0.25},
+		{"across due", at(t, "11:15"), at(t, "11:45"), 0.25},
+		{"eventual start at exclusive To", at(t, "11:30"), at(t, "12:00"), 0.5},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			span := tl
+			span.From, span.To = row.from, row.to
+			card := Measure(span)
+			want := Occupancy{}
+			if row.hours > 0 {
+				want = Occupancy{Average: row.hours / row.to.Sub(row.from).Hours(), Max: 1, Hours: row.hours}
+			}
+			if card.WaitOnlyForSlot != want || card.lacks("waitOnlyForSlot") {
+				t.Errorf("capacity-only occupancy = %+v; want %+v, complete", card.WaitOnlyForSlot, want)
+			}
+			if card.StartedWithoutSlot != (Occupancy{Average: 1, Max: 1, Hours: row.to.Sub(row.from).Hours()}) {
+				t.Errorf("broad slotless residence changed: %+v", card.StartedWithoutSlot)
+			}
+			if card.PriorityTaken != (PriorityTaken{Rule: 1, Rank: 1}) {
+				t.Errorf("pre-due residence left the broad priority pairs: %+v", card.PriorityTaken)
+			}
+		})
+	}
+	tl.From, tl.To = at(t, "11:00"), at(t, "12:00")
+	card := Measure(tl)
+	if card.WaitingPodHours == nil || math.Abs(*card.WaitingPodHours-10.0/60) > 1e-9 ||
+		card.R3.UnknownBindingIssueHours != 0 {
+		t.Errorf("broad pod or binding accounting changed: pods=%v R3=%+v", card.WaitingPodHours, card.R3)
+	}
+	starts := tl.Issues["ACME-1"].LineWaits
+	wantStarts := []LineWaited{
+		{At: at(t, "10:00"), First: true},
+		{At: at(t, "10:30")},
+		{At: at(t, "12:00"), Waited: time.Hour},
+		{At: at(t, "12:30")},
+	}
+	if !slices.Equal(starts, wantStarts) || stage.pieces[2].due != 90*time.Minute {
+		t.Errorf("due or line-wait samples changed: due=%s starts=%+v", stage.pieces[2].due, starts)
+	}
+}
+
+func TestRecordedCapacityWaitingUsesPhaseEntryBeforeWorkerStart(t *testing.T) {
+	t.Parallel()
+	for _, file := range []string{"both-orders", "scorecard-from-record"} {
+		t.Run(file, func(t *testing.T) {
+			t.Parallel()
+			w, _, err := window.Read("testdata/windows/"+file+".json", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tl := recordTimeline(w)
+			tl.From, tl.To = at(t, "11:00"), at(t, "11:30")
+			card := Measure(tl)
+			if card.WaitOnlyForSlot != (Occupancy{Average: 1, Max: 1, Hours: 0.5}) ||
+				card.lacks("waitOnlyForSlot") {
+				t.Errorf("phase-entry proof lost positive capacity waiting before the later slot/worker: %+v gaps=%+v",
+					card.WaitOnlyForSlot, card.Incomplete)
+			}
+			if got := Score(w); got.WaitOnlyForSlot.Hours != 0.5 || got.lacks("waitOnlyForSlot") {
+				t.Errorf("whole recorded window lost its independently evidenced half hour: %+v", got)
+			}
+		})
+	}
+}
+
+// The phase continues between turns after its link clears, while another issue
+// still owns the only slot. Running is not InTurn, nor a pending non-due start.
+func TestCapacityOnlyWaitingKeepsRunningSlotlessWorkBetweenTurns(t *testing.T) {
+	t.Parallel()
+	w := linkWaitFixture(t)
+	waiter := w.Issues["ACME-1"]
+	waiter.BlockedBy[0].From, waiter.BlockedBy[0].To = at(t, "10:30"), at(t, "11:00")
+	waiter.Timeline.Turns = turns(t, "planner", "10:00", "10:30")
+	waiter.Timeline.Slots = []window.SlotSpan{
+		{Start: at(t, "10:00"), End: at(t, "10:30"), ForWait: true},
+		{Start: at(t, "12:00"), End: at(t, "14:00")},
+	}
+	waiter.Timeline.Waits = []window.Wait{{Kind: WaitLink, Start: at(t, "10:30"), End: at(t, "11:00")}}
+	holder := w.Issues["ACME-3"]
+	holder.Status[0].At, holder.Labels[0].At = at(t, "10:45"), at(t, "10:45")
+	holder.Timeline.Segments[0].Start = at(t, "10:45")
+	holder.Timeline.Slots = []window.SlotSpan{{Start: at(t, "10:45"), End: at(t, "12:00")}}
+	opts := Options{Admission: "main+cap=1", Merge: "recorded", Priority: "rank", Seed: 1}
+	run := runTimeline(t, w, opts)
+	for _, tl := range []Timeline{run, recordTimeline(recordedBy(w, "main"))} {
+		tl.From, tl.To = at(t, "11:00"), at(t, "12:00")
+		card := Measure(tl)
+		if card.WaitOnlyForSlot != (Occupancy{Average: 1, Max: 1, Hours: 1}) ||
+			card.StartedWithoutSlot != (Occupancy{Average: 1, Max: 1, Hours: 1}) ||
+			card.lacks("waitOnlyForSlot") {
+			t.Errorf("%s excluded running work in a no-turn interval: %+v", tl.Source, card)
+		}
+		starts := tl.Issues[waiter.Key].LineWaits
+		if len(starts) != 2 || !starts[1].At.Equal(at(t, "12:00")) || starts[1].Waited != 90*time.Minute {
+			t.Errorf("%s changed the release-to-return sample: %+v", tl.Source, starts)
+		}
+	}
+}
+
+// Readiness uncertainty is not uncertainty about flight, ownership, demand,
+// line residence or pods. Each card clips just the affected capacity-only gap.
+func TestUnknownRecordedReadinessWithholdsOnlyOverlappingCapacityReadings(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                 string
+		fromHour, toHour     int
+		firstDayIsIncomplete bool
+	}{
+		{"crosses the first-day end", 20, 30, true},
+		{"begins at the first-day end", 24, 26, false},
+		{"only after the first day", 26, 28, false},
+		{"ends at the first-day end", 22, 24, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := fixtureWindow(t, 1)
+			w.To = w.From.Add(48 * time.Hour)
+			start := w.From.Add(time.Duration(row.fromHour) * time.Hour)
+			ready := w.From.Add(time.Duration(row.toHour) * time.Hour)
+			worker, done := ready.Add(30*time.Minute), ready.Add(time.Hour)
+			waiter := ranked(t, fixtureIssue(t, "ACME-1", "08:00"), "a")
+			waiter.Timeline = window.IssueTimeline{
+				Entries: []window.Entry{{At: start.Add(-time.Hour), Tree: waiter.Key, Generation: 1}},
+				Segments: []window.WorkSegment{
+					{Phase: "planning", Start: start.Add(-time.Hour), End: start, EndedBy: "turn"},
+					{Phase: "testing", Start: worker, End: done, EndedBy: "move"},
+				},
+				// This is independent entry evidence, not the later worker/slot.
+				Moves: []window.PhaseMove{{At: ready, From: "planning", To: "testing", Trigger: "planner_completed"}},
+				Slots: []window.SlotSpan{
+					{Start: start.Add(-time.Hour), End: start},
+					{Start: worker, End: done},
+				},
+				Pods:   []window.PodSpan{{Start: start.Add(-time.Hour), End: done}},
+				Leaves: []window.Leave{{At: done, Status: "done"}},
+			}
+			holder := ranked(t, fixtureIssue(t, "ACME-2", "08:00"), "z")
+			holder.Timeline.Segments = []window.WorkSegment{{Phase: "implementing", Start: w.From, End: w.To, EndedBy: "open"}}
+			holder.Timeline.Slots = []window.SlotSpan{{Start: w.From, End: w.To}}
+			w.Issues[waiter.Key], w.Issues[holder.Key] = waiter, holder
+			card := Score(w)
+			if card.FirstDay == nil || len(card.Incomplete) != 1 {
+				t.Fatalf("missing exact readiness gap or first-day card: %+v", card)
+			}
+			gap := card.Incomplete[0]
+			if gap.Input.Kind != "slot-readiness" || gap.Input.Subject != waiter.Key ||
+				!gap.From.Equal(start) || !gap.To.Equal(ready) ||
+				!slices.Equal(gap.Measures, []string{"waitOnlyForSlot"}) {
+				t.Errorf("readiness became broad lifecycle uncertainty or the wrong interval: %+v", gap)
+			}
+			if row.firstDayIsIncomplete {
+				if len(card.FirstDay.Incomplete) != 1 ||
+					!card.FirstDay.Incomplete[0].From.Equal(start) ||
+					!card.FirstDay.Incomplete[0].To.Equal(minTime(ready, w.From.Add(firstDay))) {
+					t.Errorf("wrong first-day overlap: %+v", card.FirstDay.Incomplete)
+				}
+			} else if len(card.FirstDay.Incomplete) != 0 {
+				t.Errorf("day-two-only readiness withheld first-day readings: %+v", card.FirstDay.Incomplete)
+			}
+			for _, view := range []struct {
+				card  Scorecard
+				name  string
+				lacks bool
+			}{
+				{card, "full", true},
+				{*card.FirstDay, "direct first day", row.firstDayIsIncomplete},
+			} {
+				values := map[string]float64{}
+				for _, measured := range MeasuresOf(view.card) {
+					values[measured.Name] = measured.Value
+				}
+				for _, suffix := range []string{"average", "max", "hours"} {
+					if _, present := values["waitOnlyForSlot."+suffix]; present == view.lacks {
+						t.Errorf("%s capacity-only %s present=%v; want %v", view.name, suffix, present, !view.lacks)
+					}
+				}
+				for _, name := range []string{"inFlight.hours", "startedWithoutSlot.hours", "workLeft",
+					"neverStarted", "done", "slotHours.noTurn", "priorityTaken", "waitingPods.hours",
+					"lineWait.return.p90Minutes"} {
+					if _, present := values[name]; !present {
+						t.Errorf("%s lost independently known %s", view.name, name)
+					}
+				}
+				encoded, err := json.Marshal(view.card)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(encoded, &fields); err != nil {
+					t.Fatal(err)
+				}
+				if (string(fields["waitOnlyForSlot"]) == "null") != view.lacks {
+					t.Errorf("%s JSON has wrong capacity-only availability: %s", view.name, encoded)
+				}
+				for _, field := range []string{"inFlight", "startedWithoutSlot", "priorityTaken", "waitingPodHours", "lineWait"} {
+					if len(fields[field]) == 0 || string(fields[field]) == "null" {
+						t.Errorf("%s JSON lost independently known %s", view.name, field)
+					}
+				}
+				summaries := map[string]Summary{}
+				for _, summary := range summarise([]Scorecard{view.card, view.card}) {
+					summaries[summary.Measure] = summary
+					if view.lacks && strings.HasPrefix(summary.Measure, "waitOnlyForSlot.") {
+						t.Errorf("%s summary fabricated numeric capacity waiting: %+v", view.name, summary)
+					}
+				}
+				if summary, present := summaries["slotHours.noTurn"]; !present || summary.Mean != view.card.SlotHoursNoTurn {
+					t.Errorf("%s summary lost independently known held slots: %+v", view.name, summaries)
+				}
+				if _, present := summaries["waitOnlyForSlot.hours"]; present == view.lacks {
+					t.Errorf("%s summary has wrong capacity-only availability: %+v", view.name, summaries)
+				}
+			}
+			for _, measured := range MeasuresOf(card) {
+				if strings.HasPrefix(measured.Name, "firstDay.waitOnlyForSlot.") && row.firstDayIsIncomplete {
+					t.Errorf("nested numeric first day fabricated %s=%g", measured.Name, measured.Value)
+				}
+			}
+			encoded, err := json.Marshal(card)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var nested struct {
+				FirstDay struct {
+					Capacity json.RawMessage `json:"waitOnlyForSlot"`
+				} `json:"firstDay"`
+			}
+			if err := json.Unmarshal(encoded, &nested); err != nil {
+				t.Fatal(err)
+			}
+			if (string(nested.FirstDay.Capacity) == "null") != row.firstDayIsIncomplete {
+				t.Errorf("nested JSON first day has wrong availability: %s", encoded)
+			}
+			known := recordTimeline(w)
+			known.From, known.To = ready, worker
+			if got := Measure(known); got.WaitOnlyForSlot.Hours != 0.5 || got.lacks("waitOnlyForSlot") {
+				t.Errorf("uncertainty erased the known wait before the later start: %+v", got)
+			}
+			before := recordTimeline(w)
+			before.To = start // The unknown interval starts at this card's exclusive To.
+			if got := Measure(before); got.lacks("waitOnlyForSlot") {
+				t.Errorf("a gap at exclusive To withheld a known card: %+v", got.Incomplete)
+			}
+			broadHours := worker.Sub(start).Hours()
+			if card.StartedWithoutSlot.Hours != broadHours || card.SlotHoursNoTurn != 49.5 ||
+				card.WaitingPodHours == nil || *card.WaitingPodHours != broadHours ||
+				card.R3.UnknownBindingIssueHours != 0 || card.LineWait.Return.P90Minutes != broadHours*60 {
+				t.Errorf("readiness changed broad residence, actual slots, pods, binding or samples: %+v", card)
+			}
+			if math.Abs(card.PriorityTaken.Rank-broadHours/48) > 1e-9 {
+				t.Errorf("readiness changed holder/waiter residence: %+v", card.PriorityTaken)
+			}
+		})
+	}
+}
+
+func TestRecordedReadinessDoesNotBorrowEarlierVisitsOrGenerations(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		reopen bool
+		fresh  bool
+	}{
+		{"ended work in the same phase visit", false, false},
+		{"entry into the next visit", false, true},
+		{"earlier generation", true, false},
+		{"new generation's own entry proof", true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			in := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Planning, "09:00", "10:00"))
+			in.Timeline.Segments[0].EndedBy = "turn"
+			in.Timeline.Leaves = nil
+			in.Timeline.Entries = entered(t, in.Key, "09:00")
+			// Earlier eligibility cannot establish the next start after this work ends.
+			in.Timeline.Moves = []window.PhaseMove{{At: at(t, "09:00"), From: "admitted", To: "planning", Trigger: "gate_opened"}}
+			from := at(t, "10:00")
+			if row.reopen {
+				in.Timeline.Entries = append(in.Timeline.Entries,
+					window.Entry{At: at(t, "11:00"), Tree: in.Key, Generation: 2, Reopen: true})
+				in.Timeline.Moves = append(in.Timeline.Moves,
+					window.PhaseMove{At: at(t, "10:30"), From: "planning", To: "implementing", Trigger: "planner_completed"})
+				from = at(t, "11:00")
+			}
+			if row.fresh {
+				in.Timeline.Moves = append(in.Timeline.Moves,
+					window.PhaseMove{At: at(t, "11:30"), From: "planning", To: "implementing", Trigger: "planner_completed"})
+			}
+			w := fixtureWindow(t, 1, in)
+			w.From, w.To = from, at(t, "12:00")
+			card := Score(w)
+			until := w.To
+			if row.fresh {
+				until = at(t, "11:30")
+			}
+			if len(card.Incomplete) != 1 || !card.Incomplete[0].From.Equal(from) ||
+				!card.Incomplete[0].To.Equal(until) || !card.lacks("waitOnlyForSlot") {
+				t.Errorf("borrowed expired entry proof: %+v", card.Incomplete)
+			}
+			if row.fresh {
+				w.From = until
+				if got := Score(w); got.WaitOnlyForSlot.Hours != 0.5 || got.lacks("waitOnlyForSlot") {
+					t.Errorf("fresh visit entry did not establish capacity waiting: %+v", got)
+				}
+			}
+		})
+	}
+}
+
+func TestRecordedReadinessGapsRespectIndependentExclusions(t *testing.T) {
+	t.Parallel()
+	for _, exclusion := range []string{"held slot", "blocked wait", "past review", "slot exemption"} {
+		t.Run(exclusion, func(t *testing.T) {
+			t.Parallel()
+			in := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Planning, "09:00", "10:00"))
+			in.Timeline.Segments[0].EndedBy = "turn"
+			in.Timeline.Leaves = nil
+			switch exclusion {
+			case "held slot":
+				in.Timeline.Slots = []window.SlotSpan{{Start: at(t, "09:00")}}
+			case "blocked wait":
+				in.Timeline.Waits = []window.Wait{{Kind: WaitLink, Start: at(t, "10:00")}}
+			case "past review":
+				in.Timeline.Segments[0].Phase = string(phase.Accepting)
+			case "slot exemption":
+				in.Timeline.Segments[0].Phase = string(phase.AwaitingChildren)
+			}
+			w := fixtureWindow(t, 1, in)
+			w.From, w.To = at(t, "10:00"), at(t, "12:00")
+			w = recordedBy(w, "legion-v20.42.5")
+			card := Score(w)
+			if card.WaitOnlyForSlot != (Occupancy{}) || card.lacks("waitOnlyForSlot") || len(card.Incomplete) != 0 {
+				t.Errorf("an independent exclusion needs no readiness gap or capacity wait: %+v", card)
+			}
+		})
+	}
+}
+
+func TestRecordedWorkerlessReadinessNeedsItsOwnPhysicalEvidence(t *testing.T) {
+	t.Parallel()
+	for _, carried := range []bool{false, true} {
+		name := "workerless alone is not evidence"
+		if carried {
+			name = "carried physical phase establishes the current visit"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			in := fixtureIssue(t, "ACME-1", "08:00", work(t, phase.Planning, "08:00", "12:00"))
+			in.Timeline.Segments[0].Workerless = true
+			in.Timeline.Entries = entered(t, in.Key, "08:00")
+			if carried {
+				in.Timeline.Moves = []window.PhaseMove{{
+					At: at(t, "07:00"), From: "admitted", To: "planning",
+					RecordedFrom: "admitted", RecordedTo: "planning", Trigger: "gate_opened",
+				}}
+			}
+			w := fixtureWindow(t, 1, in)
+			w.From, w.To = at(t, "08:00"), at(t, "10:00")
+			card := Score(w)
+			if card.lacks("waitOnlyForSlot") == carried {
+				t.Errorf("physical proof carried=%v has wrong availability: %+v", carried, card.Incomplete)
+			}
+			if carried && card.WaitOnlyForSlot != (Occupancy{Average: 1, Max: 1, Hours: 2}) {
+				t.Errorf("carried visit lost its known capacity waiting: %+v", card.WaitOnlyForSlot)
+			}
+			if card.InFlight.Hours != 2 || card.StartedWithoutSlot.Hours != 2 {
+				t.Errorf("readiness fabricated workflow-start uncertainty: %+v", card)
+			}
+		})
+	}
 }

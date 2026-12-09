@@ -242,7 +242,7 @@ func (r *run) recordStand(iss *issueRun) {
 		InTurn:     inTurn,
 		Waiting:    !inTurn,
 		Holds:      iss.slot,
-		Blocked:    kind != "",
+		Blocked:    kind != "" || r.startDeferred(iss),
 		PastReview: pastReview(iss.standsAt()),
 		Pod:        inTurn || r.now.Before(iss.podUntil),
 	}
@@ -251,6 +251,14 @@ func (r *run) recordStand(iss *issueRun) {
 		stand.Place = r.placeOf(iss, stand)
 	}
 	iss.course.add(r.now, stand)
+}
+
+// startDeferred reads the applicable pending start, not the absence of a turn.
+// Running work can return for a slot without starting anything (worksWithoutSlot).
+// Exhausted work has no next start whose recorded offset could defer it.
+func (r *run) startDeferred(iss *issueRun) bool {
+	stage := iss.current()
+	return !iss.running && stage != nil && iss.piece < len(stage.pieces) && !r.due(iss)
 }
 
 // idleFrom starts the idle period of the issue's pod at the run's moment where the last stand of

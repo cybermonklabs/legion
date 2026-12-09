@@ -878,6 +878,12 @@ These are the measures of the spec's R4, each over the window, in a run's output
   `workLeft` is the work still under way at its end, and `neverStarted` the issues the record never started in it, each counted apart (assumptions 8 and 12).
 
 - **`waitOnlyForSlot`**: the started issues not past their review whose wait has ended and that wait only for a slot, as an average over time, a maximum and total hours.
+  A non-running piece is excluded until its actual due time, not until its eventual start.
+  Already-running slotless work remains eligible between turns.
+  Recorded eligibility comes from the current visit's native phase entry, carried physical state or work under way, not a future worker or slot start.
+  An ended segment alone supplies no readiness for the next start.
+  If readiness is unestablished, only overlapping capacity-only average, maximum and hours are unavailable: JSON writes `waitOnlyForSlot` as null and numeric output, summaries and forecast comparisons omit those values.
+  The first day is clipped separately; flight, broader slotless residence, actual slots, priority pairs, waiting pods, binding diagnostics and line-wait samples keep their independent evidence.
 
 - **`startedWithoutSlot`**: every started issue before its review that holds no slot, its waits on other issues included, in the same three numbers.
   The output gives it beside `waitOnlyForSlot`: the two are the two readings of started work that waits for a slot.
@@ -1259,20 +1265,31 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
 
 - **37.** Observed pre-workflow design activity keeps its recorded times and source costs, without becoming executable work or a workflow start.
   A filing moves only with the first evidenced start of its own generation and lifecycle; otherwise it remains an independent recorded arrival where that projection is established.
+  Recorded-length replay keeps each later piece's start offset from its stage's first work start.
   Evidence: Native queued-decision log lines establish queued state; admission, lifecycle, phase, slot and initial-state evidence determine whether a workflow run has started.
   A gate-opening event can change native ran without establishing a work stage or lifecycle.OpenUnderWorkflow.
   Filings in a generation with no work stage remain independent recorded arrivals and cannot borrow a closed generation's stage.
   A recorded closed gate or open children can independently exclude slot-only waiting at each instant.
   Per-window classifications and measured directions require a source audit and comparison runs; they are not inferred from an arbitrary turn.
+  `stagesOf` derives each piece's due offset from `WorkSegment.Start`, and `nextPiece` retains it from the simulated stage start, no earlier than the preceding work's end.
+  A recorded segment can start at a later slot acquisition within a phase visit, so that start is not independent recorded eligibility evidence.
   If it is wrong, every measure: This projection predicts no arbitrary future design response to another admission rule.
   Independent arrivals can favour a rule that starts parents later; retained run offsets can postpone a filing when that run moves later and advance it when the run moves earlier.
   Gates keep absolute times.
   Unknown history withholds only dependent numeric readings, and a run that actually needs missing lifecycle state is incomplete.
+  If it is wrong, `waitOnlyForSlot`: Compared with starting following work as soon as preceding work and blockers allow, retained offsets can delay it even with free capacity.
+  Shortening earlier work can leave in-flight gaps before the next due time.
+  Those gaps are not capacity-only waiting.
+  At due time, runnable work counts immediately while capacity is unavailable; running slotless continuations remain eligible between turns.
+  Recorded eligibility uses the current visit's native phase entry, carried physical state or work under way, never a future worker or slot start.
+  Missing readiness withholds only overlapping capacity-only average, maximum and hours, with the first day clipped separately.
   If it is wrong, `slotHours`: Removing an unsupported work stage removes its fabricated flight, not observed turn or pod costs.
   Off-slot design time contributes no held-slot hour.
   Reference and recorded-length output retain attributable source spans; forecasts copy no held-out observed length.
   The reading that would test it: For each window, publish the affected issue, generation, entry, exit, queued-state observations, first evidenced run start or missing field, and filing anchors.
-  Recompute the measured directions at the repaired head without changing R4 definitions or thresholds; incomplete readings close no row.
+  Publish each affected piece's retained due time, actual start and independent recorded readiness witness or missing interval.
+  Compare counterfactual gaps and measured directions at the repaired head without changing R2 timing, R4 definitions or thresholds; incomplete readings close no row.
+  The disclosure neither replaces the classifier repair nor fixes a failed comparison.
   No total-runtime KPI is added.
 
 ### Auditing the off-workflow projection

@@ -206,6 +206,15 @@ body: |-
     turn and pod spans remain attributable in record and recorded-length output, but never
     enter forecast costs as held-out observed lengths. Numbered assumption 37 records the
     source-backed classification, limitations and the comparison evidence still required.
+    Capacity-only waiting excludes a non-running pending piece until its actual due time,
+    without moving that due time, work, admission or causal events. Running slotless work
+    remains eligible between turns. Recorded readiness uses the current visit's native phase
+    entry, carried physical state or work already under way, never its eventual worker or slot
+    start. Missing readiness withholds only overlapping capacity-only readings, with the first
+    day clipped separately. Broad slotless residence, priority pairs, waiting pods, binding
+    diagnostics and line-wait samples retain their definitions. Assumption 37 also discloses
+    the retained piece-offset convention and its counterfactual gaps; that disclosure replaces
+    neither the classifier correction nor comparison evidence.
     Later physical work cannot replace an unestablished first-run anchor in filing or
     fresh-admission projections. Unknown flight denominators also withhold fitted load rates
     and dependent forecast signal readings, rather than fitting or comparing a fabricated zero.

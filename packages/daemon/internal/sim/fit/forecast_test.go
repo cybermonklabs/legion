@@ -434,7 +434,15 @@ func TestAForecastDrawsItsConflictsThroughTheFittedModel(t *testing.T) {
 // collection read, at the time it read them, for the whole window.
 func TestTheForecastDocumentHoldsEveryRowTheCheckNames(t *testing.T) {
 	t.Parallel()
-	got := forecastOf(t, fixture(t, "three", "2001-03-07", 10), fitted(t), []uint64{1, 2, 3, 4, 5})
+	// This presence test needs a record that gives every measure. The fixture's reach-only
+	// ACME-8 ends its implementing work at 07:50 and records no move before its merging work
+	// at 20:10, so its capacity-only readiness is unestablished and the record cannot give
+	// waitOnlyForSlot (TestAForecastComparesNoMeasureItsRecordCannotGive covers that refusal).
+	// Here its implementing work stays under way up to the merging work, an independent witness.
+	held := fixture(t, "three", "2001-03-07", 10)
+	reach := held.W.Issues["ACME-8"]
+	reach.Timeline.Segments[0].End = reach.Timeline.Segments[1].Start
+	got := forecastOf(t, held, fitted(t), []uint64{1, 2, 3, 4, 5})
 	got.Settings = append(got.Settings, sim.QueueSettingsUsed{
 		Repo: "acme/repo-2", Branch: "main", Source: "taken", ReadAt: at(t, "2001-03-09", "10:00"),
 	})
