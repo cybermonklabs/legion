@@ -709,11 +709,11 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 var writerSigned = []string{"PreventionRetractions"}
 
 // storeReads is every exported function of this package that reads the store, read out of the
-// package's own source rather than kept as a list: one that takes the store.Queryer it reads on, or
-// the *pgx.Batch it queues its statement in. viewing is those that take a model.Actor beside it,
-// or a *model.Actor where nil is no person (ResolvePrefixes), the reads of the graph for a
-// viewer, and without is the rest, a read of writerSigned among them. A method is named by its
-// receiver's type and its own name.
+// package's own source rather than kept as a list: one that takes the store.Queryer or
+// BatchQueryer it reads on, or the *pgx.Batch it queues its statement in. viewing is those that
+// take a model.Actor beside it, or a *model.Actor where nil is no person (ResolvePrefixes), the
+// reads of the graph for a viewer, and without is the rest, a read of writerSigned among them. A
+// method is named by its receiver's type and its own name.
 func storeReads(t *testing.T) (viewing, without []string) {
 	t.Helper()
 	files, err := filepath.Glob("*.go")
@@ -739,7 +739,7 @@ func storeReads(t *testing.T) (viewing, without []string) {
 				switch types.ExprString(parameter.Type) {
 				case "model.Actor", "*model.Actor":
 					viewer = true
-				case "store.Queryer", "*pgx.Batch":
+				case "store.Queryer", "BatchQueryer", "*pgx.Batch":
 					queries = true
 				}
 			}
