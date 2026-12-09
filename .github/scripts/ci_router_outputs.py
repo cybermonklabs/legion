@@ -22,7 +22,9 @@ a called workflow runs and the legs its matrix lists (the fail-open jobs' sub-jo
 did not succeed); and it reads, with --ci-jobs, whether each job of the workflow runs, and, with
 --verdict-event, the EVENT ci-ok's verdict step hands ci-ok.sh: the harness holds the worker-image
 job to running on a merge group's first attempt alone, where the tool reached the image's target,
-and ci-ok's verdict on each run to that job's result.
+and ci-ok's verdict on each run to that job's result. The browser and pgvector-textsearch image
+jobs instead run whole without a graph gate, and ci-ok requires their success even when the
+tool reaches no target.
 
 It reads the expressions themselves rather than a copy of them, so a change to an output's text
 is what the harness tests. It runs the `changes` job's steps in order the way the runner would:
@@ -117,6 +119,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from itertools import product
 from pathlib import Path
 
 import yaml
@@ -125,10 +128,12 @@ import yaml
 # place, so one left there would be a file in the tree no change made.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ci_ok_classes import classes  # noqa: E402
+from ci_ok_classes import classes, select_reads  # noqa: E402
 
+# A quoted string of an expression, where a doubled single quote is one quote inside it.
+STRING = r"'(?:[^']|'')*'"
 TOKEN = re.compile(r"""\s*(?:
-    (?P<string>'(?:[^']|'')*')
+    (?P<string>""" + STRING + r""")
   | (?P<number>-?\d+(?:\.\d+)?)
   | (?P<op>==|!=|&&|\|\||!|\(|\)|\[|\]|,|\.)
   | (?P<name>[A-Za-z_][A-Za-z0-9_-]*(?:\.(?:\*|[A-Za-z_][A-Za-z0-9_-]*))*)
@@ -145,7 +150,7 @@ class Refused(Exception):
 # step's outputs, one of them or its outcome; and under --steps, --jobs, --ci-jobs and
 # --verdict-event the changes job's result and outputs, and under the first three any other needed
 # job's result and outputs (read as a job that succeeded and wrote none), which only those modes'
-# context holds. A read of anything else,
+# context holds. Matrix readers may supply matrix and its properties. A read of anything else,
 # `github.event.pull_request` or `github.event`
 # as a whole among them, is refused. The pull request's labels are refused too: an output reads
 # them only from the event step (LABELS_READ), which reads them, or a dispatch's
@@ -154,7 +159,7 @@ class Refused(Exception):
 MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id|github\.run_attempt"
                       r"|github\.event\.pull_request\.number|github\.event\.pull_request\.draft"
                       r"|github\.event\.pull_request\.base\.sha|github\.event\.merge_group\.base_sha"
-                      r"|runner\.temp|inputs\.[A-Za-z0-9_-]+|vars\.[A-Za-z0-9_-]+"
+                      r"|runner\.temp|inputs\.[A-Za-z0-9_-]+|vars\.[A-Za-z0-9_-]+|matrix(?:\.[A-Za-z0-9_-]+)*"
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?|steps\.[A-Za-z0-9_-]+\.outcome"
                       r"|needs\.[A-Za-z0-9_-]+(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)
 # The one read of the labels a run selects with: the event step's output, which
@@ -200,6 +205,31 @@ def equal(a, b):
     if isinstance(a, str) and isinstance(b, str):
         return a.lower() == b.lower()
     return a == b
+
+
+def matrix_rows(axes: dict, includes: list | None = None, excludes: list | None = None) -> list:
+    """Expand finite axes and apply GitHub's exclusions and non-overwriting includes.
+
+    A missing matrix is one run; an explicit empty include or an exclude-only matrix has no rows.
+    Exclusions require key presence, and concrete values use the expression reader's equality.
+    """
+    if not axes and includes is None and excludes is None:
+        return [{}]
+    originals = [dict(zip(axes, values)) for values in product(*axes.values())] if axes else []
+    rows = [(row, dict(row)) for row in originals
+            if not any(all(key in row and equal(row[key], value) for key, value in excluded.items())
+                       for excluded in excludes or [])]
+    added = []
+    for included in includes or []:
+        matched = False
+        for original, row in rows:
+            if all(key not in original or equal(original[key], value) for key, value in included.items()):
+                # An original value stays as written; only added keys are set or overwritten.
+                row.update({key: value for key, value in included.items() if key not in original})
+                matched = True
+        if not matched:
+            added.append(dict(included))
+    return [row for _, row in rows] + added
 
 
 class Evaluator:
@@ -379,6 +409,12 @@ def text_of(value):
     return str(value)
 
 
+def input_enabled(value=True):
+    """A composite action's switch is disabled only by false, as `inputs.flag != 'false'`
+    reads it: booleans use their GitHub text, comparison ignores case but not whitespace."""
+    return text_of(value).lower() != "false"
+
+
 FORMAT_PART = re.compile(r"\{\{|\}\}|\{([0-9]+)\}|[{}]")
 
 
@@ -400,13 +436,17 @@ def formatted(template, values):
     return FORMAT_PART.sub(part, template)
 
 
-EMBEDDED = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+# A closing delimiter inside a quoted string is part of the expression.
+EMBEDDED = re.compile(r"\$\{\{((?:" + STRING + r"|.)*?)\}\}", re.S)
 
 
 def interpolate(text, evaluator):
+    """Keep a whole expression's value typed, and write embedded values as text."""
     text = str(text)
-    whole = EMBEDDED.fullmatch(text.strip())
-    if whole:
+    stripped = text.strip()
+    whole = EMBEDDED.match(stripped)
+    # fullmatch could backtrack past the first closing delimiter and join several expressions.
+    if whole and whole.end() == len(stripped):
         return evaluator.evaluate(whole.group(1))
     return EMBEDDED.sub(lambda m: text_of(evaluator.evaluate(m.group(1))), text)
 
@@ -707,7 +747,7 @@ def main():
     # steps.select.outputs.<name>, bazel_units and selector_failed among them.
     answered = []
     for expression in outputs.values():
-        for name in re.findall(r"\bsteps\.select\.outputs\.([A-Za-z0-9_-]+)", str(expression)):
+        for name in sorted(select_reads(str(expression))):
             if name not in answered:
                 answered.append(name)
     machinery = {"bazel_units": "{}", "selector_failed": "false"}

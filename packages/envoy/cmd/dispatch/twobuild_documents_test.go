@@ -15,8 +15,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/url"
@@ -649,6 +651,34 @@ func corpusSkips(file string, markdown []byte) bool {
 	return bytes.ContainsRune(markdown, 0)
 }
 
+// corpusSkippedWhereTheReaderLacksTheFix are the corpus files this row leaves out only where this
+// build writes and the previous build reads, and only while the previous build's own corpus does
+// not hold the file, each with why. A previous build whose corpus holds the file carries the fix
+// the file tests, so the next release's run writes the file through both builds again, with no
+// edit here.
+var corpusSkippedWhereTheReaderLacksTheFix = map[string]string{
+	"hard-breaks-before-inline-html.md": "the previous build writes a hard break before HTML that opens a block at the start of a line in a form that Go's reader refuses, the defect this build fixes, so its edit cannot keep this build's bytes for those blocks",
+}
+
+// skipsWhereTheReaderLacksTheFix is the reason this row leaves file out of the pairing of writer
+// and reader (corpusSkippedWhereTheReaderLacksTheFix), and whether it does.
+func skipsWhereTheReaderLacksTheFix(t *testing.T, builds *twoBuilds, writer, reader documentSide, file string) (string, bool) {
+	t.Helper()
+	reason, listed := corpusSkippedWhereTheReaderLacksTheFix[file]
+	if !listed || writer.process != builds.current() {
+		return "", false
+	}
+	switch _, err := os.Stat(filepath.Join(reader.corpus, file)); {
+	case err == nil:
+		return "", false
+	case errors.Is(err, fs.ErrNotExist):
+		return reason, true
+	default:
+		t.Fatalf("read %s in the %s's corpus: %v", file, reader.name, err)
+		return "", false
+	}
+}
+
 // requireCorpusCrossesBuilds creates every corpus document of the writer's on the writer, then
 // waits for each to settle before any build reads it: while two builds serve, an ask block's state
 // reaches its markdown at its document's settlement alone, which keeps it in step with the ask's
@@ -669,6 +699,10 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 			t.Fatalf("read %s: %v", file, err)
 		}
 		if corpusSkips(file, markdown) {
+			continue
+		}
+		if reason, skipped := skipsWhereTheReaderLacksTheFix(t, builds, writer, reader, file); skipped {
+			t.Logf("%s: left out where the %s writes and the %s reads: %s", file, writer.name, reader.name, reason)
 			continue
 		}
 		_, artifactID := createDocument(t, writer.process, project, "Corpus "+file, string(markdown))
@@ -901,7 +935,11 @@ type servedReview struct {
 	Actor   model.Actor `json:"actor"`
 }
 
-func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSide, project string) {
+// requireApprovalCarriedAcrossBuilds has the writer create a version holding every typed block of
+// its manifest and approve it, and the reader answer its decision block, which writes the next
+// version and carries the approval to it in the approver's name. It answers the document, the
+// version approved and the version the approval was carried to.
+func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSide, project string) (artifactID string, approved, carried int) {
 	if !slices.ContainsFunc(writer.manifest.Types, func(typed manifestType) bool { return typed.Name == "ask" }) {
 		t.Fatalf("the %s's manifest declares no ask block, the block an approval is carried by", writer.name)
 	}
@@ -909,9 +947,9 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 	askID := waitForBlockAsk(t, writer.process, issueKey, typedBlockID("ask"))
 
 	var approval servedReview
-	approved := writer.process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
-	if err := json.Unmarshal(approved, &approval); err != nil || approval.State != "approved" {
-		t.Fatalf("approve the typed-block document on the %s: %v: %s", writer.name, err, approved)
+	answer := writer.process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
+	if err := json.Unmarshal(answer, &approval); err != nil || approval.State != "approved" {
+		t.Fatalf("approve the typed-block document on the %s: %v: %s", writer.name, err, answer)
 	}
 	reader.process.call(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
 		`{"selected":["First"],"expected_edited_at":null}`, http.StatusOK)
@@ -922,14 +960,49 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 	// no pair the harness makes holds a build older than that: dispatch-two-builds pairs this tree
 	// with the newest release before it, which only moves forward, and dispatch-two-builds-same
 	// pairs it with its own build. So the comparison holds every field of the actor, the flag too.
-	carried := testwait.Until(t, fmt.Sprintf("the answer on the %s to the ask block of a version the %s wrote and %s approved (version %d) to carry the approval to the next version",
+	reviews := testwait.Until(t, fmt.Sprintf("the answer on the %s to the ask block of a version the %s wrote and %s approved (version %d) to carry the approval to the next version",
 		reader.name, writer.name, dispatchTestLogin, approval.Version), func() (withOutput[[]servedReview], bool) {
 		var reviews []servedReview
 		getJSON(t, writer.process, "/api/v1/artifacts/"+artifactID+"/reviews", &reviews)
 		return readWith(reviews, reader.process.Output), len(reviews) > 1 && reviews[0].State == "approved" && reviews[0].Version > approval.Version &&
 			reviews[0].Actor == (model.Actor{Kind: "user", ID: dispatchTestLogin, Proven: true})
 	}).read
-	t.Logf("the %s carried the approval of version %d to version %d", reader.name, approval.Version, carried[0].Version)
+	t.Logf("the %s carried the approval of version %d to version %d", reader.name, approval.Version, reviews[0].Version)
+	return artifactID, approval.Version, reviews[0].Version
+}
+
+// A carry the previous build writes, on a database this build migrated, is recorded as a carry:
+// the previous build's insert of the carried review names no carries_version, so the row takes
+// the column's default, and the insert trigger of migration 20261130181700 gives it the version of
+// the approval it carries, the one the person approved; this build's reviews read then
+// serves that version. This build writes and approves a version holding a decision block, and the
+// previous build's answer to the block writes the next version and carries the approval, as
+// requireApprovalCarriedAcrossBuilds drives it. Where the previous build is this tree's own
+// (dispatch-two-builds-same), its insert names the version itself, and the read is the same.
+func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt(t *testing.T) {
+	builds := newTwoBuilds(t)
+	env := referenceEnv()
+	builds.startPrevious(t, env)
+	builds.startCurrent(t, env)
+	sides := builds.documentSides(t)
+	previous, current := sides[0], sides[1]
+	project := uniqueProjectKey(t, "CRY")
+	current.process.createProject(t, project, "A carry the previous build writes")
+	artifactID, approved, carried := requireApprovalCarriedAcrossBuilds(t, current, previous, project)
+
+	var reviews []map[string]json.RawMessage
+	getJSON(t, current.process, "/api/v1/artifacts/"+artifactID+"/reviews", &reviews)
+	for _, review := range reviews {
+		if string(review["version"]) != strconv.Itoa(carried) {
+			continue
+		}
+		if got, present := review["carries_version"]; !present || string(got) != strconv.Itoa(approved) {
+			t.Fatalf("the %s's reviews read serves the %s's carry to version %d with carries_version %s (key present: %t), want %d, the version of the approval it carried",
+				current.name, previous.name, carried, got, present, approved)
+		}
+		return
+	}
+	t.Fatalf("the %s's reviews read lists no review of version %d", current.name, carried)
 }
 
 // waitForBlockAsk waits for the ask settlement indexed from the ask block blockID of the
