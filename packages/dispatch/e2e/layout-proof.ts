@@ -33,7 +33,9 @@ export async function installBodyProof(page: Page): Promise<void> {
     // unbound function: a bound replacement also prints `[native code]`, but with no name.
     const rawFrame = window.requestAnimationFrame;
     const frameSource =
-      typeof rawFrame === "function" ? Function.prototype.toString.call(rawFrame) : String(rawFrame);
+      typeof rawFrame === "function"
+        ? Function.prototype.toString.call(rawFrame)
+        : String(rawFrame);
     const nativeFrame = /^function requestAnimationFrame\(\) \{\s*\[native code\]\s*\}$/.test(
       frameSource
     )
@@ -291,7 +293,10 @@ export async function expectContentsFit(page: Page, firstPrePaintFrame = false):
     const first = await page.evaluate(
       () => (window as ProofWindow).__layoutProof?.firstPrePaintFrame
     );
-    expect(first, "the controlled real body must have a first pre-paint frame reading").toBeDefined();
+    expect(
+      first,
+      "the controlled real body must have a first pre-paint frame reading"
+    ).toBeDefined();
     expect(first?.body).toBe(body);
     expect(
       first?.pane,
@@ -474,8 +479,7 @@ async function reachableCard(card: Locator, control: Locator, what: string): Pro
     const box = el.getBoundingClientRect();
     const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
     const slot = document.querySelector("[data-issue-sidebar-slot]");
-    const sidebar =
-      slot !== null && slot.checkVisibility() ? slot.getBoundingClientRect() : undefined;
+    const sidebar = slot?.checkVisibility() ? slot.getBoundingClientRect() : undefined;
     const card = el.closest("[data-margin-item]")?.getBoundingClientRect();
     const covered =
       sidebar !== undefined &&

@@ -86,6 +86,9 @@ export const STRESS_LABELS = [
   "mw".repeat(20),
 ];
 
+/** Any one of the stress issue's labels, drawn whole. */
+const STRESS_LABEL_TEXT = new RegExp(`^(${STRESS_LABELS.join("|")})$`);
+
 /** Opens every closed `CappedGroup` in `scope`, one "+N" press at a time, until none is closed,
  *  and answers how many presses that took. It reads the component's own contract: a closed group
  *  is `[data-layout-group]` with no `data-layout-open`, and its "+N" control is the button marked
@@ -906,13 +909,15 @@ export const layoutRoutes: readonly LayoutRoute[] = [
         // folds every one of them by width under INFRA-1196's R13, as at 360 px - its count of all
         // thirteen. From 761 to 1279 px the labels stand in the sidebar the page folds to one line
         // of its group names (the design's 11.2), so there the line the issue's read drew is what
-        // the page shows of them.
+        // the page shows of them. A controlled equal-B input hides the sidebar slot in its own
+        // style (`installBodyProof`), so there the body row that holds the input's allocation
+        // stands for the labels, once its hidden sidebar holds them drawn.
         page
           .locator("[data-issue-page]")
           .getByRole("heading", { exact: true, level: 1, name: STRESS_TITLE }),
         page
           .locator("[data-issue-page]")
-          .getByText(new RegExp(`^(${STRESS_LABELS.join("|")})$`))
+          .getByText(STRESS_LABEL_TEXT)
           .filter({ visible: true })
           .or(
             page
@@ -920,6 +925,14 @@ export const layoutRoutes: readonly LayoutRoute[] = [
               .getByRole("button", { exact: true, name: `+${STRESS_LABELS.length} labels` })
           )
           .or(page.locator("[data-issue-page] [data-sidebar-fold] > button[aria-controls]"))
+          .or(
+            page
+              .locator("[data-issue-page] [data-issue-body-row]")
+              .filter({ has: page.locator("[data-layout-proof-allocation]") })
+              .filter({
+                has: page.locator("[data-issue-sidebar-slot]").getByText(STRESS_LABEL_TEXT),
+              })
+          )
           .first(),
         // The header's count of what waits on the reader: the stress issue gives alice one item,
         // a decision, which `useWaitingItems` draws only once the decisions document's comments
