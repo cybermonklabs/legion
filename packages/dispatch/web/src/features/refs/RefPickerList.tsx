@@ -343,9 +343,7 @@ export function RefPickerList({
   const rowIdPrefix = useId();
   const activeOption = useRef<HTMLDivElement | null>(null);
   const activeIndex =
-    picker.activeId === undefined
-      ? -1
-      : picker.rows.findIndex((row) => row.id === picker.activeId);
+    picker.activeId === undefined ? -1 : picker.rows.findIndex((row) => row.id === picker.activeId);
   // The active row is kept in view through the call that records the move (`placeInView`,
   // `features/doc/readers-place.ts`): a composer draws this list in the page's own flow, so a
   // row near the list's edge can move the page or the Inbox's reading column, which a landing
