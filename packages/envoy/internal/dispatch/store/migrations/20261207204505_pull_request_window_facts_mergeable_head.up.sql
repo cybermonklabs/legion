@@ -1,18 +1,20 @@
 -- 20261207204505_pull_request_window_facts_mergeable_head.up.sql — the head and base branch at
 -- which the merge window's read of GitHub answered a pull request MERGEABLE.
+-- replaces: 20261207204505_pull_request_window_facts_mergeable_head.up.sql sha256:763b1a31f7d6e2162e191830438f108a608fdd2e2cd1530bbf6d304587ddfe64
 --
 -- 20261206113015 records the head and base branch of a CONFLICTING answer. That pair tells a
 -- conflict from everything else, which is all the window's own verdict asks: outside the queue a
 -- pull request GitHub answers CONFLICTING is not ready (mergewindow.Ready). The merge bot asks the
 -- opposite question — GitHub answers that this head merges — and no column answers it: the
--- conflicting pair is null for a head GitHub answered MERGEABLE, for one it answered UNKNOWN while
--- it computes the merge, and for one no read has answered at all. The two columns record the
+-- conflicting pair is null for a head GitHub answered MERGEABLE, for an UNKNOWN answer without a
+-- recorded conflict, and for a head no read has answered at all. The two columns record the
 -- mergeable answer as the same kind of pair:
 --   mergeable_head      the head GitHub answered the pull request MERGEABLE at, written by the
 --                       reconcile's read in the write that writes head_sha, under the same fence
---                       against events (delivery.WindowReconcile, writePull); null while no read
---                       has answered so, or since a read answered CONFLICTING. A read that answers
---                       UNKNOWN, or no mergeable at all, leaves both pairs as they are.
+--                       against events (delivery.WindowReconcile, writePull). It is null until a
+--                       read answers MERGEABLE, and after CONFLICTING, UNKNOWN, or no answer.
+--                       UNKNOWN or an absent answer clears this affirmative pair but preserves
+--                       the separate conflicting pair while GitHub computes its next answer.
 --   mergeable_base_ref  the base branch that read answered it MERGEABLE on, written and cleared
 --                       with mergeable_head.
 -- A CONFLICTING answer clears this pair and a MERGEABLE answer clears the conflicting pair, so at
