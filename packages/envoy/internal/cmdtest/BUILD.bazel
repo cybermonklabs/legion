@@ -13,6 +13,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
     ] + select({
         "@rules_go//go/platform:aix": [
             "@org_golang_x_sys//unix",
@@ -60,7 +61,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":cmdtest"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",

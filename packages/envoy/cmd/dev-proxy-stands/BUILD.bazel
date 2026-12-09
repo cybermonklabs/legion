@@ -41,7 +41,7 @@ go_test(
         "main_test.go",
     ],
     embed = [":dev-proxy-stands_lib"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
