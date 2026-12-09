@@ -344,6 +344,7 @@ go_test(
         "status_repair_test.go",
         "statuses_test.go",
         "step_agent_test.go",
+        "step_commits_test.go",
         "step_models_test.go",
         "step_role_readers_test.go",
         "step_rollback_test.go",

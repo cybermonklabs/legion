@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { chmod } from "node:fs/promises";
 import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   type Mark,
   projectMark,
@@ -22,7 +23,6 @@ import { NAMED_PRESS_NAMES, PRESS_LIMIT_MS } from "../../web/src/lib/timing-cont
 import {
   allSteps,
   cli,
-  dirs,
   figures,
   markEnvelope,
   postRollFlags,
@@ -33,6 +33,8 @@ import {
   timingRow,
   window,
 } from "./expert-path-timing-fixtures";
+
+const dirs = temporaryDirectories("expert-path-timing");
 
 const pressAt = (n: number) => window.from + 5000 * n;
 const answerServer = `Server POST ${ROUTES.askAnswer}`;
