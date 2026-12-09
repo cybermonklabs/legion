@@ -1,6 +1,6 @@
 load("//bazel/sh:defs.bzl", "harness_test")
 
-# Job test: the architecture-check action's go-path mode. check.sh asks the host
+# Job test (unit test/test): the architecture-check action's go-path mode. check.sh asks the host
 # go for its version (go env GOVERSION).
 harness_test(
     name = "check_test",
