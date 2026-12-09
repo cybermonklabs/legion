@@ -145,7 +145,7 @@ func (r *outbox) leasedSettle(ctx context.Context, row record.OutboxRow, lock se
 
 // finishEndedNotice preserves a surviving continuation's existing claim hand-over before
 // finalizing its own lease. The settlement of what its catch-up named (settleTold, and for a
-// surviving continuation supersededKept), its terminal marker and its physical finish commit in
+// surviving continuation supersededKeptIn), its terminal marker and its physical finish commit in
 // one transaction, in the settlement's lock order (lockSettlement), then the decisions the row
 // claims, its logical key and the row itself under its lease (EndNotice). A lease another run
 // holds by then, or a row gone, rolls the whole transaction back, so a stale lease changes no

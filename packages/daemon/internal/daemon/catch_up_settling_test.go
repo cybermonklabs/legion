@@ -265,7 +265,7 @@ func TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed(t *testing.T) {
 // A catch-up whose receipt the architect's session never confirmed, and which a newer catch-up
 // superseded while it was publishing, is queued again by nothing (reholdNotice's superseded
 // branch): its copy would arrive after the fresh catch-up. What it named is handed over there, as a
-// superseded catch-up's own ending hands it over (supersededKept) — unclaimed, and named at once by
+// superseded catch-up's own ending hands it over (supersededKeptIn) — unclaimed, and named at once by
 // a fresh catch-up while the root has an architect to tell. Left to the row's deletion, those
 // decisions would wait unclaimed with nothing to name them while the architect worked the tree.
 func TestAReceiptTimeoutOnASupersededCatchUpHandsOverWhatItNamed(t *testing.T) {

@@ -630,7 +630,7 @@ type keptCounts struct {
 	// supersededTimeouts is every catch-up whose receipt timeout drew no copy from the re-hold:
 	// the operation that ran inside its publish superseded it, or the copy was the last the
 	// re-hold queues. Either way what the row claims is handed to a fresh catch-up
-	// (notice_exceptions.go's reholdNotice, supersededKept and spentKept).
+	// (notice_exceptions.go's reholdNotice, supersededKeptIn and spentKept).
 	supersededTimeouts int
 	// refusedConfirmations is every send a turn of the agent's own confirmed while it was in
 	// flight and the agent then answered busy, so the machine took that confirmation back

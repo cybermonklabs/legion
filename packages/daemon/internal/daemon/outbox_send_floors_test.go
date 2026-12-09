@@ -565,7 +565,7 @@ func keptSettlementState(t *testing.T, pool *store.Pool) string {
 // A stale lease changes no decision, claim, marker or row: while a surviving kept continuation's
 // ended-notice finish waits for the decisions its row claims, another run takes the row's lease.
 // The finish that then resumes under the old lease neither forgets a told decision (settleTold)
-// nor hands an untold one over to a fresh catch-up (supersededKept), and publishes nothing.
+// nor hands an untold one over to a fresh catch-up (supersededKeptIn), and publishes nothing.
 func runStaleLeaseEndedNoticeChangesNothing(t *testing.T) {
 	for _, told := range []bool{false, true} {
 		t.Run(fmt.Sprintf("told-%t", told), func(t *testing.T) {

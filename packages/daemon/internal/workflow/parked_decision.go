@@ -416,7 +416,7 @@ func (e *Engine) EnqueueNaming(ctx context.Context, tx pgx.Tx, issue, tree strin
 // Four finishes hand over, and only four: an architect start whose task reached no claim (the
 // outbox's settleKept), a catch-up a newer one supersedes (catchUpSuperseded, the outbox's
 // notice), a receipt timeout on a catch-up the re-hold finds superseded, which queues no copy
-// to carry its claims on (the daemon's reholdNotice, through the same supersededKept), and a
+// to carry its claims on (the daemon's reholdNotice, through the same supersededKeptIn), and a
 // receipt timeout on a catch-up whose re-holds are spent, which queues no copy either while its
 // architect still holds its launch (reholdNotice, through spentKept). Every other
 // undelivered finish keeps the older rule — the row's deletion releases what it claimed, and the

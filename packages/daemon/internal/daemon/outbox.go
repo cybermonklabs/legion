@@ -2413,7 +2413,7 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // approval that the told standing alone withheld from a text published under its key before that
 // telling, which the delivery marks before each such publish (withheldKept), and whose row it
 // leaves kept; one a newer catch-up superseded hands them to a fresh catch-up instead
-// (supersededKept), since the newer one was composed without them; one that finishes any other
+// (supersededKeptIn), since the newer one was composed without them; one that finishes any other
 // way leaves them claimed until its row's deletion releases them, for the architect's next ready
 // to name. However the row ends, a catch-up that told its decisions in any run forgets them here
 // rather than let its ending release what the architect has already heard.
@@ -2523,7 +2523,7 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 // architect's claim as they are now, and a payload composed from the issue now would compare the
 // issue with itself and never be superseded. So Generation and Launch stay the row's. So does
 // Kept: the row's own queueing claimed those decisions for this row (workflow.EnqueueNaming), and
-// the settling that follows the publish (settleTold, supersededKept) is keyed to what the row
+// the settling that follows the publish (settleTold, supersededKeptIn) is keyed to what the row
 // claimed, not to what a read at delivery would name. The one thing the settling takes from the
 // read is whether Decided leaves out the kept approval because the told standing alone withholds
 // it (recomposedCatchUp.withheld). That is marked under the key before the publish, on every
@@ -2638,7 +2638,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	notice, key := payload.Published(row.ID)
 	if held := r.supervisedClaim(architect); stoppedWithTree(tree.root.Lingers(), held) {
-		if err := r.endUndelivered(ctx, row, tree.root.Key, payload, notice, key, architect, "it stopped with its finished tree"); err != nil {
+		if err := r.endUndeliveredNotice(ctx, row, tree.root.Key, payload, notice, key, architect, "it stopped with its finished tree"); err != nil {
 			return err
 		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",

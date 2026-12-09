@@ -271,7 +271,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			return routineWaiting{err: fmt.Errorf("%w: the architect %s of %s is coming, a start that brings it work queued or its claim made since, so the notice waits: %w",
 				errNoticeWaits, architect, row.Issue, published)}
 		}
-		if err := r.endUndelivered(ctx, row, tree.root.Key, payload, notice, key, architect, ended); err != nil {
+		if err := r.endUndeliveredNotice(ctx, row, tree.root.Key, payload, notice, key, architect, ended); err != nil {
 			return err
 		}
 		r.log.Info("outbox notice finished undelivered: its architect will not hold its role again",
@@ -332,7 +332,7 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, ar
 // behind the failed one, so it can arrive before the copy. A catch-up a newer one superseded
 // (catchUpSuperseded) is not queued again: its copy would arrive after the fresh catch-up, so what
 // it named is handed over to that fresh catch-up instead (workflow.Engine.HandOverKept, through
-// supersededKept), the copy that would have carried its claims on never being written. Nor is
+// supersededKeptIn), the copy that would have carried its claims on never being written. Nor is
 // a notice whose architect stopped with its finished tree (stoppedWithTree): nothing of the close
 // is sent to it, and a person's spec decision such a notice reports goes to the controller instead
 // (parkDecision), as does a notice of the issue pod's disk (tellControllerOfKeptPod). Those checks

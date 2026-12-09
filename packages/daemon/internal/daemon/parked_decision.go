@@ -76,7 +76,7 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 }
 
 // parkDecisionIn is parkDecision's relay inside tx: the transaction of its own parkDecision opens,
-// or the one a run of the notice's row writes it in under the row's lease (endUndelivered). Its
+// or the one a run of the notice's row writes it in under the row's lease (endUndeliveredNotice). Its
 // caller names the decision in its error.
 func (r *outbox) parkDecisionIn(ctx context.Context, tx pgx.Tx, issue, root string, notice record.Notice, key string, row int64) error {
 	decision, ok := record.SpecDecision(notice.Kind)
@@ -202,7 +202,7 @@ func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row 
 
 // tellControllerOfKeptPodIn is tellControllerOfKeptPod's copy inside tx: the transaction of its own
 // tellControllerOfKeptPod opens, or the one a run of the notice's row writes it in under the row's
-// lease (endUndelivered). Its caller names the notice in its error.
+// lease (endUndeliveredNotice). Its caller names the notice in its error.
 func (r *outbox) tellControllerOfKeptPodIn(ctx context.Context, tx pgx.Tx, issue string, row int64, notice record.Notice, key string,
 	architect claim.Token, why string) error {
 	if !diskNotice(notice.Kind) {
@@ -230,7 +230,7 @@ func (r *outbox) tellControllerOfKeptPodIn(ctx context.Context, tx pgx.Tx, issue
 	return r.records.Enqueue(ctx, tx, copied)
 }
 
-// endUndelivered writes what a run of notice row writes before the row finishes undelivered
+// endUndeliveredNotice writes what a run of notice row writes before the row finishes undelivered
 // because nobody will hold its architect's role: a person's spec decision relayed to the
 // controller and kept for the root (parkDecisionIn), and a disk notice's copy for the controller
 // (tellControllerOfKeptPodIn). Both commit in one transaction that holds the row under the lease
@@ -239,7 +239,7 @@ func (r *outbox) tellControllerOfKeptPodIn(ctx context.Context, tx pgx.Tx, issue
 // processed mark, as every relay of the same key does (parkDecision, from reholdNotice), so a run
 // and a re-hold of one notice never take the two in opposite orders. A notice of neither kind
 // writes nothing and takes no lock.
-func (r *outbox) endUndelivered(ctx context.Context, row record.OutboxRow, root string, payload, notice record.Notice, key string,
+func (r *outbox) endUndeliveredNotice(ctx context.Context, row record.OutboxRow, root string, payload, notice record.Notice, key string,
 	architect claim.Token, why string) error {
 	if _, spec := record.SpecDecision(payload.Kind); !spec && !diskNotice(notice.Kind) {
 		return nil
@@ -410,7 +410,7 @@ func (r *outbox) withheldKept(ctx context.Context, root, key string) error {
 // (record.Store.ForgetKeptDecisions): a row whose issue has left this tree since the catch-up was
 // composed is not deleted but left KEPT, for the tree it stands in now to name. Only a row that
 // told nothing is left to settle another way — the hand-over of a superseded catch-up
-// (supersededKept), and otherwise the architect's next ready, which names every unclaimed decision.
+// (supersededKeptIn), and otherwise the architect's next ready, which names every unclaimed decision.
 // A failure returns an error, so the row retries and tells again; a telling of what is already gone
 // deletes nothing.
 //
@@ -502,20 +502,15 @@ func (r *outbox) treeOfIssue(ctx context.Context, tx pgx.Tx, issue string) (stri
 	return stored.Tree, nil
 }
 
-// supersededKept hands what outbox row's catch-up named over to a fresh catch-up once a newer one
-// has superseded it, so that it will never publish: the newer catch-up was composed from what
+// supersededKeptIn hands what outbox row's catch-up named over to a fresh catch-up once a newer
+// one has superseded it, so that it will never publish: the newer catch-up was composed from what
 // nothing claimed and left this row's decisions out (workflow.Engine.HandOverKept). Only a
 // catch-up that names kept decisions comes here (record.CatchUp.Kept). A row that published before
 // — its telling failed, or the daemon died between the two — told what it named and hands nothing
-// over: settleTold tells it when the row finishes here.
-func (r *outbox) supersededKept(ctx context.Context, root string, row int64, key string) error {
-	return r.writeSettlement(ctx, root, row, func(ctx context.Context, tx pgx.Tx) error {
-		return r.supersededKeptIn(ctx, tx, row, key)
-	})
-}
-
-// supersededKeptIn is supersededKept's hand-over inside tx, which already serializes with every
-// fact: writeSettlement's transaction, or the finish of an ended catch-up (finishEndedNotice).
+// over: settleTold tells it when the row finishes here. It runs inside tx, which holds the row
+// under the lease that ran it behind the settlement's locks for a hand-over (leasedSettle,
+// lockSettlement): the run of a superseded catch-up (deliverNotice), the finish of an ended
+// catch-up (finishEndedNotice) and the re-hold of a superseded receipt timeout (reholdNotice).
 func (r *outbox) supersededKeptIn(ctx context.Context, tx pgx.Tx, row int64, key string) error {
 	told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
 	if err != nil || told {
