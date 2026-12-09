@@ -47,58 +47,62 @@ func (walk meaningWalk) shape(shape string) string {
 	return shape
 }
 
-// meaningGraphsRecheck is how long a process that read the binary graphs not built yet waits
-// before it reads the catalog again (meaningWalkNow), and so the bound on how long after both
-// become valid a process still starts a float statement: within the minute the build's own
-// tries are apart (SearchIndexBuildRetry), at one read of the catalog every 30 s per process
-// while the build runs (TestTheMeaningArmsWalkTheBinaryGraphsWithinTheRecheckOfTheirBuild).
+// meaningGraphsRecheck is how long a process waits after a read of the binary graphs before it
+// reads the catalog again (meaningWalkNow), and so the bound on how long after both become valid a
+// process still starts a float statement, and after one is dropped or turns INVALID a binary one:
+// within the minute the build's own tries are apart (SearchIndexBuildRetry), at one read of the
+// catalog every 30 s per process (TestTheMeaningArmsFollowTheBinaryGraphsWithinTheRecheck).
 const meaningGraphsRecheck = 30 * time.Second
 
-// meaningGraphsRead is what a process last read of the binary graphs: built, set once a read finds
-// both valid and never cleared, and readAt, the time of the last read on the server's clock in
-// Unix nanoseconds, zero before the first.
+// meaningGraphsRead is what a process last read of the binary graphs: built, whether that read
+// found both valid, and readAt, the time of the last read on the server's clock in Unix
+// nanoseconds, zero before the first.
 type meaningGraphsRead struct {
 	built  atomic.Bool
 	readAt atomic.Int64
 }
 
-// meaningWalkNow is the walk a meaning statement of the present takes: meaningWalkBinary once this
-// process has read both binary graphs valid (store.MeaningIndexesReady), and meaningWalkFloat
-// until then. The read is the catalog's, cached in the process: pg_index's validity, which CREATE
-// INDEX CONCURRENTLY sets as its last step, is the one record of the graphs every process reads
-// alike, whichever process or killed process's backend built them, where a flag the building
-// process set would reach no other process and a notification would hold a listening connection
-// in every process for a change each database sees once. While the graphs are not built a process
-// reads it at most once every meaningGraphsRecheck, on the first statement past that time, so the
-// build, which takes far longer at production's size, adds no statement to nearly every search;
-// once they are built it reads it no more, since nothing drops a graph at run time, as
-// searchIndexesReady holds of the search indexes. A process restarted while they build reads at
-// its first meaning statement. Of two statements past the interval at once, the one that wins the
-// compare-and-swap reads, and the other keeps the float walk for itself. A read that fails is
-// logged, takes the float walk and is tried again after the interval. Its connection is the pool's
-// own, so the caller holds none (beginMeaningScan opens the statement's transaction after).
+// meaningWalkNow is the walk a meaning statement of the present takes: meaningWalkBinary while
+// this process's last read found both binary graphs valid (store.MeaningIndexesReady), and
+// meaningWalkFloat before its first read and while its last found either missing or not valid.
+// The read is the catalog's, cached in the process: pg_index's validity, which CREATE INDEX
+// CONCURRENTLY sets as its last step and DROP INDEX CONCURRENTLY clears first, is the one record
+// of the graphs every process reads alike, whichever process or stopped process's backend built
+// them, where a flag the building process set would reach no other process and a notification
+// would hold a listening connection in every process for a change each database sees seldom. A
+// process reads it at most once every meaningGraphsRecheck, on the first statement past that time,
+// in both directions: a graph that a repair drops, or a REINDEX that fails leaves INVALID, returns
+// every process to the float statements within the interval, rather than leave each binary walk to
+// sort every window of its kind with no graph to walk. So a search pays one read of the catalog in
+// 30 s per process, and none on nearly every statement. A process restarted while the graphs build
+// reads at its first meaning statement. Of two statements past the interval at once, the one that
+// wins the compare-and-swap reads, and the other keeps the last reading's walk. A read that fails
+// is logged, keeps the last reading's walk, the float walk before any, and is tried again after the
+// interval. Its connection is the pool's own, so the caller holds none (beginMeaningScan opens the
+// statement's transaction after).
 func (s *server) meaningWalkNow(ctx context.Context) meaningWalk {
+	last := meaningWalkFloat
 	if s.meaningGraphs.built.Load() {
-		return meaningWalkBinary
+		last = meaningWalkBinary
 	}
 	now := s.clock().Now().UnixNano()
-	last := s.meaningGraphs.readAt.Load()
-	if last != 0 && now-last < int64(meaningGraphsRecheck) {
-		return meaningWalkFloat
+	read := s.meaningGraphs.readAt.Load()
+	if read != 0 && now-read < int64(meaningGraphsRecheck) {
+		return last
 	}
-	if !s.meaningGraphs.readAt.CompareAndSwap(last, now) {
-		return meaningWalkFloat
+	if !s.meaningGraphs.readAt.CompareAndSwap(read, now) {
+		return last
 	}
 	ready, err := s.deps.Store.MeaningIndexesReady(ctx)
 	if err != nil {
-		slog.WarnContext(ctx, "dispatch: reading whether the binary meaning graphs are built failed; this meaning statement walks the float graph", "error", err)
-		return meaningWalkFloat
+		slog.WarnContext(ctx, "dispatch: reading whether the binary meaning graphs are built failed; meaning statements keep the walk of the last reading", "error", err, "binary", last == meaningWalkBinary)
+		return last
 	}
-	if !ready {
-		return meaningWalkFloat
+	s.meaningGraphs.built.Store(ready)
+	if ready {
+		return meaningWalkBinary
 	}
-	s.meaningGraphs.built.Store(true)
-	return meaningWalkBinary
+	return meaningWalkFloat
 }
 
 // searchMeaningBinaryCandidates is a window arm's candidate CTEs over its kind's binary graph,

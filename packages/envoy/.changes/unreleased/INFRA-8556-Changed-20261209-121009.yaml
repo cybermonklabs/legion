@@ -12,9 +12,10 @@ body: |-
   size, so a small search_items still has its keyword indexes built before the process serves, and
   a boot that finds the build's lock held waits for it at most a minute before it serves. Until
   both graphs are valid each process runs the previous release's comment and document arms on
-  embeddings_cosine, and within 30 s of their build it walks them, with no
-  restart; the request line and the search record name the binary statements by `+binary` after
-  their shape (meaning-every+binary). The related-item check switches the same way.
+  embeddings_cosine, and within 30 s of their build it walks them, with no restart, and within
+  30 s of a graph dropped or left INVALID it runs the float arms again; the request line and the
+  search record name the binary statements by `+binary` after their shape (meaning-every+binary).
+  The related-item check switches the same way.
 time: 2026-12-09T12:10:09Z
 custom:
     Issue: INFRA-8556

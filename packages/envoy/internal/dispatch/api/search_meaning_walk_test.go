@@ -55,11 +55,12 @@ func (c *statementCounter) sentSince(mark int) []string {
 }
 
 // A process runs the comment and document meaning arms on the float graph until both binary
-// graphs are built, and on the binary graphs within meaningGraphsRecheck of their build, without a
-// restart. The server's clock is a fake that stands still, so the recheck passes only when the
-// test moves it. The binary graphs are dropped before the server's first meaning statement, as a
-// database holds them while the background build has not reached them; the search indexes stand,
-// so every search answers 200 throughout: their readiness waits for no graph.
+// graphs are built, on the binary graphs within meaningGraphsRecheck of their build, and on the
+// float graph again within meaningGraphsRecheck of one graph's drop, without a restart. The
+// server's clock is a fake that stands still, so the recheck passes only when the test moves it.
+// The binary graphs are dropped before the server's first meaning statement, as a database holds
+// them while the background build has not reached them; the search indexes stand, so every search
+// answers 200 throughout: their readiness waits for no graph.
 //
 // Each phase sends every request whose statement holds those arms: a search of every project, of
 // one project once the fill is done, a filtered one (the joined statement), one of several
@@ -71,8 +72,12 @@ func (c *statementCounter) sentSince(mark int) []string {
 // before. Then the graphs are built, and every request within the recheck still runs the float
 // statements: the process has read the catalog once and reads it again only after
 // meaningGraphsRecheck. Once the clock passes the recheck, every request runs the binary
-// statements.
-func TestTheMeaningArmsWalkTheBinaryGraphsWithinTheRecheckOfTheirBuild(t *testing.T) {
+// statements. Then the document windows' graph is dropped, as a repair or a REINDEX that failed
+// leaves a database, and every request within the recheck still runs the binary statements; once
+// the clock passes it again, every request runs the float statements. A process that read the
+// catalog no more once it had found the graphs built would keep the binary statements, each then
+// sorting every window of its kind.
+func TestTheMeaningArmsFollowTheBinaryGraphsWithinTheRecheck(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
 	statements := &statementCounter{}
@@ -157,6 +162,16 @@ func TestTheMeaningArmsWalkTheBinaryGraphsWithinTheRecheckOfTheirBuild(t *testin
 	phase(t, "within the recheck of the build", meaningWalkFloat)
 	fake.Advance(meaningGraphsRecheck)
 	phase(t, "a recheck after the build", meaningWalkBinary)
+	dropped := store.MeaningIndexes()[1].Name
+	if _, err := database.Pool.Exec(context.Background(), "drop index "+dropped); err != nil {
+		t.Fatalf("drop %s: %v", dropped, err)
+	}
+	if walk := meaningWalkOf(t, database); walk != meaningWalkFloat {
+		t.Fatalf("the catalog reads the binary graphs built after %s was dropped", dropped)
+	}
+	phase(t, "within the recheck of a graph's drop", meaningWalkBinary)
+	fake.Advance(meaningGraphsRecheck)
+	phase(t, "a recheck after a graph's drop", meaningWalkFloat)
 }
 
 // Every meaning statement of the present that holds the comment and document arms, in each of the

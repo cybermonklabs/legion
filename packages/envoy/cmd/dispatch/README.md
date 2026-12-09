@@ -6785,7 +6785,8 @@ a walk that filters or equal keys cut short takes an exact cosine sort of the sa
 Measured with Cohere embed v3 vectors as 1,024-bit keys, recall@100 against the exact order was 0.942 to 0.963 with a pool of 1,000 on 1.1 and 2.7 million vectors and 0.973 to 0.983 with 2,000, at about 74 ms a walk warm.
 The issue, ask and message arms walk the float index of their own kind's vectors (`embeddings_cosine_issue`, `embeddings_cosine_ask_part`, `embeddings_cosine_message_block`) either way, and a search at a past time walks the float indexes in every arm.
 Until both graphs are valid each process runs the comment and document arms as the release before did, through `embeddings_cosine`, under its settings;
-it reads the catalog at most every 30 s while they are not (`meaningGraphsRecheck`), and every meaning statement it starts 30 s or more after both became valid walks them, with no restart.
+it reads the catalog at most every 30 s (`meaningGraphsRecheck`), and every meaning statement it starts 30 s or more after both became valid walks them, with no restart.
+It goes on reading at that pace after they are valid, so a graph that is dropped or left `INVALID` returns it to the float statements within 30 s.
 A search's `search_shape` says which ran: `meaning-every+binary` and the rest for the binary graphs, the name alone for the float one (Access log, below).
 The related-item check runs its meaning statements the same way.
 An issue's write enqueues its text through its table's trigger (0073, as 0140 replaced it) in the same transaction.
