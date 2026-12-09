@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "comment": {
+      "type": "string"
+    },
+    "head": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "reason": {
+      "enum": [
+        "own_failure",
+        "cancelled_three_times",
+        "conflict"
+      ],
+      "type": "string"
+    },
+    "run": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "test": {
+      "type": "string"
+    },
+    "told": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "number",
+    "head",
+    "reason",
+    "run",
+    "test",
+    "told",
+    "comment"
+  ],
+  "type": "object"
+}

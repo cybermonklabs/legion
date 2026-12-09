@@ -86,7 +86,7 @@ type mergeBotRankV2 struct {
 // for a caller who does not see the pull request's issue.
 type mergeBotLeftOutV2 struct {
 	Number int    `json:"number"`
-	Reason string `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,issue_results_not_passed,beyond_size,waits_for_layer,waits_for_cap,not_judged,fact_not_read"`
+	Reason string `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,issue_results_not_passed,beyond_size,waits_for_layer,waits_for_cap,not_judged,fact_not_read,left_staging"`
 	Check  string `json:"check"`
 	Behind int    `json:"behind"`
 	Fact   string `json:"fact"`
@@ -160,15 +160,7 @@ func parseMergeBotDay(w http.ResponseWriter, r *http.Request) (repo string, day 
 func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV2 {
 	members := make([]mergeBotMemberV2, 0, len(group.Members))
 	for _, member := range group.Members {
-		rank := member.Rank
-		answer := mergeBotRankV2{Known: rank.Known, HasIssue: rank.HasIssue}
-		if mergeBotSees(viewer, rank) {
-			answer = mergeBotRankV2{
-				Known: rank.Known, Unread: rank.Unread, HasIssue: rank.HasIssue, IssueKey: rank.IssueKey,
-				Project: rank.Project, ResolvedPriority: rank.Priority, BoardRank: rank.BoardRank,
-			}
-		}
-		members = append(members, mergeBotMemberV2{Number: member.Number, Head: member.Head, Rank: answer})
+		members = append(members, mergeBotMemberV2Of(member, viewer))
 	}
 	leftOut := make([]mergeBotLeftOutV2, 0, len(group.LeftOut))
 	for _, left := range group.LeftOut {
@@ -182,6 +174,19 @@ func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV
 		ID: group.ID.String(), PassAt: group.PassAt.UTC(), BaseSHA: group.BaseSHA, Members: members, Size: group.Size,
 		LeftOut: leftOut, Mode: group.Mode,
 	}
+}
+
+// mergeBotMemberV2Of preserves the public head and redacts ranks of unseen projects.
+func mergeBotMemberV2Of(member mergebot.Member, viewer model.Viewer) mergeBotMemberV2 {
+	rank := member.Rank
+	answer := mergeBotRankV2{Known: rank.Known, HasIssue: rank.HasIssue}
+	if mergeBotSees(viewer, rank) {
+		answer = mergeBotRankV2{
+			Known: rank.Known, Unread: rank.Unread, HasIssue: rank.HasIssue, IssueKey: rank.IssueKey,
+			Project: rank.Project, ResolvedPriority: rank.Priority, BoardRank: rank.BoardRank,
+		}
+	}
+	return mergeBotMemberV2{Number: member.Number, Head: member.Head, Rank: answer}
 }
 
 // mergeBotSees reports whether viewer may read what rank names of a pull request's issue: a rank
