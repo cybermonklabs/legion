@@ -262,8 +262,9 @@ These captures are parser examples, not approval or workload evidence across tho
 The base-filtered census command read 57 pages and 5,640 pull requests; its fixture retains the first complete page, containing open, closed-unmerged and merged pull requests.
 The unfiltered inventory command read all 72 pages and 7,182 pull requests; its fixture retains complete pages 1 and 72, containing 100 and 82 pull requests.
 That fixture is a two-page shape sample, not a claim that those two non-successive pages form an exhaustive inventory.
-The collector retains every page, with each actual request path, Link header, next path and read time, in its atomic `capacity/<repository>/inventory.jsonl`.
-GitHub's Link header can name a later page under `/repositories/<id>/pulls` instead of the owner and name (`githubrest.PathUnder` documents that shape); the collector requests that URL as GitHub gives it and keeps it as the page's actual path.
+The local reader retains support for legacy `capacity/<repository>/inventory.jsonl` files, with every page's actual request path, Link header, next path and read time.
+GitHub's Link header can name a later page under `/repositories/<id>/pulls` instead of the owner and name (`githubrest.PathUnder` documents that shape); the retained page evidence records that actual path.
+Native collection no longer sends these capacity routes; the captured readings now name the corresponding kinds in `testdata/bundle-kinds.json`, and new capacity facts come from the `ci-reading.py` bundle.
 The original unfiltered response digest before neutralization was `7d6e452bcd143c77710bede4829ab7059e7fbc2657429f587306b3b832263f23`.
 
 `activity-main.json` retains all 51 pages and 5,031 transitions, including the all-zero-before branch creation, both force pushes and tips no longer in today's ancestry.
@@ -277,7 +278,7 @@ The pre-existing 111-job capture holds job `146055700627` and its timed merge-gr
 The two historical run `44994579769` responses were captured by the integration owner and copied whole before neutralization.
 The check response's original digest is `09bac627ff375a0e64c3257d359d994c5105e5bfa7e724841b016fd977f31757`; the attempt-jobs response's is `68eb41226f5b64cf4bb96645884c69aec56062011fa41d11fafda248f4141de5`.
 Each has one complete page and 80 rows.
-The attempt-scoped jobs response is an additional example of the same jobs-list schema, not a claim that the collector sends that attempt route; collection uses one `filter=all` listing per run.
+The attempt-scoped jobs response is an additional example of bundle kind `jobs`, not evidence of a current collector route or of an exhaustive listing.
 Both listings contain the custom `ci-ok` posts as well as the actual aggregate job.
 Check `137122973497`, with `external_id` `ci-ok-post:44994579769`, completed failure at 2026-11-22T06:38:51Z.
 The distinct aggregate job `137127486246` ran from 07:00:39Z to 07:00:51Z.
@@ -285,7 +286,7 @@ Custom posts have null runner identity and no steps, so they are retained as ret
 No early aggregate end is inferred from a posted check.
 
 `check-runs-codeql.json` was read with GitHub's default `filter=latest`, as its command shows.
-The collector sends `filter=all`, which also returns a head's earlier check runs that have the same name as a later one.
+The bundle kind `checks` holds `filter=all` pages, which also return a head's earlier check runs that have the same name as a later one; native collection sends no check-run request.
 `check-runs-early.json` and `check-runs-reported-44994579769.json` were read with `filter=all`.
 All three files are pages of one response schema, and `raw.ParseCheckRuns` reads each of them.
 
@@ -303,7 +304,7 @@ The raw workflow contents have Git blob SHA `04b3427cad8a9e0a3a98addc52e9d2d84dc
 
 ### Cancellation evidence
 
-The files of the first table below are shape fixtures of 2026-12-06 and 2026-12-07, not observations of the scored November week: they hold the parsers and the collector to the real lines and annotations that name a cancelling act, and give no delay, count or mix of cancels of any recorded week.
+The files of the first table below are shape fixtures of 2026-12-06 and 2026-12-07, not observations of the scored November week: they hold the local parsers to the real lines and annotations that name a cancelling act, and give no delay, count or mix of cancels of any recorded week.
 They were captured for the cancellation policy and copied from that capture whole, with its neutralization: an issue key became `ACME-<n>` wherever one appeared (none of these files holds one), user-entered free text (pull request titles, commit messages, repository descriptions) became `neutralized`, and the public repository, its Apps, commits, workflow paths, run, attempt and job ids, event names, times, conclusions, runner names and labels, job and step names, GitHub's cancel diagnostics and the cancelling acts' log lines were kept.
 No human user object appeared in these responses.
 Each time is `date -u +%FT%TZ` after its command finished, and each original SHA-256 is that of the command's whole stdout before compaction, neutralization or extraction; a log's is that of the whole log, which is not held here.

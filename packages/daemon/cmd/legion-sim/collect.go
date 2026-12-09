@@ -11,7 +11,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/daemon/internal/sim/capacity"
 	"github.com/sjawhar/legion/daemon/internal/sim/collect"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 )
@@ -48,10 +47,7 @@ type collectFlags struct {
 	memoryCap    int64
 	verdictsFrom []string
 
-	skip      []string
-	occupancy []string
-	census    string
-	traces    []string
+	skip []string
 
 	tickInterval    time.Duration
 	gateSteps       []string
@@ -104,18 +100,6 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 			"(repeatable)")
 	set.StringArrayVar(&f.skip, "skip-repository", nil,
 		"a repository the collection reads nothing of, as <owner>/<repo> (repeatable)")
-	set.StringArrayVar(&f.occupancy, "occupancy-repository", nil,
-		"another repository to read for all-event runs and every attempt's jobs alone, as <owner>/<repo>, with or "+
-			"without --census-repository (repeatable)")
-	set.StringVar(&f.census, "census-repository", "",
-		"the one repository, as <owner>/<repo> by any name GitHub answers for it, whose every pull request is "+
-			"discovered for the capacity input, whether or not the window's issues name it; the collection records and "+
-			"resumes it by the canonical name GitHub gives it, and reads the capacity facts of each repository it reads. "+
-			"With none, the collection makes no capacity read and discovers no pull requests")
-	set.StringArrayVar(&f.traces, "trace-manifest", nil,
-		"a trace manifest (API-contract v18's derived jobs/requests shape: replay templates or recorded observations), read "+
-			"strictly before any request, whose every source run is read once with its jobs of every attempt and their "+
-			"steps, and nothing else of its repository (repeatable)")
 	set.DurationVar(&f.tickInterval, "tick-interval", 0, "the deployment's controller wake interval")
 	set.StringArrayVar(&f.gateSteps, "gate-step", nil, "a step of the deployment's design gate (repeatable)")
 	set.StringVar(&f.defaultAssignee, "default-assignee", "", "the project's default assignee at the start of the inputs' reach")
@@ -137,7 +121,6 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 		GitHubAPI: f.githubAPI, Reserve: f.reserve, Rate: f.rate,
 		Logs: f.logs, LauncherLogs: f.launcher, Provider: f.provider, Manifests: f.manifests,
 		MemoryCap: f.memoryCap, VerdictsFrom: f.verdictsFrom, SkipRepositories: f.skip,
-		OccupancyRepositories: f.occupancy, CensusRepository: f.census, TraceManifests: f.traces, ReadTraceManifest: traceSources,
 		TickInterval: f.tickInterval, GateSteps: f.gateSteps, DefaultAssignee: f.defaultAssignee,
 		Collector: f.collector, Out: f.out, Resume: f.resume, RefreshLogs: f.refreshLogs, Merges: f.merges, Raw: f.raw,
 		MergesLeft: f.mergesLeft,
@@ -188,17 +171,6 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 		return collect.Config{}, err
 	}
 	return cfg, nil
-}
-
-// traceSources reads a trace manifest with the strict decoder `capacity run` reads it with
-// (capacity.ReadTraceManifest), as the collection reads it before any request: its digest and the
-// source runs its traces name.
-func traceSources(path string) (collect.TraceSources, error) {
-	m, digest, err := capacity.ReadTraceManifest(path)
-	if err != nil {
-		return collect.TraceSources{}, err
-	}
-	return collect.TraceSources{Digest: digest, Runs: m.SourceRuns()}, nil
 }
 
 // readTime is a flag's value as a time.
@@ -305,12 +277,7 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 		Long: "Read a recorded window into a raw directory, which `legion-sim build` turns into a window file.\n" +
 			"Every request it sends Dispatch and GitHub is a GET, and every git command reads a clone the caller gives\n" +
 			"with no transport at all, so the collection only reads. The daemon's and the launcher's lines, the\n" +
-			"provider's minutes and git's objects are gathered outside it, which the simulator's page says how to do.\n" +
-			"With --census-repository the collection also reads the capacity facts of each repository it reads (all event\n" +
-			"classes, jobs, check runs, activity and workflow sources) and discovers every pull request of that one\n" +
-			"repository, which may be named by any name GitHub answers for it; without it, it makes none of those reads.\n" +
-			"--occupancy-repository reads another repository for runs and jobs alone, with or without it, and\n" +
-			"--trace-manifest reads each run a trace manifest names with its jobs of every attempt, and nothing else.",
+			"provider's minutes and git's objects are gathered outside it, which the simulator's page says how to do.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := flags.config(true)
 			if err != nil {

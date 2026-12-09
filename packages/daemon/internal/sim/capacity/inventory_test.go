@@ -1,7 +1,7 @@
 package capacity
 
 //ci:reads .github/workflows/*.yaml readInventoryWorkflows decodes every head workflow with yaml.v3; trigger and runner inventories read their semantic inputs
-//ci:reads packages/daemon/internal/sim/raw/testdata/captured/** recordedClasses and capturedRunnerLabels read real GitHub pages, including every page of runs-all-events.json
+//ci:reads packages/daemon/internal/sim/raw/testdata/captured/** recordedClasses and capturedRunnerLabels read real GitHub pages; TestEveryRecordedWorkflowEventClassHasASource reads every page of runs-all-events.json under bundle kind runs
 
 import (
 	"bytes"

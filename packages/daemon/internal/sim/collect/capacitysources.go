@@ -3,10 +3,9 @@ package collect
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
-	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -17,6 +16,25 @@ import (
 )
 
 type sourceRequest struct{ repository, revision, path string }
+
+// sourcePath restricts local git reads to repository-relative workflow and CODEOWNERS files.
+func sourcePath(p string) bool {
+	return path.Clean(p) == p && !strings.ContainsAny(p, "\\:\x00") &&
+		(p == ".github/CODEOWNERS" || strings.HasPrefix(p, ".github/workflows/"))
+}
+
+func needsCheckout(run raw.Run, repository string) bool {
+	if run.Event != "pull_request" && run.Event != "pull_request_review" && run.Event != "pull_request_target" {
+		return false
+	}
+	for _, w := range run.ReferencedWorkflows {
+		source, valid := referencedSource(repository, w)
+		if valid && source.repository == repository && (w.Ref == "refs/heads/"+run.HeadBranch || strings.HasPrefix(w.Ref, "refs/pull/") || w.Ref == run.HeadBranch) {
+			return false
+		}
+	}
+	return true
+}
 
 // workflowPath strips the run path's optional @ref without treating the ref as
 // an immutable revision. Only a source-provided SHA can identify a source tree.
@@ -136,7 +154,7 @@ func (c *collection) sourceRequests(ctx context.Context, r *repoReads, logs map[
 }
 
 func (c *collection) candidateRevision(ctx context.Context, r *repoReads) (string, error) {
-	if body, held, err := c.held(capacityPath(r.name, "coverage.json")); err != nil {
+	if body, held, err := c.held(rawPath(raw.RawCapacityDir, raw.RepoDir(r.name), "coverage.json")); err != nil {
 		return "", err
 	} else if held {
 		var coverage raw.CapacityCoverage
@@ -157,38 +175,8 @@ func (c *collection) candidateRevision(ctx context.Context, r *repoReads) (strin
 	return "", nil
 }
 
-func (c *collection) readSources(ctx context.Context, r *repoReads, logs map[int64]raw.CheckoutLog) (string, error) {
-	candidate, err := c.candidateRevision(ctx, r)
-	if err != nil {
-		return "", err
-	}
-	for _, request := range c.sourceRequests(ctx, r, logs, candidate) {
-		name := capacityPath(r.name, "sources", capacityKey(request.repository+"\x00"+request.revision+"\x00"+request.path)+".json")
-		if _, held, err := c.reuse(name); err != nil {
-			return "", err
-		} else if held {
-			continue
-		}
-		file, read, err := c.readSource(ctx, request)
-		if err != nil {
-			return "", err
-		}
-		if !read {
-			continue
-		}
-		if err := c.putCapacity(name, file); err != nil {
-			return "", err
-		}
-	}
-	return candidate, nil
-}
-
-// readSource reads one immutable file from local git, else with a GET of the contents
-// route. Only an answer about the file itself is a source file a resume takes whole:
-// its bytes, or GitHub's 404 of that path at that revision. A refusal for now, a spent
-// rate limit or a refused credential ends the collection with its error, after the
-// reader's own retries and waits, so a resume reads the file again. With no token of the
-// owner, the file is an input the window lacks (cannotRead) and read is false.
+// readSource reads one immutable file from local git alone. A file the clone does not hold is
+// kept unreadable; no network read stands in for it.
 func (c *collection) readSource(ctx context.Context, request sourceRequest) (file raw.SourceFile, read bool, err error) {
 	file = raw.SourceFile{Repository: request.repository, Revision: request.revision, Path: request.path,
 		ReadAt: time.Now().UTC(), Source: "unreadable"}
@@ -203,30 +191,7 @@ func (c *collection) readSource(ctx context.Context, request sourceRequest) (fil
 			return file, true, nil
 		}
 	}
-	if c.github == nil {
-		file.Unavailable = "local git cannot read this immutable file; no network read was allowed"
-		return file, true, nil
-	}
-	subject := request.repository + "@" + request.revision + ":" + request.path
-	c.tried("source", subject)
-	if _, held := c.github.tokenFor(ownerOf(request.repository)); !held {
-		c.cannotRead("source", subject, ReasonNoToken, "no GitHub token of the file's owner was given")
-		return raw.SourceFile{}, false, nil
-	}
-	first := c.repository(request.repository).JoinPath("contents", request.path)
-	first.RawQuery = url.Values{"ref": {request.revision}}.Encode()
-	before := c.counts.GitHubReads
-	body, _, err := c.github.read(ctx, ownerOf(request.repository), first)
-	fmt.Fprintf(c.stderr(), "collect: GET %s: %d requests\n", first.Path, c.counts.GitHubReads-before)
-	switch {
-	case errors.Is(err, errNotFound):
-		file.Unavailable = "http-404"
-		return file, true, nil
-	case err != nil:
-		return raw.SourceFile{}, false, err
-	}
-	content, blob := raw.ParseContents(body)
-	file.Content, file.BlobSHA, file.Source = &content, blob, "contents"
+	file.Unavailable = "local git cannot read this immutable file; no network read was allowed"
 	return file, true, nil
 }
 

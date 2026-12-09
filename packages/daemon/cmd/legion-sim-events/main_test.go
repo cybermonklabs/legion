@@ -502,7 +502,7 @@ func TestTheReaderAccepts(t *testing.T) {
 }
 
 func TestTheReaderReadsTheRawDirectoryAsCollected(t *testing.T) {
-	t.Run("fresh actual binary collection", collectAndValidate)
+	t.Run("committed raw directory through build and capacity inputs", collectAndValidate)
 	t.Run("committed collector capture", func(t *testing.T) { fixtureOf(t, "recorded").accepts() })
 }
 

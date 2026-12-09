@@ -155,7 +155,6 @@ It takes the window's own flags, reads Dispatch and GitHub, and writes nothing:
 sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'read what a recorded window needs of git' collect git-wants \
   --project '<PROJECT>' --from 2026-11-21T19:26:24Z --to 2026-11-25T06:01:15Z --before 168h --after 5h \
   --tick-interval 1h --collector "$(git -C '<the legion checkout>' rev-parse HEAD)" \
-  --census-repository '<owner>/<repo>' \
   --log logs --git-dir '<owner>/<repo>=git/<owner>__<repo>.git' > wants.txt
 ```
 
@@ -218,7 +217,6 @@ The merges the tool names rest on the window's own reading of the work the recor
 sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'read what a recorded window needs of git' collect git-wants \
   --project '<PROJECT>' --from 2026-11-21T19:26:24Z --to 2026-11-25T06:01:15Z --before 168h --after 5h \
   --tick-interval 1h --collector "$(git -C '<the legion checkout>' rev-parse HEAD)" \
-  --census-repository '<owner>/<repo>' \
   --log logs --git-dir '<owner>/<repo>=git/<owner>__<repo>.git' --raw raw/w1 > wants.txt
 ```
 
@@ -312,7 +310,7 @@ sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'collect a recorded window for t
   --part '2026-11-21T19:26:24Z,<release>,<the daemon commit>,<the rule that release ran>' \
   --tick-interval 1h --gate-step spec --default-assignee '<the project default assignee>' \
   --collector "$(git -C '<the legion checkout>' rev-parse HEAD)" \
-  --github-rate 2 --census-repository '<owner>/<repo>' --skip-repository '<owner>/<a repository to read nothing of>' \
+  --github-rate 2 --skip-repository '<owner>/<a repository to read nothing of>' \
   --log logs --log-manifest logs/manifest-2026-11-21.sha256 --log-manifest logs/manifest-2026-11-22.sha256 \
   --launcher-log kills --log-manifest kills/manifest-2026-11-21.sha256 \
   --provider provider/minutes.jsonl \
@@ -338,35 +336,18 @@ What each flag of the window means:
 
 - `--github-rate` paces the requests, and `--github-reserve` (3,000 by default) is the share of GitHub's quota the collection leaves the daemon and everything else.
 
-- `--census-repository <owner>/<repo>` names the one repository whose every pull request the collection discovers, whether or not an issue of the window names it: a window of Legion's own work names `cybermonklabs/legion`.
-  Any name GitHub answers for the repository will do: the collection resolves it as it resolves every repository name, before it writes anything, and `collect.json` and `raw.json` (as `census_repository`) record the canonical name GitHub gives it.
-  Neither the name given nor its canonical name may be skipped or an occupancy repository.
-  A resume that names the same repository by any of its names carries the collection on; one that adds a census repository to a collection that named none, drops it, or names a repository GitHub answers with another canonical name is refused and leaves the directory as it was.
-  It also selects the capacity reads below: without it, the collection makes none of them and writes no file under `capacity/` but an occupancy repository's, reads no repository's whole list of pull requests, and the capacity input's `pull_request_discovery` is `not_collected` (step 8).
-
 - `--skip-repository` reads nothing of a repository, which is how a window skips one whose history is huge and whose pull requests the project never queued.
-  The window lists a skipped repository among the inputs it lacks; it is no gap in the census repository's pull requests.
-
-- `--occupancy-repository <owner>/<repo>`, which may be given more than once, reads another repository for its Actions runs of every event in the reach and every attempt's jobs of each run, and for nothing else: no pull request, activity, check run, source file or git.
-  It reads them with or without `--census-repository`, and it adds no capacity read of any other repository.
-  `raw.json` names each such repository with the reach its reads covered, and the capacity input keeps its runs and jobs and never takes it as a source of pull requests.
-  It may be neither a repository of the window nor one that `--skip-repository` names, and its owner needs a token, as step 2 gives each owner.
-
-- `--trace-manifest <file>`, which may be given more than once, reads the source runs of a trace manifest (API-contract v18's derived jobs/requests shape, replay templates or recorded observations): each distinct run its traces name, once (`GET /repos/{owner}/{repo}/actions/runs/{run_id}`, which keeps its head and its attempt), and every page of its jobs of every attempt with their steps (`filter=all`), under `capacity/<owner>__<repo>/traced-runs/` and `traced-jobs/`, and nothing else of its repository.
-  A run the collection's own capacity reads list already has its jobs read once, by that listing, and no `traced-jobs/` file of it is written.
-  The manifest is read with the strict decoder `capacity run` reads it with before any request, so an unknown member or a `schema_version` other than 1 stops the collection there; a trace with no `selection_rule` is read like any other, and is unbounded.
-  The capacity input keeps those runs and jobs apart from the window's own (`traced_runs`, `traced_jobs`), and a resume is held to each manifest's sha256.
+  The window lists a skipped repository among the inputs it lacks.
 
 - `--merges none` has the git phase make no merge at all, for a window wanted before the hours of its merges are; the default, `--merges all`, makes each of them.
   `--merges <N>`, a whole number of at least 1, makes at most N of each head's merges with the base commits of its chain, for a window whose merges would take longer than its readers can wait.
   What each of those collections writes, and the `--resume` that makes the merges it left, is below.
 
 The collection prints what it read and wrote: the files, the lines, the issues, the repositories, the pull requests, the heads, the verdicts, the pairs it merged, every input the window lacks, and the reads it sent each system.
-It also prints `collect: GET <path>: <N> requests` for each GitHub listing it reads, and the count of each repository's runs before it reads their jobs.
 It takes hours on a window of several days, mostly waiting on GitHub's quota.
 
-Each `collect` makes these GitHub reads of each repository of the window, whatever its other flags.
-Each listing is read 100 items to a page wherever GitHub serves it whole at that size, one request a page, and every read is held to `--github-reserve` and `--github-rate`:
+Each `collect` makes these GitHub reads of each repository of the window.
+Each listing is read 100 items to a page, one request a page, and every read is held to `--github-reserve` and `--github-rate`:
 
 - The repository itself, whose canonical name the collection reads it under.
 
@@ -375,51 +356,6 @@ Each listing is read 100 items to a page wherever GitHub serves it whole at that
 - The walk of each base branch, below.
 
 - The merge queue's settings of each base branch.
-
-A collection given `--census-repository` makes these capacity reads of each repository of the window as well, and a collection given none makes none of them:
-
-- Each pull request's commits.
-
-- Every run of every event in the reach, and every attempt's jobs of each run: one request for each 100 jobs of a run, and more for a run whose jobs GitHub keeps refusing a page of at that size (below).
-
-- The activity record of the default branch and of each pull request's base and head branch, every page of it from the branch's creation: on 2026-12-06 the record of the `main` branch of cybermonklabs/legion was 51 pages.
-
-- The check runs of each head that a pull request, its timeline, a merge group run or a run's pull request names, read with `filter=all`, since GitHub's default lists only the newest check run of each name.
-
-- The permission of each `User` who reviewed a pull request before the inputs' end, a review before the reach included: one request for each such user of the repository.
-  It reads the permission the user holds on the day of the collection, not the one the user held at the review.
-  A `Bot`'s review reads none.
-
-- The repository's workflow list.
-
-- For each `pull_request`, `pull_request_review` and `pull_request_target` run whose referenced workflows name no revision of its event's ref, the log of one job of the run that ran: the collection keeps only the log's checkout lines and its digest.
-
-- The log of each job that ran of the acts that cancel merge group runs, each known by its run's workflow file and its own name: `ci.yaml`'s `cancel-started` job (`started_act`), `merge-group-removed.yaml`'s `cancel-removed-group` job (`removal_act`), and `dequeued.yaml`'s `cancel-dequeued` job (`dequeued_act`), which cancelled a removed group's run until #6266 deleted that workflow on 2026-11-29, in the runs of the revisions that held it.
-  The collection keeps only the act's lines from its first decision to cancel a run on, each with its line number in the log and what it says — a decision naming the run, a call to cancel it, GitHub's acceptance of the call, or a refusal with the HTTP status the line names — beside the act and the log's digest.
-  The started act and the dequeued act write no line for a call: each makes one call for each decision, the started act after all its decisions and the dequeued act right after each, and writes a warning only when the call fails, so the collection keeps after each of their decisions a call marked `inferred`, standing on the decision's line, which says the act made the call and nothing of when or of GitHub's answer.
-  The removal act writes its own `cancel <id>` line before each call, which is kept as the call.
-  A job whose log is read for its checkout lines as well is read once, and keeps both.
-
-- For each run that concluded `cancelled`, the annotations of the check run of one of its jobs, the one with the lowest id of those that ran and were cancelled, every page at 100 a page: the collection keeps only an annotation naming the concurrency group a newer run of which cancelled the run, or the actor of a forced cancel, and the pages' digest.
-  A run none of whose jobs ran and was cancelled has none read.
-  Neither record decides anything: which act stopped which run is for the cancellation policy to judge from them, and a 409 is a call that did not stop the run.
-  GitHub's 404 or 410 for a log or for annotations is kept as that input unavailable, with its reason; any other refusal stops the collection, as every other read's does.
-
-- Each workflow file and `CODEOWNERS` file at each revision the runs and the base branch's activity name, and at the clone's `HEAD`, the candidate revision: git reads it from the clone, and one contents request reads it where the clone does not hold it.
-
-GitHub can answer a page too large for it to serve with a 5xx, or with no whole answer, on every read, so where a page of a pull request's commits, a run's jobs, an activity record, a head's check runs or the workflow list still meets one after the collection's own retries, the collection reads that listing again from its first page at 50 items a page, then at 25, keeps the first that reads whole, and its `collect: GET <path>: <N> requests` line counts every request of each size and names each size refused and the one that read.
-A 404, a rate limit and any other refusal try no other size, and where every size is refused, the collection stops with an error that names the path and each size, and writes no file of that listing, so `--resume` reads it again.
-
-The census repository that `--census-repository` names gets two listings more, which no other repository gets:
-
-- For each base branch, the pull requests into it, most recently updated first, up to the first page that holds one updated before the reach.
-
-- The inventory: every pull request of the repository, oldest first, to its last page, with no filter of base or date.
-  It finds the pull requests whose base changed after the window, and it grows with the repository: on 2026-12-06 the inventory of cybermonklabs/legion was 72 pages and 7,182 pull requests.
-
-Each pull request those two listings find that was open at some moment of the reach is read as well, with its timeline and its commits, and the reads of runs, check runs, permissions, activity and files above cover it as they cover the others.
-
-So a collection given `--census-repository` costs more as each repository's history grows and as the time between the window and its collection grows, not only as the window grows.
 
 The walk reads each base branch the window's pull requests and merge groups stand on.
 The collection lists the branch's commits from the tip it has now back to a day before the inputs' reach, walks that listing from first parent to first parent, and reads the pull request GitHub records the merge of each commit as: the pull request the commit's squash suffix names, else the pull requests GitHub lists of the commit.
@@ -437,8 +373,9 @@ sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'resume a recorded window for th
   ... every other flag of the run that stopped, unchanged ...
 ```
 
-The collection reuses every file the run before it left whole, and sends no request for what one of them holds: the pull requests, the timelines, the Actions runs, each issue's events, the gathered lines, each repository's git readings and pair verdicts, and each file under `capacity/`.
-An earlier collector wrote each head's check runs as GitHub's default lists them, the newest of each name, to `capacity/<owner>__<repo>/checks/<head>.jsonl`; a resume keeps such a file as it is, reads the head again with `filter=all` into `checks-all/<head>.jsonl`, and the capacity input reads only the latter.
+The collection reuses every native file the run before it left whole, and sends no request for what one of them holds: the pull requests, the timelines, the Actions runs, each issue's events, the gathered lines, and each repository's git readings and pair verdicts.
+A resume refuses any `collect.json` that names a legacy capacity member (`censusRepository`, `occupancyRepositories` or `traceManifests`), even if its value is empty or null, before any request or directory change.
+Keep such a directory for its local readers, or collect into a new empty directory.
 It takes the answers of its walk of the base branches from `collect-walk.jsonl`, which the run before it wrote each of them into as it read it, so a resumed walk sends no request for a commit that run had placed, and it walks no branch at all of a repository whose `merges/<owner>__<repo>.jsonl` it holds whole.
 It takes the first issue listing and project-log discovery keys from `collect-issues.jsonl`, with each issue's first-read `parent` and `blocked_by` links, including links changed after the events' cutoff.
 The collector writes that metadata before the dependent events file becomes reusable, and keeps it after the collection finishes; it is no input of the simulated window.
@@ -624,7 +561,9 @@ It names the format it was written in, and every command that reads a window ref
 
 ### 8. Write the capacity input
 
-`capacity inputs` writes the capacity facts of a raw directory into one strict, versioned gzip JSON file, bound to the window that step 7 built from that directory:
+Capacity facts come from the `ci-reading.py` bundle, not from `legion-sim collect`, which makes no capacity requests and writes no capacity files.
+The local `capacity inputs` reader remains available for committed or previously collected raw directories.
+It writes their retained capacity facts into one strict, versioned gzip JSON file, bound to the window that step 7 built from that directory:
 
 ```sh
 "$TMPDIR/legion-sim" capacity inputs --raw raw/w1 --window w1.json.gz \
@@ -638,28 +577,28 @@ It refuses a window that was not built from that raw directory.
 The window must name every file that `raw.json` names, each with the same digest, and no other file of a raw directory.
 The one input the window may name beside them is the `--removal-reasons` file of step 5.
 
-Give `--git-dir` for each repository the collection read for pull requests; a lone clone path with no `<owner>/<repo>=` is the clone of the one such repository.
-The command reads from that clone each workflow and `CODEOWNERS` file that the raw directory lacks.
-Where the collection recorded no candidate revision, the clone's `HEAD` is the candidate.
-For each run a trace manifest named (`--trace-manifest`), it reads what each job of the run reads, at the run's head commit and at the candidate revision: the run's workflow and each local workflow a job calls, each file of each `./` local action a step uses (a composite action's own steps' scripts and local actions among them), and each repository script a `run:` step invokes.
+Give `--git-dir` for each project repository whose retained capacity facts need source files; a lone clone path with no `<owner>/<repo>=` is the clone of the one such repository.
+The command reads from that clone each workflow and `CODEOWNERS` file that the raw directory lacks, with no network fallback.
+Where the retained record names no candidate revision, the clone's `HEAD` is the candidate.
+For each run named by a retained trace manifest, it reads what each job of the run reads, at the run's head commit and at the candidate revision: the run's workflow and each local workflow a job calls, each file of each `./` local action a step uses (a composite action's own steps' scripts and local actions among them), and each repository script a `run:` step invokes.
 What one of the two revisions names is read at both, and a file a revision does not hold is recorded as absent; a candidate trace's binding compares these blobs.
 
 The file names each fact it lacks in `missing`, with its repository, subject and reason, and puts no empty value in its place:
 
 - an input that `raw.json` lists as unread, such as a file of an owner the collection held no token of;
 
-- a repository whose capacity reads did not finish, a run whose jobs were not read, and a pull request of the reach whose detail, timeline or commits were not read, or whose head's check runs were not read with `filter=all`; each repository of a window collected without `--census-repository` is one whose capacity reads did not finish, since that collection made none;
+- a repository with no retained capacity coverage, a run whose jobs were not retained, and a pull request of the reach whose detail, timeline or commits were not retained, or whose head's check runs were not retained with `filter=all`; every native collection lacks capacity coverage because it makes none of those reads;
 
 - a repository with no candidate revision;
 
-- a workflow or `CODEOWNERS` file that neither git nor GitHub gave: `http-404` where GitHub answered that the path is absent at that revision, and the local git reason where no clone holds the file;
+- a workflow or `CODEOWNERS` file marked unavailable in the retained data, or one local git cannot read; an immutable file missing locally stays unavailable and is never fetched from GitHub;
 
-- the log of an actor job that ran, or the annotations of a cancelled run's job, that the collection did not read (`not collected`), that GitHub no longer has (`http-404`, `http-410`), or of a job that links no check run (`no-check-run-url`), and a cancelled run none of whose jobs ran and was cancelled, whose annotations were not read for that; none of these says the run was not cancelled, or by no act, and a raw directory collected before these reads names each such log and run so;
+- the log of an actor job that ran, or the annotations of a cancelled run's job, that the retained directory lacks (`not collected`), that GitHub no longer had at capture (`http-404`, `http-410`), or of a job that links no check run (`no-check-run-url`), and a cancelled run none of whose jobs ran and was cancelled; none of these says the run was not cancelled, or by no act;
 
-- an occupancy repository that the collection did not read.
+- an occupancy repository whose runs and jobs were not retained.
 
-A refusal for now, a spent rate limit and a refused credential are no answer about a file.
-The collection stops with that error and writes no file of that read, so `--resume` reads it again.
+The local reader never fetches a missing fact.
+It records the gap rather than adding network reads to `capacity inputs`.
 
 The file copies `census_repository` from `raw.json`, and `pull_request_discovery` says whether the list of that one repository's pull requests is whole:
 
@@ -670,8 +609,8 @@ The file copies `census_repository` from `raw.json`, and `pull_request_discovery
 - `incomplete`: a reason names each gap, such as a missing inventory or page, a page out of the chain, a chain whose repository id changed (`inventory_repository_changed`), or a discovery record of another repository.
   Another repository is never a reason, whether the collection skipped it, could not read it, or read it.
 
-- `not_collected`: `raw.json` names no census repository (`census_repository_not_collected`), as a collection run without `--census-repository` names none.
-  A raw directory of that kind still builds its window, but it holds no population of pull requests, however many repositories it read.
+- `not_collected`: `raw.json` names no census repository (`census_repository_not_collected`), as every native collection now does.
+  A raw directory of that kind still builds its window, but it holds no population of pull requests, however many repositories it reads.
 
 Its `candidates` are every pull request of the census repository that the listings, the window's issues and its runs found open at some moment of the reach.
 A pull request of another repository is never one, whatever its number and whatever Dispatch project its issue is in.

@@ -12,8 +12,9 @@ import (
 	"time"
 )
 
-// RawCapacityDir holds optional replay inputs. None feeds the baseline window's
-// workflow-level timing or queue settings.
+// RawCapacityDir holds legacy optional replay inputs read locally from committed or previously
+// collected directories. Native collection writes none; new capacity facts come from the
+// ci-reading.py bundle. None feeds the baseline window's workflow-level timing or queue settings.
 const RawCapacityDir = "capacity"
 
 // The two listings of a head's check runs, each in a directory of its own under the
@@ -35,11 +36,11 @@ const (
 	CancelDiagnosticsDir = "cancel-diagnostics"
 )
 
-// The runs a trace manifest names (`legion-sim collect --trace-manifest`), each in a directory of
-// its own under the repository's capacity directory: TracedRunsDir holds each run as GitHub's
-// single-run read served it (`<run id>.json`), and TracedJobsDir that run's filter=all jobs of
-// every attempt with their steps (`<run id>.jsonl`). They are kept apart from the all-event
-// listing's runs: a traced run is a trace's source, never a run the window's record replays.
+// The legacy source runs a trace manifest names, each in a directory of its own under the
+// repository's capacity directory: TracedRunsDir holds each run as GitHub's single-run read
+// served it (`<run id>.json`), and TracedJobsDir that run's filter=all jobs of every attempt with
+// their steps (`<run id>.jsonl`). The local reader keeps them apart from the all-event listing's
+// runs: a traced run is a trace's source, never a run the window's record replays.
 const (
 	TracedRunsDir = "traced-runs"
 	TracedJobsDir = "traced-jobs"

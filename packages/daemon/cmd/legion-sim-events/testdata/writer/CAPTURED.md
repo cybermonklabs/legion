@@ -38,7 +38,7 @@ The cancellation evidence matrix of `TestIndependentCheckerReadsCollectedInputs`
 Each directory's `CAPTURED.md` names their commands, capture times and digests.
 The test relabels only the policy's `capacity_input_digest` to the writer stream's and writes those records into the raw directory as the collector keeps them; they are December shapes, not a fit of the scored week.
 
-The raw directory was written by the actual built `legion-sim collect` command against a controlled HTTP server.
+The `raw/` directory was written once by the actual built `legion-sim collect` command against a controlled HTTP server, before its capacity-only acquisition was deleted.
 The server supplied the same controlled run/job values that `buildStreamFixture` uses, encoded as GitHub single-run and `filter=all` job-list response objects.
 Dispatch returned an empty issue/event listing.
 The command used project `ACME`, `[2026-12-06T10:00:00Z, 2026-12-06T11:00:00Z)`, a one-minute tick, the controlled daemon boot line in `raw/log.jsonl`, the fixture `traces.json` as `--trace-manifest`, and `cybermonklabs/oh-my-pi` as `--occupancy-repository`.
@@ -46,10 +46,13 @@ It used `--github-rate 0 --github-reserve 0` and a fixture release part at `2026
 `raw/raw.json` and every file it names are retained unchanged; collection state and credentials are not retained.
 The collector's UTC read time remains in its coverage record.
 
-`TestTheReaderReadsTheRawDirectoryAsCollected` repeats the actual collect/build/capacity-input pipeline against `internal/githubtest` and then executes the independently built validator on that fresh raw directory.
-The collection additionally serves the existing shared captured hold-job pages without translating their job/step bytes; the hold rows of `TestTheReaderRefuses` and `TestTheReaderAccepts` read the same fresh raw directory, collected once per test binary.
-Those pages remain owned by `internal/sim/raw/testdata/captured/`; its `CAPTURED.md` records their original routes and dates.
-The test labels the wrappers used to request those pages as controlled run metadata.
+The deleted capacity acquisition also wrote `raw-collected/` once at pre-deletion commit `7a5585a2ace9ebc268188dbcfa068dfcecd2393c`.
+`raw-collected/CAPTURED.md` records the exact capture command, its controlled servers, the manifest digest and the retained collector state.
+`TestTheReaderReadsTheRawDirectoryAsCollected` now copies that committed directory into scratch, runs only `build` and `capacity inputs`, and executes the independently built validator on that copy.
+It runs no `collect` command and starts no HTTP server.
+The hold rows of `TestTheReaderRefuses` and `TestTheReaderAccepts` read the same copy, prepared once per test binary.
+The retained hold-job pages came from `internal/sim/raw/testdata/captured/`; its `CAPTURED.md` records their original routes and dates.
+Their job and step bytes were not translated; the run wrappers in `raw-collected/` are controlled test metadata, not captured physical revision claims.
 The candidate pull-request trace of `TestTheReaderChecksModeSpecificTraceBindings` (run 81003, job 81301, head `5555…`) and the unjoined trace of `TestTheReaderRefusesAReferenceThatIsNotTheSidecars` are reader-only controls written by those tests, with every digest that names them recomputed.
 
 Permanent mutation tests begin with these actual writer stream bytes and retain the original raw/reference files unless the named case deliberately mutates one.

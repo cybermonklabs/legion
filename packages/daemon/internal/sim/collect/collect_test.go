@@ -22,26 +22,13 @@ import (
 // (raw.Routes, which step 2's inventory holds to the shapes captured from the real systems).
 // Both fakes refuse a request that carries another credential than the collection's, so a read
 // that sent none would fail the collect, and a fake that served no request fails the test: the
-// check means nothing where nothing was read. The collection names a census repository, so its
-// capacity reads are held to the table too, and GitHub keeps refusing page 2 of one run's jobs
-// at 100 and at 50 a page, so the listing's reads at each page size it falls back to are as well.
+// check means nothing where nothing was read.
 func TestTheCollectorSendsGetAlone(t *testing.T) {
 	t.Parallel()
 	out := filepath.Join(t.TempDir(), "raw")
 	fixture := newFixture(t, out)
-	fixture.cfg.CensusRepository = "acme/repo-1"
-	fixture.capacityHandler = fixture.pagedJobs(t, 150, refusingPage2(badGateway, 100, 50))
 	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
 		t.Fatalf("Collect: %v", err)
-	}
-	sizes := map[string]bool{}
-	for _, sent := range fixture.github.all() {
-		if query, err := url.ParseQuery(sent.query); err == nil && sent.path == pagedJobsPath {
-			sizes[query.Get("per_page")] = true
-		}
-	}
-	if !sizes["100"] || !sizes["50"] || !sizes["25"] {
-		t.Errorf("the jobs listing was read at the page sizes %v, want 100, 50 and 25", slices.Sorted(maps.Keys(sizes)))
 	}
 	for _, server := range []struct {
 		name   string
@@ -68,10 +55,8 @@ func TestTheCollectorSendsGetAlone(t *testing.T) {
 
 // routed says whether a request the collector sent is of a route the table names: its path
 // matches the route's, each part the route writes in braces standing for the value the collector
-// fills in, and it carries each query the route names, with that value where the route gives one,
-// or one of the values the route joins by "|" where it gives several, as a capacity listing's page
-// size is. A request may carry a query the route does not name, as a listing's page number is, and
-// the page size of a listing whose route names none.
+// fills in, and it carries each query the route names, with that value where the route gives one.
+// A request may carry a query the route does not name, such as a listing's page number or page size.
 func routed(system raw.System, sent request) bool {
 	for _, route := range raw.Routes {
 		if route.System != system {
@@ -92,7 +77,7 @@ func routed(system raw.System, sent request) bool {
 		matches := true
 		for name, values := range named {
 			held := asked[name]
-			if len(held) == 0 || (!strings.HasPrefix(values[0], "{") && !slices.Contains(strings.Split(values[0], "|"), held[0])) {
+			if len(held) == 0 || (!strings.HasPrefix(values[0], "{") && held[0] != values[0]) {
 				matches = false
 				break
 			}

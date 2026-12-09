@@ -217,12 +217,6 @@ func (r *githubReader) spent(header http.Header) {
 // of owner. A next page on another scheme or host than the API's is refused, so the token goes
 // nowhere else.
 func (r *githubReader) pages(ctx context.Context, owner string, first *url.URL) ([]json.RawMessage, error) {
-	return r.pageListing(ctx, owner, first, nil)
-}
-
-// pageListing shares the paged reader with inventories that retain each actual
-// request path and Link header as evidence of pagination and exhaustion.
-func (r *githubReader) pageListing(ctx context.Context, owner string, first *url.URL, observed func(string, string)) ([]json.RawMessage, error) {
 	var pages []json.RawMessage
 	for next := first; next != nil; {
 		if len(pages) == pageLimit {
@@ -237,9 +231,6 @@ func (r *githubReader) pageListing(ctx context.Context, owner string, first *url
 			return nil, err
 		}
 		pages = append(pages, body)
-		if observed != nil {
-			observed(next.RequestURI(), link)
-		}
 		next = nil
 		if match := nextPage.FindStringSubmatch(link); match != nil {
 			if next, err = url.Parse(match[1]); err != nil {
@@ -301,9 +292,6 @@ func (r *githubReader) get(ctx context.Context, owner string, page *url.URL) ([]
 		return nil, "", err
 	}
 	request.Header.Set("Accept", "application/vnd.github+json")
-	if strings.Contains(page.Path, "/contents/") {
-		request.Header.Set("Accept", "application/vnd.github.raw")
-	}
 	request.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	request.Header.Set("Authorization", "Bearer "+token)
 	r.mu.Lock()
@@ -412,7 +400,6 @@ type repoReads struct {
 	reads         []mergeStateRead
 	defaultBranch string
 	capacityRuns  []raw.Run
-	capacityJobs  map[int64][]raw.Job
 	activity      []raw.Activity
 	workflowPaths []string
 }
@@ -444,10 +431,7 @@ func (c *collection) repository(name string) *url.URL {
 // the reads of every name of one repository read as that one repository's. A repository the
 // configuration skips is read of nothing, and the manifest names it with the issues whose
 // inputs name it; so is one whose owner the collection holds no token of, which the window
-// lists among the inputs it lacks. The census repository is read whether an input names it or
-// not, under the canonical name resolveCensus resolved its name to before the collection wrote
-// anything, with the issues and the reads of every name of it: its pull requests are the
-// population the collection was asked for.
+// lists among the inputs it lacks.
 func (c *collection) chooseRepositories(ctx context.Context) error {
 	naming := map[string]map[string]bool{}
 	name := func(repo, issue string) {
@@ -471,36 +455,24 @@ func (c *collection) chooseRepositories(ctx context.Context) error {
 	for _, read := range c.lines.reads {
 		name(read.repo, read.issue)
 	}
-	// The census repository is read whether an input names it or not. A name of it that no
-	// input gives is the configuration's alone, and no rename of the window's inputs.
-	inputNamesCensus := naming[c.cfg.CensusRepository] != nil
-	if c.cfg.CensusRepository != "" {
-		name(c.cfg.CensusRepository, "")
-	}
 	byName := map[string]*repoReads{}
 	for _, repo := range sortedKeys(naming) {
 		if c.skips(repo) {
 			c.skipped = append(c.skipped, raw.RawSkipped{Repo: repo, Issues: sortedKeys(naming[repo])})
 			continue
 		}
-		// The census repository's name was resolved, and its owner's token held, before the
-		// collection wrote anything (resolveCensus).
-		canonical := c.census
-		if repo != c.cfg.CensusRepository {
-			if _, held := c.github.tokenFor(ownerOf(repo)); !held {
-				c.cannotRead("repository", repo, ReasonNoToken, fmt.Sprintf("no GitHub token of %s was given", ownerOf(repo)))
-				continue
-			}
-			resolved, read, err := c.resolveName(ctx, repo, nil)
-			if err != nil {
-				return err
-			}
-			if !read {
-				continue
-			}
-			canonical = resolved
+		if _, held := c.github.tokenFor(ownerOf(repo)); !held {
+			c.cannotRead("repository", repo, ReasonNoToken, fmt.Sprintf("no GitHub token of %s was given", ownerOf(repo)))
+			continue
 		}
-		if canonical != repo && (repo != c.cfg.CensusRepository || inputNamesCensus) {
+		canonical, read, err := c.resolveName(ctx, repo)
+		if err != nil {
+			return err
+		}
+		if !read {
+			continue
+		}
+		if canonical != repo {
 			c.renames[repo] = canonical
 			c.renamed = append(c.renamed, raw.RawRenamed{From: repo, To: canonical})
 		}
@@ -510,7 +482,6 @@ func (c *collection) chooseRepositories(ctx context.Context) error {
 				unread: map[int]bool{}, timelines: map[int][]raw.TimelineEvent{},
 				commitPulls: map[string]commitPullsRead{}, walks: map[string][]raw.Merge{}}
 			byName[canonical] = reads
-			reads.defaultBranch = c.defaultBranches[canonical]
 			c.repos = append(c.repos, reads)
 		}
 		for _, read := range c.lines.reads {
@@ -523,90 +494,15 @@ func (c *collection) chooseRepositories(ctx context.Context) error {
 	return nil
 }
 
-// resolveCensus resolves the census repository the configuration names to the canonical name
-// GitHub gives it, by the read every name of the window's inputs is resolved by (resolveName):
-// GitHub answers a name it renamed the repository from, its redirect followed, with the name the
-// repository has now, and that repository is the one whose pull requests the collection
-// discovers, read and recorded under that name. It runs before the collection writes its marker,
-// so the marker and the manifest name the canonical one, and it holds a resume to the census
-// repository each record of the directory names (heldCensus): a resume that names the same
-// repository by any name GitHub answers with that canonical name carries the collection on, and
-// one that adds a census repository to a collection that named none, drops it or names another
-// is refused before it writes anything. A canonical name the configuration skips or reads for
-// occupancy alone is refused as the name given is (Config.check), and so is a census repository
-// whose owner's token the collection does not hold, under either name.
-func (c *collection) resolveCensus(ctx context.Context) error {
-	given := c.cfg.CensusRepository
-	refuse := func(scope heldCensus, now string) error {
-		return c.anotherWindow(scope.record, []string{fmt.Sprintf("censusRepository (%s in the directory, %s)",
-			cmp.Or(scope.repository, "none"), now)})
-	}
-	for _, scope := range c.scopes {
-		if (scope.repository == "") != (given == "") {
-			return refuse(scope, cmp.Or(given, "none")+" now")
-		}
-	}
-	if given == "" {
-		return nil
-	}
-	if _, held := c.github.tokenFor(ownerOf(given)); !held {
-		return fmt.Errorf("collect: the census repository %s: no GitHub token of %s was given", given, ownerOf(given))
-	}
-	canonical, read, err := c.resolveName(ctx, given, func(canonical string) error {
-		named, now := canonical, canonical+" now"
-		if canonical != given {
-			named = fmt.Sprintf("%s, which GitHub names %s,", given, canonical)
-			now = fmt.Sprintf("%s now, GitHub's name for %s", canonical, given)
-		}
-		if slices.Contains(c.cfg.SkipRepositories, canonical) || slices.Contains(c.cfg.OccupancyRepositories, canonical) {
-			return fmt.Errorf("collect: the census repository %s is skipped or read for occupancy alone", named)
-		}
-		if _, held := c.github.tokenFor(ownerOf(canonical)); !held {
-			return fmt.Errorf("collect: the census repository %s needs a GitHub token of %s, and none was given", named, ownerOf(canonical))
-		}
-		for _, scope := range c.scopes {
-			if scope.repository != canonical {
-				return refuse(scope, now)
-			}
-		}
-		return nil
-	})
-	switch {
-	case err != nil:
-		return err
-	case !read:
-		return fmt.Errorf("collect: the census repository %s could not be read; GitHub has no such repository", given)
-	}
-	c.census = canonical
-	return nil
-}
-
 // resolveName is the repository's canonical name, which the collection reads it under: the
 // full_name of GET /repos/<owner>/<name>, the name GitHub gives the repository whichever of its
 // names the read took, since GitHub answers a read of a name it has renamed with a redirect to
 // the repository under the name it has now. read is false for a repository GitHub does not
 // have, which the collection reads nothing more of and the window lists among the inputs it
-// lacks. accept, where given, is told the canonical name before the collection writes anything
-// of the answer, and refuses a name the caller may not take.
-//
-// A collection that names a census repository keeps the answer under the name it read
-// (capacity/<owner>__<repo>/repository.json), whose default branch its census lists, and a
-// resume takes that file whole. One that names none writes no capacity file at all and reads
-// each name again on a resume, as it reads every name.
-func (c *collection) resolveName(ctx context.Context, repo string, accept func(canonical string) error) (canonical string, read bool, err error) {
+// lacks. Every name is read again on a resume.
+func (c *collection) resolveName(ctx context.Context, repo string) (canonical string, read bool, err error) {
 	c.tried("repository", repo)
-	keeps := c.cfg.CensusRepository != ""
-	name := capacityPath(repo, "repository.json")
-	var body []byte
-	reused := false
-	if keeps {
-		if body, reused, err = c.reuse(name); err != nil {
-			return "", false, err
-		}
-	}
-	if !reused {
-		body, _, err = c.github.read(ctx, ownerOf(repo), c.repository(repo))
-	}
+	body, _, err := c.github.read(ctx, ownerOf(repo), c.repository(repo))
 	switch {
 	case errors.Is(err, errNotFound):
 		c.cannotRead("repository", repo, "http-404", "GitHub has no such repository")
@@ -619,26 +515,6 @@ func (c *collection) resolveName(ctx context.Context, repo string, accept func(c
 		return "", false, fmt.Errorf("collect: the repository %s: %w", repo, err)
 	}
 	c.tried("repository", canonical)
-	if accept != nil {
-		if err := accept(canonical); err != nil {
-			return "", false, err
-		}
-	}
-	var metadata struct {
-		DefaultBranch string `json:"default_branch"`
-	}
-	if err := json.Unmarshal(body, &metadata); err != nil {
-		return "", false, err
-	}
-	if c.defaultBranches == nil {
-		c.defaultBranches = map[string]string{}
-	}
-	c.defaultBranches[canonical] = metadata.DefaultBranch
-	if keeps && !reused {
-		if err := c.put(name, body); err != nil {
-			return "", false, err
-		}
-	}
 	if _, held := c.github.tokenFor(ownerOf(canonical)); !held {
 		c.cannotRead("repository", canonical, ReasonNoToken, fmt.Sprintf("no GitHub token of %s was given", ownerOf(canonical)))
 		return "", false, nil
@@ -662,9 +538,6 @@ func (c *collection) readGitHub(ctx context.Context) error {
 	if err := c.chooseRepositories(ctx); err != nil {
 		return err
 	}
-	if err := c.writeDiscoveryScope(); err != nil {
-		return err
-	}
 	for _, repo := range c.repos {
 		if err := c.readRuns(ctx, repo); err != nil {
 			return err
@@ -672,27 +545,14 @@ func (c *collection) readGitHub(ctx context.Context) error {
 		if err := c.readPullRequests(ctx, repo); err != nil {
 			return err
 		}
-		// Only the census repository's whole population of pull requests is read; another
-		// repository is read for the pull requests the window's inputs name.
-		if repo.name == c.census {
-			if err := c.readCensus(ctx, repo); err != nil {
-				return err
-			}
-		}
 		if err := c.readMerges(ctx, repo); err != nil {
 			return err
 		}
 		if err := c.readSettings(ctx, repo); err != nil {
 			return err
 		}
-		if err := c.readCapacity(ctx, repo); err != nil {
-			return err
-		}
 	}
-	if err := c.readOccupancy(ctx); err != nil {
-		return err
-	}
-	return c.readTraced(ctx)
+	return nil
 }
 
 // readRuns reads the Actions runs of the window's reach, of the merge groups and of the pull
@@ -741,11 +601,6 @@ func (c *collection) readRunRange(ctx context.Context, r *repoReads, event strin
 		"created":  {createdRange(from, to)},
 		"per_page": {strconv.Itoa(pageSize)},
 	}.Encode()
-	if event == "" {
-		query := first.Query()
-		query.Del("event")
-		first.RawQuery = query.Encode()
-	}
 	body, link, err := c.github.read(ctx, r.owner, first)
 	if err != nil {
 		return fmt.Errorf("collect: the %s runs of %s in [%s, %s): %w", event, r.name, stamp(from), stamp(to), err)

@@ -20,12 +20,12 @@ import (
 // neutralized; its CAPTURED.md says how each file was captured.
 const capturedDir = "testdata/captured"
 
-// capturedRow is what the parsers read from one captured file: the route of Routes the file holds
-// (empty for a daemon log line, whose route is its msg, and for the provider's record, which no
-// route reads), the reading of the file with the route's parser, and the reading written out by
-// hand from the file.
+// capturedRow is what a parser reads from one captured file: its native route or capacity bundle
+// kind from testdata/bundle-kinds.json, its parser, and the reading written out by hand. A daemon
+// log line uses its msg as its route; the provider's record has neither route nor bundle kind.
 type capturedRow struct {
 	route string
+	kind  string
 	read  func(data []byte) (any, error)
 	want  any
 }
@@ -51,15 +51,30 @@ const (
 
 // The captured files are read once from the systems a window is collected from, so the parsers are
 // held to real samples rather than to shapes this package wrote: one of every daemon log line kind
-// the reader keeps and every Dispatch and GitHub route the collector reads, with the launcher's
-// memory guard lines. The inventory fails for a captured file that has no reading in
-// TestTheParsersReadEveryCapturedShape, for a reading of a file that is not captured, for a
-// reading of a route the collector's table does not hold, for a log file whose line is of no kind
-// the reader keeps, and for each entry of the table, Routes, that no captured file holds.
+// the reader keeps and every Dispatch and GitHub route native collection reads, with the
+// launcher's memory guard lines and capacity shapes under their bundle kinds. The inventory
+// fails for a capture with no reading, a reading with no capture, an unknown route or bundle
+// kind, a log line of no kept kind, or a route of Routes with no capture.
 func TestEveryCapturedShapeHasItsReading(t *testing.T) {
 	t.Parallel()
 	rows := capturedRows(t)
 	files := capturedFiles(t)
+	data, err := os.ReadFile("testdata/bundle-kinds.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inventory struct {
+		Kinds []struct {
+			Kind string `json:"kind"`
+		} `json:"kinds"`
+	}
+	if err := json.Unmarshal(data, &inventory); err != nil {
+		t.Fatal(err)
+	}
+	bundleKinds := map[string]bool{}
+	for _, entry := range inventory.Kinds {
+		bundleKinds[entry.Kind] = true
+	}
 	for _, name := range files {
 		if _, ok := rows[name]; !ok {
 			t.Errorf("%s/%s is captured, and TestTheParsersReadEveryCapturedShape holds no reading of it", capturedDir, name)
@@ -73,6 +88,13 @@ func TestEveryCapturedShapeHasItsReading(t *testing.T) {
 			continue
 		}
 		if !strings.HasPrefix(name, "log/") {
+			if row.kind != "" {
+				if row.route != "" || !bundleKinds[row.kind] {
+					t.Errorf("%s/%s names bundle kind %q beside route %q; want a kind of bundle-kinds.json and no route",
+						capturedDir, name, row.kind, row.route)
+				}
+				continue
+			}
 			if row.route == "" {
 				continue
 			}
@@ -101,9 +123,9 @@ func TestEveryCapturedShapeHasItsReading(t *testing.T) {
 	}
 }
 
-// Each captured file is read with the parser of its route and the reading is held to the one
-// written out by hand from the file: a daemon line's type, msg, time and every field of it; an
-// event's envelope, the claim its actor's session title names and the part of its payload its type
+// Each captured file is read with the parser of its native route or capacity bundle kind and the
+// reading is held to the one written out by hand: a daemon line's type, msg, time and every field;
+// an event's envelope, the claim its actor's session title names and the part of its payload its type
 // fills; a page's or a listing's items with the fields the reader takes; a refusal's status,
 // message and the permissions GitHub names. A timeline is held to every event of a kind the
 // reader keeps but its commits, which it holds by their count and by the commits named. It fails
@@ -117,7 +139,7 @@ func TestTheParsersReadEveryCapturedShape(t *testing.T) {
 			t.Parallel()
 			got, err := row.read(capturedFile(t, name))
 			if err != nil {
-				t.Fatalf("the parser of %s refuses %s: %v", cmp.Or(row.route, "its line"), name, err)
+				t.Fatalf("the parser of %s refuses %s: %v", cmp.Or(row.route, row.kind, "its line"), name, err)
 			}
 			if timeline, ok := row.want.(timelineReading); ok {
 				timeline.check(t, got.([]TimelineEvent))

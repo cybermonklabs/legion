@@ -116,30 +116,6 @@ type Config struct {
 	// SkipRepositories is each repository the collection reads nothing of, of GitHub or of git:
 	// the raw directory's manifest names it with the issues whose inputs name it.
 	SkipRepositories []string
-	// OccupancyRepositories are read for every event's runs and every attempt's jobs,
-	// and no repository metadata, pull requests, activity, checks or git, whether or not the
-	// collection names a census repository.
-	OccupancyRepositories []string
-	// CensusRepository is the one repository whose pull requests the collection discovers
-	// whole: its base-filtered census and its unfiltered inventory, read whether or not an input
-	// of the window names it. It may be any name GitHub answers for the repository: the
-	// collection resolves it to the canonical name GitHub gives it, as it resolves every name
-	// its inputs give, before it writes anything, and records, reads and holds a resume to that
-	// canonical name. It also selects the capacity reads: a collection that names it reads the
-	// capacity facts of each repository it reads, and one that names none sends only the reads
-	// a collection made before there were capacity facts, writes no capacity file of a
-	// repository its inputs name and holds no pull request population at all.
-	CensusRepository string
-	// TraceManifests is each trace manifest (API-contract v18's trace-manifest shape, a replay
-	// template file or a recorded-observation file) whose source runs the collection reads: each
-	// distinct run its traces name, once, with every page of its jobs of every attempt and their
-	// steps (readTraced). ReadTraceManifest reads each with the strict decoder `capacity run`
-	// reads it with (capacity.ReadTraceManifest, which this package cannot import), before any
-	// request: a manifest it refuses stops the collection there. They enable no other read: with
-	// no census repository, a collection given them makes those reads alone beside the ones a
-	// collection made before there were capacity facts.
-	TraceManifests    []string
-	ReadTraceManifest func(path string) (TraceSources, error)
 
 	// TickInterval, GateSteps, DefaultAssignee and Parts are what the window records beside its
 	// inputs: the deployment's settings at collection, and which release, commit and rule ran each
@@ -375,15 +351,8 @@ type collection struct {
 	retried      map[inputKey]bool
 	// renames is the canonical name of each repository GitHub renamed, by the name an input of
 	// the window gives it, and renamed is each of those renames as the manifest records it.
-	renames         map[string]string
-	renamed         []raw.RawRenamed
-	defaultBranches map[string]string
-	occupancy       []raw.OccupancyRepository
-	// census is the canonical name GitHub gives cfg.CensusRepository (resolveCensus), "" where
-	// the configuration names none, and scopes the census repository each record of the
-	// directory this collection reads names, which a resume is held to.
-	census string
-	scopes []heldCensus
+	renames map[string]string
+	renamed []raw.RawRenamed
 	// earlier is what the collection before this one left in the output directory, which a
 	// resume reuses (resume.go), and verdicts is git's verdict of each pair of commits this one
 	// has merged or took from the collections beside it, so a merge two readings share is made
@@ -418,13 +387,6 @@ type collection struct {
 	// mergeCap is the most merges of each head with the base commits of its chain the git phase
 	// makes (Config.Merges), 0 where it caps none.
 	mergeCap int
-
-	// traced is each run the trace manifests name (Config.TraceManifests), read before any
-	// request (readTraceManifests).
-	traced tracedRuns
-	// occupancyReads is each occupancy-only repository's reads (readOccupancy), whose jobs
-	// listings a traced run of it reuses, as a project repository's in repos.
-	occupancyReads []*repoReads
 }
 
 // in is the directory this collection reads what a collection of this window left in: its own
@@ -456,14 +418,10 @@ func mergeCapOf(merges string) (int, bool) {
 	return int(n), true
 }
 
-// newCollection is the run of cfg, with its configuration checked, its census repository
-// resolved and its output directory ready to be written into.
+// newCollection is the run of cfg, with its configuration checked and its output directory ready
+// to be written into.
 func newCollection(ctx context.Context, cfg Config) (*collection, error) {
 	if err := cfg.check(); err != nil {
-		return nil, err
-	}
-	traced, err := readTraceManifests(cfg)
-	if err != nil {
 		return nil, err
 	}
 	c := &collection{
@@ -479,7 +437,6 @@ func newCollection(ctx context.Context, cfg Config) (*collection, error) {
 		// A directory this collection writes from nothing was written by this collector alone; a
 		// resume reads the commits that wrote the one it carries on (readEarlier).
 		collectors: []string{cfg.Collector},
-		traced:     traced,
 	}
 	c.mergeCap, _ = mergeCapOf(cfg.Merges)
 	c.dispatch = newDispatchReader(cfg, &c.counts.DispatchReads, &c.mu)
@@ -488,7 +445,7 @@ func newCollection(ctx context.Context, cfg Config) (*collection, error) {
 		return nil, err
 	}
 	c.github = reader
-	if err := c.openOut(ctx); err != nil {
+	if err := c.openOut(); err != nil {
 		return nil, err
 	}
 	return c, nil
@@ -577,15 +534,6 @@ func (cfg Config) check() error {
 		if !raw.IsRepositoryName(name) {
 			return fmt.Errorf("collect: %q is no owner/name of a repository", name)
 		}
-	}
-	for _, name := range cfg.OccupancyRepositories {
-		if !raw.IsRepositoryName(name) || slices.Contains(cfg.SkipRepositories, name) {
-			return fmt.Errorf("collect: occupancy repository %q is invalid or skipped", name)
-		}
-	}
-	if census := cfg.CensusRepository; census != "" &&
-		(!raw.IsRepositoryName(census) || slices.Contains(cfg.SkipRepositories, census) || slices.Contains(cfg.OccupancyRepositories, census)) {
-		return fmt.Errorf("collect: census repository %q is invalid, skipped or read for occupancy alone", census)
 	}
 	if cfg.Out == "" {
 		return nil
@@ -791,20 +739,18 @@ func (c *collection) unreadInputs() []window.UnreadableInput {
 // collection makes of its own inputs take it, the reader's own trace among them (raw.ReadWork).
 func (c *collection) manifest() raw.RawManifest {
 	return raw.RawManifest{
-		Format:                raw.RawFormat,
-		Project:               c.cfg.Project,
-		From:                  c.cfg.From.UTC(),
-		To:                    c.cfg.To.UTC(),
-		Before:                window.Duration(c.cfg.Before),
-		After:                 window.Duration(c.cfg.After),
-		Parts:                 slices.Clone(c.cfg.Parts),
-		TickInterval:          window.Duration(c.cfg.TickInterval),
-		GateSteps:             slices.Clone(c.cfg.GateSteps),
-		DefaultAssignee:       c.cfg.DefaultAssignee,
-		Collector:             c.cfg.Collector,
-		Renamed:               c.renamed,
-		OccupancyRepositories: c.occupancy,
-		CensusRepository:      c.census,
+		Format:          raw.RawFormat,
+		Project:         c.cfg.Project,
+		From:            c.cfg.From.UTC(),
+		To:              c.cfg.To.UTC(),
+		Before:          window.Duration(c.cfg.Before),
+		After:           window.Duration(c.cfg.After),
+		Parts:           slices.Clone(c.cfg.Parts),
+		TickInterval:    window.Duration(c.cfg.TickInterval),
+		GateSteps:       slices.Clone(c.cfg.GateSteps),
+		DefaultAssignee: c.cfg.DefaultAssignee,
+		Collector:       c.cfg.Collector,
+		Renamed:         c.renamed,
 	}
 }
 

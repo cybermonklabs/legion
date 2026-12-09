@@ -1,54 +1,25 @@
 package main
 
-//ci:reads packages/daemon/internal/sim/raw/testdata/captured/github/jobs-legion-47635913693.json captured ci.yaml hold job pages are served byte-for-byte to the real collector
-//ci:reads packages/daemon/internal/sim/raw/testdata/captured/github/jobs-large-hold-47679617585.json captured large-pr-lanes hold job pages are served byte-for-byte to the real collector
+//ci:reads packages/daemon/cmd/legion-sim-events/testdata/writer/raw-collected/capacity/cybermonklabs__legion/traced-jobs/47635913693.jsonl holdFixture reads the committed ci.yaml hold job pages through collectedRaw and collect
+//ci:reads packages/daemon/cmd/legion-sim-events/testdata/writer/raw-collected/capacity/cybermonklabs__legion/traced-jobs/47679617585.jsonl holdFixture reads the committed large-pr-lanes hold job pages through collectedRaw and collect
 
 import (
-	"bytes"
-	"encoding/json"
 	"os"
-	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 )
 
 type heldSource struct {
-	run, job, file, workflow, step string
-	duration, wait                 int64
+	run, job, workflow, step string
+	duration, wait           int64
 }
 
 var heldSources = []heldSource{
-	{"47635913693", "146055700627", "jobs-legion-47635913693.json", ".github/workflows/ci.yaml", "Hold a failing verdict until this group is the front of the queue", 311e9, 304e9},
-	{"47679617585", "146177368442", "jobs-large-hold-47679617585.json", ".github/workflows/large-pr-lanes.yaml", "Wait for the approval-time run's verdict and conclude as it did", 5307e9, 5300e9},
+	{"47635913693", "146055700627", ".github/workflows/ci.yaml", "Hold a failing verdict until this group is the front of the queue", 311e9, 304e9},
+	{"47679617585", "146177368442", ".github/workflows/large-pr-lanes.yaml", "Wait for the approval-time run's verdict and conclude as it did", 5307e9, 5300e9},
 }
 
-func holdCollection(t *testing.T, f *fixture) (map[string][][]byte, string) {
-	t.Helper()
-	routes := map[string][][]byte{}
-	jobs := []any{}
-	for i, s := range heldSources {
-		body, err := os.ReadFile(filepath.Join("../../internal/sim/raw/testdata/captured/github", s.file))
-		if err != nil {
-			t.Fatal(err)
-		}
-		pages := bytes.Split(bytes.TrimSpace(body), []byte{'\n'})
-		base := "/repos/cybermonklabs/legion/actions/runs/" + s.run
-		routes[base+"/jobs"] = pages
-		// The run wrapper is controlled test metadata, not a captured physical revision claim.
-		// Its complete jobs pages and every job/step time remain the original captured bytes.
-		id, _ := strconv.ParseInt(s.run, 10, 64)
-		run := object{"id": id, "name": "controlled hold inventory source", "event": "pull_request", "path": s.workflow, "head_branch": "controlled", "head_sha": strings.Repeat("a", 40), "status": "completed", "conclusion": "failure", "run_attempt": 1, "created_at": "2026-12-06T10:00:00Z", "run_started_at": "2026-12-06T10:00:00Z", "updated_at": "2026-12-06T20:00:00Z", "pull_requests": []any{}, "referenced_workflows": []any{}}
-		b, _ := json.Marshal(run)
-		routes[base] = [][]byte{b}
-		jobs = append(jobs, object{"trace_id": "controlled-hold-source-" + strconv.Itoa(i), "repository": "cybermonklabs/legion", "workflow_path": s.workflow, "event_name": "pull_request", "job_key": "ci-ok", "matrix": object{}, "source_run_id": s.run, "source_run_attempt": 1, "source_job_instance_id": "44444444-4444-4444-8444-44444444444" + strconv.Itoa(i), "job_duration_ns": s.duration, "selection_rule": "unbounded", "requests": []any{}})
-	}
-	name := "hold-inventory-traces.json"
-	f.put(name, object{"schema_version": 1, "producer_revision": "controlled hold collection", "source_digest": "sha256:" + strings.Repeat("a", 64), "jobs": jobs})
-	return routes, f.path(name)
-}
-
-// holdFixture is a reader-only queue control over the freshly collected raw directory raw, whose
+// holdFixture is a reader-only queue control over the committed collector output raw, whose
 // captured hold job source names.
 func holdFixture(t *testing.T, raw string) *fixture {
 	f := queueOnly(t)

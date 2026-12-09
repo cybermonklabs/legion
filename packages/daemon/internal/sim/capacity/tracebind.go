@@ -154,7 +154,7 @@ func (t *BoundTrace) bind(in Inputs) error {
 	}
 	run, jobs, held := tracedRun(r, runID)
 	if !held {
-		t.Reason = fmt.Sprintf("the capacity input holds no jobs of run %d (`legion-sim collect --trace-manifest` reads them)", runID)
+		t.Reason = fmt.Sprintf("the capacity input holds no jobs of run %d (trace manifests come from the ci-reading.py bundle's --api-replay-traces-out export)", runID)
 		return nil
 	}
 	i := slices.IndexFunc(jobs, func(j raw.Job) bool { return j.ID == id })
@@ -191,8 +191,8 @@ func (t *BoundTrace) bind(in Inputs) error {
 }
 
 // tracedRun is the run of r the trace manifest names, with its collected jobs: the traced runs
-// first (`collect --trace-manifest`), then the window's own runs, which a census collection reads
-// with the same listing.
+// first, then the window's own runs. Trace manifests come from the ci-reading.py bundle's
+// --api-replay-traces-out export.
 func tracedRun(r *raw.CapacityRepository, id int64) (*raw.Run, []raw.Job, bool) {
 	jobs, held := r.TracedJobs[id]
 	if !held {

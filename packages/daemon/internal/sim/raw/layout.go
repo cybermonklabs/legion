@@ -10,7 +10,7 @@ import (
 // RawFormat is the version of the raw window directory layout (raw.json's "format").
 const RawFormat = 1
 
-// Raw directory layout (written by the collector and read by Build):
+// Raw directory layout (native files written by the collector and read by Build):
 //
 //	<raw>/
 //	  raw.json                                 manifest and config (RawManifest), including sha256 of every raw file below
@@ -29,24 +29,29 @@ const RawFormat = 1
 //	  git/<owner>__<repo>.jsonl                (optional) git head-against-base verdicts in ParseGitLine format
 //	  git-pairs/<owner>__<repo>.jsonl          (optional) git head-against-head pair verdicts (ParsePairLine)
 //	  signals/provider.jsonl                   (optional) model provider minutes, one per line (ParseProviderMinute)
-//	  capacity/discovery.json                 (optional) the census repository's discovery scope (CensusRepository alone)
-//	  capacity/<owner>__<repo>/inventory.jsonl (optional) the census repository's every unfiltered PR page with request and pagination evidence
-//	  capacity/<owner>__<repo>/census/*.jsonl   (optional) the census repository's base-filtered PR listing pages
-//	  capacity/<owner>__<repo>/runs.jsonl      (optional) all-event workflow run pages
-//	  capacity/<owner>__<repo>/jobs/*.jsonl    (optional) each run's filter=all jobs, including steps and attempts
-//	  capacity/<owner>__<repo>/checks-all/*.jsonl (optional) each head's filter=all check runs, every report with App identity and own times
-//	  capacity/<owner>__<repo>/checks/*.jsonl  (optional) an earlier collector's filter=latest check runs: verified and kept, never an input
-//	  capacity/<owner>__<repo>/commits/*.jsonl (optional) PR commits, linked/null authors and verification
-//	  capacity/<owner>__<repo>/activity/*.jsonl (optional) complete ref activity, source repository in the filename
-//	  capacity/<owner>__<repo>/permissions/*.json (optional) reviewer permission and read time
-//	  capacity/<owner>__<repo>/sources/*.json  (optional) immutable workflow/CODEOWNERS blobs or explicit unreadability
-//	  capacity/<owner>__<repo>/checkout/*.json (optional) checkout lines, original log digest and read time only
-//	  capacity/<owner>__<repo>/cancel-logs/<job>.json (optional) an actor job's allowlisted cancellation lines, its act, original log digest and read time only
-//	  capacity/<owner>__<repo>/cancel-diagnostics/<run>.json (optional) a cancelled run's one check run's concurrency and forced-cancel annotations and response digest only
-//	  capacity/<owner>__<repo>/traced-runs/<run>.json (optional) a run a trace manifest names, as GitHub's single-run read served it
-//	  capacity/<owner>__<repo>/traced-jobs/<run>.jsonl (optional) that run's filter=all jobs of every attempt, including steps
-//	  capacity/<owner>__<repo>/workflows.jsonl (optional) workflow ID/path listing pages
-//	  capacity/<owner>__<repo>/coverage.json   (optional) reach, read time, candidate revision and occupancy-only role
+//
+// The remaining paths are legacy capacity inputs read locally from committed or previously
+// collected directories. Native collection no longer writes them; capacity facts come from the
+// ci-reading.py bundle.
+//
+//	capacity/discovery.json                 (optional) the census repository's discovery scope (CensusRepository alone)
+//	capacity/<owner>__<repo>/inventory.jsonl (optional) the census repository's every unfiltered PR page with request and pagination evidence
+//	capacity/<owner>__<repo>/census/*.jsonl   (optional) the census repository's base-filtered PR listing pages
+//	capacity/<owner>__<repo>/runs.jsonl      (optional) all-event workflow run pages
+//	capacity/<owner>__<repo>/jobs/*.jsonl    (optional) each run's filter=all jobs, including steps and attempts
+//	capacity/<owner>__<repo>/checks-all/*.jsonl (optional) each head's filter=all check runs, every report with App identity and own times
+//	capacity/<owner>__<repo>/checks/*.jsonl  (optional) an earlier collector's filter=latest check runs: verified and kept, never an input
+//	capacity/<owner>__<repo>/commits/*.jsonl (optional) PR commits, linked/null authors and verification
+//	capacity/<owner>__<repo>/activity/*.jsonl (optional) complete ref activity, source repository in the filename
+//	capacity/<owner>__<repo>/permissions/*.json (optional) reviewer permission and read time
+//	capacity/<owner>__<repo>/sources/*.json  (optional) immutable workflow/CODEOWNERS blobs or explicit unreadability
+//	capacity/<owner>__<repo>/checkout/*.json (optional) checkout lines, original log digest and read time only
+//	capacity/<owner>__<repo>/cancel-logs/<job>.json (optional) an actor job's allowlisted cancellation lines, its act, original log digest and read time only
+//	capacity/<owner>__<repo>/cancel-diagnostics/<run>.json (optional) a cancelled run's one check run's concurrency and forced-cancel annotations and response digest only
+//	capacity/<owner>__<repo>/traced-runs/<run>.json (optional) a run a trace manifest names, as GitHub's single-run read served it
+//	capacity/<owner>__<repo>/traced-jobs/<run>.jsonl (optional) that run's filter=all jobs of every attempt, including steps
+//	capacity/<owner>__<repo>/workflows.jsonl (optional) workflow ID/path listing pages
+//	capacity/<owner>__<repo>/coverage.json   (optional) reach, read time, candidate revision and occupancy-only role
 const (
 	RawManifestFile = "raw.json"
 	RawLogFile      = "log.jsonl"
@@ -93,11 +98,11 @@ type RawManifest struct {
 	// input of the window gives it and the canonical name it was read under. The window names the
 	// canonical one everywhere and lists each rename among its inputs.
 	Renamed []RawRenamed `json:"renamed,omitempty"`
-	// OccupancyRepositories are read for runs and jobs only, over each stated reach.
+	// OccupancyRepositories records legacy runs-and-jobs-only coverage over each stated reach.
 	OccupancyRepositories []OccupancyRepository `json:"occupancy_repositories,omitempty"`
-	// CensusRepository is the one repository whose pull requests the collection discovered
-	// (`--census-repository`), by its canonical name. Empty for a collection that named none,
-	// whose pull request population is not collected, however many repositories it read.
+	// CensusRepository is the canonical name of the one repository whose pull requests a legacy
+	// collection discovered. Native collection leaves it empty and records no pull request
+	// population, however many repositories it reads. Local readers keep this field.
 	CensusRepository string `json:"census_repository,omitempty"`
 	// Files maps every raw input file's slash-separated path relative to the raw directory to its
 	// lower-case hex sha256 digest.

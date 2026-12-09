@@ -194,10 +194,9 @@ type fixture struct {
 	// ruleset, as GitHub refuses a read the token's App holds no permission of.
 	rulesetRefused bool
 	// gitArgv is every git command line the collector ran, which its seam records.
-	gitArgv         [][]string
-	mu              sync.Mutex
-	cfg             Config
-	capacityHandler func(http.ResponseWriter, *http.Request) bool
+	gitArgv [][]string
+	mu      sync.Mutex
+	cfg     Config
 }
 
 // newFixture builds the repository, stands up the two servers and writes the local log, launcher
@@ -778,12 +777,9 @@ func (f *fixture) detailOf(key string) string {
 // timeline, the base branch's commits and the pull requests of each, the Actions runs of the
 // window, and the merge queue's settings, whose history it refuses as GitHub refuses the real
 // one. Every request must carry the token of the owner of the repository it names, as a request
-// of GitHub carries the token of an installation of that owner's repositories. The capacity
-// reads are answered (serveCapacity) only for a collection that names a census repository, the
-// one kind that sends them; any other collection that sends one meets githubtest.Unexpected,
-// but for an all-event runs listing of another owner's repository, which serveOther answers as
-// it answers that repository's event listings. A test that reads an occupancy repository alone
-// answers its runs and jobs itself (capacityHandler).
+// of GitHub carries the token of an installation of that owner's repositories. Any capacity
+// request meets githubtest.Unexpected, but for an all-event runs listing of another owner's
+// repository, which serveOther answers as it answers that repository's event listings.
 func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	t.Helper()
 	path := r.URL.Path
@@ -799,12 +795,6 @@ func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Reque
 	}
 	if f.refuses() {
 		http.Error(w, `{"message":"Bad credentials: the request carries no live grant"}`, http.StatusUnauthorized)
-		return
-	}
-	if f.capacityHandler != nil && f.capacityHandler(w, r) {
-		return
-	}
-	if f.cfg.CensusRepository != "" && f.serveCapacity(w, r) {
 		return
 	}
 	if f.serveOther(w, path) {

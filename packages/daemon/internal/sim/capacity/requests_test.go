@@ -99,9 +99,10 @@ func member(doc map[string]any, path ...any) map[string]any {
 }
 
 // widgetsInput is a controlled capacity input of acme/widgets holding the two runs the trace
-// fixture names as `collect --trace-manifest` reads them: run 7001 (a pull request's run, head a…,
-// attempt 1, proven at workflow revision c…) and run 7002 (a merge group's run, head b…, attempts 1
-// and 2, its attempt 2 proven at workflow revision d…), with every job of every attempt.
+// fixture names, with every job of every attempt. Trace manifests come from the ci-reading.py
+// bundle's --api-replay-traces-out export. Run 7001 is a pull request's run, head a…, attempt 1,
+// proven at workflow revision c…; run 7002 is a merge group's run, head b…, attempts 1 and 2,
+// its attempt 2 proven at workflow revision d….
 func widgetsInput() Inputs {
 	at := func(s string) *time.Time { v := utc(s); return &v }
 	success := "success"

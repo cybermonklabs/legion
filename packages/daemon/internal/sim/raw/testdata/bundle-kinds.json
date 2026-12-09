@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "about": [
-    "Planning inventory of the capacity bundle's 32 file kinds (30 base kinds, job_time_metadata and workflow_event_runs), the raw directory kinds they replace, drop, compute or forbid, the 15 native collector routes that stay, the 13 capacity routes the cutover removes, and the local helpers and readers that stay.",
-    "It is data for review and for later tests. No test reads it, and a name in it proves nothing by being present: a row's proof is the behavior of the test it names, run against the real reader, writer or collector.",
+    "Inventory of the capacity bundle's 32 file kinds (30 base kinds, job_time_metadata and workflow_event_runs), the raw directory kinds they replace, drop, compute or forbid, the 15 native collector routes that stay, the 13 capacity routes removed at cutover, and the local helpers and readers that stay.",
+    "TestEveryCapturedShapeHasItsReading reads the kind names to map captured parser samples. A name in this file proves no reader, writer or collector behavior: each holding test supplies that proof.",
     "state present means the reader, test or capture exists in the tree that holds this file. state absent means it does not exist yet: an unmet prerequisite of the task that owns the row, never a passing, skipped or waived case.",
-    "cutover captured_source marks a kind whose existing captured file the cutover moves from a removed collector route to the kind; native_route marks a kind whose source is a native route that stays; later_bundle marks a kind with no capture or no reader yet, which the bundle work adds.",
+    "cutover captured_source marks a kind whose existing captured file now names that kind instead of a removed collector route; native_route marks a kind whose source is a native route that stays; later_bundle marks a kind with no capture or no reader yet, which the bundle work adds. route_before_cutover and routes.removed retain historical route patterns, not current collector reads.",
     "Rows of state present for cutover-applicable captures establish only the collection class. The bundle reader, the absent captures and the real-source proofs remain incomplete."
   ],
   "paths": {
@@ -26,7 +26,7 @@
     "mapping_test": {
       "test": "TestEveryCapturedShapeHasItsReading",
       "file": "internal/sim/raw/captured_test.go",
-      "holds": "every capture has a reading and every route a capture; a mapping check, not a parser proof. The cutover changes it to accept a bundle kind in place of a removed route."
+      "holds": "every capture has a reading and every native route a capture; a mapping check, not a parser proof. A capacity reading names a bundle kind instead of a removed route."
     }
   },
   "kinds": [
@@ -73,7 +73,7 @@
       "path": "inventory.jsonl",
       "writer": "/pulls?state=all&sort=created&direction=asc&per_page=100, every page",
       "cutover": "captured_source",
-      "route_today": "/repos/{owner}/{repo}/pulls?state=all&sort=created&direction=asc&per_page=100",
+      "route_before_cutover": "/repos/{owner}/{repo}/pulls?state=all&sort=created&direction=asc&per_page=100",
       "go_readers": [
         {"name": "raw.ParsePulls", "state": "present"},
         {"name": "raw.ParseCensusPageRecord", "state": "present"}
@@ -87,6 +87,7 @@
       ],
       "notes": [
         "pulls-inventory.json keeps pages 1 and 72 of a 72-page read, 182 rows: a two-page shape sample, never a complete or exhaustive inventory.",
+        "pulls-census.json remains a base-filtered parser-shape sample under kind inventory, never evidence of an exhaustive unfiltered inventory.",
         "TestTheCapacityInputRoundTrips derives discovery from retained page records built in memory; no test found by name reads raw.ParseCensusPageRecord directly once the collector's acquisition tests are deleted."
       ]
     },
@@ -185,7 +186,7 @@
       "path": "runs.jsonl",
       "writer": "/actions/runs?created={range}&per_page=100, every page of every slice",
       "cutover": "captured_source",
-      "route_today": "/repos/{owner}/{repo}/actions/runs?created={range}&per_page=100",
+      "route_before_cutover": "/repos/{owner}/{repo}/actions/runs?created={range}&per_page=100",
       "go_readers": [
         {"name": "raw.ParseRuns", "state": "present"}
       ],
@@ -208,7 +209,7 @@
       "path": "runs/<id>.json",
       "writer": "/actions/runs/{run_id}",
       "cutover": "captured_source",
-      "route_today": "/repos/{owner}/{repo}/actions/runs/{run_id}",
+      "route_before_cutover": "/repos/{owner}/{repo}/actions/runs/{run_id}",
       "go_readers": [
         {"name": "raw.ParseRun", "state": "present"}
       ],
@@ -249,7 +250,7 @@
       "path": "jobs/<run id>.jsonl",
       "writer": "/actions/runs/{run_id}/jobs?filter=all&per_page=100, every page",
       "cutover": "captured_source",
-      "route_today": "/repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=all&per_page=100|50|25",
+      "route_before_cutover": "/repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=all&per_page=100|50|25",
       "go_readers": [
         {"name": "raw.ParseJobs", "state": "present"}
       ],
@@ -280,7 +281,7 @@
       "path": "checks-all/<sha>.jsonl",
       "writer": "/commits/{sha}/check-runs?filter=all&per_page=100",
       "cutover": "captured_source",
-      "route_today": "/repos/{owner}/{repo}/commits/{sha}/check-runs?filter=all&per_page=100|50|25",
+      "route_before_cutover": "/repos/{owner}/{repo}/commits/{sha}/check-runs?filter=all&per_page=100|50|25",
       "go_readers": [
         {"name": "raw.ParseCheckRuns", "state": "present"}
       ],
@@ -317,7 +318,7 @@
       "path": "commits/<n>.jsonl",
       "writer": "/pulls/{number}/commits?per_page=100",
       "cutover": "captured_source",
-      "route_today": "/repos/{owner}/{repo}/pulls/{number}/commits?per_page=100|50|25",
+      "route_before_cutover": "/repos/{owner}/{repo}/pulls/{number}/commits?per_page=100|50|25",
       "go_readers": [
         {"name": "raw.ParsePullCommits", "state": "present"}
       ],
@@ -334,7 +335,7 @@
       "path": "activity/<source owner>__<repo>@<sha256 of ref>.jsonl",
       "writer": "/activity?ref={ref}&per_page=100",
       "cutover": "captured_source",
-      "route_today": "/repos/{owner}/{repo}/activity?ref={ref}&per_page=100|50|25",
+      "route_before_cutover": "/repos/{owner}/{repo}/activity?ref={ref}&per_page=100|50|25",
       "go_readers": [
         {"name": "raw.ParseActivity", "state": "present"}
       ],
@@ -347,7 +348,7 @@
         {"test": "TestTheActivityRecordKeepsEveryBaseTip", "file": "internal/sim/raw/capacity_test.go", "state": "present"}
       ],
       "notes": [
-        "The collector's test of the same name in internal/sim/collect/capacity_test.go holds the acquisition, which the cutover deletes; the raw parser's test stays."
+        "The collector's acquisition test was deleted at cutover; the raw parser's test stays."
       ]
     },
     {
@@ -355,7 +356,7 @@
       "path": "permissions/<login>.json",
       "writer": "/collaborators/{login}/permission, with the journal's read time",
       "cutover": "captured_source",
-      "route_today": "/repos/{owner}/{repo}/collaborators/{login}/permission",
+      "route_before_cutover": "/repos/{owner}/{repo}/collaborators/{login}/permission",
       "go_readers": [
         {"name": "raw.ParsePermission", "state": "present"},
         {"name": "raw.ParsePermissionRead", "state": "present"}
@@ -372,7 +373,7 @@
       "path": "workflows.jsonl",
       "writer": "/actions/workflows?per_page=100",
       "cutover": "captured_source",
-      "route_today": "/repos/{owner}/{repo}/actions/workflows?per_page=100|50|25",
+      "route_before_cutover": "/repos/{owner}/{repo}/actions/workflows?per_page=100|50|25",
       "go_readers": [
         {"name": "raw.ParseWorkflows", "state": "present"}
       ],
@@ -457,7 +458,7 @@
       "path": "logs/checkout/<job>.json",
       "writer": "/actions/jobs/{job_id}/logs, allowlisted extract",
       "cutover": "captured_source",
-      "route_today": "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
+      "route_before_cutover": "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
       "go_readers": [
         {"name": "raw.FilterCheckoutLog", "state": "present"},
         {"name": "raw.ParseCheckoutLog", "state": "present"}
@@ -474,7 +475,7 @@
       "path": "logs/cancel/<job>.json",
       "writer": "/actions/jobs/{job_id}/logs, allowlisted extract",
       "cutover": "captured_source",
-      "route_today": "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
+      "route_before_cutover": "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
       "go_readers": [
         {"name": "raw.FilterCancelLog", "state": "present"},
         {"name": "raw.ParseCancelLog", "state": "present"}
@@ -512,7 +513,7 @@
       "path": "annotations/<check run>.jsonl",
       "writer": "/check-runs/{check_run_id}/annotations?per_page=100",
       "cutover": "captured_source",
-      "route_today": "/repos/{owner}/{repo}/check-runs/{check_run_id}/annotations?per_page=100",
+      "route_before_cutover": "/repos/{owner}/{repo}/check-runs/{check_run_id}/annotations?per_page=100",
       "go_readers": [
         {"name": "raw.FilterCancelAnnotations", "state": "present"},
         {"name": "raw.ParseCancelDiagnostics", "state": "present"}
@@ -532,7 +533,7 @@
       "path": "git/objects.bundle",
       "writer": "git bundle create of every want",
       "cutover": "captured_source",
-      "route_today": "/repos/{owner}/{repo}/contents/{path}?ref={sha}, removed: an immutable file becomes a blob of this kind, never a contents-network kind",
+      "route_before_cutover": "/repos/{owner}/{repo}/contents/{path}?ref={sha}, removed: an immutable file becomes a blob of this kind, never a contents-network kind",
       "go_readers": [
         {"name": "collect.OpenBundleGit", "state": "absent"},
         {"name": "raw.ParseContents", "state": "present"},
@@ -695,24 +696,24 @@
     ],
     "native_controls": [
       {"test": "TestNoCapacityNetworkCallerRemains", "file": "internal/sim/collect/nocapacity_inventory_test.go", "holds": "a native collection of two repositories of two owners sends GitHub the native reads alone, writes no capacity file, and its directory and capacity input hold no capacity fact and no population"},
-      {"test": "TestTheCollectorSendsGetAlone", "file": "internal/sim/collect/collect_test.go", "holds": "every request is a GET of a raw.Routes route with the right credential; the cutover removes its census and page-size portion and keeps the rest"},
+      {"test": "TestTheCollectorSendsGetAlone", "file": "internal/sim/collect/collect_test.go", "holds": "every native request is a GET of a raw.Routes route with the right credential"},
       {"test": "TestEachGitHubReadCarriesTheTokenOfItsRepositorysOwner", "file": "internal/sim/collect/githubread_test.go", "holds": "each owner's reads carry that owner's token, and an owner with no token is read of nothing"},
       {"test": "TestTheCollectorWritesAWindowThatBuilds", "file": "internal/sim/collect/collect_test.go", "holds": "the native collection builds the window's issue, pull requests, queue, settings and git verdicts"}
     ],
     "removed": [
-      {"pattern": "/repos/{owner}/{repo}/pulls?state=all&base={branch}&sort=updated&direction=desc&per_page=100", "senders": [{"function": "readCensus", "file": "internal/sim/collect/capacity.go"}], "kind": null, "disposition": "dropped with the census raw kind", "captures": ["github/pulls-census.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsEveryPullRequestIntoTheBaseBranch"]},
-      {"pattern": "/repos/{owner}/{repo}/pulls?state=all&sort=created&direction=asc&per_page=100", "senders": [{"function": "readCensusInventory", "file": "internal/sim/collect/census.go"}], "kind": "inventory", "captures": ["github/pulls-inventory.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsEveryPullRequestIntoTheBaseBranch"]},
-      {"pattern": "/repos/{owner}/{repo}/actions/runs?created={range}&per_page=100", "senders": [{"function": "readCapacityRuns", "file": "internal/sim/collect/capacity.go"}, {"function": "readOccupancy", "file": "internal/sim/collect/capacity.go"}, {"function": "readRunRange's empty-event branch", "file": "internal/sim/collect/githubread.go"}], "kind": "runs", "captures": ["github/runs-all-events.json", "github/runs-pending.json", "github/runs-oh-my-pi.json", "github/runs-oh-my-pi-active.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsEveryAttemptsJobs", "TestAnOccupancyRepositoryIsReadForRunsAndJobsAlone"]},
-      {"pattern": "/repos/{owner}/{repo}/actions/runs/{run_id}", "senders": [{"function": "readTracedRun", "file": "internal/sim/collect/traces.go"}], "kind": "run", "captures": ["github/run-*.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsTheRunsATraceManifestNames"]},
-      {"pattern": "/repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=all&per_page=100|50|25", "senders": [{"function": "readCapacityJobs", "file": "internal/sim/collect/capacity.go"}, {"function": "readTracedJobs", "file": "internal/sim/collect/traces.go"}], "kind": "jobs", "captures": ["github/jobs-*.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsEveryAttemptsJobs", "TestAListingPageGitHubKeepsRefusingIsReadAtASmallerPageSize"]},
-      {"pattern": "/repos/{owner}/{repo}/activity?ref={ref}&per_page=100|50|25", "senders": [{"function": "readActivity", "file": "internal/sim/collect/capacity.go"}], "kind": "activity", "captures": ["github/activity-main.json", "github/activity-pr-merge.json"], "acquisition_tests_deleted_at_cutover": ["TestTheActivityRecordKeepsEveryBaseTip in internal/sim/collect/capacity_test.go"]},
-      {"pattern": "/repos/{owner}/{repo}/commits/{sha}/check-runs?filter=all&per_page=100|50|25", "senders": [{"function": "readCapacity", "file": "internal/sim/collect/capacity.go"}], "kind": "checks", "captures": ["github/check-runs-early.json", "github/check-runs-reported-44994579769.json", "github/check-runs-codeql.json"], "acquisition_tests_deleted_at_cutover": ["TestAResumeTakesTheCapacityFilesWhole"]},
-      {"pattern": "/repos/{owner}/{repo}/pulls/{number}/commits?per_page=100|50|25", "senders": [{"function": "readCapacity", "file": "internal/sim/collect/capacity.go"}], "kind": "commits", "captures": ["github/commits-6097.json", "github/commits-1230-unlinked.json"], "acquisition_tests_deleted_at_cutover": []},
-      {"pattern": "/repos/{owner}/{repo}/actions/workflows?per_page=100|50|25", "senders": [{"function": "readCapacity", "file": "internal/sim/collect/capacity.go"}], "kind": "workflows", "captures": ["github/workflows.json"], "acquisition_tests_deleted_at_cutover": []},
-      {"pattern": "/repos/{owner}/{repo}/collaborators/{login}/permission", "senders": [{"function": "readCapacity", "file": "internal/sim/collect/capacity.go"}], "kind": "permission", "captures": ["github/permission.json"], "acquisition_tests_deleted_at_cutover": ["TestTheReviewerPermissionsAreRead"]},
-      {"pattern": "/repos/{owner}/{repo}/contents/{path}?ref={sha}", "senders": [{"function": "readSource's GitHub branch, called by readSources", "file": "internal/sim/collect/capacitysources.go"}], "kind": "git_objects", "captures": ["github/large-pr-lanes.yaml"], "acquisition_tests_deleted_at_cutover": ["TestAResumeTakesTheCapacityFilesWhole"], "boundary_control": "TestMissingLocalSourceNeverFallsBackToGitHub"},
-      {"pattern": "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs", "senders": [{"function": "readJobLog, called by readJobLogs", "file": "internal/sim/collect/capacity.go"}], "kind": "checkout_log, cancel_log and later filters_base_log", "captures": ["github/checkout-139139044228.json", "github/cancel-log-*.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsTheCancellingActsEvidence"]},
-      {"pattern": "/repos/{owner}/{repo}/check-runs/{check_run_id}/annotations?per_page=100", "senders": [{"function": "readCancelDiagnostics", "file": "internal/sim/collect/capacity.go"}], "kind": "annotations", "captures": ["github/annotations-*.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsTheCancellingActsEvidence"]}
+      {"pattern": "/repos/{owner}/{repo}/pulls?state=all&base={branch}&sort=updated&direction=desc&per_page=100", "senders_before_cutover": [{"function": "readCensus", "file": "internal/sim/collect/capacity.go"}], "kind": null, "disposition": "dropped with the census raw kind; its capture remains an inventory parser-shape sample", "captures": ["github/pulls-census.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsEveryPullRequestIntoTheBaseBranch"]},
+      {"pattern": "/repos/{owner}/{repo}/pulls?state=all&sort=created&direction=asc&per_page=100", "senders_before_cutover": [{"function": "readCensusInventory", "file": "internal/sim/collect/census.go"}], "kind": "inventory", "captures": ["github/pulls-inventory.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsEveryPullRequestIntoTheBaseBranch"]},
+      {"pattern": "/repos/{owner}/{repo}/actions/runs?created={range}&per_page=100", "senders_before_cutover": [{"function": "readCapacityRuns", "file": "internal/sim/collect/capacity.go"}, {"function": "readOccupancy", "file": "internal/sim/collect/capacity.go"}, {"function": "readRunRange's empty-event branch", "file": "internal/sim/collect/githubread.go"}], "kind": "runs", "captures": ["github/runs-all-events.json", "github/runs-pending.json", "github/runs-oh-my-pi.json", "github/runs-oh-my-pi-active.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsEveryAttemptsJobs", "TestAnOccupancyRepositoryIsReadForRunsAndJobsAlone"]},
+      {"pattern": "/repos/{owner}/{repo}/actions/runs/{run_id}", "senders_before_cutover": [{"function": "readTracedRun", "file": "internal/sim/collect/traces.go"}], "kind": "run", "captures": ["github/run-*.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsTheRunsATraceManifestNames"]},
+      {"pattern": "/repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=all&per_page=100|50|25", "senders_before_cutover": [{"function": "readCapacityJobs", "file": "internal/sim/collect/capacity.go"}, {"function": "readTracedJobs", "file": "internal/sim/collect/traces.go"}], "kind": "jobs", "captures": ["github/jobs-*.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsEveryAttemptsJobs", "TestAListingPageGitHubKeepsRefusingIsReadAtASmallerPageSize"]},
+      {"pattern": "/repos/{owner}/{repo}/activity?ref={ref}&per_page=100|50|25", "senders_before_cutover": [{"function": "readActivity", "file": "internal/sim/collect/capacity.go"}], "kind": "activity", "captures": ["github/activity-main.json", "github/activity-pr-merge.json"], "acquisition_tests_deleted_at_cutover": ["TestTheActivityRecordKeepsEveryBaseTip in internal/sim/collect/capacity_test.go"]},
+      {"pattern": "/repos/{owner}/{repo}/commits/{sha}/check-runs?filter=all&per_page=100|50|25", "senders_before_cutover": [{"function": "readCapacity", "file": "internal/sim/collect/capacity.go"}], "kind": "checks", "captures": ["github/check-runs-early.json", "github/check-runs-reported-44994579769.json", "github/check-runs-codeql.json"], "acquisition_tests_deleted_at_cutover": ["TestAResumeTakesTheCapacityFilesWhole"]},
+      {"pattern": "/repos/{owner}/{repo}/pulls/{number}/commits?per_page=100|50|25", "senders_before_cutover": [{"function": "readCapacity", "file": "internal/sim/collect/capacity.go"}], "kind": "commits", "captures": ["github/commits-6097.json", "github/commits-1230-unlinked.json"], "acquisition_tests_deleted_at_cutover": []},
+      {"pattern": "/repos/{owner}/{repo}/actions/workflows?per_page=100|50|25", "senders_before_cutover": [{"function": "readCapacity", "file": "internal/sim/collect/capacity.go"}], "kind": "workflows", "captures": ["github/workflows.json"], "acquisition_tests_deleted_at_cutover": []},
+      {"pattern": "/repos/{owner}/{repo}/collaborators/{login}/permission", "senders_before_cutover": [{"function": "readCapacity", "file": "internal/sim/collect/capacity.go"}], "kind": "permission", "captures": ["github/permission.json"], "acquisition_tests_deleted_at_cutover": ["TestTheReviewerPermissionsAreRead"]},
+      {"pattern": "/repos/{owner}/{repo}/contents/{path}?ref={sha}", "senders_before_cutover": [{"function": "readSource's GitHub branch, called by readSources", "file": "internal/sim/collect/capacitysources.go"}], "kind": "git_objects", "captures": ["github/large-pr-lanes.yaml"], "acquisition_tests_deleted_at_cutover": ["TestAResumeTakesTheCapacityFilesWhole"], "boundary_control": "TestMissingLocalSourceNeverFallsBackToGitHub"},
+      {"pattern": "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs", "senders_before_cutover": [{"function": "readJobLog, called by readJobLogs", "file": "internal/sim/collect/capacity.go"}], "kind": "checkout_log, cancel_log and later filters_base_log", "captures": ["github/checkout-139139044228.json", "github/cancel-log-*.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsTheCancellingActsEvidence"]},
+      {"pattern": "/repos/{owner}/{repo}/check-runs/{check_run_id}/annotations?per_page=100", "senders_before_cutover": [{"function": "readCancelDiagnostics", "file": "internal/sim/collect/capacity.go"}], "kind": "annotations", "captures": ["github/annotations-*.json"], "acquisition_tests_deleted_at_cutover": ["TestACollectionReadsTheCancellingActsEvidence"]}
     ],
     "removal_controls": [
       {"test": "TestNoCapacityNetworkCallerRemains", "file": "internal/sim/collect/nocapacity_inventory_test.go", "holds": "no removed route is sent by a native collection"},
@@ -723,12 +724,12 @@
     ]
   },
   "local_helpers": [
-    {"name": "sourceRequests", "file": "internal/sim/collect/capacitysources.go", "holding_tests": ["TestLocalCapacitySourcesReadsImmutableGitFilesOffline"], "notes": "calls sourcePath and needsCheckout, both defined in internal/sim/collect/capacity.go, which the cutover deletes whole; their behavior must move, not go"},
-    {"name": "candidateRevision", "file": "internal/sim/collect/capacitysources.go", "holding_tests": ["TestLocalCapacitySourcesReadsImmutableGitFilesOffline"], "notes": "reads a held coverage.json through capacityPath, defined in internal/sim/collect/capacity.go"},
-    {"name": "sourcePath", "file": "internal/sim/collect/capacity.go", "holding_tests": ["TestLocalCapacitySourcesReadsImmutableGitFilesOffline"]},
-    {"name": "needsCheckout", "file": "internal/sim/collect/capacity.go", "holding_tests": ["TestLocalCapacitySourcesReadsImmutableGitFilesOffline"], "notes": "named among the capacity functions to delete, yet sourceRequests calls it for a pull request run's base tips"},
+    {"name": "sourceRequests", "file": "internal/sim/collect/capacitysources.go", "holding_tests": ["TestLocalCapacitySourcesReadsImmutableGitFilesOffline"], "notes": "calls sourcePath and needsCheckout, relocated into this same file at cutover"},
+    {"name": "candidateRevision", "file": "internal/sim/collect/capacitysources.go", "holding_tests": ["TestLocalCapacitySourcesReadsImmutableGitFilesOffline"], "notes": "reads a held legacy coverage.json through a local rawPath join"},
+    {"name": "sourcePath", "file": "internal/sim/collect/capacitysources.go", "holding_tests": ["TestLocalCapacitySourcesReadsImmutableGitFilesOffline"]},
+    {"name": "needsCheckout", "file": "internal/sim/collect/capacitysources.go", "holding_tests": ["TestLocalCapacitySourcesReadsImmutableGitFilesOffline"], "notes": "sourceRequests uses it for a pull request run's base tips"},
     {"name": "workflowPath and referencedSource", "file": "internal/sim/collect/capacitysources.go", "holding_tests": ["TestLocalCapacitySourcesReadsImmutableGitFilesOffline"]},
-    {"name": "readSource, local git branch", "file": "internal/sim/collect/capacitysources.go", "holding_tests": ["TestLocalCapacitySourcesReadsImmutableGitFilesOffline", "TestMissingLocalSourceNeverFallsBackToGitHub"]},
+    {"name": "readSource, local git only", "file": "internal/sim/collect/capacitysources.go", "holding_tests": ["TestLocalCapacitySourcesReadsImmutableGitFilesOffline", "TestMissingLocalSourceNeverFallsBackToGitHub"]},
     {"name": "LocalCapacitySources", "file": "internal/sim/collect/capacitysources.go", "holding_tests": ["TestLocalCapacitySourcesReadsImmutableGitFilesOffline", "TestTheReaderReadsTheRawDirectoryAsCollected"]},
     {"name": "NewSelectionGit and SelectionGit", "file": "internal/sim/collect/selectiongit.go", "holding_tests": ["TestTheWorkflowRevisionOfEachEventIsProven in internal/sim/capacity/selection/provenance_test.go"]},
     {"name": "gitClone.command and gitClone.read, the no-transport git runner", "file": "internal/sim/collect/git.go", "holding_tests": ["TestTheCollectorsGitTakesNoTransportFromTheProcesssEnvironment", "TestTheCollectorsGitReachesNoRemote"]},

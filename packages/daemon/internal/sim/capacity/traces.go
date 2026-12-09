@@ -133,7 +133,8 @@ func ReadTraceManifest(path string) (TraceManifest, string, error) {
 }
 
 // SourceRuns is each source run the manifest's traces name, by repository, with the attempts they
-// name in their order, each once: what `legion-sim collect --trace-manifest` reads.
+// name in their order, each once. Trace manifests come from the ci-reading.py bundle's
+// --api-replay-traces-out export.
 func (m TraceManifest) SourceRuns() map[string]map[int64][]int {
 	runs := map[string]map[int64][]int{}
 	for _, job := range m.Jobs {
