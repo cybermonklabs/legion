@@ -21,8 +21,13 @@ import (
 // below the ceiling. The daemon registers its live reader at boot and reads the switch there.
 // Where it answers true, SignalsLet decides those runs in the rule's SignalsMode.
 // A permitted continuation never reaches signals, and a signal never takes a holder's slot.
+//
+// read replaces every source of the signals registered before it, the live signals and what a pass
+// keeps beside them (UseLiveSignals) among them: after it, no pass keeps a record of changes or a
+// deadline, a report or a turn edge keeps no mark of the series-moved rule, and every firing of a
+// deadline runs its pass. UseLiveSignals registers their reader through it, then keeps the rest.
 func (a *Admission) UseSignals(read func(ctx context.Context, tx pgx.Tx, at time.Time) (signals.Snapshot, bool, error)) {
-	a.signalRead = read
+	a.signalRead, a.live, a.armDeadline = read, nil, nil
 }
 
 // passGate is what one admission pass reads once, before it judges the line, and every judgement

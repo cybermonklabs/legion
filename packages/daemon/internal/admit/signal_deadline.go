@@ -252,7 +252,7 @@ func (a *Admission) afterSignalPass(ctx context.Context, tx pgx.Tx, gate passGat
 	}
 	read, ok := passReadingOf(ctx)
 	if !ok {
-		return fmt.Errorf("the %s pass keeps the live signals, and its gate read none of them: a reader registered after them (UseSignals) replaced theirs (UseLiveSignals)", gate.kind)
+		return fmt.Errorf("the %s pass keeps the live signals, and its gate read none of them", gate.kind)
 	}
 	if err := a.writeSignalChanges(ctx, tx, read, len(moves.given) > 0 || len(moves.taken) > 0); err != nil {
 		return err

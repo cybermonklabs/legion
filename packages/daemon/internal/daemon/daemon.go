@@ -393,7 +393,7 @@ type overrides struct {
 	// experiment that sets how an issue is done draws for each issue (config's checkExperimentPlans).
 	experimentSource func(uint64) (uint64, error)
 	// admissionSignals supplies a whole-daemon proof's readings to Admission.UseSignals.
-	// nil, in production, leaves signal admission unwired.
+	// nil, in production, keeps the live reader installed by workflowAdmission.
 	admissionSignals func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error)
 	// totalsRead runs once each fact's read of its agents' totals has made its reads, before the
 	// fact's transaction, on the fact's own goroutine (workflowRuntime.readTotals). It is given the

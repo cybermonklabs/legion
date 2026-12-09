@@ -484,6 +484,52 @@ func TestTheSignalReaderReadsThroughThePassTransaction(t *testing.T) {
 	}
 }
 
+// A reader registered over the live signals (UseSignals after UseLiveSignals, as a whole-daemon
+// proof's reader replaces the one openWorkflow registers) owns the pass whole, though the live
+// signals' switch is on with a limit: the pass of an event it holds at its limit commits and logs
+// the hold, the firing of a deadline the store never committed runs its pass, as every firing does
+// where admission keeps no live signals, and starts the root once the reader is under its limit,
+// and neither pass keeps a record of changes or a deadline, nor arms one.
+func TestAControlledSignalReaderReplacesLivePassBookkeeping(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	lt := newLiveTest(t, 2, nil, on(map[string]float64{signals.Kills: 1}))
+	kills := 1.0
+	lt.admission.UseSignals(func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error) {
+		snapshot := killsSnapshot(kills, 1)
+		snapshot.Mode = signals.Ceiling
+		return snapshot, true, nil
+	})
+	acmeQueuedRoot(t, pool, gateQueued, "b")
+
+	lt.resume(t, pool, "held-by-the-controlled-reader")
+	if record.Continues(issue(t, pool, gateQueued)) || holdsSlot(t, pool, gateQueued) {
+		t.Fatalf("after the event's pass %s has permission or a slot, want it held by the reader's kills at their limit", gateQueued)
+	}
+	if got, want := lt.heldLines(t), []string{gateQueued + " " + signals.Kills + "/ 1 at 1"}; !slices.Equal(got, want) {
+		t.Errorf("held lines = %q, want %q: the reader's own value and limit", got, want)
+	}
+
+	kills = 0
+	applyThrough(t, pool, lt.admission, "signals", "uncommitted-deadline", intake.SignalDeadline{At: fixedNow, Fence: 1})
+	if got, want := lt.passesFrom(0), []signals.PassKind{signals.PassEvent, signals.PassDeadline}; !slices.Equal(got, want) {
+		t.Errorf("committed passes = %v, want %v: the firing runs its pass where admission keeps no live signals", got, want)
+	}
+	if !record.Continues(issue(t, pool, gateQueued)) || !holdsSlot(t, pool, gateQueued) {
+		t.Errorf("after the deadline's pass %s has no permission or no slot, want it started under the reader's limit", gateQueued)
+	}
+
+	if got := committedDeadline(t, pool); got != (record.SignalDeadline{}) {
+		t.Errorf("the committed deadline is %+v, want none: no pass under the reader keeps the live signals' deadline", got)
+	}
+	if armed, ok := lt.lastArmed(); ok {
+		t.Errorf("the deadline %+v was armed, want none", armed)
+	}
+	if entries := recordOf(t, pool); len(entries) != 0 {
+		t.Errorf("the record of changes holds %d entries, want none: no pass under the reader keeps a live reading", len(entries))
+	}
+}
+
 func TestNewRunSignalsEveryClassificationAndLimit(t *testing.T) {
 	t.Parallel()
 	for _, priority := range p0Priorities {
