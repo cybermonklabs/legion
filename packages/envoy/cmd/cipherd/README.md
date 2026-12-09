@@ -182,6 +182,27 @@ Its three indexes, (`at`, `id`), (`source_generation`, `xact_id`, `id`) and the 
 (`source_generation`, `id`) of rows with no `xact_id`, are concurrent builds that `migrate`
 applies.
 
+`store.AppendAudit(ctx, tx, positions, events...)` is the one audit writer and uses only the caller's transaction.
+A nil `positions` keeps the non-capturing path: no `RETURNING` and no discarded position decoding.
+A nonnil output receives the actual `(at, id)` returned by that INSERT, sorted by insertion id to associate each position with its input event.
+A captured position alone does not prove that the transaction committed.
+
+The private request machine commits a decided `request.refused` or `grant.release_refused` row with the SQL changes that decision requires.
+These include broker-moved pending-request cancellations for `REQUEST_PENDING`, and the credential-values path's grant endings.
+A definite refusal append or COMMIT failure rolls back that joint state.
+Replay/JTI writes, retained Dispatch person/hold/project answers and already committed obsolete-candidate endings remain independent.
+Successful-reuse cleanup and the shared direct-airlock grant endings retain their separate audited transactions.
+The shared `requests.Machine.endGrant` updates the grant and appends its actual release-recheck `grant.revoked` row.
+Credential values supplies its already locked deciding transaction; independent airlock and reuse callers supply their wrapper's separate transaction.
+Ending lines are written only after known durability.
+
+A lost refusal COMMIT reply remains `store.ErrAuditOutcomeUnknown`.
+The store makes one request-pool reconciliation read under the original caller context, using only the INSERT's captured `(at, id)` position or paired batch and checking the refusal kind and answer identifier there.
+Only a visible matching row confirms durability; absence, cancellation or a failed read proves no rollback.
+The operation is never replayed, and later confirmation does not replace the original unknown outcome.
+These private APIs do not enable canonical refusal HTTP bodies, status codes or 503 integration.
+The public handlers currently map both private audit-error outcomes to HTTP 500 `INTERNAL`.
+
 Serving also opens one Store-owned work pool, capped at four connections, alongside its request
 pool and dedicated LISTEN connection.
 Grant-log reads use only the work pool; saturation or connection failure never borrows request

@@ -17,20 +17,16 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 )
 
-// expandedStore is a store on a database of the test's own on the BROKER_TEST_DATABASE_URL
-// server with every embedded migration applied by MigrateAll, the expansion's concurrent indexes
-// included, closed when t ends.
+// expandedStore clones the package's once-migrated template, including every
+// embedded concurrent index, and closes the store when the test ends.
 func expandedStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
-	s, err := Open(ctx, testDatabaseURL(t))
+	s, err := Open(ctx, expandedDatabaseURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	if err := s.MigrateAll(ctx); err != nil {
-		t.Fatalf("migrate every embedded migration: %v", err)
-	}
 	return s
 }
 
@@ -213,7 +209,7 @@ func appendFactsScenario(t *testing.T, s *Store) factsScenario {
 	}
 	appendAt := func(redact audit.Redactor, events ...audit.Event) {
 		t.Helper()
-		if err := AppendAudit(ctx, tx, events...); err != nil {
+		if err := AppendAudit(ctx, tx, nil, events...); err != nil {
 			t.Fatalf("AppendAudit: %v", err)
 		}
 		observe(len(events), redact)
@@ -236,6 +232,10 @@ func appendFactsScenario(t *testing.T, s *Store) factsScenario {
 	insertPending(granted, enrollment)
 	appendAt(known, audit.RequestCreated{EnrollmentID: enrollment, RequestID: granted, Actor: "session:" + enrollment,
 		Detail: audit.RequestCreatedDetail{State: "pending", Secrets: []string{"ZEBRA_KEY", "ALPHA_KEY"}, Person: "ada@example.com", Service: "verified-service"}})
+	appendAt(known, audit.RequestRefused{
+		EnrollmentID: enrollment, RequestID: granted, Actor: "session:" + enrollment,
+		Detail: audit.RefusalDetail{AnswerID: "facts-request-refused", Code: "REQUEST_PENDING", Stage: "pending"},
+	})
 
 	decision := "the judge quoted " + factsToken
 	mustExec(t, tx, `update requests set state = 'granted', decided_at = now(), decided_by = 'judge:model-1', decision_detail = $2,
@@ -252,6 +252,10 @@ func appendFactsScenario(t *testing.T, s *Store) factsScenario {
 	appendAt(release, audit.GrantUsed{EnrollmentID: enrollment, RequestID: granted, GrantID: sc.grant, Actor: "session:" + enrollment,
 		Names: []string{"ALPHA_KEY", "ZEBRA_KEY"}, Reason: release.Text(signedReason),
 		Session: &audit.SessionRelease{Command: release.Command([]string{"deploy"})}, Redactor: release})
+	appendAt(known, audit.GrantReleaseRefused{
+		EnrollmentID: enrollment, RequestID: granted, GrantID: sc.grant, Actor: "session:" + enrollment,
+		Detail: audit.RefusalDetail{AnswerID: "facts-release-refused", Code: "GRANT_NOT_LIVE", Stage: "policy"},
+	})
 
 	// enroll's handOver: the grants move and their rows are appended, then the requests and the
 	// enrollment change, then the adoption and the end are appended together.
@@ -362,12 +366,18 @@ func TestFrozenFactsEqualTheJoinAtAppend(t *testing.T) {
 	if judged := byKind(audit.KindRequestJudged, sc.requests[2]); judged.Service != "batch-service" {
 		t.Errorf("a verdict appended with its request's creation froze service %q; want that creation's", judged.Service)
 	}
+	if refused := byKind(audit.KindRequestRefused, sc.requests[0]); refused.State != "pending" || refused.Service != "verified-service" || len(refused.Secrets) != 2 {
+		t.Errorf("the request refusal froze %+v; want the pending request's actual append-point facts", refused)
+	}
+	if refused := byKind(audit.KindGrantReleaseRefused, sc.requests[0]); refused.State != "granted" || refused.DecidedBy != "judge:model-1" || strings.Contains(refused.Detail, factsToken) {
+		t.Errorf("the release refusal froze %+v; want the granted request's redacted append-point facts", refused)
+	}
 
 	rollback, err := s.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := AppendAudit(ctx, rollback, audit.EnrollmentCreated{EnrollmentID: sc.successor, Actor: "broker", EnrollmentKind: "pod", RuntimeID: "rolled-back"}); err != nil {
+	if err := AppendAudit(ctx, rollback, nil, audit.EnrollmentCreated{EnrollmentID: sc.successor, Actor: "broker", EnrollmentKind: "pod", RuntimeID: "rolled-back"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := rollback.Rollback(ctx); err != nil {
@@ -542,7 +552,7 @@ func TestARowFromBeforeTheExpansionHasNoFacts(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	appendAtBase(tx, "grant.revoked")
-	if err := AppendAudit(ctx, tx, audit.TokenLogin{Actor: "launcher:x", CredentialID: "x", Service: "s", Subject: "sub", KeyThumbprint: "tp",
+	if err := AppendAudit(ctx, tx, nil, audit.TokenLogin{Actor: "launcher:x", CredentialID: "x", Service: "s", Subject: "sub", KeyThumbprint: "tp",
 		Expires: time.Now(), TokenExpires: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
@@ -616,7 +626,7 @@ func TestFactsRefuseARowWhoseSourceIsMissing(t *testing.T) {
 			audit.GrantMoved{GrantID: uuid.NewString(), Actor: "broker", From: enrollment, To: missingEnrollment},
 		}},
 	} {
-		err := AppendAudit(ctx, tx, row.events...)
+		err := AppendAudit(ctx, tx, nil, row.events...)
 		if !errors.Is(err, ErrAuditFactsSourceMissing) || !strings.Contains(err.Error(), row.missing) {
 			t.Errorf("%s: AppendAudit answered %v; want ErrAuditFactsSourceMissing naming %s", name, err, row.missing)
 		}
@@ -628,7 +638,7 @@ func TestFactsRefuseARowWhoseSourceIsMissing(t *testing.T) {
 
 	mustExec(t, tx, `insert into requests (id, enrollment_id, reason, state, rules_version, lifetime_seconds)
 		values ($1, $2, 'ship it', 'pending', 'v1', 0)`, request, bare)
-	if err := AppendAudit(ctx, tx,
+	if err := AppendAudit(ctx, tx, nil,
 		loginEvent("whole"),
 		audit.EnrollmentCreated{EnrollmentID: bare, Actor: "broker", EnrollmentKind: "session", RuntimeID: "box-1"},
 		audit.RequestCreated{EnrollmentID: bare, RequestID: request, Actor: "broker",

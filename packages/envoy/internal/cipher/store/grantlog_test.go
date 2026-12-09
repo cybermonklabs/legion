@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"reflect"
 	"slices"
@@ -350,7 +351,7 @@ func appendInlineGrantLog(t *testing.T, st *store.Store, event audit.Event) int6
 	if _, err := tx.Exec(ctx, fmt.Sprintf(`alter table audit alter column at set default '%s'::timestamptz`, grantLogSince.Add(5*time.Minute).Format(time.RFC3339))); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.AppendAudit(ctx, tx, event); err != nil {
+	if err := store.AppendAudit(ctx, tx, nil, event); err != nil {
 		t.Fatalf("append inline facts: %v", err)
 	}
 	var id int64
@@ -902,6 +903,12 @@ func publicEventMembers(t *testing.T, raw []byte) (map[string]any, []string) {
 		}
 		members[name] = value
 		order = append(order, name)
+	}
+	if close, err := decoder.Token(); err != nil || close != json.Delim('}') {
+		t.Fatalf("the event has no closing object token: %v, %v: %s", close, err, raw)
+	}
+	if token, err := decoder.Token(); err != io.EOF {
+		t.Fatalf("the event has trailing input: %v, %v: %s", token, err, raw)
 	}
 	return members, order
 }

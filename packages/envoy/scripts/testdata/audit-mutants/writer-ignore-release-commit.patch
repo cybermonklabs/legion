@@ -5,8 +5,8 @@
 # must pass: decision-atomic
 --- a/packages/envoy/internal/cipher/requests/release.go
 +++ b/packages/envoy/internal/cipher/requests/release.go
-@@ -491,3 +491,3 @@
- 	if err := tx.Commit(ctx); err != nil {
--		return err
+@@ -532,3 +532,3 @@
+ 	if err := store.CommitAudit(ctx, tx); err != nil {
+-		return nil, err
 +		_ = err
  	}

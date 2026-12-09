@@ -263,12 +263,16 @@ type Steering struct {
 	// the like) and forwards what it returns, or nothing when drop is true. The payload is the
 	// relay's own copy.
 	Rewrite func(kind byte, payload []byte) (newKind byte, newPayload []byte, drop bool)
+	// ReverseRows forwards this statement's real DataRows in reverse order at
+	// CommandComplete. It is for small capture fixtures whose SQL promises no
+	// RETURNING order; payload bytes and all non-row messages are preserved.
+	ReverseRows bool
 	// Lose, when not zero, loses the statement's client.
 	Lose Loss
 }
 
 func (s Steering) zero() bool {
-	return s.Hold == nil && s.HoldAnswer == nil && s.Fail == nil && s.Rewrite == nil && s.Lose == 0
+	return s.Hold == nil && s.HoldAnswer == nil && s.Fail == nil && s.Rewrite == nil && !s.ReverseRows && s.Lose == 0
 }
 
 func (s Steering) action() Action {
@@ -281,7 +285,7 @@ func (s Steering) action() Action {
 		return ActionLoseAfter
 	case s.Fail != nil:
 		return ActionFail
-	case s.Rewrite != nil:
+	case s.Rewrite != nil || s.ReverseRows:
 		return ActionRewrite
 	case s.Hold != nil || s.HoldAnswer != nil:
 		return ActionHold
@@ -307,10 +311,13 @@ type Relay struct {
 	statements []*Statement
 	records    []*Connection
 	cancels    []CancelRequest
-	hooks      []*hook
-	heads      int
-	done       bool
-	wg         sync.WaitGroup
+	// lost names backends whose client host LoseClient took away. A cancel
+	// request that later names one is recorded and never reaches the server.
+	lost  map[uint32]bool
+	hooks []*hook
+	heads int
+	done  bool
+	wg    sync.WaitGroup
 }
 
 type hook struct {
@@ -362,6 +369,7 @@ type entry struct {
 	forwarded  int
 	faulted    bool
 	answerHeld bool
+	reversed   [][]byte
 }
 
 // Start listens on a loopback address of its own at a port the kernel picks and forwards every
@@ -429,6 +437,33 @@ func (r *Relay) ArmAfterCommits(pid uint32, kind CutKind, commits int) (<-chan C
 		return c.cut, nil
 	}
 	return nil, fmt.Errorf("pgrelay: no open connection of the relay has backend %d", pid)
+}
+
+// LoseClient closes only the client side of an already executing connection.
+// Its server socket stays open and later answers are discarded, as when the
+// client's host disappears. That host also cannot reach the server again, so a
+// later CancelRequest naming the backend (pgconn sends one as it closes a broken
+// connection) is recorded with no Forwarded time and never cancels the statement.
+// Unlike a steered LoseSilently, the statement already reached PostgreSQL.
+func (r *Relay) LoseClient(pid uint32) error {
+	r.mu.Lock()
+	var client net.Conn
+	for c := range r.conns {
+		if c.pid == pid {
+			c.silent = true
+			if r.lost == nil {
+				r.lost = map[uint32]bool{}
+			}
+			r.lost[pid] = true
+			client = c.client
+			break
+		}
+	}
+	r.mu.Unlock()
+	if client == nil {
+		return fmt.Errorf("pgrelay: no open connection has backend %d", pid)
+	}
+	return client.Close()
 }
 
 // DataRows is every DataRow the relay has seen, in the order it read them.
@@ -699,11 +734,17 @@ func (r *Relay) serve(c *relayConn) {
 			continue
 		}
 		if code == cancelRequestCode && len(packet) >= 12 {
+			pid := binary.BigEndian.Uint32(packet[8:12])
 			r.mu.Lock()
 			c.record.Cancel = true
 			c.cancelIndex = len(r.cancels)
-			r.cancels = append(r.cancels, CancelRequest{PID: binary.BigEndian.Uint32(packet[8:12]), At: time.Now()})
+			r.cancels = append(r.cancels, CancelRequest{PID: pid, At: time.Now()})
+			lost := r.lost[pid]
 			r.mu.Unlock()
+			if lost {
+				_ = client.Close()
+				return
+			}
 		}
 		startup = packet
 		break
@@ -1060,7 +1101,7 @@ func (r *Relay) forwardServer(c *relayConn) {
 			}
 		}
 		var payload []byte
-		if kind == 'K' || kind == 'C' || kind == 'E' || kind == 'Z' || cur != nil && (steer.Rewrite != nil || steer.Fail != nil) {
+		if kind == 'K' || kind == 'C' || kind == 'E' || kind == 'Z' || cur != nil && (steer.Rewrite != nil || steer.Fail != nil || steer.ReverseRows) {
 			payload = make([]byte, body)
 			if _, err := io.ReadFull(in, payload); err != nil {
 				return
@@ -1295,6 +1336,21 @@ func (r *Relay) steerMessage(c *relayConn, cur *entry, kind byte, payload []byte
 			return false, err
 		}
 		return forward, nil
+	case steer.ReverseRows:
+		if kind == 'D' {
+			cur.reversed = append(cur.reversed, payload)
+			return false, nil
+		}
+		if kind == 'C' || kind == 'E' || kind == 's' {
+			for i := len(cur.reversed) - 1; i >= 0; i-- {
+				row := cur.reversed[i]
+				if err := writeMessage(out, nil, 'D', [5]byte{}, row, nil, 0); err != nil {
+					return false, err
+				}
+			}
+			cur.reversed = nil
+		}
+		return true, nil
 	case steer.Rewrite != nil:
 		newKind, newPayload, drop := steer.Rewrite(kind, payload)
 		if drop {

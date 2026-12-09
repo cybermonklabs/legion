@@ -1013,7 +1013,7 @@ func (p *Projection) writeCommand(ctx context.Context, dst []byte, n int) (int, 
 		if err := p.smallScalar(ctx, descriptor, prefix); err != nil {
 			return 0, err
 		}
-		text = redactCommand([]string{string(prefix)}, nil, redactArgument)[0]
+		text = redactCommandArgument(string(prefix), nil, redactArgument)
 	case SpanNull:
 	default:
 		return 0, p.fail("structure")

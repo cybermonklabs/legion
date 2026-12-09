@@ -171,7 +171,7 @@ type ReleaseCall struct {
 // the reason of the grant's request, which checkRelease read: the names it released and what its
 // caller adds.
 type grantUse struct {
-	names []string
+	read []releasedName
 	// airlock marks the proxy's release (AirlockValues), which starts no command; command and
 	// callReason are the session's release's (Values) alone.
 	airlock bool
@@ -196,7 +196,7 @@ type grantUse struct {
 func (u grantUse) event(grantID string, checked grantRelease) audit.GrantUsed {
 	used := audit.GrantUsed{
 		EnrollmentID: checked.enrollmentID, RequestID: checked.requestID, GrantID: grantID,
-		Actor: "session:" + checked.enrollmentID, Names: u.names, Reason: u.redact.Text(checked.reason),
+		Actor: "session:" + checked.enrollmentID, Names: releasedNames(u.read), Reason: u.redact.Text(checked.reason),
 		Redactor: u.redact,
 	}
 	if !u.airlock {
@@ -291,14 +291,14 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		// A name bound by a dpop block is a capability the broker mints and holds, and never a
 		// stored secret's release: it is refused before anything of it is read.
 		if entry != nil && entry.Way == proxyrules.WayDPoP {
-			return nil, fmt.Errorf("release %s: %w", g.name, ErrMintedOnly)
+			return nil, refuse("MINTED_ONLY", "delivery", fmt.Errorf("release %s: %w", g.name, ErrMintedOnly))
 		}
 		// A grant made from a github_app field releases only through that field: its recorded
 		// read_only is what cut the token, and a release that dropped the field would hand over
 		// the profile's own, wider, value. The session's release refuses it (its caller answers
 		// ErrGitHubAppFieldRefused), and so does the proxy's, which holds no such name anyway.
 		if want.narrowing == nil && g.gitHubAppField {
-			return nil, gitHubAppFieldRefused("the grant of " + g.name + " was made from a github_app field, so its release carries that field")
+			return nil, refuse("GITHUB_APP_FIELD_REMOVED", "provenance", gitHubAppFieldRefused("the grant of "+g.name+" was made from a github_app field, so its release carries that field"))
 		}
 		if want.narrowing != nil {
 			entry = nil
@@ -310,7 +310,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		if want.narrowing != nil {
 			served = narrowedServed(served, *want.narrowing)
 		}
-		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served)
+		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, checked.intent)
 		if err != nil {
 			return nil, err
 		}
@@ -330,7 +330,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 			m.logMinted(grantID, checked.enrollmentID, g.name, cmp.Or(way, proxyrules.WayMint), *released)
 		}
 	}
-	if err := m.recheckStoredSources(ctx, grantID, checked.granted); err != nil {
+	if err := m.recheckStoredSources(ctx, grantID, checked.granted, checked.intent); err != nil {
 		return nil, err
 	}
 	return read, nil
@@ -431,56 +431,117 @@ func releasedNames(read []releasedName) []string {
 	return names
 }
 
-// auditGrantUsed writes the one grant.used row a release writes and then its ReleasedMessage
-// line, both holding what use records beside the reason of the grant's request (grantUse.event,
-// audit.GrantUsed.Attrs). The row says the values did leave the broker, so each caller writes it
-// last, once everything that release hands over is minted and recorded.
+// auditGrantUsed revalidates the owner and liveness under the grant lock, stages
+// this response's placeholders and delivery in a savepoint, then appends grant.used
+// and commits them together. It returns the actual winning placeholders only on
+// acknowledged success, and writes ReleasedMessage only after that commit.
+// A late refusal rolls back the savepoint before appending its refusal on the
+// still-locked parent transaction; definite failure rolls back the whole attempt.
 //
-// checkRelease found the grant live before the reads, which can take seconds and may not hold a
-// database transaction, so the grant can end while they run. The row is written in a short READ
-// COMMITTED transaction that first takes the grant's row for share, which every writer that ends
+// checkRelease found the grant live before external reads that can take seconds.
+// READ COMMITTED gives each post-lock statement a fresh snapshot and avoids
+// SQLSTATE 40001 when an updater commits while this transaction waits for the lock.
+// The short transaction first takes the grant's row for share, which every writer that ends
 // or moves the grant waits on before it commits: a revoke and an adoption update the row, and
 // every end of the enrollment holding it takes the row (enroll's endEnrollment). Only then does a
 // statement of its own read that the grant is unrevoked, unexpired and still held by the
 // enrollment checkRelease read, and that the enrollment is unrevoked and its lease live
 // (enrollment_lease_live). So a revoke, an end of the enrollment or an adoption that committed
 // during the reads, or that commits while the lock is waited on, and a lease that lapsed during the
-// reads, answers ErrGrantNotLive and writes no row, and the caller gives back what it minted; a
-// writer that comes after the lock waits for this commit. enrollment_lease_live measures the lease
+// reads, records a credential-values refusal without staged writes (or returns
+// ErrGrantNotLive to the independent airlock caller), and gives back minted values;
+// a writer that comes after the lock waits for this commit. enrollment_lease_live measures the lease
 // from now(), the transaction's start, so a lease that lapses only during the lock wait is not
 // caught. The grant's expiry is compared with clock_timestamp(), the statement's own moment, so a
 // grant that expires while the lock is waited on is not released. It locks no enrollment row: an
 // end of a claim's pod hands what it held to a live pod of the claim that no other transaction
 // holds (enroll's handOver), and a pod in the middle of a release must stay one it can hand to.
 // The line follows the commit, so a release whose row or commit failed logs nothing.
-func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse) error {
-	used := use.event(grantID, checked)
-	// READ COMMITTED whatever the pool's default: the read after the lock must see what a writer
-	// the lock waited for committed, where REPEATABLE READ would fail the lock itself with 40001.
+func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse, prepared *airlockPreparation) (*AirlockRelease, error) {
+	// Parsing stored JSON and minted documents needs no grant lock. Only the
+	// placeholders that actually win staging are added inside the transaction.
+	var values []string
+	for _, released := range use.read {
+		values = append(values, released.secretParts()...)
+	}
+	// The grant lock precedes every fresh owner/liveness read. No enrollment
+	// lock is added: a releasing pod remains available to its claim's hand-over.
 	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
-		return err
+	if err := store.LockReleaseDecision(ctx, tx, grantID, false); err != nil {
+		return nil, err
 	}
-	var live bool
-	err = tx.QueryRow(ctx, `select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
-			and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
-		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, checked.enrollmentID).Scan(&live)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
-		return ErrGrantNotLive
+	current, err := store.ReadReleaseDecision(ctx, tx, grantID)
+	found := err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
 	}
-	if err != nil {
-		return err
+	if !found || current.Enrollment.ID != checked.enrollmentID || !current.Live || !current.Enrollment.Live {
+		if checked.intent == independentRelease {
+			return nil, ErrGrantNotLive
+		}
+		decision := &decidedRefusal{code: "GRANT_NOT_LIVE", stage: "final-liveness", cause: ErrGrantNotLive}
+		return nil, m.finishReleaseRefusal(ctx, tx, grantID, checked.caller.ID, checked, current, found, decision)
 	}
-	if err := store.AppendAudit(ctx, tx, used); err != nil {
-		return err
+	if !checked.inputs.SameInputs(current) {
+		return nil, errDecisionInputsChanged
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
+	var released *AirlockRelease
+	var staged pgx.Tx
+	if prepared != nil {
+		// A savepoint lets a late refusal discard only this response's staging
+		// before committing its row on the still-locked parent transaction.
+		staged, err = tx.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer staged.Rollback(ctx)
+		if released, err = prepared.stage(ctx, staged, grantID); err != nil {
+			return nil, err
+		}
+		current, err = store.ReadReleaseDecision(ctx, staged, grantID)
+		if err != nil {
+			return nil, err
+		}
+		if !checked.inputs.SameInputs(current) {
+			return nil, errDecisionInputsChanged
+		}
+	}
+	// Candidate insertion can wait for a concurrent winner. Time and
+	// enrollment liveness are therefore checked again after that wait.
+	live, err := store.ReleaseLive(ctx, tx, grantID, checked.enrollmentID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	if !live || errors.Is(err, pgx.ErrNoRows) {
+		if staged != nil {
+			if err := staged.Rollback(ctx); err != nil {
+				return nil, err
+			}
+		}
+		if checked.intent == independentRelease {
+			return nil, ErrGrantNotLive
+		}
+		current.Live = false
+		decision := &decidedRefusal{code: "GRANT_NOT_LIVE", stage: "final-liveness", cause: ErrGrantNotLive}
+		return nil, m.finishReleaseRefusal(ctx, tx, grantID, checked.caller.ID, checked, current, true, decision)
+	}
+	if staged != nil {
+		if err := staged.Commit(ctx); err != nil {
+			return nil, err
+		}
+	}
+	use.redact = audit.NewRedactor(handedOut(values, released))
+	used := use.event(grantID, checked)
+	if err := store.AppendAudit(ctx, tx, nil, used); err != nil {
+		return nil, &store.AuditError{Cause: err}
+	}
+	if err := store.CommitAudit(ctx, tx); err != nil {
+		return nil, err
 	}
 	m.logger().Info(ReleasedMessage, used.Attrs()...)
-	return nil
+	return released, nil
 }

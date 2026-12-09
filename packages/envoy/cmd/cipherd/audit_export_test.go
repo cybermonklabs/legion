@@ -220,7 +220,7 @@ func TestTheArchiveVerifierReadsContentWithoutOpeningTheDatabase(t *testing.T) {
 		}
 		event := audit.TokenLogin{Actor: "launcher:" + name, CredentialID: name, Service: "s", Subject: "sub", KeyThumbprint: "tp",
 			Expires: time.Now().Add(time.Hour), TokenExpires: time.Now().Add(time.Hour)}
-		if err := store.AppendAudit(ctx, tx, event); err != nil {
+		if err := store.AppendAudit(ctx, tx, nil, event); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(ctx); err != nil {

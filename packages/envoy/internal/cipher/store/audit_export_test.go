@@ -24,7 +24,7 @@ func appendCommitted(t *testing.T, s *Store, credential string) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if err := AppendAudit(ctx, tx, loginEvent(credential)); err != nil {
+	if err := AppendAudit(ctx, tx, nil, loginEvent(credential)); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {

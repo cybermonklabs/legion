@@ -254,10 +254,16 @@ func (r Redactor) Command(command []string) Command {
 func redactCommand(command, values []string, redact func(arg string, values []string) string) []string {
 	logged := make([]string, 0, min(len(command), record.MaxCommandArguments))
 	for _, arg := range command[:min(len(command), record.MaxCommandArguments)] {
-		arg = strings.ReplaceAll(redact(record.ClipArgument(arg), values), "\x00", "\uFFFD")
-		logged = append(logged, record.ClipArgument(arg))
+		logged = append(logged, redactCommandArgument(arg, values, redact))
 	}
 	return logged
+}
+
+// redactCommandArgument applies the command's clip/redact/NUL/clip rule to one
+// argument, also used by the bounded public command writer.
+func redactCommandArgument(arg string, values []string, redact func(string, []string) string) string {
+	arg = strings.ReplaceAll(redact(record.ClipArgument(arg), values), "\x00", "\uFFFD")
+	return record.ClipArgument(arg)
 }
 
 // redactArgument is arg with each run that holds a secret replaced by one marker (redactRuns), the

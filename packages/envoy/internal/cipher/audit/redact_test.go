@@ -121,6 +121,7 @@ var everyEvent = []audit.Event{
 	audit.GrantEnded{Kind: audit.KindGrantRevoked}, audit.GrantUsed{},
 	audit.RequestCreated{}, audit.RequestEnded{Kind: audit.KindRequestCancelled},
 	audit.RequestDecided{Kind: audit.KindRequestGranted}, audit.RequestJudged{},
+	audit.RequestRefused{}, audit.GrantReleaseRefused{},
 }
 
 // sealedEventTypes is every type the non-test Go files of package audit give an isEvent method,

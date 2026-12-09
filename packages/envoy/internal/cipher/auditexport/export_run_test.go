@@ -85,7 +85,7 @@ func TestARunServedBatchPublishesThePerRowBytes(t *testing.T) {
 	big := login("big")
 	big.Subject = strings.Repeat("s", 300<<10)
 	tx := begin(t, st)
-	if err := store.AppendAudit(ctx, tx, big); err != nil {
+	if err := store.AppendAudit(ctx, tx, nil, big); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {

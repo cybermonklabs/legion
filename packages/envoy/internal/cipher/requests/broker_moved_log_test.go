@@ -292,10 +292,16 @@ func TestACreateWhoseCommitFailsLogsNoEnd(t *testing.T) {
 			}
 			requireBrokerMovedLines(t, capture)
 			requireNoCancelledLine(t, capture)
-			if after := capture.Records()[before:]; len(after) != 0 {
+			after := capture.Records()[before:]
+			if c.lifetime != 0 {
+				failed := loggedLines(t, capture, auditFailureMessage)
+				if len(after) != 1 || len(failed) != 1 || failed[0].attrs["audit_failed"] != true {
+					t.Fatalf("the failed refusal commit logged %+v; want only its audit_failed operational line", after)
+				}
+			} else if len(after) != 0 {
 				t.Fatalf("a Create whose commit failed logged %d lines, the first %q; want none", len(after), after[0].Message)
 			}
-			requireStillPending(t, m, stale)
+			requireStillPending(t, m, stale, 0)
 		})
 	}
 }

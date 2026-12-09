@@ -283,10 +283,10 @@ func (m *Machine) HideRequestFromSession(ctx context.Context, requestID, enrollm
 	return m.hideFromSession(ctx, enrollmentID, facts)
 }
 
-// hideGrantFromSession is HideRequestFromSession for grant grantID, which Values and RevokeGrant
-// read before their owner check. The session that holds the grant is answered nil: a release of a
-// grant of a private project it no longer names is checkRelease's to refuse, which ends the grant
-// for good.
+// hideGrantFromSession is HideRequestFromSession for grant grantID, used by
+// RevokeGrant before its owner check. Credential values applies hideFromEnrollment
+// to checkRelease's selected SQL inputs instead. The holder is answered nil here;
+// a release of a private-project grant it no longer names is checkRelease's to end.
 func (m *Machine) hideGrantFromSession(ctx context.Context, grantID, enrollmentID string) error {
 	facts, err := m.readRowFacts(ctx, grantKey, grantID)
 	if err != nil || facts.holder.ID == enrollmentID {
@@ -328,6 +328,13 @@ func (m *Machine) hideFromSession(ctx context.Context, enrollmentID string, fact
 		Scan(&caller.Kind, &caller.Operator, &caller.Subject, &caller.Projects); err != nil {
 		return err
 	}
+	return m.hideFromEnrollment(ctx, caller, facts)
+}
+
+// hideFromEnrollment applies the existing external visibility rule to the SQL
+// identity the caller selected. Credential-values keeps that identity for its
+// final transaction to revalidate, rather than reading a different pool snapshot.
+func (m *Machine) hideFromEnrollment(ctx context.Context, caller enrollmentRow, facts rowFacts) error {
 	person, named := m.credentialProjects(caller)
 	read, cancel := projectaccess.ReadContext(ctx, 0, sessionRuleReserve)
 	defer cancel()

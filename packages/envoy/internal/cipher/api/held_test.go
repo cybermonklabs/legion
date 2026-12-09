@@ -290,6 +290,27 @@ func expectRecordNames(t *testing.T, capture *logtest.Recorder, what string, bod
 	}
 }
 
+// expectHeldRefusalRow fails t unless the refusal whose answer body is wrote
+// exactly one row for its answer id: kind, naming the caller's own enrollment
+// and no request or grant, with the hold's code and stage.
+func expectHeldRefusalRow(t *testing.T, b *holdBroker, what string, body []byte, kind, enrollmentID string) {
+	t.Helper()
+	var refused struct {
+		AnswerID string `json:"answer_id"`
+	}
+	if err := json.Unmarshal(body, &refused); err != nil || refused.AnswerID == "" {
+		t.Fatalf("the refusal of %s carries no answer id: %s", what, body)
+	}
+	if n := b.count(t, `select count(*) from audit where detail->>'answer_id' = $1`, refused.AnswerID); n != 1 {
+		t.Fatalf("the refusal of %s wrote %d rows for its answer, want one", what, n)
+	}
+	if n := b.count(t, `select count(*) from audit where detail->>'answer_id' = $1 and kind = $2
+		and enrollment_id = $3 and request_id is null and grant_id is null and actor = 'session:' || $3::text
+		and detail->>'code' = 'MEMBERSHIP_HELD' and detail->>'stage' = 'hold'`, refused.AnswerID, kind, enrollmentID); n != 1 {
+		t.Fatalf("the refusal of %s is not one %s naming only enrollment %s and the hold", what, kind, enrollmentID)
+	}
+}
+
 // TestHeldSessionRouteIsRefused: a session whose enrollment names a person Dispatch holds is
 // refused 403 MEMBERSHIP_HELD on a session route, before the route runs, and the broker's record of
 // the refusal names the session; bob's is served. While Dispatch refuses the broker's own account
@@ -311,6 +332,14 @@ func TestHeldSessionRouteIsRefused(t *testing.T) {
 	if n := b.count(t, `select count(*) from requests where enrollment_id = $1`, ada); n != 0 {
 		t.Errorf("ada's refused secret request opened %d requests, want none: the hold is asked before the route runs", n)
 	}
+	expectHeldRefusalRow(t, b, "ada's secret request", body, "request.refused", ada)
+	// The hold step runs before the route reads any grant, so a held release
+	// names only the caller's enrollment, never the grant its URL names.
+	foreign := "00000000-0000-4000-8000-000000000001"
+	status, body = b.session(t, adaKey, ada, http.MethodPost, "/v1/grants/"+foreign+"/values", nil)
+	expectRefused(t, "ada's credential release while Dispatch holds her", heldAda, status, body)
+	expectHeldRefusalRow(t, b, "ada's credential release", body, "grant.release_refused", ada)
+	refusals := b.count(t, `select count(*) from audit where kind in ('request.refused', 'grant.release_refused')`)
 	status, body = b.session(t, adaKey, ada, http.MethodGet, "/v1/enrollments/self", nil)
 	expectRefused(t, "ada's read of her own enrollment while Dispatch holds her", heldAda, status, body)
 	status, body = b.ask(t, bob, bobKey)
@@ -319,6 +348,9 @@ func TestHeldSessionRouteIsRefused(t *testing.T) {
 	b.refuseAccount()
 	status, body = b.ask(t, ada, adaKey)
 	expectUncheckable(t, "ada's secret request while Dispatch refuses the broker's account", heldAda, status, body)
+	if n := b.count(t, `select count(*) from audit where kind in ('request.refused', 'grant.release_refused')`); n != refusals {
+		t.Errorf("an uncheckable hold wrote %d refusal rows, want none: it decided nothing", n-refusals)
+	}
 	status, body = b.ask(t, bob, bobKey)
 	expectUncheckable(t, "bob's secret request while Dispatch refuses the broker's account", servedBob, status, body)
 	status, body = b.session(t, podKey, pod, http.MethodGet, "/v1/enrollments/self", nil)

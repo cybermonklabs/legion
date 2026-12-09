@@ -220,7 +220,7 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 		detail.MemberKindUnchecked = true
 	}
 	revoked := audit.GrantEnded{Kind: kind, EnrollmentID: session, RequestID: requestID, GrantID: grantID, Actor: actor, Detail: detail}
-	if err := store.AppendAudit(ctx, tx, revoked); err != nil {
+	if err := store.AppendAudit(ctx, tx, nil, revoked); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -438,7 +438,7 @@ func withhold(ctx context.Context, tx pgx.Tx, set *policy.Set, enrollmentID, req
 	for i, g := range ended {
 		events[i] = audit.GrantEnded{Kind: audit.KindGrantRevoked, EnrollmentID: enrollmentID, RequestID: g.RequestID, GrantID: g.GrantID, Actor: actor, Detail: g.Detail}
 	}
-	if err := store.AppendAudit(ctx, tx, events...); err != nil {
+	if err := store.AppendAudit(ctx, tx, nil, events...); err != nil {
 		return nil, nil, err
 	}
 	return names, ended, nil

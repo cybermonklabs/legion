@@ -738,9 +738,7 @@ func TestPublicSourceChecksNativeProvenance(t *testing.T) {
 		if _, err := f.fetchRaw("fetch absolute 1 from "+publicEventCursor, func(_ int, values [][]byte) error {
 			raw = make([][]byte, len(values))
 			for i, value := range values {
-				if value != nil {
-					raw[i] = append([]byte{}, value...)
-				}
+				raw[i] = bytes.Clone(value)
 			}
 			return nil
 		}); err != nil {

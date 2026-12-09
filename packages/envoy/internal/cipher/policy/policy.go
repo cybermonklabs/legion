@@ -648,7 +648,14 @@ func ParseTypeSource(source string) (secretType, storeSource string, minted bool
 
 // ErrUnknownSecret is a name no secret the policy serves carries: none exists under the namespace
 // prefix, or the one that does was refused.
-var ErrUnknownSecret = errors.New("no agent secret has this name")
+var ErrUnknownSecret error = &unknownSecret{}
+
+type unknownSecret struct{}
+
+func (*unknownSecret) Error() string { return "no agent secret has this name" }
+
+// RefusalCode is opaque metadata from this legacy decision, not a wire-code declaration.
+func (*unknownSecret) RefusalCode() string { return "UNKNOWN_SECRET" }
 
 // ErrPendingValue is a name whose secret exists and waits for its first value
 // (ReasonPendingValue): `agent-secrets secret create` made it and its owner has not yet stored the

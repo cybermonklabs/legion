@@ -1,11 +1,11 @@
 // packages/envoy/internal/cipher/requests/profile_check.go
 // profile_check.go is the check mint Machine.Create makes of each GitHub profile a request names
-// before it writes a row or asks anybody to approve the request, so a profile the broker cannot
+// before it writes a request row or asks anybody to approve the request, so a profile the broker cannot
 // mint costs nobody an approval. The same verdict is made again at release (Machine.Values,
 // machine_read.go), which is where it stays for a grant that is released a second time; this file
 // is only about reaching it earlier. It is a file of its own because machine_state.go, which holds
-// Create, is long already and nothing here is a state transition: the check reads, asks GitHub and
-// decides, and writes nothing at all.
+// Create, is long already. The check reads and asks GitHub; Create records any
+// decided refusal in its own deciding transaction.
 package requests
 
 import (
@@ -56,10 +56,11 @@ const (
 )
 
 // DefaultNarrowingChecks bounds, per enrollment, the checks made before an approval: five at once,
-// refilled one every twelve seconds. A refused request writes no row, so the guards inside
-// Create's transaction (lockPendingNames, pendingRequests) never see it, and a caller in a loop
-// could otherwise drive the App into a rate limit at GitHub, which would turn the check off for
-// everybody; a check of a github-installations profile reads the secret store alone, and is
+// refilled one every twelve seconds. A refused check creates no pending request,
+// so pendingRequests cannot coalesce it and the later transaction's locks do not
+// bound checks. A caller in a loop could otherwise drive the App into a rate limit
+// at GitHub, turning the check off for everybody; a check of a github-installations
+// profile reads the secret store alone, and is
 // counted alike so one bound holds every check. Past it the check is skipped and the request goes
 // to its approver unchecked. The budget is per process, as DefaultMissRereads' is, and for the
 // same reason: it bounds load rather than authority.
@@ -93,8 +94,8 @@ func gitHubProfile(served policy.Secret) bool {
 // checkProfiles is Create's whole verdict on the GitHub profiles a request names: the refusal
 // Create answers, and nil both for profiles the broker could mint and for any it could not
 // decide. names are the names the request asks for, set the snapshot Create evaluates them
-// against, facts what Dispatch answered for them (projectFacts, resolved before this), reason
-// the request object's own reason and target the target its signed locations name (the zero
+// against, requester the SQL identity/withheld snapshot with the external project facts,
+// reason the request object's own reason and target the target its signed locations name (the zero
 // record.Target for none), all as Create holds them. It runs
 // after reuseLiveGrant, which asks nobody for a grant that already exists, and before the
 // transaction, so a refusal writes no request row, makes no credential-request record and
@@ -107,16 +108,15 @@ func gitHubProfile(served policy.Secret) bool {
 // refused before a person is asked as a repository the installation does not reach is. A request
 // that names none returns at once, reading nothing. The whole check runs only where the policy
 // would send this request to a person, which is the only case that spends an approval on a
-// profile the broker will not mint. To learn that, it reads the requester on the pool and
-// evaluates the policy once more for this one decision. That read races the transaction's own
-// read of the same rows — a name withheld, or an operator changed, in between — and the race is
-// harmless: it decides nothing but whether to check, and the transaction decides the request
-// itself. An error from either read, which includes policy.ErrUnknownSecret and
-// ErrMixedApprovers, skips the check and changes no answer for the same reason: the transaction
-// answers those in a moment, in the order a caller reads them. A state that is not pending
+// profile the broker will not mint. It evaluates the supplied requester snapshot
+// once more only to decide whether to check. The deciding transaction later
+// revalidates the mutable SQL inputs; external project facts keep their own
+// freshness contract. An evaluation error, including policy.ErrUnknownSecret or
+// ErrMixedApprovers, skips this check because Create evaluates and answers it
+// in its normal order. A state that is not pending
 // skips it too, so an agent-tier request and the Legion daemon's own token command reach GitHub
 // for nothing.
-func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []string, set *policy.Set, facts projectFacts, reason string, target record.Target) error {
+func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []string, set *policy.Set, requester policy.Requester, reason string, target record.Target) error {
 	profiled := false
 	for _, name := range names {
 		if gitHubProfile(set.Secrets[name]) {
@@ -125,11 +125,6 @@ func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []
 		}
 	}
 	if !profiled {
-		return nil
-	}
-	requester, err := m.requester(ctx, m.Store.Pool, enr, facts)
-	if err != nil {
-		m.skippedNarrowingCheck(enr.ID, "", "the requester could not be read", err)
 		return nil
 	}
 	e, err := m.evaluate(set, names, requester, reason)
@@ -163,7 +158,12 @@ func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []
 			return nil
 		}
 		if refusal != nil {
-			m.refusedBeforeApproval(enr.ID, d.Name, refusal)
+			var decision *decidedRefusal
+			if errors.As(refusal, &decision) {
+				selected := *decision
+				selected.cause, selected.profileName = refusal, d.Name
+				return &selected
+			}
 			return refusal
 		}
 	}
@@ -220,16 +220,16 @@ func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, n
 		// repositories is what the search reads.
 		if errors.Is(err, secrets.ErrMintEmptyCut) || errors.Is(err, secrets.ErrMintSeveralInstallations) || len(scope.Accounts) != 1 || len(scope.Repositories) == 0 ||
 			served.Type() == policy.TypeGitHubInstallations {
-			return true, fmt.Errorf("%s: %w", name, err)
+			return true, refuse("PROFILE_MINT_REFUSED", "profile-mint", fmt.Errorf("%s: %w", name, err))
 		}
-		return true, m.narrowingCause(ctx, mint, name, served, value, scope)
+		return true, refuse("PROFILE_MINT_REFUSED", "profile-mint", m.narrowingCause(ctx, mint, name, served, value, scope))
 	case errors.Is(err, secrets.ErrMintNoInstallation):
 		// The App has no installation on an account the scope names, which no profile of that
 		// account can mend and which the release refuses too. The minter's own words hold "has no
 		// installation on", which a released client matches in this broker's answer (appauth's
 		// brokerNoInstallation, packages/daemon), so they are carried whole and the profile's name
 		// is put in front of them.
-		return true, fmt.Errorf("%s: %w", name, err)
+		return true, refuse("PROFILE_MINT_REFUSED", "profile-mint", fmt.Errorf("%s: %w", name, err))
 	case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
 		// The check's own budget, a mint's own bound or a caller that went away ended it, either
 		// before the mint asked GitHub anything (checkMint answers ctx.Err() first of all) or

@@ -31,16 +31,8 @@ func readAuditMarks(t *testing.T, s *Store) []auditMarkRow {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
-	var marks []auditMarkRow
-	for rows.Next() {
-		var mark auditMarkRow
-		if err := rows.Scan(&mark.At, &mark.XID, &mark.Generation); err != nil {
-			t.Fatal(err)
-		}
-		marks = append(marks, mark)
-	}
-	if err := rows.Err(); err != nil {
+	marks, err := pgx.AppendRows([]auditMarkRow(nil), rows, pgx.RowToStructByPos[auditMarkRow])
+	if err != nil {
 		t.Fatal(err)
 	}
 	return marks
@@ -155,7 +147,7 @@ func TestAMarkerAllocatedAfterTheClockWaitsForAnOpenWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer writer.Rollback(context.Background())
-	if err := AppendAudit(ctx, writer, loginEvent("before-mark-clock")); err != nil {
+	if err := AppendAudit(ctx, writer, nil, loginEvent("before-mark-clock")); err != nil {
 		t.Fatal(err)
 	}
 	var writerAt time.Time
@@ -202,7 +194,7 @@ func TestAMarkerAllocatedAfterTheClockWaitsForAnOpenWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer later.Rollback(context.Background())
-	if err := AppendAudit(ctx, later, loginEvent("after-mark-clock")); err != nil {
+	if err := AppendAudit(ctx, later, nil, loginEvent("after-mark-clock")); err != nil {
 		t.Fatal(err)
 	}
 	var laterAt time.Time
@@ -479,7 +471,7 @@ func TestGenerationRotationCannotSealAnOpenWriter(t *testing.T) {
 		t.Fatalf("rotation changed the active generation to %s while the marker held %s", active, before.Active)
 	}
 	appended := make(chan error, 1)
-	go func() { appended <- AppendAudit(ctx, writer, loginEvent("open-across-mark-rotation")) }()
+	go func() { appended <- AppendAudit(ctx, writer, nil, loginEvent("open-across-mark-rotation")) }()
 	waitingBehind(t, watch, rotator, appendAudit)
 	requireAuditPeriodClosed(t, s, until, false)
 
@@ -504,7 +496,7 @@ func TestGenerationRotationCannotSealAnOpenWriter(t *testing.T) {
 	}
 	requireAuditPeriodClosed(t, s, until, false)
 
-	err = AppendAudit(ctx, oldSnapshot, loginEvent("old-snapshot-after-destination-mark"))
+	err = AppendAudit(ctx, oldSnapshot, nil, loginEvent("old-snapshot-after-destination-mark"))
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "40001" {
 		t.Fatalf("an old REPEATABLE READ writer after the destination mark: %v; want SQLSTATE 40001", err)

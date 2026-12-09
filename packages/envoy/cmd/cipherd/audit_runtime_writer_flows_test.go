@@ -9,8 +9,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
 // writerSites places each row of a step by its kind alone: kind, site, kind, site, ...
@@ -296,7 +298,12 @@ func (w *writerRun) requestFlows(t *testing.T) {
 		p = r.enroll(by, "writer-release-recheck", "", "", "", false)
 		a = r.ask(p, "release-recheck", "WRITER_AUTO")
 		r.retag("writer-auto", "requesters", ada)
-		r.step("grant-revoked/release-recheck", "release rereads the changed requester policy -> endGrant", writerSites("grant.revoked", "requests.Machine.endGrant"), func() {
+		// The shared endGrant producer appends the ending in either transaction
+		// boundary; finishReleaseRefusal constructs only the refusal row.
+		r.step("grant-revoked/release-recheck", "release rereads the changed requester policy -> its ending", writerSites(
+			"grant.revoked", "requests.Machine.endGrant",
+			"grant.release_refused", writerReleaseRefusalSite,
+		), func() {
 			if a.Grant == nil {
 				r.fatalf("no grant to recheck")
 			}
@@ -318,6 +325,58 @@ func (w *writerRun) requestFlows(t *testing.T) {
 	})
 	w.withholdFlows(t)
 	w.brokerMovedFlows(t)
+	w.refusalFlows(t)
+}
+
+const writerReleaseRefusalSite = "requests.Machine.finishReleaseRefusal"
+
+// refusalFlows drives each decided refusal producer through the tested broker's own routes: a
+// name no secret carries, a second ask beside a pending request of another lifetime, and a
+// person's session while Dispatch holds that person, on both credential routes. A release
+// whose broker writes no refusal row answers the same status and commits none.
+func (w *writerRun) refusalFlows(t *testing.T) {
+	w.run(t, "refusal-producers", func(t *testing.T) {
+		r := w.rig(t)
+		by := r.login(writerService, writerLoginAccount, "")
+		p := r.enroll(by, "writer-refusal-pod", "", "", "", false)
+		r.step("request-refused/no-new-request", "POST /v1/requests for a name no secret carries", writerSites("request.refused", "requests.Machine.refuseCreate"), func() {
+			status, _ := r.call(http.MethodPost, "/v1/requests", nil, &p, map[string]any{"request": r.signedAsk(p, "unknown-name", "WRITER_NO_SUCH_NAME", nil)})
+			r.status(status, http.StatusBadRequest)
+		})
+		r.ask(p, "conflict-pending", "WRITER_HUMAN")
+		lifetime := 600
+		r.step("request-refused/pending-conflict", "POST /v1/requests beside a pending request of another lifetime", writerSites("request.refused", "requests.Machine.createChecked"), func() {
+			status, _ := r.call(http.MethodPost, "/v1/requests", nil, &p, map[string]any{"request": r.signedAsk(p, "conflict-again", "WRITER_HUMAN", &lifetime)})
+			r.status(status, http.StatusConflict)
+		})
+		machine, _, _ := r.device("writer-refusal-device", false)
+		person := r.enroll(machine, "writer-refusal-session", "writer-refusal-session", "", "", true)
+		granted := r.ask(person, "held-grant", "WRITER_PERSON")
+		if granted.Grant == nil {
+			t.Fatal("the person's automatic request did not grant")
+		}
+		// A restart drops every hold answer the process keeps, so the gate asks Dispatch again.
+		r.dispatch.SetHeld(ada, true)
+		r.boot()
+		r.step("request-refused/held", "a held person's session POST /v1/requests", writerSites("request.refused", "requests.Machine.RecordHeldRequest"), func() {
+			status, _ := r.call(http.MethodPost, "/v1/requests", nil, &person, map[string]any{"request": r.signedAsk(person, "held-ask", "WRITER_PERSON", nil)})
+			r.status(status, http.StatusForbidden)
+		})
+		r.step("grant-release-refused/held", "a held person's session POST /v1/grants/{id}/values", writerSites("grant.release_refused", "requests.Machine.RecordHeldRelease"), func() {
+			status, _ := r.call(http.MethodPost, "/v1/grants/"+*granted.Grant+"/values", nil, &person, nil)
+			r.status(status, http.StatusForbidden)
+		})
+		r.dispatch.SetHeld(ada, false)
+	})
+}
+
+// signedAsk is a request object of p's for secret, with lifetime seconds where it is not nil.
+func (r *writerRig) signedAsk(p pod, label, secret string, lifetime *int) string {
+	signed, err := record.Sign(p.key, r.front.URL, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: secret, Actions: []string{"inject"}}}, "writer asks "+label, "", lifetime, time.Now())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return signed
 }
 
 func (w *writerRun) withholdFlows(t *testing.T) {

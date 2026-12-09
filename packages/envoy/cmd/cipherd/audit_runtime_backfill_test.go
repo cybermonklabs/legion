@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/gcstest"
@@ -151,16 +152,14 @@ func bfrRows(r *writerRig, n int, enrollment, request string) []int64 {
 	if err != nil {
 		r.t.Fatal("append scenario-owned old-writer-form fixtures")
 	}
-	defer rows.Close()
-	var ids []int64
-	for rows.Next() {
+	ids, err := pgx.AppendRows([]int64(nil), rows, func(row pgx.CollectableRow) (int64, error) {
 		var id int64
-		if rows.Scan(&id) != nil {
+		if row.Scan(&id) != nil {
 			r.t.Fatal("read fixture identity")
 		}
-		ids = append(ids, id)
-	}
-	if rows.Err() != nil {
+		return id, nil
+	})
+	if err != nil {
 		r.t.Fatal("read fixture identities")
 	}
 	slices.Sort(ids)
@@ -312,8 +311,6 @@ func (b bfrScenario) compatibility(t *testing.T) {
 				oldBefore = readPages()
 			})
 		}
-		w.in = b.in
-		r.boot(fieldsReviewEnv)
 	}
 	bucket := gcstest.ServeGCS(t, "backfill-compatible-archive")
 	var archived map[int64][]byte
@@ -352,7 +349,9 @@ func (b bfrScenario) compatibility(t *testing.T) {
 		strictAfter = readPages()
 		b.judge("backfill-reader-contract", "strict-missing-facts-then-frozen-numeric-pages", statusBefore == 500 && decodedBefore && codeBefore == "AUDIT_FACTS_MISSING" && !eventsBefore && !partBefore && errorOnlyBefore && paged(strictAfter), "the tested HTTP reader refuses missing facts with HTTP 500 AUDIT_FACTS_MISSING and only the code/error envelope, with no events, part or partial-success payload, then returns 1000 frozen events in numeric id order with next_after equal to the final event id, and a tail of three strictly after that returned next_after whose own next_after is its final event id", map[string]any{"error_status": statusBefore, "error_decoded": decodedBefore, "error_code": codeBefore, "error_events_present": eventsBefore, "error_part_present": partBefore, "error_envelope_only": errorOnlyBefore, "after_backfill": pagesSeen(strictAfter)})
 		if previousReady {
-			b.judge("backfill-reader-contract", "previous-reader-side-table-arrival", paged(oldBefore) && paged(oldAfter) && fieldsEqualJSON(oldBefore.body, oldAfter.body) && fieldsEqualJSON(oldBefore.tailBody, oldAfter.tailBody), previousExpected, map[string]any{"before_backfill": pagesSeen(oldBefore), "after_backfill": pagesSeen(oldAfter), "answer_equal": fieldsEqualJSON(oldBefore.body, oldAfter.body), "tail_answer_equal": fieldsEqualJSON(oldBefore.tailBody, oldAfter.tailBody)})
+			answerEqual := fieldsEqualJSON(oldBefore.body, oldAfter.body)
+			tailEqual := fieldsEqualJSON(oldBefore.tailBody, oldAfter.tailBody)
+			b.judge("backfill-reader-contract", "previous-reader-side-table-arrival", paged(oldBefore) && paged(oldAfter) && answerEqual && tailEqual, previousExpected, map[string]any{"before_backfill": pagesSeen(oldBefore), "after_backfill": pagesSeen(oldAfter), "answer_equal": answerEqual, "tail_answer_equal": tailEqual})
 		}
 		bfrStop(r)
 	}

@@ -12,6 +12,8 @@ go_library(
         "judged.go",
         "project.go",
         "projection.go",
+        "public_cursor.go",
+        "public_event.go",
         "redact.go",
         "spans.go",
         "streamanchors.go",
@@ -28,6 +30,7 @@ go_library(
 go_test(
     name = "audit_test",
     srcs = [
+        "compatibility_test.go",
         "cursor_test.go",
         "export_test.go",
         "facts_test.go",
@@ -35,15 +38,26 @@ go_test(
         "judged_test.go",
         "projection_source_test.go",
         "projection_test.go",
+        "public_cursor_test.go",
+        "public_event_test.go",
         "redact_command_test.go",
         "redact_scan_test.go",
         "redact_test.go",
+        "refusals_test.go",
         "streamanchors_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":audit"],
     deps = [
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/logtest",
     ],
+)
+
+# The API refusal inventory reads the same declared source snapshot.
+# keep
+exports_files(
+    ["testdata/refusal-source-inventory.json"],
+    visibility = ["//packages/envoy/internal/cipher/api:__pkg__"],
 )

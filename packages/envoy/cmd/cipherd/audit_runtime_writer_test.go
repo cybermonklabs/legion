@@ -681,11 +681,7 @@ func (r *writerRig) asked(data []byte, label string) writerAsk {
 	return a
 }
 func (r *writerRig) ask(p pod, label, secret string) writerAsk {
-	signed, err := record.Sign(p.key, r.front.URL, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: secret, Actions: []string{"inject"}}}, "writer asks "+label, "", nil, time.Now())
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	status, data := r.call(http.MethodPost, "/v1/requests", nil, &p, map[string]any{"request": signed})
+	status, data := r.call(http.MethodPost, "/v1/requests", nil, &p, map[string]any{"request": r.signedAsk(p, label, secret, nil)})
 	r.status(status, 200)
 	return r.asked(data, label)
 }
@@ -909,9 +905,33 @@ func writerVariant(v string, d map[string]any, actor string) bool {
 		return len(d) == 1 && has("withheld")
 	case "{withheld, withheld_on}":
 		return len(d) == 2 && has("withheld") && has("withheld_on")
+	case "{answer_id,code,stage}, pending conflict":
+		return writerRefusalDetail(d) && d["code"] == "REQUEST_PENDING"
+	case "{answer_id,code,stage}, no new request":
+		return writerRefusalDetail(d) && d["code"] != "REQUEST_PENDING" && d["stage"] != "hold"
+	case "{answer_id,code,stage}, held caller", "{answer_id,code,stage}, caller enrollment only":
+		return writerRefusalDetail(d) && d["stage"] == "hold"
+	case "{answer_id,code,stage}":
+		return writerRefusalDetail(d) && d["stage"] != "hold"
+	case "{reason}, joint credential-values ending":
+		return len(d) == 1 && has("reason") && actor == "broker:release-recheck"
 	default:
 		return false
 	}
+}
+
+// writerRefusalDetail reports whether d is a refusal row's whole detail: the answer it was
+// written for, its code and its stage, each a non-empty string.
+func writerRefusalDetail(d map[string]any) bool {
+	if len(d) != 3 {
+		return false
+	}
+	for _, key := range []string{"answer_id", "code", "stage"} {
+		if s, ok := d[key].(string); !ok || s == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func TestAuditWriterOptionalKeyPairsPartitionPresence(t *testing.T) {

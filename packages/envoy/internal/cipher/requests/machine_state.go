@@ -628,13 +628,11 @@ type enrollmentRow struct {
 // acts for now (operatorOf), as this does.
 // It is read on every request, decision and release, so a change to one of these settings
 // changes what an enrolled pod or machine gets at its next call, not at its lease's end. A
-// caller that decides
-// for the session reads it after locking the session's row, which RevokeByApprover holds while it
-// withholds, so a withhold either committed before the read or waits for the caller.
-// Create's check mint is the one caller that reads it on the pool under no lock
-// (checkProfiles): it decides only whether that request would reach a person and so whether to
-// ask GitHub about the request's profiles, never what the request is given, so a withhold that
-// commits beside it changes nothing but whether one check runs.
+// caller deciding for a session uses its deciding transaction's SQL inputs. Approval
+// reads these under the session lock; Create and credential values construct
+// the requester from their selected identity/withheld inputs and revalidate
+// those inputs before committing. Pool readers used only for reuse, an approval
+// preview or responsible-person selection confer no new authority.
 // The withheld names are read by the enrollment's own id, and an adoption carries a session's
 // withheld_secrets rows to the enrollment it moves to, so these are the names withheld from the
 // session rather than from a box it has left.
@@ -652,7 +650,7 @@ func (m *Machine) requester(ctx context.Context, q querier, e enrollmentRow, fac
 	if err != nil {
 		return policy.Requester{}, err
 	}
-	return facts.requester(policy.Requester{Operator: deref(m.operatorOf(e)), Service: m.serviceOf(e), Withheld: withheld, Restricted: e.Restricted}), nil
+	return m.requesterFromDecision(e, withheld, facts), nil
 }
 
 // serviceOf is the service enrollment e asks as: the one the policy decides under (requester)
@@ -756,10 +754,10 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // to the oldest request it kept: Create coalesces onto it when the names and the lifetime join,
 // otherwise refuses with ErrRequestPending naming it, and with none kept writes the new request
 // pending. A request decided at once, granted or denied, is written as it is with nothing
-// pending. The ends commit on each of those paths, the refusal's included, since a refusal writes
-// no row and the transaction then holds the ends alone, and each end is logged once that commit
-// has succeeded (logBrokerMoved, RequestEndedBrokerMovedMessage, naming the request the session
-// is referred to), so a commit that fails logs none.
+// pending. The ends commit on each of those paths; a pending-conflict refusal
+// appends request.refused in that same transaction. Each end is logged only once
+// the joint commit is known durable (logBrokerMoved, RequestEndedBrokerMovedMessage,
+// naming the request the session is referred to), so a definite failure logs none.
 //
 // An ask a live grant answers (reuseLiveGrant) writes no request, and Create hands that grant
 // back before the transaction above. endBesideReusedGrant ends the same requests all the same: a
@@ -875,7 +873,7 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 	if !fresh {
 		return Request{}, fmt.Errorf("%w: replayed jti", record.ErrRequestInvalid)
 	}
-	req, err := m.createChecked(ctx, enr, enrollmentID, sessionID, obj, names, narrowing)
+	req, err := m.createChecked(ctx, enrollmentID, sessionID, obj, names, narrowing)
 	if narrowing != nil && err == nil {
 		profile := names[0]
 		if len(req.Secrets) > 0 {
@@ -894,13 +892,34 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 // With narrowing, a body's github_app field, the request is served as the profile
 // gitHubAppProfile chooses, with narrowing's target, and one that would wait for a person or the
 // judge is refused before it is written.
-func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollmentID, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing) (Request, error) {
+func (m *Machine) createChecked(ctx context.Context, enrollmentID, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing) (_ Request, result error) {
+	inputs, err := store.ReadEnrollmentDecision(ctx, m.Store.Pool, enrollmentID)
+	if err != nil {
+		return Request{}, err
+	}
+	if !inputs.Live {
+		return Request{}, pgx.ErrNoRows
+	}
+	enr := enrollmentFromDecision(inputs)
+	var tx pgx.Tx
+	defer func() {
+		if tx != nil {
+			_ = tx.Rollback(ctx)
+		}
+	}()
+	defer func() {
+		var decision *decidedRefusal
+		if errors.As(result, &decision) {
+			selected := *decision
+			selected.cause = result
+			result = m.refuseCreate(ctx, tx, inputs, names, &selected)
+		}
+	}()
 	// Whether the session's person is a restricted member, asked here, on no transaction and
 	// before a live grant is looked for, so every read below — the reuse's re-check, the judge's
 	// lifetime, the profile check before a person is asked and the transaction's own evaluation —
 	// denies such a session every name (restrictedOperator). An answer that could not be had
 	// refuses the ask whole.
-	var err error
 	if enr.Restricted, err = m.restrictedOperator(ctx, enr); err != nil {
 		return Request{}, err
 	}
@@ -912,7 +931,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	// as unknown, which a caller takes as final: no request row, record or approver for it.
 	for _, name := range names {
 		if m.Policy.PendingValue(set, name) {
-			return Request{}, fmt.Errorf("%s %w", name, policy.ErrPendingValue)
+			return Request{}, refuse("PENDING_VALUE", "name", fmt.Errorf("%s %w", name, policy.ErrPendingValue))
 		}
 	}
 	// The target the request's signed locations name, which only a request for one name carries
@@ -949,7 +968,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		if err != nil {
 			return Request{}, err
 		}
-		chosen, err := m.gitHubAppProfile(ctx, enr, set, candidateFacts, names[0], *narrowing, obj.Reason)
+		chosen, err := m.gitHubAppProfile(set, m.requesterFromDecision(enr, inputs.Withheld, candidateFacts), names[0], *narrowing, obj.Reason)
 		if err != nil {
 			return Request{}, err
 		}
@@ -959,10 +978,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	}
 	judgeBounded := false
 	if m.Judge != nil && m.namesAJudgeKey(set, names) {
-		requester, err := m.requester(ctx, m.Store.Pool, enr, facts)
-		if err != nil {
-			return Request{}, err
-		}
+		requester := m.requesterFromDecision(enr, inputs.Withheld, facts)
 		pre, err := m.evaluate(set, names, requester, obj.Reason)
 		if err != nil {
 			return Request{}, err
@@ -976,7 +992,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	}
 	for _, name := range names {
 		if limit, over := overMaxGrant(set, name, lifetime); over {
-			return Request{}, fmt.Errorf("%w: %s allows at most %s; ask with agent-secrets --ttl %s", ErrGrantRequiresLifetime, name, limit, limit)
+			return Request{}, refuse("GRANT_REQUIRES_LIFETIME", "lifetime", fmt.Errorf("%w: %s allows at most %s; ask with agent-secrets --ttl %s", ErrGrantRequiresLifetime, name, limit, limit))
 		}
 	}
 	sorted := sortedCopy(names)
@@ -988,37 +1004,45 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		}
 		return existing, nil
 	}
-	// The check mint of each GitHub profile the request names, before a row is written and
+	// The check mint of each GitHub profile the request names, before a request row is written and
 	// before anybody is asked (checkProfiles, profile_check.go): a refusal returns here, so the
 	// approval a profile the broker cannot mint would have spent is never asked for.
 	// A request narrowed by a github_app field is never put to a person (below), so it needs none.
 	if narrowing == nil {
-		if err := m.checkProfiles(ctx, enr, names, set, facts, obj.Reason, target); err != nil {
+		if err := m.checkProfiles(ctx, enr, names, set, m.requesterFromDecision(enr, inputs.Withheld, facts), obj.Reason, target); err != nil {
 			return Request{}, err
 		}
 	}
 	assignee := m.claimAssignee(ctx, enr, set, names, obj.Reason, facts)
-	tx, err := m.Store.Pool.Begin(ctx)
+	// Each read after the name/enrollment locks needs a fresh snapshot of a
+	// writer that won the wait; READ COMMITTED also avoids a 40001 after that wait.
+	tx, err = m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Request{}, err
 	}
-	defer tx.Rollback(ctx)
 	if err := lockPendingNames(ctx, tx, enrollmentID, sorted); err != nil {
 		return Request{}, err
 	}
 	if err := lockLiveEnrollment(ctx, tx, enrollmentID); err != nil {
 		return Request{}, err
 	}
-	requester, err := m.requester(ctx, tx, enr, facts)
+	current, err := store.ReadEnrollmentDecision(ctx, tx, enrollmentID)
 	if err != nil {
 		return Request{}, err
 	}
+	if !current.Live {
+		return Request{}, pgx.ErrNoRows
+	}
+	if !inputs.SameInputs(current) {
+		return Request{}, errDecisionInputsChanged
+	}
+	requester := m.requesterFromDecision(enr, current.Withheld, facts)
 	e, err := m.evaluate(set, names, requester, obj.Reason)
 	if err != nil {
 		return Request{}, err
 	}
 	if narrowing != nil && e.state == "pending" {
-		return Request{}, gitHubAppFieldRefused(names[0] + " needs a person's decision for this requester, and the record a person decides names neither the profile nor the github_app target")
+		return Request{}, refuse("GITHUB_APP_FIELD_REMOVED", "authorization", gitHubAppFieldRefused(names[0]+" needs a person's decision for this requester, and the record a person decides names neither the profile nor the github_app target"))
 	}
 	// A target the profile of a name the policy does not deny cannot serve, and none on a
 	// value-token profile of several accounts, is refused here, before anybody is asked
@@ -1077,16 +1101,16 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			return existing, err
 		}
 		refused := fmt.Errorf("%w: request %s is still pending", ErrRequestPending, kept.ID)
-		if len(ended) == 0 {
-			return Request{}, refused
+		event := audit.RequestRefused{
+			EnrollmentID: enrollmentID, RequestID: kept.ID, Actor: "session:" + enrollmentID,
+			Detail: refusalDetail(ctx, "REQUEST_PENDING", "pending"),
 		}
-		// The requests it ended stay ended though the ask is refused. The transaction holds
-		// nothing but those ends, since a refusal writes no row, so it commits them first.
-		if err := tx.Commit(ctx); err != nil {
-			return Request{}, err
+		confirmed, err := m.commitRefusal(ctx, tx, audit.KindRequestRefused, refused, event)
+		if confirmed {
+			m.logBrokerMoved(ended, kept.ID, enrollmentID)
+			m.logGrantRow(string(audit.KindRequestRefused), event.Actor, enr, kept.ID, "", rawJSON(event.Detail))
 		}
-		m.logBrokerMoved(ended, kept.ID, enrollmentID)
-		return Request{}, refused
+		return Request{}, err
 	}
 	r := newRequest{
 		id: uuid.NewString(), enrollmentID: enrollmentID, reason: obj.Reason, state: e.state,
@@ -1185,6 +1209,13 @@ func (m *Machine) endSignedForAnotherBroker(ctx context.Context, tx pgx.Tx, enro
 	var kept pendingRequestRow
 	var ended []store.EndedRequest
 	for _, p := range pending {
+		pendingNow, err := store.LockPendingRequestDecision(ctx, tx, p.ID, enrollmentID)
+		if err != nil {
+			return pendingRequestRow{}, nil, err
+		}
+		if !pendingNow {
+			continue
+		}
 		if !m.signedForAnotherBroker(p) {
 			if kept.ID == "" {
 				kept = p
@@ -1435,6 +1466,10 @@ func (m *Machine) evaluate(set *policy.Set, names []string, requester policy.Req
 	for _, name := range names {
 		d, err := set.Evaluate(name, requester)
 		if err != nil {
+			var coded interface{ RefusalCode() string }
+			if errors.As(err, &coded) {
+				return evaluation{}, refuse(coded.RefusalCode(), "policy", err)
+			}
 			return evaluation{}, err
 		}
 		switch {
@@ -1457,7 +1492,7 @@ func (m *Machine) evaluate(set *policy.Set, names []string, requester policy.Req
 			e.denials = append(e.denials, denial{name: name, reason: refusal})
 		case d.Outcome == policy.Approval:
 			if e.approver != "" && e.approver != d.Approver {
-				return evaluation{}, ErrMixedApprovers
+				return evaluation{}, refuse("MIXED_APPROVERS", "policy", ErrMixedApprovers)
 			}
 			e.approver = d.Approver
 		}
@@ -1605,7 +1640,7 @@ func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest) er
 			return err
 		}
 	}
-	return store.AppendAudit(ctx, tx, audit.RequestCreated{
+	return store.AppendAudit(ctx, tx, nil, audit.RequestCreated{
 		EnrollmentID: r.enrollmentID, RequestID: r.id, Actor: "session:" + r.enrollmentID, Detail: r.createdDetail(),
 	})
 }
@@ -2144,7 +2179,7 @@ func (m *Machine) judgeLifetime(set *policy.Set, names []string, signed, lifetim
 	}
 	limit := formatGrantDuration(time.Duration(bound) * time.Second)
 	if signed != nil && *signed > bound {
-		return nil, fmt.Errorf("%w: %s's judge grants at most %s; ask with agent-secrets --ttl %s", ErrGrantRequiresLifetime, bounding, limit, limit)
+		return nil, refuse("GRANT_REQUIRES_LIFETIME", "lifetime", fmt.Errorf("%w: %s's judge grants at most %s; ask with agent-secrets --ttl %s", ErrGrantRequiresLifetime, bounding, limit, limit))
 	}
 	if lifetime == nil || *lifetime > bound {
 		return &bound, nil
@@ -2264,7 +2299,7 @@ func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judge
 	}
 	judged.Verdict = verdict
 	actor := record.JudgeActor(modelID)
-	if err := store.AppendAudit(ctx, tx, audit.RequestJudged{EnrollmentID: enr.ID, RequestID: requestID, Actor: actor, Judged: judged}); err != nil {
+	if err := store.AppendAudit(ctx, tx, nil, audit.RequestJudged{EnrollmentID: enr.ID, RequestID: requestID, Actor: actor, Judged: judged}); err != nil {
 		return JudgedLog{}, err
 	}
 	// The hand-over: a verdict that decides nothing ends the judge's hold in the transaction
@@ -2879,7 +2914,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		judged = who.judgedRow(next)
 		events = append(events, audit.RequestJudged{EnrollmentID: enr.ID, RequestID: requestID, GrantID: grantID, Actor: who.actor(), Judged: judged})
 	}
-	if err := store.AppendAudit(ctx, tx, events...); err != nil {
+	if err := store.AppendAudit(ctx, tx, nil, events...); err != nil {
 		return Decision{}, false, err
 	}
 	if m.testHoldCommit != nil {
@@ -3133,10 +3168,16 @@ func (m *Machine) verifyChain(ctx context.Context, grantID string) (recordID str
 	if err := m.Store.Pool.QueryRow(ctx, `select r.record_id from grants g join requests r on r.id=g.request_id where g.id=$1`, grantID).Scan(&id); err != nil {
 		return "", err
 	}
+	return verifySelectedChain(ctx, m.Chain, id)
+}
+
+// verifySelectedChain preserves the chain verifier's dependency/refusal split
+// for both pool-backed callers and the release's selected concrete SQL inputs.
+func verifySelectedChain(ctx context.Context, chain *record.ChainVerifier, id *string) (string, error) {
 	if id == nil {
 		return "", nil
 	}
-	if _, err := m.Chain.Verify(ctx, *id); err != nil {
+	if _, err := chain.Verify(ctx, *id); err != nil {
 		// A group approval whose group cannot vouch for its decider now (stale, or never read)
 		// has lapsed: the grant is no longer live, and no chain failed. The typed error is kept
 		// beneath, so noteLapsedApprover reads its group and decider.
@@ -3185,7 +3226,7 @@ func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string)
 		return nil
 	}
 	revoked := audit.GrantEnded{Kind: audit.KindGrantRevoked, EnrollmentID: owner, RequestID: requestID, GrantID: grantID, Actor: actor}
-	if err := store.AppendAudit(ctx, tx, revoked); err != nil {
+	if err := store.AppendAudit(ctx, tx, nil, revoked); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -221,6 +221,6 @@ const grantLogPageSQLPrefix = "select a.id, a.at, a.kind, a.actor,"
 func resourceLogSQL(sql string) bool {
 	q := sourceSQL(sql)
 	return strings.HasPrefix(q, grantLogPageSQLPrefix) &&
-		strings.Contains(q, " from audit a left join audit_facts_backfill b on a.facts is null and (b.source_generation, b.audit_id, b.at) = (a.source_generation, a.id, a.at) ") &&
+		strings.Contains(q, " from audit a left join lateral ( select b.facts, b.frozen_at, b.audit_id from audit_facts_backfill b where a.facts is null and (b.source_generation, b.audit_id, b.at) = (a.source_generation, a.id, a.at) offset 0 ) b on true ") &&
 		strings.HasSuffix(q, " order by a.id limit $4")
 }

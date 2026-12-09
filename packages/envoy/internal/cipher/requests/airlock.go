@@ -20,13 +20,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -96,28 +96,6 @@ func GitHubSlot(owner string) string {
 	return SlotGitHubPrefix + fold.ASCII(owner)
 }
 
-// placeholdersOf reads every placeholder grant grantID holds, keyed by name and then by slot. It
-// is one indexed read: grant_id leads the unique constraint's index.
-func placeholdersOf(ctx context.Context, q querier, grantID string) (map[string]map[string]string, error) {
-	rows, err := q.Query(ctx, `select name, slot, placeholder from airlock_placeholders where grant_id=$1`, grantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	held := map[string]map[string]string{}
-	for rows.Next() {
-		var name, slot, placeholder string
-		if err := rows.Scan(&name, &slot, &placeholder); err != nil {
-			return nil, err
-		}
-		if held[name] == nil {
-			held[name] = map[string]string{}
-		}
-		held[name][slot] = placeholder
-	}
-	return held, rows.Err()
-}
-
 // mintPlaceholders answers the placeholder of every (name, slot) pair want names for grantID: the
 // one the grant already holds, or a freshly minted one written with the grant's own expiry. A
 // second release of one grant therefore hands back the placeholders the first one did and writes
@@ -130,11 +108,27 @@ func placeholdersOf(ctx context.Context, q querier, grantID string) (map[string]
 // for a client that checks a key's shape; every other name's placeholder opens with
 // placeholder.Prefix.
 func (m *Machine) mintPlaceholders(ctx context.Context, grantID string, expires *time.Time, want map[string][]string, prefixes map[string]string) (map[string]map[string]string, error) {
-	held, err := placeholdersOf(ctx, m.Store.Pool, grantID)
+	held, err := store.ReadPlaceholders(ctx, m.Store.Pool, grantID)
 	if err != nil {
 		return nil, err
 	}
-	var names, slots, texts, hashes []string
+	candidates, err := preparePlaceholderCandidates(held, want, prefixes)
+	if err != nil {
+		return nil, err
+	}
+	if len(candidates) == 0 {
+		return held, nil
+	}
+	if err := store.WritePlaceholders(ctx, m.Store.Pool, grantID, expires, candidates); err != nil {
+		return nil, err
+	}
+	return store.ReadPlaceholders(ctx, m.Store.Pool, grantID)
+}
+
+// preparePlaceholderCandidates does only local random generation. The eventual
+// INSERT and the read of concurrent winners use the caller's chosen SQL boundary.
+func preparePlaceholderCandidates(held map[string]map[string]string, want map[string][]string, prefixes map[string]string) ([]store.PlaceholderCandidate, error) {
+	var candidates []store.PlaceholderCandidate
 	for _, name := range slices.Sorted(maps.Keys(want)) {
 		for _, slot := range want[name] {
 			if _, minted := held[name][slot]; minted {
@@ -144,19 +138,10 @@ func (m *Machine) mintPlaceholders(ctx context.Context, grantID string, expires 
 			if err != nil {
 				return nil, err
 			}
-			names, slots = append(names, name), append(slots, slot)
-			texts, hashes = append(texts, text), append(hashes, placeholder.Hash(text))
+			candidates = append(candidates, store.PlaceholderCandidate{Name: name, Slot: slot, Text: text, Hash: placeholder.Hash(text)})
 		}
 	}
-	if len(names) == 0 {
-		return held, nil
-	}
-	if _, err := m.Store.Pool.Exec(ctx, `insert into airlock_placeholders (placeholder_sha256, placeholder, grant_id, name, slot, expires_at)
-		select hash, placeholder, $1, name, slot, $6 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as minted(name, slot, placeholder, hash)
-		on conflict (grant_id, name, slot) do nothing`, grantID, names, slots, texts, hashes, expires); err != nil {
-		return nil, err
-	}
-	return placeholdersOf(ctx, m.Store.Pool, grantID)
+	return candidates, nil
 }
 
 // AirlockAccessPlaceholder answers the placeholder that stands for one access token of grantID's
@@ -462,12 +447,18 @@ func marshalObject(doc map[string]json.RawMessage) (string, error) {
 	return string(out), nil
 }
 
-// airlockRelease mints each airlock name's placeholders, writes proxy as those names' delivery,
-// and answers what the session is told: where the proxy is, the certificate to trust it by, the
-// password its connections open with, and each name's released value, slots, hosts and variables.
-// rules are the airlock's rules of the policy set the release was checked under, whose kinds give
-// each name its hosts, its variables and its placeholder prefix.
-func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *time.Time, splits map[string]airlockSplit, rules proxyrules.Rules) (*AirlockRelease, error) {
+// airlockPreparation holds local candidates and response settings, prepared
+// outside the final use transaction. stage writes only in that transaction.
+type airlockPreparation struct {
+	candidates              []store.PlaceholderCandidate
+	splits                  map[string]airlockSplit
+	rules                   proxyrules.Rules
+	expires                 *time.Time
+	proxyURL, caCertificate string
+	names                   []string
+}
+
+func (m *Machine) prepareAirlockRelease(ctx context.Context, grantID string, expires *time.Time, splits map[string]airlockSplit, rules proxyrules.Rules) (*airlockPreparation, error) {
 	want := map[string][]string{}
 	prefixes := map[string]string{}
 	for name, split := range splits {
@@ -476,15 +467,34 @@ func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *t
 			prefixes[name] = kind.PlaceholderPrefix
 		}
 	}
-	minted, err := m.mintPlaceholders(ctx, grantID, expires, want, prefixes)
+	held, err := store.ReadPlaceholders(ctx, m.Store.Pool, grantID)
 	if err != nil {
 		return nil, err
 	}
-	released := &AirlockRelease{ProxyURL: m.AirlockProxyURL, Names: map[string]AirlockName{}}
-	if m.ProxyRoots != nil {
-		released.CACertificate = m.ProxyRoots()
+	candidates, err := preparePlaceholderCandidates(held, want, prefixes)
+	if err != nil {
+		return nil, err
 	}
-	for name, split := range splits {
+	prepared := &airlockPreparation{
+		candidates: candidates, splits: splits, rules: rules, expires: expires,
+		proxyURL: m.AirlockProxyURL, names: slices.Sorted(maps.Keys(splits)),
+	}
+	if m.ProxyRoots != nil {
+		prepared.caCertificate = m.ProxyRoots()
+	}
+	return prepared, nil
+}
+
+func (p *airlockPreparation) stage(ctx context.Context, tx pgx.Tx, grantID string) (*AirlockRelease, error) {
+	if err := store.WritePlaceholders(ctx, tx, grantID, p.expires, p.candidates); err != nil {
+		return nil, err
+	}
+	minted, err := store.ReadPlaceholders(ctx, tx, grantID)
+	if err != nil {
+		return nil, err
+	}
+	released := &AirlockRelease{ProxyURL: p.proxyURL, CACertificate: p.caCertificate, Names: map[string]AirlockName{}}
+	for name, split := range p.splits {
 		slots := map[string]string{}
 		for _, slot := range split.slots() {
 			slots[slot] = minted[name][slot]
@@ -494,19 +504,14 @@ func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *t
 			return nil, fmt.Errorf("release %s behind the airlock: %w", name, err)
 		}
 		entry := AirlockName{Value: value, Slots: slots, Variables: []string{}}
-		if kind := rules.KindOf(rules.Lookup(name)); kind != nil {
+		if kind := p.rules.KindOf(p.rules.Lookup(name)); kind != nil {
 			entry.Hosts = kind.Hosts
 			entry.Variables = append(entry.Variables, kind.Variables...)
 		}
 		released.Names[name] = entry
 	}
 	released.ProxyPassword = proxyPassword(released.Names)
-	// Which names went out as a placeholder rather than as their value, recorded where the
-	// request's own decision for each name is. Nothing reads it; it is the audit trail's answer
-	// to "what did this grant actually hand over".
-	if _, err := m.Store.Pool.Exec(ctx, `update request_secrets set delivery='proxy'
-		where request_id = (select request_id from grants where id=$1) and name = any($2)`,
-		grantID, slices.Sorted(maps.Keys(splits))); err != nil {
+	if err := store.MarkProxyDelivery(ctx, tx, grantID, p.names); err != nil {
 		return nil, err
 	}
 	return released, nil
@@ -638,10 +643,10 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 		return AirlockConnection{}, err
 	}
 	if restricted {
-		return AirlockConnection{}, m.endGrant(ctx, conn.GrantID, restrictedMember())
+		return AirlockConnection{}, m.endGrantIndependently(ctx, conn.GrantID, restrictedMember())
 	}
 	conn.Issue = record.IssueKeyInReason(reason)
-	held, err := placeholdersOf(ctx, m.Store.Pool, conn.GrantID)
+	held, err := store.ReadPlaceholders(ctx, m.Store.Pool, conn.GrantID)
 	if err != nil {
 		return AirlockConnection{}, err
 	}
@@ -777,7 +782,7 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 	}
 	if restricted {
 		for _, g := range grants {
-			if err := m.endGrant(ctx, g.conn.GrantID, restrictedMember()); !errors.Is(err, ErrGrantNotLive) {
+			if err := m.endGrantIndependently(ctx, g.conn.GrantID, restrictedMember()); !errors.Is(err, ErrGrantNotLive) {
 				return nil, err
 			}
 		}
@@ -853,7 +858,7 @@ func (m *Machine) airlockProjectRule(ctx context.Context, grantID string, enr en
 			return fmt.Errorf("%w: %s is tagged %s", err, name, project)
 		}
 		if reason != "" {
-			return m.endGrant(ctx, grantID, projectNotNamed(name))
+			return m.endGrantIndependently(ctx, grantID, projectNotNamed(name))
 		}
 	}
 	return nil
@@ -908,15 +913,15 @@ type AirlockSecret struct {
 // rather than only the grants released through Values.
 //
 // It takes no enrollment: the connection's placeholder is what proves the grant, and
-// AirlockConnection has already checked that the grant and its enrollment are live. A grant the
-// checks refuse is ended exactly as Values ends it, since they are the same checks, and a grant
-// whose chain fails is logged as Values logs it, under at=airlock (GrantChainInvalidMessage),
+// AirlockConnection has already checked that the grant and its enrollment are live.
+// The permanent checks end a grant in their own audited transaction, with no credential
+// refusal row. A failed chain keeps its at=airlock line (GrantChainInvalidMessage),
 // since the proxy refuses it GRANT_CHAIN_INVALID as the session's release does.
 func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string]AirlockSecret, string, error) {
 	if kind, id, minted := m.mintedKindOfGrant(grantID); minted {
 		return m.mintedValues(ctx, kind, id)
 	}
-	checked, err := m.checkRelease(ctx, grantID, "", "airlock")
+	checked, err := m.checkRelease(ctx, grantID, "", "airlock", independentRelease)
 	if err != nil {
 		return nil, "", err
 	}
@@ -966,8 +971,8 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 	// The same grant.used row and line a session's own release writes, marked as the proxy's: the
 	// values did leave the broker, and an operator reading the trail must see that they did. The
 	// reason it records is redacted of each value this release read for the proxy.
-	use := grantUse{names: releasedNames(read), airlock: true, redact: audit.NewRedactor(handedOut(read, nil))}
-	if err := m.auditGrantUsed(ctx, grantID, checked, use); err != nil {
+	use := grantUse{read: read, airlock: true}
+	if _, err := m.auditGrantUsed(ctx, grantID, checked, use, nil); err != nil {
 		m.giveBack(ctx, read)
 		return nil, "", err
 	}

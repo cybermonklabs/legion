@@ -466,7 +466,7 @@ func TestReplayReportsFreshOnceThenSeen(t *testing.T) {
 // TestReplayRecordsInTheTransactionItIsHanded pins that Replay handed a transaction's context
 // (oauthstore.WithTx) records the jti in that transaction alone: on a one-connection pool the
 // transaction holds, it answers without a second connection, a repeat in the same transaction is
-// seen, and a rollback forgets the jti.
+// seen, a rollback forgets the jti, and a commit keeps it visible to later calls.
 func TestReplayRecordsInTheTransactionItIsHanded(t *testing.T) {
 	svc := newService(t, "pool_max_conns=1")
 	ctx := testwait.Context(t)
@@ -491,6 +491,30 @@ func TestReplayRecordsInTheTransactionItIsHanded(t *testing.T) {
 	}
 	if fresh, err := svc.Replay(ctx, jti, expires); err != nil || !fresh {
 		t.Fatalf("Replay(after the rollback) = fresh=%v err=%v, want fresh=true", fresh, err)
+	}
+
+	committedJTI := uuid.NewString()
+	committed, err := svc.Store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = committed.Rollback(context.Background()) })
+	committedCtx := oauthstore.WithTx(ctx, committed)
+	if fresh, err := svc.Replay(committedCtx, committedJTI, expires); err != nil || !fresh {
+		t.Fatalf("Replay(first, in the committed transaction) = fresh=%v err=%v, want fresh=true", fresh, err)
+	}
+	if fresh, err := svc.Replay(committedCtx, committedJTI, expires); err != nil || fresh {
+		t.Fatalf("Replay(repeat, in the committed transaction) = fresh=%v err=%v, want fresh=false", fresh, err)
+	}
+	if err := committed.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if fresh, err := svc.Replay(ctx, committedJTI, expires); err != nil || fresh {
+		t.Fatalf("Replay(after the commit) = fresh=%v err=%v, want fresh=false", fresh, err)
+	}
+	var keptExpires time.Time
+	if err := svc.Store.Pool.QueryRow(ctx, `select expires_at from proof_jtis where jti=$1`, committedJTI).Scan(&keptExpires); err != nil || !keptExpires.Equal(expires.Truncate(time.Microsecond)) {
+		t.Fatalf("the committed JTI expires at %v, %v; want the supplied acceptance-window end %v", keptExpires, err, expires.Truncate(time.Microsecond))
 	}
 }
 

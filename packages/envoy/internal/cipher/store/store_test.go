@@ -3,16 +3,20 @@ package store
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // testServerURL is the URL BROKER_TEST_DATABASE_URL names, skipping t when the variable is unset.
@@ -36,6 +40,75 @@ func testServerURL(t *testing.T) string {
 func testDatabaseURL(t *testing.T) string {
 	t.Helper()
 	return testdb.DatabaseOn(t, testServerURL(t), "", "broker_store_test")
+}
+
+// expandedTemplate belongs to this test binary. Empty and versioned migration
+// tests keep testDatabaseURL; schema consumers copy this once-migrated database.
+var expandedTemplate struct {
+	once         sync.Once
+	server, name string
+	err          error
+}
+
+func TestMain(m *testing.M) {
+	started := time.Now()
+	code := m.Run()
+	if expandedTemplate.name != "" {
+		ctx, cancel := context.WithDeadline(context.Background(), testdb.TeardownDeadline(started))
+		admin, err := pgx.Connect(ctx, expandedTemplate.server)
+		if err == nil {
+			err = testdb.Drop(ctx, admin, expandedTemplate.name)
+			_ = admin.Close(ctx)
+		}
+		cancel()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "drop the store test template:", err)
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
+
+func expandedDatabaseURL(t *testing.T) string {
+	t.Helper()
+	server := testServerURL(t)
+	expandedTemplate.once.Do(func() {
+		expandedTemplate.server = testdb.WithConnectDeadline(t, server)
+		expandedTemplate.err = makeExpandedTemplate(testwait.Context(t))
+	})
+	if expandedTemplate.err != nil {
+		t.Fatalf("make the store test template: %v", expandedTemplate.err)
+	}
+	return testdb.DatabaseOn(t, server, expandedTemplate.name, "broker_store_expanded")
+}
+
+func makeExpandedTemplate(ctx context.Context) error {
+	server, err := url.Parse(expandedTemplate.server)
+	if err != nil {
+		return fmt.Errorf("the store test server URL does not parse")
+	}
+	name, err := testdb.NewDatabaseName("broker_store_template")
+	if err != nil {
+		return err
+	}
+	admin, err := pgx.Connect(ctx, expandedTemplate.server)
+	if err != nil {
+		return err
+	}
+	defer admin.Close(ctx)
+	if _, err := admin.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" strategy file_copy"); err != nil {
+		return err
+	}
+	expandedTemplate.name = name
+	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
+		return err
+	}
+	template, err := Open(ctx, testdb.DatabaseURL(*server, name))
+	if err != nil {
+		return err
+	}
+	defer template.Close()
+	return template.MigrateAll(ctx)
 }
 
 func TestMigrateIsIdempotentAndCreatesTables(t *testing.T) {

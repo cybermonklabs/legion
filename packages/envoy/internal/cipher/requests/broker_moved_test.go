@@ -100,21 +100,22 @@ func requireEndedAsBrokerMoved(t *testing.T, m *Machine, req Request) {
 	}
 }
 
-// requireStillPending fails t unless request req is still pending, with no audit row and no
-// record event that ended it.
-func requireStillPending(t *testing.T, m *Machine, req Request) {
+// requireStillPending keeps the request and terminal-event assertions and also
+// accounts explicitly for the refusal rows a pending conflict now writes.
+func requireStillPending(t *testing.T, m *Machine, req Request, expectedRefusals int) {
 	t.Helper()
 	ctx := context.Background()
 	var state string
-	var ends, events int
+	var afterCreation, refusals, events int
 	if err := m.Store.Pool.QueryRow(ctx, `select state,
 		(select count(*) from audit where request_id=$1 and kind <> 'request.created'),
+		(select count(*) from audit where request_id=$1 and kind = 'request.refused'),
 		(select count(*) from credential_request_events where record_id=$2)
-		from requests where id=$1`, req.ID, *req.RecordID).Scan(&state, &ends, &events); err != nil {
+		from requests where id=$1`, req.ID, *req.RecordID).Scan(&state, &afterCreation, &refusals, &events); err != nil {
 		t.Fatalf("read request %s: %v", req.ID, err)
 	}
-	if state != "pending" || ends != 0 || events != 0 {
-		t.Fatalf("request %s is %s, with %d audit rows past its creation and %d record events; want it pending and untouched", req.ID, state, ends, events)
+	if state != "pending" || afterCreation != expectedRefusals || refusals != expectedRefusals || events != 0 {
+		t.Fatalf("request %s is %s, with %d rows past creation, %d refusals and %d terminal events; want pending, exactly %d refusal rows and no end", req.ID, state, afterCreation, refusals, events, expectedRefusals)
 	}
 }
 
@@ -241,7 +242,7 @@ func TestAskingAgainLeavesARequestSignedForThisBrokerAsItIs(t *testing.T) {
 			t.Fatalf("Create with %s = %+v, %v; want ErrRequestPending naming %s", name, req, err, own.ID)
 		}
 	}
-	requireStillPending(t, m, own)
+	requireStillPending(t, m, own, 2)
 	requireJudgedAlone(t, watched, own.ID)
 }
 
@@ -310,7 +311,11 @@ func TestAStaleRequestBeforeOneThatVerifies(t *testing.T) {
 				t.Fatalf("Create = %+v, %v; want ErrRequestPending naming %s, the request that verifies, and not %s", got, err, verifies.ID, stale.ID)
 			}
 			requireEndedAsBrokerMoved(t, m, stale)
-			requireStillPending(t, m, verifies)
+			expectedRefusals := 0
+			if !c.coalesces {
+				expectedRefusals = 1
+			}
+			requireStillPending(t, m, verifies, expectedRefusals)
 			if len(watched.handed) != 0 {
 				t.Fatalf("the judge was handed %+v; want nothing, no request having been written", watched.handed)
 			}
@@ -429,7 +434,11 @@ func TestAStaleRequestAfterOneThatVerifies(t *testing.T) {
 				t.Fatalf("Create = %+v, %v; want ErrRequestPending naming %s, the request that verifies, and not %s", got, err, verifies.ID, stale.ID)
 			}
 			requireEndedAsBrokerMoved(t, m, stale)
-			requireStillPending(t, m, verifies)
+			expectedRefusals := 0
+			if !c.coalesces {
+				expectedRefusals = 1
+			}
+			requireStillPending(t, m, verifies, expectedRefusals)
 			if len(watched.handed) != 0 {
 				t.Fatalf("the judge was handed %+v; want nothing, no request having been written", watched.handed)
 			}
@@ -596,7 +605,7 @@ func TestAnAskRefusedBeforeAnythingIsWrittenEndsNothing(t *testing.T) {
 			if err == nil || (c.want != nil && !errors.Is(err, c.want)) {
 				t.Fatalf("Create = %+v, %v; want it refused (%v)", got, err, c.want)
 			}
-			requireStillPending(t, m, stale)
+			requireStillPending(t, m, stale, 0)
 			var written int
 			if err := m.Store.Pool.QueryRow(context.Background(), `select count(*) from requests where enrollment_id=$1`, enr).Scan(&written); err != nil || written != 1 {
 				t.Fatalf("the enrollment holds %d requests, %v; want the stale request alone", written, err)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
 	"strings"
@@ -151,8 +152,11 @@ func publicMembers(t *testing.T, raw []byte) (map[string]any, []string) {
 		members[key] = value
 		order = append(order, key)
 	}
-	if _, err := dec.Token(); err != nil {
-		t.Fatal(err)
+	if close, err := dec.Token(); err != nil || close != json.Delim('}') {
+		t.Fatalf("the event has no closing object token: %v, %v: %s", close, err, raw)
+	}
+	if token, err := dec.Token(); err != io.EOF {
+		t.Fatalf("the event has trailing input: %v, %v: %s", token, err, raw)
 	}
 	return members, order
 }

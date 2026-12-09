@@ -625,7 +625,7 @@ func (s *server) sessionCaller(w http.ResponseWriter, r *http.Request, notLiveCo
 // refuseHeldLauncher is launcherAuth's hold step: refuseHeld of the person the machine login's
 // credential names as its operator, none for a service's login.
 func (s *server) refuseHeldLauncher(w http.ResponseWriter, r *http.Request, who caller) bool {
-	return s.refuseHeld(w, r, derefOr(who.launcher.Operator, ""))
+	return s.refuseHeld(w, r, derefOr(who.launcher.Operator, ""), "")
 }
 
 // refuseHeldProof is sessionAuth's hold step: refuseHeldSession of the session's enrollment.
@@ -653,7 +653,7 @@ func (s *server) refuseHeldSession(w http.ResponseWriter, r *http.Request, enrol
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read the enrollment's operator", err)
 		return true
 	}
-	return s.refuseHeld(w, r, operator)
+	return s.refuseHeld(w, r, operator, enrollmentID)
 }
 
 // refuseHeld asks the hold gate (Deps.Hold) whether Dispatch holds person, the operator a
@@ -665,7 +665,7 @@ func (s *server) refuseHeldSession(w http.ResponseWriter, r *http.Request, enrol
 // enrollment, a service's login) is asked nothing, and neither is anyone on a broker with no
 // gate. The codes are written here, not taken from hold.Verdict.Refusal, because broker-refgen
 // reads each refusal's code from writeError's own argument.
-func (s *server) refuseHeld(w http.ResponseWriter, r *http.Request, person string) bool {
+func (s *server) refuseHeld(w http.ResponseWriter, r *http.Request, person, enrollmentID string) bool {
 	if person == "" {
 		return false
 	}
@@ -673,6 +673,19 @@ func (s *server) refuseHeld(w http.ResponseWriter, r *http.Request, person strin
 	case hold.Served:
 		return false
 	case hold.Held:
+		var err error
+		if enrollmentID != "" {
+			switch r.Pattern {
+			case "POST /v1/requests":
+				err = s.deps.Machine.RecordHeldRequest(r.Context(), enrollmentID, person, "MEMBERSHIP_HELD")
+			case "POST /v1/grants/{id}/values":
+				err = s.deps.Machine.RecordHeldRelease(r.Context(), enrollmentID, person, "MEMBERSHIP_HELD")
+			}
+		}
+		if err != nil {
+			writeInternal(w, "record a held credential refusal", err)
+			return true
+		}
 		writeError(w, http.StatusForbidden, "MEMBERSHIP_HELD", v.Words())
 	default:
 		slog.Error("broker: whether Dispatch holds a person cannot be read, so their credential is refused", "person", person, "error", v.Err)

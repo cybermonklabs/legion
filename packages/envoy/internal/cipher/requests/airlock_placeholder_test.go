@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 // The proxy the fixture's releases name, and the certificate they hand over: any two strings the
@@ -131,7 +132,7 @@ func deliveries(t *testing.T, m *Machine, requestID string) map[string]string {
 // whether a second release minted anything.
 func placeholderRows(t *testing.T, m *Machine, grantID string) map[string]string {
 	t.Helper()
-	held, err := placeholdersOf(t.Context(), m.Store.Pool, grantID)
+	held, err := store.ReadPlaceholders(t.Context(), m.Store.Pool, grantID)
 	if err != nil {
 		t.Fatal(err)
 	}

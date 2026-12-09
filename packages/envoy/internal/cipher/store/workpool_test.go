@@ -408,7 +408,7 @@ func (mode publicSourceAcquisition) run(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if err := AppendAudit(ctx, tx, event); err != nil {
+	if err := AppendAudit(ctx, tx, nil, event); err != nil {
 		t.Fatalf("write the public source's audit row: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -510,7 +510,7 @@ func legacyPageAcquiresOnlyTheWorkPool(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if err := AppendAudit(ctx, tx, loginEvent(strings.TrimPrefix(actor, "launcher:"))); err != nil {
+	if err := AppendAudit(ctx, tx, nil, loginEvent(strings.TrimPrefix(actor, "launcher:"))); err != nil {
 		t.Fatalf("write the period's audit row: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -521,55 +521,15 @@ func legacyPageAcquiresOnlyTheWorkPool(t *testing.T) {
 		t.Fatalf("read the period's database timestamp: %v", err)
 	}
 	page := GrantLogQuery{Since: since, Until: since.Add(time.Hour), Limit: 1}
-	work, err := s.WorkPool(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	held := make([]*pgxpool.Conn, 0, WorkPoolSize)
-	defer func() {
-		for _, conn := range held {
-			conn.Release()
-		}
-	}()
-	for range WorkPoolSize {
-		conn, err := work.Acquire(ctx)
-		if err != nil {
-			t.Fatalf("hold work connection %d of %d: %v", len(held)+1, WorkPoolSize, err)
-		}
-		held = append(held, conn)
-	}
-	// Request capacity is free: a request statement runs while every work connection is held,
-	// and gives its connection back.
-	var one int
-	if err := s.Pool.QueryRow(ctx, "select 1").Scan(&one); err != nil || one != 1 {
-		t.Fatalf("request statement with every work connection held = %d, %v", one, err)
-	}
-	request, saturated := s.Pool.Stat(), work.Stat()
-	if request.AcquiredConns() != 0 || saturated.AcquiredConns() != WorkPoolSize {
-		t.Fatalf("request pool holds %d of %d connections and work pool %d of %d; want request capacity free and every work connection held",
-			request.AcquiredConns(), request.MaxConns(), saturated.AcquiredConns(), saturated.MaxConns())
-	}
-	untouched := func(when string) {
-		t.Helper()
-		if now := s.Pool.Stat(); now.AcquireCount() != request.AcquireCount() || now.CanceledAcquireCount() != request.CanceledAcquireCount() {
-			t.Fatalf("legacy page %s acquired %d request connections and gave up %d; want the request pool untouched",
-				when, now.AcquireCount()-request.AcquireCount(), now.CanceledAcquireCount()-request.CanceledAcquireCount())
-		}
-	}
+	hold := holdContractWorkPool(t, s)
 	readCtx, cancelRead := context.WithTimeout(ctx, 100*time.Millisecond)
 	events, err := ReadGrantLog(readCtx, s, page)
 	cancelRead()
 	if !errors.Is(err, context.DeadlineExceeded) || events != nil {
 		t.Fatalf("legacy page with every work connection held = %d events, %v; want the work acquisition's deadline (no request fallback)", len(events), err)
 	}
-	if gaveUp := work.Stat().CanceledAcquireCount() - saturated.CanceledAcquireCount(); gaveUp != 1 {
-		t.Fatalf("legacy page with every work connection held gave up %d work acquisitions at its deadline, want 1", gaveUp)
-	}
-	untouched("with every work connection held")
-	for _, conn := range held {
-		conn.Release()
-	}
-	held = nil
+	hold.requireBlocked()
+	hold.release()
 	events, err = ReadGrantLog(ctx, s, page)
 	if err != nil {
 		t.Fatalf("legacy page after the work connections were released: %v", err)
@@ -577,10 +537,7 @@ func legacyPageAcquiresOnlyTheWorkPool(t *testing.T) {
 	if len(events) != 1 || events[0].Kind != "launcher_credential.token_login" || events[0].Actor != actor || !events[0].At.Equal(since) {
 		t.Fatalf("legacy page after the work connections were released = %+v, want the period's one launcher_credential.token_login row", events)
 	}
-	if work.Stat().AcquireCount() <= saturated.AcquireCount() {
-		t.Fatal("legacy page after the work connections were released acquired no work connection")
-	}
-	untouched("after the work connections were released")
+	hold.requireUsed()
 }
 
 // contractWorkPoolHold keeps every work connection until release. Its snapshots distinguish a
@@ -697,7 +654,7 @@ func markPruningAcquiresOnlyTheWorkPool(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if err := AppendAudit(ctx, tx, loginEvent(credential)); err != nil {
+	if err := AppendAudit(ctx, tx, nil, loginEvent(credential)); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {

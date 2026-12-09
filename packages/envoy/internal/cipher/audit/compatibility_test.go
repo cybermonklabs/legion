@@ -761,6 +761,44 @@ func TestEveryExistingKindKeepsItsShape(t *testing.T) {
 	}
 }
 
+// TestRefusalDetailsKeepTheirShape adds the two refusal kinds without changing
+// the existing-kind corpus above. All three metadata members remain strings,
+// including an empty answer_id on a direct call without an HTTP recorder.
+func TestRefusalDetailsKeepTheirShape(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		event                              Event
+		kind                               Kind
+		enrollment, request, grant, detail string
+	}{
+		{RequestRefused{EnrollmentID: keptEnrollment, RequestID: keptRequest, Actor: keptSession,
+			Detail: RefusalDetail{AnswerID: "answer-1", Code: "REQUEST_PENDING", Stage: "pending"}},
+			KindRequestRefused, keptEnrollment, keptRequest, "", `{"answer_id":"answer-1","code":"REQUEST_PENDING","stage":"pending"}`},
+		{GrantReleaseRefused{EnrollmentID: keptEnrollment, RequestID: keptRequest, GrantID: keptGrant, Actor: keptSession,
+			Detail: RefusalDetail{AnswerID: "answer-2", Code: "GRANT_CHAIN_INVALID", Stage: "chain"}},
+			KindGrantReleaseRefused, keptEnrollment, keptRequest, keptGrant, `{"answer_id":"answer-2","code":"GRANT_CHAIN_INVALID","stage":"chain"}`},
+		{GrantReleaseRefused{EnrollmentID: keptEnrollment, Actor: keptSession,
+			Detail: RefusalDetail{Code: "NOT_YOURS", Stage: "owner"}},
+			KindGrantReleaseRefused, keptEnrollment, "", "", `{"answer_id":"","code":"NOT_YOURS","stage":"owner"}`},
+	} {
+		t.Run(string(c.kind)+"/"+c.detail, func(t *testing.T) {
+			row, err := c.event.Row()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.Kind != c.kind || row.EnrollmentID != c.enrollment || row.RequestID != c.request || row.GrantID != c.grant || row.Actor != keptSession || len(row.Times) != 0 {
+				t.Fatalf("refusal row columns: %+v", row)
+			}
+			holdsJSON(t, "the refusal's detail", row.Detail, c.detail)
+			projected, err := ProjectDetail(row.Kind, row.Detail)
+			if err != nil {
+				t.Fatal(err)
+			}
+			holdsJSON(t, "the refusal's projected detail", projected, c.detail)
+		})
+	}
+}
+
 // holdsJSON compares complete parsed JSON values, ignoring object key order and whitespace.
 // Missing keys, null, empty arrays, primitive types, number lexemes and array order remain distinct.
 func holdsJSON(t *testing.T, what string, got []byte, want string) {

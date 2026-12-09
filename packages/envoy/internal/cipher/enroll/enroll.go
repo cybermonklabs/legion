@@ -618,7 +618,7 @@ func (s *Service) IssueTokenLoginTx(ctx context.Context, tx pgx.Tx, login TokenL
 		uuid.New(), operator, login.Service, login.Host, login.Thumbprint, []byte(login.JWK), login.Subject, login.PodUID, login.Expires).Scan(&id); err != nil {
 		return uuid.Nil, err
 	}
-	if err := store.AppendAudit(ctx, tx, audit.TokenLogin{
+	if err := store.AppendAudit(ctx, tx, nil, audit.TokenLogin{
 		Actor: record.LauncherActor(id.String()), CredentialID: id.String(), Service: login.Service, Subject: login.Subject,
 		PodUID: login.PodUID, Operator: login.Operator, KeyThumbprint: login.Thumbprint,
 		Expires: login.Expires, TokenExpires: login.TokenExpires,
@@ -1076,7 +1076,7 @@ func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollm
 	if err != nil {
 		return Enrollment{}, false, err
 	}
-	if err := store.AppendAudit(ctx, tx, audit.EnrollmentCreated{
+	if err := store.AppendAudit(ctx, tx, nil, audit.EnrollmentCreated{
 		EnrollmentID: in.ID.String(), Actor: record.LauncherActor(cred.ID.String()), EnrollmentKind: in.Kind,
 		RuntimeID: in.RuntimeID, Thumbprint: in.Thumbprint, Slot: in.Slot, Claim: in.Claim,
 	}); err != nil {
@@ -1555,7 +1555,7 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 				return err
 			}
 		}
-		if err := store.AppendAudit(ctx, tx, auditAdoption(from.ID, in.ID, actor, from.Dormant, rule, grants, requests, withheld)); err != nil {
+		if err := store.AppendAudit(ctx, tx, nil, auditAdoption(from.ID, in.ID, actor, from.Dormant, rule, grants, requests, withheld)); err != nil {
 			return err
 		}
 	}
@@ -1588,7 +1588,7 @@ func moveHeld(ctx context.Context, tx pgx.Tx, from, to uuid.UUID, actor string, 
 	for i, grant := range moved {
 		events[i] = audit.GrantMoved{GrantID: grant, Actor: actor, From: from.String(), To: to.String()}
 	}
-	if err := store.AppendAudit(ctx, tx, events...); err != nil {
+	if err := store.AppendAudit(ctx, tx, nil, events...); err != nil {
 		return 0, 0, err
 	}
 	movedRequests, err := tx.Exec(ctx, `update requests set enrollment_id=$2,
@@ -1786,7 +1786,7 @@ func endEnrollment(ctx context.Context, tx pgx.Tx, id, actor string, kind audit.
 		// The end's own audit row, with the one fact that makes it different: nothing under it was
 		// revoked. An operator reading the trail of a session that moved sees which end left the
 		// session's grants standing and when the window on them started.
-		if err := store.AppendAudit(ctx, tx, audit.EnrollmentEnded{Kind: kind, EnrollmentID: id, Actor: actor, Reason: reason, Dormant: true}); err != nil {
+		if err := store.AppendAudit(ctx, tx, nil, audit.EnrollmentEnded{Kind: kind, EnrollmentID: id, Actor: actor, Reason: reason, Dormant: true}); err != nil {
 			return endedEnrollment{}, err
 		}
 		return endedEnrollment{Dormant: true}, nil
@@ -1809,7 +1809,7 @@ func endEnrollment(ctx context.Context, tx pgx.Tx, id, actor string, kind audit.
 	if err != nil {
 		return endedEnrollment{}, err
 	}
-	if err := store.AppendAudit(ctx, tx, audit.EnrollmentEnded{Kind: kind, EnrollmentID: id, Actor: actor, Reason: reason}); err != nil {
+	if err := store.AppendAudit(ctx, tx, nil, audit.EnrollmentEnded{Kind: kind, EnrollmentID: id, Actor: actor, Reason: reason}); err != nil {
 		return endedEnrollment{}, err
 	}
 	return endedEnrollment{GrantsRevoked: tag.RowsAffected(), RequestsCancelled: len(cancelled)}, nil
@@ -1853,7 +1853,7 @@ func handOver(ctx context.Context, tx pgx.Tx, id, owner, actor string, kind audi
 	if _, err := tx.Exec(ctx, `update enrollments set revoked_at=now(), dormant_since=null where id=$1`, id); err != nil {
 		return endedEnrollment{}, err
 	}
-	if err := store.AppendAudit(ctx, tx,
+	if err := store.AppendAudit(ctx, tx, nil,
 		auditAdoption(from, to, actor, false, audit.RuleClaim, grants, requests, 0),
 		audit.EnrollmentEnded{Kind: kind, EnrollmentID: id, Actor: actor, Reason: reason, HandedTo: to.String()},
 	); err != nil {
@@ -2891,7 +2891,7 @@ func (s *Service) RetireCredential(ctx context.Context, id, actor string) error 
 	if err := oauthstore.DeleteCredentialTokens(ctx, tx, id); err != nil {
 		return err
 	}
-	if err := store.AppendAudit(ctx, tx, audit.CredentialRetired{Actor: actor, CredentialID: id, Host: host, Service: service}); err != nil {
+	if err := store.AppendAudit(ctx, tx, nil, audit.CredentialRetired{Actor: actor, CredentialID: id, Host: host, Service: service}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -3067,7 +3067,7 @@ func endCredential(ctx context.Context, tx pgx.Tx, id, host string, service *str
 			return 0, err
 		}
 	}
-	if err := store.AppendAudit(ctx, tx, audit.CredentialRevoked{Actor: actor, CredentialID: id, Host: host, Service: service, Enrollments: ended}); err != nil {
+	if err := store.AppendAudit(ctx, tx, nil, audit.CredentialRevoked{Actor: actor, CredentialID: id, Host: host, Service: service, Enrollments: ended}); err != nil {
 		return 0, err
 	}
 	return tokens, nil

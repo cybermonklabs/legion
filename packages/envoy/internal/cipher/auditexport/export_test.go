@@ -79,7 +79,7 @@ func begin(t *testing.T, st *store.Store) pgx.Tx {
 // appendIn appends name's row in tx, as a release appends its rows in its own transaction.
 func appendIn(t *testing.T, tx pgx.Tx, name string) {
 	t.Helper()
-	if err := store.AppendAudit(context.Background(), tx, login(name)); err != nil {
+	if err := store.AppendAudit(context.Background(), tx, nil, login(name)); err != nil {
 		t.Fatalf("append %s: %v", name, err)
 	}
 }

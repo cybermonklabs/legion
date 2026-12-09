@@ -1296,7 +1296,7 @@ The broker evaluates every name
 (`packages/envoy/internal/cipher/requests/machine_state.go`):
 
 - A name the policy does not serve, even after the reread above, refuses the whole request with
-  `UNKNOWN_SECRET`, and nothing is recorded. A secret `agent-secrets secret create` made and has not
+  `UNKNOWN_SECRET` and records a `request.refused` audit row, but creates no request or grant. A secret `agent-secrets secret create` made and has not
   yet filled, in the ten minutes it waits for its value, refuses the request with `PENDING_VALUE`
   instead, which is not final: ask again once its owner has stored the value. A source asked for
   by its own name while a profile of another name uses it refuses the request with `403`
@@ -2729,7 +2729,12 @@ them, even where a later call's answer did not parse; a refused request carries 
 `service` for a service's login, and under `enrollments` the sessions the revoke ended) and
 `launcher_credential.token_login` (a service's token login: the `credential_id`, its `service`, the
 token's `subject`, the `pod_uid` the token is bound to when it is, the login's `key_thumbprint`,
-the credential's `expires_at` and the token's own `token_expires_at`). Each row names its actor:
+the credential's `expires_at` and the token's own `token_expires_at`), and `request.refused` and
+`grant.release_refused` (one row for each decided refusal of a session's `POST /v1/requests` or
+`POST /v1/grants/{id}/values` after its proof: the refusal's `code`, the `stage` that decided it
+and the `answer_id` of the broker's answer; a release's row names the grant only where the grant
+is the session's own, and a refusal the policy already records in `request.created` writes no
+second row). Each row names its actor:
 `human:<email>` for a decision a person made on the broker's approval page or a change Dispatch
 made for its signed-in person, `session:<enrollment id>` for
 a session's own, `launcher:<credential id>` for one
@@ -2750,6 +2755,23 @@ while the release reads or mints its values releases nothing and writes no `gran
 session, or the airlock's proxy, is answered `GRANT_NOT_LIVE`, and a GitHub token minted for it is
 given back, as for any release that fails. An end of the session that comes during that last
 check waits for it.
+
+A decided refusal of a session's request or release writes its row in the transaction that decides
+it. A request refused because one of its names is still pending cancels, in that same transaction,
+the requests signed for another broker address that the decision ended, and a release that ends
+its grant writes the end and its `grant.revoked` row there too. The airlock proxy's own ends, and
+the end of a live grant that a new request would have reused, stay transactions of their own. A
+definite refusal append or COMMIT failure rolls back the joint decision and returns no value or
+new grant. The private store API distinguishes `store.ErrAuditUnavailable` from a lost COMMIT
+reply, `store.ErrAuditOutcomeUnknown`. For the latter, the broker looks once for the exact
+refusal position, kind and answer id under the original request context, without replay.
+Only a visible match confirms durability; absence or a failed read proves no rollback, and even
+a confirmed row does not change the unknown response outcome.
+Both private audit errors currently reach the public handlers as HTTP 500 `INTERNAL`;
+canonical audit-error bodies and HTTP 503 mappings await wire integration.
+A session's release stages its new airlock placeholders and `proxy` delivery with `grant.used`.
+A definite failure rolls those new writes back, but a lost COMMIT reply may leave all of them
+committed even though the caller receives no values. Earlier or concurrent committed winners stay.
 
 A quarterly **access review** reads those rows over `GET /v1/grant-log`, the one route the caller
 name `access-review` reaches (`BROKER_API_ACCOUNTS`; the names `dispatch` and `listener` do not

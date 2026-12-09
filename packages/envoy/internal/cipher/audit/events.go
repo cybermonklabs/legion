@@ -360,3 +360,41 @@ func (e RequestJudged) Row() (Row, error) {
 	return row(keys{kind: KindRequestJudged, enrollmentID: e.EnrollmentID, requestID: e.RequestID, grantID: e.GrantID, actor: e.Actor},
 		[]Kind{KindRequestJudged}, e.Judged.redacted())
 }
+
+// RefusalDetail identifies the answer and the broker decision that refused it.
+// Code is opaque metadata from that decision's existing legacy code, not a second
+// wire-code inventory. A direct call without an answer recorder leaves AnswerID empty.
+type RefusalDetail struct {
+	AnswerID string `json:"answer_id" source:"broker"`
+	Code     string `json:"code" source:"broker"`
+	Stage    string `json:"stage" source:"broker"`
+}
+
+// RequestRefused records a decided credential request that wrote no new request.
+// RequestID, when present, is the caller's existing request that the decision read.
+type RequestRefused struct {
+	EnrollmentID string `source:"broker"`
+	RequestID    string `source:"broker"`
+	Actor        string `source:"broker"`
+	Detail       RefusalDetail
+}
+
+func (e RequestRefused) Row() (Row, error) {
+	return row(keys{kind: KindRequestRefused, enrollmentID: e.EnrollmentID, requestID: e.RequestID, actor: e.Actor},
+		[]Kind{KindRequestRefused}, e.Detail)
+}
+
+// GrantReleaseRefused records a decided credential-values refusal. A hidden or
+// foreign grant names only the caller's enrollment, never the other holder's rows.
+type GrantReleaseRefused struct {
+	EnrollmentID string `source:"broker"`
+	RequestID    string `source:"broker"`
+	GrantID      string `source:"broker"`
+	Actor        string `source:"broker"`
+	Detail       RefusalDetail
+}
+
+func (e GrantReleaseRefused) Row() (Row, error) {
+	return row(keys{kind: KindGrantReleaseRefused, enrollmentID: e.EnrollmentID, requestID: e.RequestID, grantID: e.GrantID, actor: e.Actor},
+		[]Kind{KindGrantReleaseRefused}, e.Detail)
+}

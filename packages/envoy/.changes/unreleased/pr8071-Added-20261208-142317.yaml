@@ -11,6 +11,15 @@ body: |
   A private binary cursor binds exact request times and event positions. Resume reconstructs
   and checks those positions from the immutable event instead of trusting saved parser state.
   Archive projection v1 remains inline-only, and no new HTTP paging mode is enabled.
+  Each decided refusal of a session's `POST /v1/requests` or `POST /v1/grants/{id}/values`
+  after its proof writes one `request.refused` or `grant.release_refused` audit row, holding the
+  refusal's `code`, `stage` and `answer_id`, in the transaction that decides it, with its grant
+  log line after the commit. A pending-request refusal's cancellations and a release's own grant
+  end commit with that row; airlock ends and the cleanup before a reused grant keep their own
+  transactions. A definite refusal append or commit failure changes nothing it decided and releases no
+  value or grant. A lost commit answer stays an unknown outcome: one exact-row read under the
+  request's own deadline, no retry, and a found row does not change that answer. A release's new
+  airlock placeholders and `proxy` delivery commit only with its `grant.used` row.
 time: 2026-12-08T14:23:17Z
 custom:
   Issue: pr8071

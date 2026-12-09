@@ -146,6 +146,7 @@ func TestEachExistingClassKeepsItsKey(t *testing.T) {
 			{ProjectStandingMissing(), "hashtextextended($1, 0)", []any{"project-standing:missing"}},
 			{StoretestTemplate(), "hashtext($1)", []any{"envoy broker storetest template"}},
 			{MigrationRunner(), "hashtextextended('cipher-migration-runner:', 0)", nil},
+			{AuditMark(), "hashtextextended('cipher-audit-mark:', 0)", nil},
 		}
 		seen := make(map[int64]string)
 		for _, row := range rows {

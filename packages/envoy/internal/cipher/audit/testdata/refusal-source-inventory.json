@@ -243,7 +243,7 @@
       "route": "Other API routes, including GET /v1/grant-log; no new rate limiter on either credential POST",
       "legacy": "RATE_LIMITED and other routes' existing refusal families",
       "stage": "limits or another route's authentication/input/decision, outside the new credential refusal-row boundary",
-      "site": "api/server.go:authenticate; api/limits.go:refuseAccountAddress, takeGrantLogPage and refuseWithRetryAfter; api/routes_table.go:routes; api/refusal_record_test.go",
+      "site": "api/server.go:authenticate; api/limits.go:refuseAccountAddress and refuseWithRetryAfter; api/handlers_grantlog.go:takeGrantLogPage; api/routes_table.go:routes; api/refusal_record_test.go",
       "inputs": "General account/address bucket or page-build bound, existing reread limits, other routes' own credentials and inputs. sessionAuth on the two target POSTs does not spend the accountAuth address bucket.",
       "current": "Existing 429 answers retain RATE_LIMITED, Retry-After and counts without a refusal line. Other writers retain their own line/count and typed domain records.",
       "required": "No request.refused or grant.release_refused on other routes, airlock or rate paths. Do not infer a reachable POST rate error or add a bucket from a copied universal code list. Canonical other-route/code exhaustiveness remains at task wire.",

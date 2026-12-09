@@ -820,10 +820,12 @@ func (s *Set) Withholds(r Requester, name string) bool {
 type notServed struct {
 	kind error
 	text string
+	code string
 }
 
-func (e *notServed) Error() string   { return e.text }
-func (e *notServed) Unwrap() []error { return []error{e.kind, ErrUnknownSecret} }
+func (e *notServed) Error() string       { return e.text }
+func (e *notServed) Unwrap() []error     { return []error{e.kind, ErrUnknownSecret} }
+func (e *notServed) RefusalCode() string { return e.code }
 
 // unservedError is Evaluate's error for name, which s does not serve: the refusal the profiles file
 // gives it, with its reason and detail; the profiles of name that s serves, to ask for in its
@@ -835,7 +837,7 @@ func (s *Set) unservedError(name string) error {
 		if refusal.Detail != "" {
 			why += " (" + refusal.Detail + ")"
 		}
-		return &notServed{kind: ErrProfileRefused, text: name + " " + ErrProfileRefused.Error() + ": " + why}
+		return &notServed{kind: ErrProfileRefused, text: name + " " + ErrProfileRefused.Error() + ": " + why, code: "PROFILE_REFUSED"}
 	}
 	profiles := s.ProfilesOf(name)
 	if len(profiles) == 0 {
@@ -851,5 +853,5 @@ func (s *Set) unservedError(name string) error {
 	if len(served) == 0 {
 		text = name + " " + ErrServedOnlyAsProfiles.Error() + ", and each of them is refused: " + strings.Join(profiles, ", ")
 	}
-	return &notServed{kind: ErrServedOnlyAsProfiles, text: text}
+	return &notServed{kind: ErrServedOnlyAsProfiles, text: text, code: "SERVED_ONLY_AS_PROFILES"}
 }

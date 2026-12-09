@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -343,10 +342,10 @@ func publicSourceInstant(at time.Time) bool {
 }
 
 func publicSourceTime(raw []byte) (time.Time, error) {
-	if len(raw) != 8 {
+	micros, ok := int64Value(raw)
+	if !ok {
 		return time.Time{}, errors.New("store: a public source timestamp has invalid width")
 	}
-	micros := int64(binary.BigEndian.Uint64(raw))
 	if micros < -62_167_219_200_000_000-postgresEpochMicros || micros > 253_402_300_799_999_999-postgresEpochMicros {
 		return time.Time{}, errors.New("store: a public source timestamp is outside years 0 to 9999")
 	}

@@ -11,7 +11,7 @@
  	"errors"
  	"fmt"
  	"io"
-@@ -50,7 +51,7 @@
+@@ -52,7 +53,7 @@
  	// byte, length word, column count and every column's length word and value. A payload piece
  	// of audit.MaxProjectionPayloadBytes fits it in binary with room to spare; in text, as hex, it
  	// would not.
@@ -20,13 +20,13 @@
  	// auditProjectionSegments is how many segments projection v1 has, audit.SegmentXactID through
  	// audit.SegmentFacts, each a count in the header row.
  	auditProjectionSegments = int(audit.SegmentFacts) + 1
-@@ -617,7 +618,13 @@
- // the operation's native cancellation before the rest of the answer is drained.
- func (f *projectionFill) fetchRaw(sql string, each func(int, [][]byte) error) (n int, err error) {
+@@ -674,7 +675,13 @@
+ 		types = publicEventColumnTypes[:]
+ 	}
  	f.sent++
 -	rows, err := f.tx.Query(f.statements, sql, pgx.QueryExecModeDescribeExec, pgx.QueryResultFormats{pgx.BinaryFormatCode})
 +	// Fault: the payload column arrives as text/hex bytea, about twice its bytes on the wire.
-+	formats := make(pgx.QueryResultFormats, auditProjectionColumns)
++	formats := make(pgx.QueryResultFormats, len(types))
 +	for i := range formats {
 +		formats[i] = pgx.BinaryFormatCode
 +	}
@@ -35,16 +35,16 @@
  	if err != nil {
  		return 0, err
  	}
-@@ -636,7 +643,7 @@
- 				return 0, fmt.Errorf("store: the projection cursor answers %d columns, want %d", len(fields), auditProjectionColumns)
+@@ -693,7 +700,7 @@
+ 				return 0, fmt.Errorf("store: the projection cursor answers %d columns, want %d", len(fields), len(types))
  			}
  			for i, field := range fields {
--				if field.DataTypeOID != auditProjectionColumnTypes[i] || field.Format != pgx.BinaryFormatCode {
-+				if field.DataTypeOID != auditProjectionColumnTypes[i] || field.Format != formats[i] {
- 					return 0, fmt.Errorf("store: the projection cursor's column %d is type %d in format %d, want type %d in binary", i, field.DataTypeOID, field.Format, auditProjectionColumnTypes[i])
+-				if field.DataTypeOID != types[i] || field.Format != pgx.BinaryFormatCode {
++				if field.DataTypeOID != types[i] || field.Format != formats[i] {
+ 					return 0, fmt.Errorf("store: the projection cursor's column %d is type %d in format %d, want type %d in binary", i, field.DataTypeOID, field.Format, types[i])
  				}
  			}
-@@ -645,6 +652,16 @@
+@@ -702,6 +709,16 @@
  		if size := encodedDataRowBytes(raw); size > maxAuditProjectionRowBytes {
  			return 0, fmt.Errorf("store: a projection native row encodes in %d bytes, over the %d-byte bound", size, maxAuditProjectionRowBytes)
  		}

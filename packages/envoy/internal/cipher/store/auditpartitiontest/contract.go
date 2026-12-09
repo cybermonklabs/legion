@@ -21,7 +21,7 @@ func RunEveryNamedPartitionIsProtected(t *testing.T) {
 	t.Run("support-1", func(t *testing.T) {
 		t.Run("physical-audit-and-backfill", runNamedPartitionProtection)
 		t.Run("audit_marks", func(t *testing.T) {
-			t.Skip("task marks: add audit_marks and prove serving SELECT, INSERT and DELETE, but no UPDATE or TRUNCATE, after conversion; DELETE must remain available for pruning, not inherit audit's blanket refusal")
+			t.Skip("task marks: audit_marks exists; prove serving SELECT, INSERT and DELETE, but no UPDATE or TRUNCATE, after conversion; DELETE must remain available for pruning, not inherit audit's blanket refusal")
 		})
 		t.Run("GiST-on-audit-and-every-physical-child", func(t *testing.T) {
 			t.Skip("task frozen-reader: require the support-1 GiST meaning (at, id, (id >> 32), (id & 4294967295::bigint)) on audit and every child, including the later-created month; support 2 must retain it too")

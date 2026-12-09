@@ -99,7 +99,7 @@ func TestRotationWaitsForAuditWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer early.Rollback(ctx)
-	if err := AppendAudit(ctx, early, loginEvent("early")); err != nil {
+	if err := AppendAudit(ctx, early, nil, loginEvent("early")); err != nil {
 		t.Fatal(err)
 	}
 	fresh := uuid.New()
@@ -120,7 +120,7 @@ func TestRotationWaitsForAuditWriters(t *testing.T) {
 	}
 	defer late.Rollback(ctx)
 	appended := make(chan error, 1)
-	go func() { appended <- AppendAudit(ctx, late, loginEvent("late")) }()
+	go func() { appended <- AppendAudit(ctx, late, nil, loginEvent("late")) }()
 	// The waiting statement is AppendAudit's own text, which matches itself as a LIKE pattern.
 	waitingBehind(t, watch, rotator, appendAudit)
 	select {
@@ -176,7 +176,7 @@ func TestARotationTimeoutChangesNoGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer holder.Rollback(ctx)
-	if err := AppendAudit(ctx, holder, loginEvent("holder")); err != nil {
+	if err := AppendAudit(ctx, holder, nil, loginEvent("holder")); err != nil {
 		t.Fatal(err)
 	}
 	started := time.Now()
@@ -300,7 +300,7 @@ func TestAnOldSnapshotCannotAppendIntoASealedGeneration(t *testing.T) {
 		t.Fatalf("rotate: %+v, %v", rotation, err)
 	}
 	for name, tx := range map[string]pgx.Tx{"repeatable": repeatable, "serializable": serializable} {
-		err := AppendAudit(ctx, tx, loginEvent(name))
+		err := AppendAudit(ctx, tx, nil, loginEvent(name))
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != "40001" {
 			t.Errorf("a %s read transaction from before the rotation appended with %v; want SQLSTATE 40001", name, err)
@@ -309,7 +309,7 @@ func TestAnOldSnapshotCannotAppendIntoASealedGeneration(t *testing.T) {
 		// refused append the commit only rolls back.
 		_ = tx.Commit(ctx)
 	}
-	if err := AppendAudit(ctx, committed, loginEvent("committed")); err != nil {
+	if err := AppendAudit(ctx, committed, nil, loginEvent("committed")); err != nil {
 		t.Fatal(err)
 	}
 	if err := committed.Commit(ctx); err != nil {

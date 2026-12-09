@@ -106,7 +106,7 @@ Ordinary starts and release captures clear inherited overrides.
 Capacity rigs append their explicit override last, never to a whole mode's environment.
 
 `writer` drives the independent catalog in `internal/cipher/store/audit_writer_test.go`.
-It covers all 18 kinds and every declared call-site/detail variant through real HTTP, CLI and broker-command flows.
+It covers every catalogued kind and every declared call-site/detail variant through real HTTP, CLI and broker-command flows.
 Each captured row records the site its flow names and every catalog variant it claims.
 `writer-catalog` fails a head row that claims no variant, by its case, and a variant that no real row of a finished run claims.
 It checks decision atomicity with a deferred COMMIT failure.
@@ -195,6 +195,7 @@ Redacting the stored request reason must fail `authority-unchanged`.
 `facts` (check `c-frozen-facts`) runs every producer of the writer catalog on the expanded schema.
 An AFTER INSERT trigger evaluates the preceding grant-log join inside each broker transaction, at each append point.
 Each stored facts value must equal that join, including handover events before and after the enrollment changes in the same transaction.
+Coverage requires every catalogued kind, including `request.refused` and `grant.release_refused`, observed after the real refusal flows.
 Later changes to requests, request secrets, enrollments and launcher credentials must not change stored facts.
 Keyless credential kinds store `{}`, and a failed COMMIT leaves no facts.
 With the pinned previous broker still serving, the real `migrate` command keeps the old relation, tuples and enabled append-only trigger.
@@ -218,8 +219,9 @@ The archive's v1 bytes do not change.
 Before and after backfill, the pinned previous broker returns equal page and tail answers.
 Each first page has 1000 events in numeric ID order.
 Its returned cursor selects the tail of three events.
-The tested broker refuses the pre-backfill page with HTTP 500 `AUDIT_FACTS_MISSING`.
-The response contains only `code` and `error`, with no events, `part` or other success fields.
+The `backfill-reader-contract` assertion requires the tested broker's pre-backfill page to return HTTP 500 `AUDIT_FACTS_MISSING`.
+This canonical code still awaits wire integration; the assertion is a future requirement, not a runtime pass.
+Its response must contain only `code` and `error`, with no events, `part` or other success fields.
 After backfill, the tested broker uses the same cap, numeric cursor/order and tail of three.
 After the live-domain changes, it repeats the complete post-backfill response byte for byte, including frozen provenance.
 A restricted fixture login with the serving rights is refused the side-table INSERT with SQLSTATE 42501, and a wrong passfile is refused at sign-in.

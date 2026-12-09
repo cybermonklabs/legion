@@ -55,6 +55,8 @@ const (
 	KindRequestDenied          Kind = "request.denied"
 	KindRequestCancelled       Kind = "request.cancelled"
 	KindRequestExpired         Kind = "request.expired"
+	KindRequestRefused         Kind = "request.refused"
+	KindGrantReleaseRefused    Kind = "grant.release_refused"
 )
 
 // Event is one audit row the broker writes. The list of types is closed: only this package's
@@ -67,19 +69,21 @@ type Event interface {
 	isEvent()
 }
 
-func (TokenLogin) isEvent()        {}
-func (CredentialRetired) isEvent() {}
-func (CredentialRevoked) isEvent() {}
-func (EnrollmentCreated) isEvent() {}
-func (EnrollmentAdopted) isEvent() {}
-func (EnrollmentEnded) isEvent()   {}
-func (GrantMoved) isEvent()        {}
-func (GrantEnded) isEvent()        {}
-func (GrantUsed) isEvent()         {}
-func (RequestCreated) isEvent()    {}
-func (RequestEnded) isEvent()      {}
-func (RequestDecided) isEvent()    {}
-func (RequestJudged) isEvent()     {}
+func (TokenLogin) isEvent()          {}
+func (CredentialRetired) isEvent()   {}
+func (CredentialRevoked) isEvent()   {}
+func (EnrollmentCreated) isEvent()   {}
+func (EnrollmentAdopted) isEvent()   {}
+func (EnrollmentEnded) isEvent()     {}
+func (GrantMoved) isEvent()          {}
+func (GrantEnded) isEvent()          {}
+func (GrantUsed) isEvent()           {}
+func (RequestCreated) isEvent()      {}
+func (RequestEnded) isEvent()        {}
+func (RequestDecided) isEvent()      {}
+func (RequestJudged) isEvent()       {}
+func (RequestRefused) isEvent()      {}
+func (GrantReleaseRefused) isEvent() {}
 
 // Row is one audit row as store.AppendAudit inserts it. An empty EnrollmentID, RequestID or
 // GrantID leaves that column null.

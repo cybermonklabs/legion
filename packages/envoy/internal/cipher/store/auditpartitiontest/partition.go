@@ -333,7 +333,7 @@ func appendTokenLogin(t *testing.T, ctx context.Context, st *store.Store) writte
 	}
 	defer tx.Rollback(ctx)
 	now := time.Now()
-	if err := store.AppendAudit(ctx, tx, audit.TokenLogin{
+	if err := store.AppendAudit(ctx, tx, nil, audit.TokenLogin{
 		Actor: "launcher:" + credential, CredentialID: credential, Service: "example-service",
 		Subject: "system:serviceaccount:demo:runner", KeyThumbprint: "tp-" + credential,
 		Expires: now.Add(time.Hour), TokenExpires: now.Add(10 * time.Minute),

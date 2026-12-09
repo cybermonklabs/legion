@@ -22,8 +22,13 @@ const (
 		a.source_generation::text, coalesce(a.facts, b.facts), b.frozen_at,
 		a.facts is null and b.audit_id is null, a.detail
 	from audit a
-	left join audit_facts_backfill b on a.facts is null
-		and (b.source_generation, b.audit_id, b.at) = (a.source_generation, a.id, a.at)
+	left join lateral (
+		select b.facts, b.frozen_at, b.audit_id
+		from audit_facts_backfill b
+		where a.facts is null
+			and (b.source_generation, b.audit_id, b.at) = (a.source_generation, a.id, a.at)
+		offset 0
+	) b on true
 	where a.at >= $1 and a.at < $2 and a.id > $3
 	order by a.id
 	limit $4`

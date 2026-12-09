@@ -138,6 +138,7 @@ go_test(
         "project_repositories_test.go",
         "r9_answer_test.go",
         "redact_record_test.go",
+        "refusal_audit_test.go",
         "refusal_record_test.go",
         "release_command_test.go",
         "renew_liveness_test.go",
@@ -174,7 +175,9 @@ go_test(
         "-test.skip",
         anchored(["TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"]),
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/cipher/audit:testdata/refusal-source-inventory.json",
+    ],  # keep
     embed = [":api"],
     # The database skip counter's harness compiles this package's tests (go_srcs of
     # //packages/envoy/scripts:database_skips_go_srcs).

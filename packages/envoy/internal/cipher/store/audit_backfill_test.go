@@ -442,7 +442,7 @@ func TestBackfillIncludesRolloutRowsWithTransactionIDs(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		if err := AppendAudit(ctx, tx, loginEvent("rollout"),
+		if err := AppendAudit(ctx, tx, nil, loginEvent("rollout"),
 			audit.EnrollmentCreated{EnrollmentID: src.enrollment, Actor: "broker", EnrollmentKind: "pod", RuntimeID: "pod-uid-1"}); err != nil {
 			t.Fatal(err)
 		}
