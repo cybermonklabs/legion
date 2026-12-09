@@ -11,6 +11,7 @@ go_library(
         "staging.go",
         "store.go",
         "tested_bases.go",
+        "tree_checks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore",
     visibility = ["//packages/envoy:__subpackages__"],

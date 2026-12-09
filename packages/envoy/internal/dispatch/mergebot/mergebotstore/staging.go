@@ -78,23 +78,3 @@ func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time
 func (s *Store) RecordFirstFailure(ctx context.Context, repo string, id uuid.UUID, run int64, attempt int, started time.Time) (mergebot.FailureContext, error) {
 	return mergebot.FailureContext{}, errStagingNotBuilt
 }
-
-func (s *Store) NewMergeGroups(ctx context.Context, repo string, limit int) ([]mergebot.MergeGroup, error) {
-	return nil, errStagingNotBuilt
-}
-
-func (s *Store) StartTreeCheck(ctx context.Context, c mergebot.TreeCheck) (bool, error) {
-	return false, errStagingNotBuilt
-}
-
-func (s *Store) UnfinishedTreeChecks(ctx context.Context, repo string, limit int) ([]mergebot.TreeCheck, time.Time, error) {
-	return nil, time.Time{}, errStagingNotBuilt
-}
-
-func (s *Store) AdvanceTreeCheck(ctx context.Context, repo string, id uuid.UUID, from mergebot.TreeCheckState, to mergebot.TreeCheck) (bool, error) {
-	return false, errStagingNotBuilt
-}
-
-func (s *Store) QueueReadHolding(ctx context.Context, repo, groupSHA string) (mergebot.QueueRead, bool, error) {
-	return mergebot.QueueRead{}, false, errStagingNotBuilt
-}

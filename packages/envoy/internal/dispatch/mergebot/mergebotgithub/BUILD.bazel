@@ -4,6 +4,7 @@ go_library(
     name = "mergebotgithub",
     srcs = [
         "completed_attempts.go",
+        "land_writes.go",
         "reads.go",
         "removal_event.go",
         "staging_reads.go",
@@ -27,6 +28,7 @@ go_test(
         "audit_reads_test.go",
         "completed_attempts_test.go",
         "job_conclusions_test.go",
+        "land_writes_test.go",
         "reads_test.go",
         "removal_event_test.go",
         "unreadable_artifact_test.go",
