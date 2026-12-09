@@ -119,13 +119,14 @@ itest_service(
     visibility = ["//visibility:public"],
 )
 
-# The server of the pg_stat tests, with pg_stat_statements preloaded and 200 connections, as
-# ci-job-envoy-go.yaml's pg_stat job service starts.
+# The server of the pg_stat tests, with pg_stat_statements and pg_textsearch preloaded and 200
+# connections, as ci-job-envoy-go.yaml's pg_stat job service starts. An explicit preload replaces
+# pg_server.sh's own, so it names both.
 itest_service(
     name = "server_pg_stat",
     args = [
         "-c",
-        "shared_preload_libraries=pg_stat_statements",
+        "shared_preload_libraries=pg_stat_statements,pg_textsearch",
         "-c",
         "max_connections=200",
     ],

@@ -57,7 +57,7 @@ type pgDiskRig struct {
 }
 
 // pgDiskPostgresEnv names the runfiles path of the pinned PostgreSQL 18's bin/postgres, with
-// pgvector merged into its tree, which launcher_test's BUILD.bazel gives as
+// pgvector and pg_textsearch merged into its tree, which launcher_test's BUILD.bazel gives as
 // $(rlocationpath //bazel/postgres:bin_postgres), with that tree (//bazel/postgres:postgres),
 // checked by its archives' sha256, in its data. Under bazel test the rig serves its cluster from it.
 const pgDiskPostgresEnv = "LAUNCHER_TEST_POSTGRES"

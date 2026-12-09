@@ -240,7 +240,7 @@ These tests need neither Docker nor a running nats-server.
 The two NATS image health checks in `packages/envoy/infra/core` and the smoke and host stacks are exceptions.
 Tests that need Postgres read its address from the environment (`LEGION_TEST_PG_DSN` for the daemon's).
 
-Under Bazel that Postgres is the target's own: `//bazel/postgres:server`, the checksum-pinned PostgreSQL 18.7 with pgvector of `bazel/postgres`.
+Under Bazel that Postgres is the target's own: `//bazel/postgres:server`, the checksum-pinned PostgreSQL 18.7 with pgvector and `pg_textsearch` 1.5.1 of `bazel/postgres`.
 The target starts it through its `services`, unless `bazel/go/services-kept.txt` keeps the target on its CI job's server.
 Retained CI servers use the pgvector-textsearch row of `.github/ci-images.yaml`: PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.5.1 preloaded.
 [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names) describes both routes.

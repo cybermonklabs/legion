@@ -4,14 +4,14 @@
 #
 # Its settings are CI's job services' (.github/scripts/postgres-service-settings.sh) and their
 # image's defaults: the superuser postgres with the password ci, scram-sha-256 over TCP, UTF8 with
-# the locale en_US.utf8, no fsync, full-page writes or synchronous commit, 1015 connections and 10
-# prepared transactions. So a test moved off the job's server meets the server it met there. The
-# server listens on no Unix socket: a socket's path must fit in 108 bytes, and Bazel's
-# $TEST_TMPDIR is longer than that inside a sandbox.
+# the locale en_US.utf8, no fsync, full-page writes or synchronous commit, 1030 connections, 10
+# prepared transactions and pg_textsearch preloaded. So a test moved off the job's server meets the
+# server it met there. The server listens on no Unix socket: a socket's path must fit in 108 bytes,
+# and Bazel's $TEST_TMPDIR is longer than that inside a sandbox.
 #
 # Usage: PORT=<port> POSTGRES=<runfiles path of the archive's bin/postgres> pg_server.sh [option...]
 #   Each option goes on postgres' command line after the settings above, and a later -c wins
-#   (server_pg_stat's -c shared_preload_libraries=pg_stat_statements -c max_connections=200).
+#   (server_pg_stat's -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c max_connections=200).
 #   initdb and pg_isready are the files beside bin/postgres. The runfiles are $RUNFILES_DIR's, which
 #   svcinit sets, else $TEST_SRCDIR's.
 #
@@ -83,5 +83,5 @@ printf '%s %s\n' "$server" "$started" >"$data.started"
 exec "$bin/postgres" -D "$data" -p "$PORT" \
   -c listen_addresses=127.0.0.1 -c unix_socket_directories= \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off \
-  -c max_connections=1015 -c max_prepared_transactions=10 \
+  -c max_connections=1030 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
   "$@" >>"$log" 2>&1

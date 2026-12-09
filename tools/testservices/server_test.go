@@ -133,9 +133,9 @@ func TestTheURLNamesTheAssignedPort(t *testing.T) {
 }
 
 // Each extension a migration or a test of the repository creates or loads is in the merged tree:
-// vector from conda-forge's pgvector, and btree_gin, pgcrypto, pg_stat_statements and
-// auto_explain from the archive. Every statement runs in a transaction that is rolled back, so
-// the server is left as it was.
+// vector from conda-forge's pgvector, pg_textsearch from PGDG's package, and btree_gin, pgcrypto,
+// pg_stat_statements and auto_explain from the archive. Every statement runs in a transaction that
+// is rolled back, so the server is left as it was.
 func TestTheServerHasItsExtensions(t *testing.T) {
 	conn := connect(t, "LEGION_TEST_PG_DSN")
 	tx, err := conn.Begin(t.Context())
@@ -149,6 +149,7 @@ func TestTheServerHasItsExtensions(t *testing.T) {
 		"create extension btree_gin version '1.0'",
 		"create extension pgcrypto",
 		"create extension pg_stat_statements",
+		"create extension pg_textsearch",
 	} {
 		if _, err := tx.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
@@ -185,6 +186,28 @@ func TestTheServerHasItsExtensions(t *testing.T) {
 	if distance != 1 {
 		t.Errorf("the distance of [1,2,3] and [1,2,4] is %v, want 1", distance)
 	}
+	// pg_textsearch.so answers too: it is the 1.5.1 the CI image preloads, and a bm25 index ranks
+	// the row that holds the term first.
+	if versions["pg_textsearch"] != "1.5.1" {
+		t.Errorf("pg_extension holds pg_textsearch at version %q, want 1.5.1", versions["pg_textsearch"])
+	}
+	for _, statement := range []string{
+		"create table testservices_bm25 (body text)",
+		"insert into testservices_bm25 values ('a database'), ('a storm')",
+		"create index testservices_bm25_idx on testservices_bm25 using bm25 (body) with (text_config = 'english')",
+	} {
+		if _, err := tx.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	var ranked string
+	if err := tx.QueryRow(t.Context(),
+		"select body from testservices_bm25 order by body <@> to_bm25query('database', 'testservices_bm25_idx') limit 1").Scan(&ranked); err != nil {
+		t.Fatalf("rank by bm25: %v", err)
+	}
+	if ranked != "a database" {
+		t.Errorf("the bm25 rank of the term \"database\" puts %q first, want \"a database\"", ranked)
+	}
 	if _, err := tx.Exec(t.Context(), "load 'auto_explain'"); err != nil {
 		t.Errorf("load 'auto_explain': %v", err)
 	}
@@ -205,7 +228,8 @@ func TestTheServerHasTheJobServicesSettings(t *testing.T) {
 		"fsync":                     "off",
 		"full_page_writes":          "off",
 		"synchronous_commit":        "off",
-		"max_connections":           "1015",
+		"max_connections":           "1030",
+		"shared_preload_libraries":  "pg_textsearch",
 		"max_prepared_transactions": "10",
 	} {
 		var got string
@@ -262,9 +286,9 @@ func TestTheServerHasTheJobServicesSettings(t *testing.T) {
 	scramLogin(t, conn)
 }
 
-// The server started with pg_stat_statements preloaded and 200 connections, as the job service of
-// ci-job-envoy-go.yaml's pg_stat steps starts: pg_stat_statements' view answers only where the
-// library was preloaded.
+// The server started with pg_stat_statements and pg_textsearch preloaded and 200 connections, as the
+// job service of ci-job-envoy-go.yaml's pg_stat steps starts: pg_stat_statements' view answers only
+// where the library was preloaded, and an explicit preload list replaces the default one.
 func TestThePgStatServerPreloadsPgStatStatements(t *testing.T) {
 	conn := connect(t, "DISPATCH_PG_STAT_DATABASE_URL")
 	var preload, connections string
@@ -273,8 +297,10 @@ func TestThePgStatServerPreloadsPgStatStatements(t *testing.T) {
 		Scan(&preload, &connections); err != nil {
 		t.Fatalf("read shared_preload_libraries and max_connections: %v", err)
 	}
-	if !strings.Contains(preload, "pg_stat_statements") {
-		t.Errorf("shared_preload_libraries is %q, want it to hold pg_stat_statements", preload)
+	for _, library := range []string{"pg_stat_statements", "pg_textsearch"} {
+		if !strings.Contains(preload, library) {
+			t.Errorf("shared_preload_libraries is %q, want it to hold %s", preload, library)
+		}
 	}
 	if connections != "200" {
 		t.Errorf("max_connections is %q, want 200", connections)
