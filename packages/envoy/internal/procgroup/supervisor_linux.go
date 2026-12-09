@@ -28,12 +28,12 @@ const selfExe = "/proc/self/exe"
 // (procAttr), and the supervisor kills the whole group: the child, whatever the child started in
 // it, and itself. The child alone cannot be trusted with that signal: the kernel clears it at the
 // exec of a setuid or file-capability launcher, such as a snap install's /snap/bin/gcloud
-// (snap-confine), and such a child ran on until it ended by itself; the supervisor, this same
-// binary, is neither. The child still carries a parent-death signal of its own, SIGKILL, which
-// reaches it when the supervisor ends, so a child that a launcher moves into a session or process
-// group of its own (setsid, setpgid) without a fork ends too, unless that launcher's exec also
-// clears the signal. The group is the supervisor's, so the kills at the end of the context, at a
-// signal the parent handles and after the wait (Kill, KillLeft) reach the child as before.
+// (snap-confine); the supervisor, this same binary, is neither. The child still carries a
+// parent-death signal of its own, SIGKILL, which reaches it when the supervisor ends, so a child
+// that a launcher moves into a session or process group of its own (setsid, setpgid) without a
+// fork ends too, unless that launcher's exec also clears the signal. The group is the
+// supervisor's, so the kills at the end of the context, at a signal the parent handles and after
+// the wait (Kill, KillLeft) reach the child.
 // cmd.Path becomes selfExe, and cmd.Args carry the supervisor prefix followed by the child's
 // original arguments. cmd.Env stays unchanged: exec.Cmd inherits the environment when it is nil.
 // It leaves cmd as it is, and reports false, for a child that cannot be found (cmd.Err, which Start

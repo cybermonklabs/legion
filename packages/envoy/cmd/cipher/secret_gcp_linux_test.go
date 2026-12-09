@@ -48,8 +48,8 @@ const gcloudSignInDeadline = "AGENT_SECRETS_GCLOUD_DEADLINE"
 //     exec of a setuid or file-capability launcher does (gcloudLauncherInit);
 //   - gcloudThroughCapability: through the launcher gcloudCapabilityLauncher names, a copy of
 //     /bin/sh that carries a file capability, whose exec the kernel clears the signal at;
-//   - gcloudThroughSnap: through snap's own launcher, `snap run` (snap-confine), where a snap
-//     install of gcloud is there to run it;
+//   - gcloudThroughSnap: through snap's own launcher, `snap run` (snap-confine), where the
+//     google-cloud-cli snap is installed to run it;
 //   - gcloudSetpgid and gcloudSetsid: through a launcher that moves it into a process group or a
 //     session of its own, without a fork, before it execs (gcloudLauncherInit).
 const gcloudLauncher = "AGENT_SECRETS_GCLOUD_LAUNCHER"
@@ -67,8 +67,13 @@ const (
 // own pid to.
 const gcloudPidName = "gcloud.pid"
 
-// gcloudSnapLauncher is snap's gcloud launcher; gcloudThroughSnap runs `snap run` for its snap.
-const gcloudSnapLauncher = "/snap/bin/gcloud"
+// gcloudSnapApp is the google-cloud-cli snap's gcloud app, which gcloudThroughSnap runs with
+// `snap run`; gcloudSnapLauncher is the launcher snapd makes for that app, which the row's skip
+// looks for, so the skip and the run name one snap.
+const (
+	gcloudSnapApp      = "google-cloud-cli.gcloud"
+	gcloudSnapLauncher = "/snap/bin/" + gcloudSnapApp
+)
 
 // gcloudCapabilityLauncher is the variable that names a copy of /bin/sh carrying a file
 // capability that this test process does not hold, for gcloudThroughCapability. Giving a file a
@@ -90,7 +95,7 @@ func gcloudStubLast(t *testing.T, launcher, pidFile string) string {
 	case gcloudThroughCapability:
 		return "echo $$ >" + shellword.Word(pidFile) + "\nexec " + shellword.Word(os.Getenv(gcloudCapabilityLauncher)) + " -c 'exec sleep 3600'"
 	case gcloudThroughSnap:
-		return "exec snap run --shell google-cloud-cli.gcloud -c " + shellword.Word("echo $$ >"+shellword.Word(pidFile)+"; exec sleep 3600")
+		return "exec snap run --shell " + shellword.Word(gcloudSnapApp) + " -c " + shellword.Word("echo $$ >"+shellword.Word(pidFile)+"; exec sleep 3600")
 	case gcloudClearsDeathSignal, gcloudSetpgid, gcloudSetsid:
 		return gcloudLauncherInit + "=" + launcher + " " + gcloudStubPidFile + "=" + shellword.Word(pidFile) + " exec " + shellword.Word(os.Args[0]) + " -test.run='^$'"
 	}
@@ -355,9 +360,9 @@ func TestGcloudSignInEndedByASignalKillsGcloudsChild(t *testing.T) {
 // carrying that signal itself would survive: gcloudClearsDeathSignal clears it as a setuid or
 // file-capability launcher's exec does, and gcloudThroughCapability runs through a launcher that
 // carries a file capability where a run gives one, skipping where it does not; gcloudThroughSnap
-// runs through snap's own launcher where a snap install of gcloud is there, skipping where it is
-// not; gcloudSetpgid and gcloudSetsid move into a process group and a session of their own, which
-// a kill of the group alone does not reach.
+// runs through snap's own launcher where the google-cloud-cli snap is installed, skipping where it
+// is not; gcloudSetpgid and gcloudSetsid move into a process group and a session of their own,
+// which a kill of the group alone does not reach.
 func TestGcloudEndsWhenAgentSecretsIsKilled(t *testing.T) {
 	t.Parallel()
 	t.Run("gcloud execs", func(t *testing.T) {
@@ -382,7 +387,7 @@ func TestGcloudEndsWhenAgentSecretsIsKilled(t *testing.T) {
 	t.Run("snap's launcher", func(t *testing.T) {
 		t.Parallel()
 		if _, err := os.Stat(gcloudSnapLauncher); err != nil {
-			t.Skipf("no snap install of gcloud here (%v)", err)
+			t.Skipf("the google-cloud-cli snap is not installed here (%v)", err)
 		}
 		requireGcloudEndsWithAgentSecrets(t, gcloudThroughSnap)
 	})
