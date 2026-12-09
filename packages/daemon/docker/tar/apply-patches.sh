@@ -29,23 +29,26 @@ set -eu
 LC_ALL=C
 export LC_ALL
 
-# patch_header FILE [PREFIX]: the lines of FILE before its first line that starts with `--- `,
-# `diff ` or `Index: `, each after PREFIX.
+# patch_header FILE: the lines of FILE before its first line that starts with `--- `, `diff ` or
+# `Index: `.
 patch_header() {
-  awk -v prefix="${2-}" '/^(--- |diff |Index: )/ { exit } { print prefix $0 }' "$1"
+  awk '/^(--- |diff |Index: )/ { exit } { print }' "$1"
 }
 
 # check_header FILE: returns 0 when the header of FILE is valid. Otherwise it prints, on stderr,
 # the file and the part of the rule that its header breaks, and returns 1.
-# One awk reads the header, which ends where patch_header ends it, and prints the first of the two
-# rules it breaks, or valid; any other output, such as none from an awk that cannot read FILE,
-# counts as no text. `[ \t\n\v\f\r]` is the C locale's [[:space:]], and a CVE id's digits are
-# written out rather than as an interval, a form that every awk reads the same way.
+# One awk reads the header, which ends where patch_header ends it. It prints the first of the two
+# rules that the header breaks, or valid. Any other output, such as none from an awk that cannot
+# read FILE, counts as no text. `[ \t\n\v\f\r]` is the C locale's [[:space:]]. A CVE id's digits
+# are written out, so the pattern needs no interval expression.
 check_header() {
   rule="a header needs a Description: or Subject: line with text, and an 'Origin: upstream, https://...' line, a CVE-<year>-<number> id, or a Bug: or Bug-<Vendor>: line with an https:// address"
   case $(awk '
     /^(--- |diff |Index: )/ { exit }
-    # A NUL byte does not count: each rule reads the line with its NUL bytes removed.
+    # Each rule reads a line as a $(patch_header FILE) capture holds it.
+    # dash and BusyBox ash drop each NUL byte from the output that $(...) captures.
+    # mawk 1.3.4 keeps each NUL byte in a line, so this gsub removes each one.
+    # BusyBox awk ends a line at a NUL byte, as at a newline, so this gsub finds no NUL to remove.
     { gsub(/\0/, "") }
     /^(Description|Subject):[ \t\n\v\f\r]*[^ \t\n\v\f\r]/ { text = 1 }
     /^Origin:[ \t\n\v\f\r]*upstream,[ \t\n\v\f\r]*https:\/\/[^ \t\n\v\f\r]/ { source = 1 }
@@ -65,10 +68,9 @@ check_header() {
   esac
 }
 
-# print_header FILE: the header of FILE, each line indented. It returns 0 even when awk cannot
-# read FILE: check_header or apply_patch, which read FILE next, refuse it.
+# print_header FILE: the header of FILE, each line indented.
 print_header() {
-  patch_header "$1" '    ' || :
+  patch_header "$1" | sed 's/^/    /'
 }
 
 # apply_patch FILE LEVEL: FILE applied to the source tree with -pLEVEL and no fuzz, or exit 1.
