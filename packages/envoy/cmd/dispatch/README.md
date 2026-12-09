@@ -2640,8 +2640,8 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
 
   1. Before the write forks, every member that holds the room stores its updates, so the write sees what a person on another process typed.
 
-  2. Before the commit, the lost-edit check has every member share its room's unstored updates and its connected people.
-     `409 EDIT_LOST_TO_CONCURRENT_CHANGE` names the people connected on this process and on every member that answered.
+  2. Before the commit, the lost-edit check has every member share its room's unstored updates and its connected actors.
+     `409 EDIT_LOST_TO_CONCURRENT_CHANGE` names the actors connected on this process and on every member that answered.
 
   3. After the commit, every member that holds the room stores its updates again, and `lost_ops` is judged on the document at the stored head.
 

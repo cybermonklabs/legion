@@ -408,6 +408,62 @@ func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *tes
 	}
 }
 
+// A reject inserts no text of its own, so it has nothing a concurrent change could take, even
+// where it joins the blocks an insert split: its update then writes the joined paragraph's text
+// again, under the write's client ID. A browser that deletes those paragraphs before the reject's
+// version is rendered removes that text with them, and the version is still taken: the reject is
+// not refused as lost.
+func TestARejectThatJoinsBlocksIsNotRefusedWhenAConcurrentChangeRemovesThem(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Intro paragraph.\n\nHelloQQ\n\nZZ world.\n")
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the document's room: %v", err)
+	}
+	// The insert's two runs meet across the paragraph boundary it made, so its reject joins the
+	// paragraphs again.
+	for _, run := range []string{"QQ", "ZZ"} {
+		browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", run, testInsertMarkAttrs("ins", "user:bob"))
+	}
+	browser := model.Actor{Kind: "user", ID: "alice"}
+	service.addConnection(artifactID, service.nextConnection.Add(1), browser)
+
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the reject's transaction: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
+	if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
+		t.Fatalf("lock document owner: %v", err)
+	}
+	joined, ledger := service.Join(ctx, tx)
+	testcleanup.Add(t, ledger.Discard)
+	if err := service.RejectSuggestion(joined, artifactID, "ins", lostEditAgent); err != nil {
+		t.Fatalf("reject the suggestion: %v", err)
+	}
+	if text, err := service.Text(joined, artifactID); err != nil || text != "Intro paragraph.\n\nHello world.\n" {
+		t.Fatalf("the reject's document = %q, %v; want the two paragraphs joined again", text, err)
+	}
+	// The browser deletes, in the room, both paragraphs the insert split, which takes every
+	// character of the joined paragraph whichever of them the reject's update wrote it into.
+	if err := browserStyleWrite(service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+		return withoutTopLevelBlock("ZZ world.")(withoutTopLevelBlock("HelloQQ")(tree))
+	}, make(chan struct{})); err != nil {
+		t.Fatalf("browser write: %v", err)
+	}
+
+	_, err = service.SnapshotVersion(joined, artifactID, lostEditAgent)
+	var lost *ErrEditLost
+	if errors.As(err, &lost) {
+		t.Fatalf("snapshot after the concurrent change = %v, want the reject's version taken: a reject inserts no text to lose", err)
+	}
+	if err != nil {
+		t.Fatalf("snapshot after the concurrent change: %v", err)
+	}
+}
+
 // A batch of several operations names the ones that went, not the batch: the refusal is
 // all-or-nothing, but the caller has to know which of its operations the document lost.
 func TestABatchNamesOnlyTheOperationsWhoseTextWentMissing(t *testing.T) {

@@ -400,13 +400,21 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			})
 		}
 		// A reject is not checked: it removes the text a browser insert added, which gives back
-		// the document the insert started from.
+		// the document the insert started from, and inserts no text of its own. A removal that
+		// joins the blocks an insert split has pmdoc.Update write the joined block's existing
+		// text again under this write's client ID, so the update runs without
+		// recordInsertedText, which would take that text for the reject's own and refuse the
+		// reject's version when a concurrent change removes it.
 		if !accept {
 			next, err := rejectedInsert(tree, id)
 			if err != nil {
 				return err
 			}
-			return write(next)
+			var updateErr error
+			transact(func(txn *crdt.Transaction) {
+				updateErr = pmdoc.Update(txn, fragment, next)
+			})
+			return updateErr
 		}
 
 		// A suggestion's text reaches the document with line feeds alone (pmdoc.LineFeeds). It is

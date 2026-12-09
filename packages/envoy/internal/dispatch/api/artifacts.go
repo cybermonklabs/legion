@@ -2285,9 +2285,10 @@ func participantsOrEmpty(participants []model.Actor) []model.Actor {
 // would then read as hidden, one the reader sees too. A lost edit commits nothing, so this ends
 // the transaction as the handler's return would, and the deferred Discard and Rollback after it
 // find nothing left. A lost edit is refused only at a version capture (docs' captureWrite, under
-// SnapshotVersion and NamedVersion), so this is called after each capture the API makes of a write
-// that inserted text: applyEdits' two, for the edits routes, and the suggestion accept's named
-// version (commentActionAs).
+// SnapshotVersion, SettleVersion and NamedVersion), and only ApplyOps and AcceptSuggestion arm the
+// loss check it refuses on, so this is called after each capture the API makes that follows one of
+// those two writes: applyEdits' two (NamedVersion and SnapshotVersion), for the edits routes, and
+// the suggestion accept's named version (commentActionAs).
 func endBeforeLostEditRefusal(ctx context.Context, err error, tx pgx.Tx, ledger *docs.Ledger) {
 	if _, lost := errors.AsType[*docs.ErrEditLost](err); lost {
 		ledger.Discard()
