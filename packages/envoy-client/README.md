@@ -22,6 +22,16 @@ An explicit omission at a cut has an empty snapshot that keeps that cut and show
 Hosts can remove Stop-withdrawn message ids locally without changing ordinary history reads or
 the shared answer cache.
 
+## Turn-end stale-ask reminder
+
+`src/stale-asks.ts` (`@legion/envoy-client/stale-asks`) decides the turn-end reminder of a session's old open asks for the three host adapters, the Envoy plugins of Oh My Pi, Claude Code and Codex CLI: each reads its session's open asks (`GET /api/v1/asks/open?author_session=<id>`) when a main agent's turn ends, and `evaluateStaleAsks` answers whether to continue that turn once, with what prompt, and what the session's ledger holds next.
+It makes no request and reads no clock: the host passes the snapshot, the ledger and its time.
+An open ask is old at 24 hours (`DEFAULT_STALE_ASK_SECONDS`); `ENVOY_STALE_ASK_HOURS` sets that age in hours, at least one second once floored, `0` turns the check off, and an unset, empty or unreadable value reads as the default (`staleAskThresholdSeconds`).
+An old ask is due unless a reminder named it less than that same span before the snapshot's `as_of` (the host's time where `as_of` is unreadable), so one left open because its facts still hold is named again one span later and not at every turn's end.
+The prompt lists the due asks and then the session's other open asks, each oldest first, with its age, kind, whom it waits on, owner, question head, id and link, and ends with the instructions for the cases its due asks are in: a question (check its facts, rewrite it with `dispatch edit-ask`, close it with `dispatch resolve-ask` or leave it open), an approval request (which Dispatch refuses to reword, so its instructions never name that command, and which `dispatch request-approval` hands back), a person's reply (answered in the ask's thread first), and an approval request a newer version moved (handed back by `dispatch request-approval`, never by a reply); a Codex prompt adds how to run those commands through the `envoy` MCP server's `dispatch` tool.
+It lists at most 20 asks in at most 8,000 characters, with the owner cut to 80 characters and the question to its first line of 120 (`sanitizeAskQuestionHead`, the rule of Oh My Pi's run-end self-check), and the header, the instructions and the overflow line are reserved first, so the line that does not fit ends the list and one `+N more` line counts the rest and names `dispatch open-asks`.
+Claude Code and Codex keep the ledger in `stale-asks.json` in the directory the host passes for its session (`readStaleAskLedger` and `writeStaleAskLedger`, which makes that directory owner-only and writes through `writeAtomically`), while Oh My Pi keeps it in the session transcript (`STALE_ASKS_PROMPTED_ENTRY`, `packages/pi-envoy/src/stale-asks-stop.ts`): each ask id and the time a reminder last named it, stamped only for a due ask the prompt listed and pruned to the asks the snapshot holds, and a missing or malformed ledger reads as empty.
+
 ## Running the suite
 
 `bun run test` runs two `bun test` commands, each with the row-deadline preload (`--preload @legion/test-fixtures/row-deadline`, beside the one `bunfig.toml` names) and one `--timeout`, the command's guard:
@@ -240,11 +250,11 @@ The three scripts' guards are sized on stacks started that way, so run them as t
 link the two first and add `LEGION_ENVOY_STACK_BIN=<dir>` to each command above.
 A start that builds the two itself can take longer under load than the guard leaves it.
 
-`@legion/envoy-client/test/dispatch-stack` (Bun only, not built, in `test/`) is the same shape for a real Dispatch server:
-it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its own scratch directory, makes a database of its own on the server `DISPATCH_TEST_DATABASE_URL` names and drops it at the end, starts the server, which migrates that database as it boots, and answers its URL and the agent bearer token it minted for the run.
+`test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts a real Dispatch server:
+by default it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its own scratch directory, makes a database of its own on the server `DISPATCH_TEST_DATABASE_URL` names and drops it at the end, starts the server, which migrates that database as it boots, and answers its URL and the agent bearer token it minted for the run.
 Among the tests that run on it, `src/__tests__/design-gate-advice.live.test.ts` proves the design-gate clause end to end, `src/__tests__/moved-approval-advice.live.test.ts` proves the moved-approval line of a document write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's `--mention`, `src/__tests__/result-role.live.test.ts` proves that a recorded result stores the role its session holds on the issue, not the role the call names, and what the CLI prints of it, and `src/__tests__/typed-block-insert.live.test.ts` proves that `dispatch doc-edit`'s insert anchored on a paragraph of a requirement lands inside that requirement;
 each is the real CLI writing to that server, the server's record and the client's sentence together.
-They share `@legion/envoy-client/test/dispatch-cli-live` (Bun only, not built, in `test/`), which holds the real CLI's `docEdit`, `docEditOps` (one edit of the operations a row names) and `read`, `runAs` (one run of the CLI as the session a row names, with its exit status and both streams), `holdRoles` (an issue's role holders, published as the Legion daemon publishes them), the person's and the machine's writes, and the issue and document a row writes about;
+They share `test/dispatch-cli-live.ts` (also imported by relative path, not a package export), which holds the real CLI's `docEdit`, `docEditOps` (one edit of the operations a row names) and `read`, `runAs` (one run of the CLI as the session a row names, with its exit status and both streams), `holdRoles` (an issue's role holders, published as the Legion daemon publishes them), the person's and the machine's writes, and the issue and document a row writes about;
 each file keeps the constants and the sentences that are its own.
 The CLI each row runs is this checkout's entry `bin/dispatch.ts`, or the built `dispatch` whose absolute path `DISPATCH_CLI_ENTRY` names, such as another tree's build for a negative control.
 A test that uses this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it needs `DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`;
@@ -261,6 +271,10 @@ LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
 
 CI runs each in `ci.yaml`'s `envoy-session-stall` job, which is the one lane of this package with
 both a PostgreSQL and a Go.
+
+The manual real-Actions probe uses the same Dispatch process and database lifecycle without starting brokers.
+Its driver and candidate checkouts are pinned separately.
+[`docs/ci-results.md`](docs/ci-results.md#real-actions-result-proof) gives its inputs, command, receipts and cleanup.
 
 ## The listener's relay socket
 
@@ -1400,8 +1414,8 @@ A block read (`--ref …#b-…`) reads its block from the document, the ask, the
 At a cut the first line of the output is always `Left out at <cut>: …`, except with `--json`, where the line goes to stderr and stdout is the JSON alone (`withLeftOut`).
 It names each part that the command did not read, and each field that an answer named in `Dispatch-As-Of-Absent`, in words (`absentFieldWords`), or it says `nothing`.
 `ABSENT_FIELD_WORDS` holds words for each member that `asof.AbsentFields` (`packages/envoy/internal/dispatch/asof/absent.go`) names, and a test of `dispatch-as-of.test.ts` reads that file and fails on a member with no words and on words for no member.
-It also holds words for `kind`, `role`, `approval` and `versions/*/token`, which a later server leaves out, so that the readers already deployed can read its answers.
-The test lists those four keys and fails once `AbsentFields` names one of them, until that key leaves the list.
+It also holds words for members that a later server leaves out, so that the readers already deployed can read that server's answers.
+The test's reader-first list names those keys, and the test fails once `AbsentFields` names one of them, until that key leaves the list.
 The matcher also supports a pointer that names an array element by its index, such as `/open_asks/0/options/1/id`.
 It treats that index as `*` (`options/*/id`) and selects the longest matching suffix.
 Whole-pointer entries take precedence, so `/token` means the document token, not a block token.
@@ -1549,7 +1563,7 @@ With the broker's default token life of 900 seconds, a long run that keeps sendi
 
 The proxy sends two kinds of request, and refuses every other one:
 
-- a GET whose path starts with `/api/`
+- a GET whose path starts with `/api/` or is exactly `/metrics`, with or without a query string
 
 - a POST to `/api/v1/issues/<key>/comments` that carries an `Idempotency-Key` header
 
