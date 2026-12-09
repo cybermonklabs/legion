@@ -320,6 +320,26 @@ export function RefRowDetail({
   );
 }
 
+/** The row content that can change its height or the width available to its wrapped detail.
+ *  Compare values, not row identity: filtering and search can rebuild unchanged rows. */
+function sameRowContent(one: RefPickerRow, other: RefPickerRow | undefined): boolean {
+  return (
+    one === other ||
+    (other !== undefined &&
+      one.id === other.id &&
+      one.kind === other.kind &&
+      one.label === other.label &&
+      one.detail === other.detail &&
+      one.seen === other.seen &&
+      one.held === other.held &&
+      one.parts?.kind === other.parts?.kind &&
+      one.agent?.sessionId === other.agent?.sessionId &&
+      one.agent?.storedTitle === other.agent?.storedTitle &&
+      one.agent?.words === other.agent?.words &&
+      one.prose?.markdown === other.prose?.markdown)
+  );
+}
+
 /**
  * The reference picker's flat list. The host owns the field and applies each insertion.
  */
@@ -342,23 +362,59 @@ export function RefPickerList({
 }): ReactNode {
   const rowIdPrefix = useId();
   const activeOption = useRef<HTMLDivElement | null>(null);
+  // A row's detail wraps on surfaces with no tooltips, and a session's full id adds a line.
+  const tooltips = useTooltips();
+  const placed = useRef<
+    | {
+        activeId: string;
+        index: number;
+        rows: readonly RefPickerRow[];
+        tooltips: boolean;
+        words: RefPickerWords;
+      }
+    | undefined
+  >(undefined);
   const activeIndex =
     picker.activeId === undefined ? -1 : picker.rows.findIndex((row) => row.id === picker.activeId);
-  // The active row is kept in view through the call that records the move (`placeInView`,
-  // `features/doc/readers-place.ts`): a composer draws this list in the page's own flow, so a
-  // row near the list's edge can move the page or the Inbox's reading column, which a landing
-  // correction watches.
-  // Keep selection changes and reordered rows visible before paint, but skip unrelated renders.
+  // A composer draws this list in the page's flow. Record its moves through `placeInView` so
+  // landing corrections can distinguish them from the reader's own scroll.
+  // A refresh can grow a preceding wrapped row without changing the active id or index.
+  // Compare the ordered prefix through the active row, without measuring unchanged typing.
   useLayoutEffect(() => {
-    if (activeIndex === -1) return;
-    if (picker.activeId !== undefined && activeOption.current !== null) {
+    if (!picker.open || activeIndex === -1 || picker.activeId === undefined) {
+      placed.current = undefined;
+      return;
+    }
+    const previous = placed.current;
+    if (
+      previous !== undefined &&
+      previous.activeId === picker.activeId &&
+      previous.index === activeIndex &&
+      previous.tooltips === tooltips &&
+      previous.words.parts.blocks.control === words.parts.blocks.control &&
+      previous.words.parts.documents.control === words.parts.documents.control
+    ) {
+      let unchanged = true;
+      for (let index = 0; index <= activeIndex; index++) {
+        const row = picker.rows[index];
+        if (row === undefined || !sameRowContent(row, previous.rows[index])) {
+          unchanged = false;
+          break;
+        }
+      }
+      if (unchanged) return;
+    }
+    placed.current = {
+      activeId: picker.activeId,
+      index: activeIndex,
+      rows: picker.rows,
+      tooltips,
+      words,
+    };
+    if (activeOption.current !== null) {
       placeInView(activeOption.current, { block: "nearest" });
     }
-  }, [picker.activeId, activeIndex]);
-  // A row's detail is cut to one line, and its `title` gives the whole detail back. A surface
-  // with no tooltips (the issue page) carries no `title` (`useTooltips`), so there the detail is
-  // drawn whole (`RefRowDetail`), and a session's row draws its full id as a line (below).
-  const tooltips = useTooltips();
+  }, [picker.open, picker.activeId, activeIndex, picker.rows, tooltips, words]);
   if (!picker.open) return null;
   const take = (id: string) => {
     const insertion = picker.take(id);

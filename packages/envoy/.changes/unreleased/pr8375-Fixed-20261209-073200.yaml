@@ -1,9 +1,10 @@
 kind: Fixed
 body: |-
   Reduced synchronous layout work when opening or typing in the mention picker.
-  `RefPickerList` scrolls the active option when its id or list position changes, but not on
-  unrelated renders. `MentionField` skips resetting `height = "auto"` while single-line text
-  fits its measured minimum height.
+  `RefPickerList` keeps the active option visible when its selection, position, or preceding
+  row content changes, including wrapped directory details. Unchanged typing does not repeat
+  placement. `MentionField` skips resetting `height = "auto"` while single-line text fits its
+  measured minimum height, and still grows and shrinks with the draft.
 time: 2026-12-09T07:32:00Z
 custom:
     Issue: pr8375
