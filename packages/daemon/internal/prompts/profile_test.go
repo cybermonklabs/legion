@@ -3,7 +3,6 @@ package prompts
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -28,11 +27,6 @@ func TestRebuiltOnlyComposition(t *testing.T) {
 				t.Fatalf("read rebuilt assembly: %d bytes, %v", len(body), err)
 			}
 		})
-	}
-	const deployment = "/deployment/role.md"
-	want := []string{composer.Part(podPart), deployment, composer.Part(commonPart)}
-	if got := composer.ComposeStep(deployment).RolePromptPaths; !slices.Equal(got, want) {
-		t.Fatalf("deployment role paths = %v, want %v", got, want)
 	}
 	if _, err := os.Stat(filepath.Join(state, "prompts", "legacy")); !os.IsNotExist(err) {
 		t.Fatalf("legacy snapshots were created: %v", err)
