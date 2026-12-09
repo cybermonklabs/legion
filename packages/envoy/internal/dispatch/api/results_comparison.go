@@ -995,6 +995,9 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result model.Che
 	if !readable {
 		return false
 	}
+	if c.server.resultsReadingThrough != nil {
+		c.server.resultsReadingThrough(ctx, repo, result.CommitSHA)
+	}
 	if c.headStoredAt(ctx, repo, result.CommitSHA) {
 		return false
 	}
@@ -1003,6 +1006,9 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result model.Che
 		return false
 	}
 	c.askedPulls[pair] = struct{}{}
+	if c.server.resultsClaiming != nil {
+		c.server.resultsClaiming(ctx, repo, result.CommitSHA)
+	}
 	now := c.server.resultsNow()
 	read, fetched := reads[pair]
 	if c.readOnly {
@@ -1011,6 +1017,9 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result model.Che
 		}
 	} else if !c.server.commitPulls.Claim(repo, result.CommitSHA, now) {
 		return false
+	}
+	if !c.readOnly && c.server.resultsClaimed != nil {
+		c.server.resultsClaimed(ctx, repo, result.CommitSHA)
 	}
 	if fetched {
 		// The fetch stamps its heads, but application is the serial read's observation moment.

@@ -39,6 +39,17 @@ type serverResultsState struct {
 	// (comparisonReader.learn); nil, which every server the deployment builds leaves it, calls
 	// nothing. Only a test sets it, to hold a read between the two while it moves resultsClock.
 	resultsPrefetched func()
+	// resultsReadingThrough, resultsClaiming and resultsClaimed are called by a results read at
+	// three points of its read-through of one commit's pull requests (comparisonReader.readThroughHead),
+	// each given the read's own context, the repository and the commit: before the read asks whether
+	// a head Dispatch stores is that commit (headStoredAt); before it takes the commit's claim, or, a
+	// read-only caller's, before it reads the writers' claims (Claim, Refuses); and, a writer's alone,
+	// once its claim is granted and before it applies or stores GitHub's answer. Each is nil, which
+	// calls nothing, in every server the deployment builds. Only a test sets them, to hold one of two
+	// reads of the results at one of those points while the other goes on.
+	resultsReadingThrough func(ctx context.Context, repo, sha string)
+	resultsClaiming       func(ctx context.Context, repo, sha string)
+	resultsClaimed        func(ctx context.Context, repo, sha string)
 	// storedHeadsReadContext is the context a results read reads the stored pull request heads of
 	// one repository at one commit on, before it asks GitHub about that commit
 	// (storedHeadsReadOn: comparisonReader.headStoredAt and prefetchCommitPulls), given the read's
