@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import type { Root } from "mdast";
-import { toString } from "mdast-util-to-string";
+import { toString as mdastText } from "mdast-util-to-string";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
@@ -28,7 +28,7 @@ function censusMarkdown(facts: CensusMarkdownFacts) {
       if (parent?.type !== "root") return;
       if (node.type === "heading") {
         if (facts.heading_found) return EXIT;
-        facts.heading_found = toString(node) === "File classes";
+        facts.heading_found = mdastText(node) === "File classes";
         return SKIP;
       }
       if (node.type !== "table" || !facts.heading_found) return SKIP;
@@ -38,9 +38,9 @@ function censusMarkdown(facts: CensusMarkdownFacts) {
         const firstCell = row.children[0];
         facts.rows.push({
           nodes: (firstCell?.children ?? []).map((child) =>
-            child.type === "inlineCode" ? "CodeSpan" : child.type,
+            child.type === "inlineCode" ? "CodeSpan" : child.type
           ),
-          text: firstCell ? toString(firstCell) : "",
+          text: firstCell ? mdastText(firstCell) : "",
         });
         return SKIP;
       });
@@ -57,10 +57,7 @@ function extractFacts(source: string): CensusMarkdownFacts {
     table_found: false,
     rows: [],
   };
-  const processor = unified()
-    .use(remarkParse)
-    .use(remarkGfm)
-    .use(censusMarkdown, facts);
+  const processor = unified().use(remarkParse).use(remarkGfm).use(censusMarkdown, facts);
   processor.runSync(processor.parse(source));
   return facts;
 }
@@ -80,8 +77,4 @@ if (typeof doc.class_table === "string") {
   facts = extractFacts(doc.class_table);
 }
 
-writeFileSync(
-  outPath,
-  `${JSON.stringify({ census_markdown: facts }, null, 2)}\n`,
-  "utf8",
-);
+writeFileSync(outPath, `${JSON.stringify({ census_markdown: facts }, null, 2)}\n`, "utf8");
