@@ -318,6 +318,7 @@ go_test(
         "quote_spans_not_counted_test.go",
         "race_disabled_test.go",
         "race_enabled_test.go",
+        "read_cache_attributes_test.go",
         "read_cache_test.go",
         "read_cache_weight_test.go",
         "read_head_double_apply_test.go",
