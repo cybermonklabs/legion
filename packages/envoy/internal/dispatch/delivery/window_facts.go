@@ -925,8 +925,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 				return p, fmt.Errorf("read the checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
 			}
 			f.ChecksHead = *checksHead
-			f.FailedChecks, f.PassedChecks, f.RunningChecks = windowCheckResults(view)
-			f.SuccessfulChecks = windowSuccessfulChecks(view)
+			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
 			f.checkRuns = view.CheckRuns
 		}
 		if checksUnread {
