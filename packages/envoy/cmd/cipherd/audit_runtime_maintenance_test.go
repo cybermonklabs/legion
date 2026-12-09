@@ -577,6 +577,15 @@ func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 	pod := pods.enroll(launcher, "work-capacity-authenticated", approvalPodAccount, "")
 	pods.ask(pod, approvalSecretName)
 	db := connectToBroker(t, dsn)
+	// The consumers read a period the broker's own mark tick has closed before the audit table's
+	// lock below is taken: PostgreSQL logs an ACCESS EXCLUSIVE lock for standbys, which gives the
+	// lock's transaction an id, so a mark written after the lock could close nothing until it ends.
+	period := url.Values{"since": {time.Now().Add(-72 * time.Hour).UTC().Format(time.RFC3339)}, "until": {time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)}, "limit": {"1"}}
+	until, err := time.Parse(time.RFC3339, period.Get("until"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitGrantLogPeriodClosed(t, dsn, until)
 	var requestID string
 	if err := db.QueryRow(ctx, "select id::text from requests where enrollment_id=$1 limit 1", pod.enrollmentID).Scan(&requestID); err != nil {
 		t.Fatal(err)
@@ -611,7 +620,6 @@ func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 	observer := connectToBroker(t, dsn)
 	client := ciphertest.NewClient(t, base, process.Addr)
 	client.UIToken = f.issuer.Mint(t, f.podKey, f.issuer.Claims(partitionAuditReviewer, approvalPodAudience))
-	period := url.Values{"since": {time.Now().Add(-72 * time.Hour).UTC().Format(time.RFC3339)}, "until": {time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)}, "limit": {"1"}}
 	done := make(chan grantLogResult, capacityPageBound)
 	for range capacityPageBound {
 		go grantLogConsumer(done, func() int {

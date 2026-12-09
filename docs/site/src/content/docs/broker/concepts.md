@@ -2779,15 +2779,22 @@ reach it, and the route changes nothing). It answers every `audit` row of a clos
 order the rows were written, each event naming the session that asked, the person behind it, the
 service the broker verified for that session and the one its credential claimed, the secrets and
 how each was decided, the approver, who decided, the lifetime, the reason the session signed, and
-the detail of a refusal. A period's end must be at least an hour ago, so that every row of it has
-committed before the review reads it. Each decision and each grant end is also one INFO line in
-the broker's log, `broker: grant log`, so a period can be read from the log pipeline without the
-database.
+the detail of a refusal. A period is closed, and answered, only once every transaction that could
+still write a row of it has ended, since an audit id is handed out when a row is inserted and not
+when it commits. Every broker process proves that with a period mark every 10 seconds: a period is
+closed by a mark of the active audit generation that is later than the period's end and older than
+every transaction still open. Until such a mark exists the period is refused
+`400 PERIOD_NOT_CLOSED`; while transactions take at most 10 seconds, a period closes within about
+30 seconds of its end. A mark of an earlier audit generation closes nothing, so once a moved or
+restored database rotates to a generation of its own, no mark copied with it closes a period.
+Each decision and each grant end is also one INFO line in the broker's log, `broker: grant log`,
+so a period can be read from the log pipeline without the database.
 
 Each broker process builds at most one grant-log page at a time.
 This bound of 1, with the two-second wait below, is the adopted value, measured in [CI run 48073437478](https://github.com/cybermonklabs/legion/actions/runs/48073437478).
 The allowed maximum remains three, leaving the audit exporter at least one connection of the four-connection work pool they share.
 A page holds its place from before its read until its answer is written.
+It reads its period's closure inside that place, in one short statement before its read, so the bound covers every work-pool connection a page takes.
 A page that finds every place taken waits up to 2 seconds for one, and is then refused `429 RATE_LIMITED` with the same answer and `Retry-After` as a listed caller whose address has spent its request bucket.
 [Operating the broker](/legion/broker/operate/#what-to-run) says what the bound counts and how its values are set.
 

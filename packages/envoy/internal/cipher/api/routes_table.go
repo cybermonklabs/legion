@@ -625,8 +625,10 @@ func routes() []apiRoute {
 		// naming the session that wrote it, that session's person, the service the broker
 		// verified, the secrets asked for and their decisions, the state, the approver and who
 		// decided. ?after resumes after an id and ?limit bounds the page, which is a thousand
-		// rows at most. ?until must be at least an hour before now, so that every row of the
-		// period has committed before the review reads it. One broker process builds no more than
+		// rows at most. A period is closed, and answered, once a committed mark of the active
+		// audit generation later than ?until proves that every transaction that could write a row
+		// of it has ended; until then it is refused 400 PERIOD_NOT_CLOSED. Every broker process
+		// marks every 10 seconds. One broker process builds no more than
 		// GrantLogPageBound pages at a time. A page that waits 2 seconds for a place in vain is refused
 		// 429 RATE_LIMITED as a spent address bucket refuses a listed caller (listGrantLog). It is
 		// the one route readsGrantLog reaches: the review reads the broker's record and changes

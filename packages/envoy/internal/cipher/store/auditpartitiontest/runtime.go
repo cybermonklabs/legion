@@ -201,7 +201,7 @@ func tupleIdentities(t *testing.T, rows map[auditTupleKey]auditTuple) []TupleIde
 }
 
 // GrantLogIDs is the existing reader oracle, including future ranges that HTTP correctly
-// refuses until their one-hour settle period ends. It changes no reader or API rule.
+// refuses until a period mark later than their end closes them. It changes no reader or API rule.
 func GrantLogIDs(t *testing.T, ctx context.Context, st *store.Store, since, until time.Time, after int64, limit int) []int64 {
 	t.Helper()
 	return grantLogIDs(t, ctx, st, since, until, after, limit)

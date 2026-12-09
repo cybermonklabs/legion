@@ -900,6 +900,12 @@ func main() {
 	// as an outage.
 	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
 	go clock.Run(serving)
+	// The period marks, beside the serving clock and on the same context: a mark at once and then
+	// every 10 seconds of the broker's time unit (newAuditMarker), whether or not this process
+	// exports, and whether or not anything reads the grant log, since GET /v1/grant-log answers a
+	// period only once a mark proves it closed. It runs through the drain, while this pod still
+	// answers pages, and ends with serving, before the store closes.
+	go newAuditMarker(cfg, st).Run(serving)
 	go func() {
 		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("broker: serve", "error", err)
@@ -1225,6 +1231,18 @@ func newServingClock(cfg config.Config, enr *enroll.Service, onReplicas func(int
 		NotServingAfter: leasetime.NotServingSweeps * sweep,
 		OnReplicas:      onReplicas,
 	}
+}
+
+// auditMarkInterval is store.AuditMarkInterval in the broker's time unit (config.Config.TimeUnit):
+// 10 s where no test sets BROKER_TEST_SECOND, and ten of its units where one does, as the
+// sweeper's interval scales with it.
+func auditMarkInterval(cfg config.Config) time.Duration {
+	return time.Duration(store.AuditMarkInterval/time.Second) * cfg.TimeUnit()
+}
+
+// newAuditMarker is the broker's period mark tick (store.AuditMarker), every auditMarkInterval.
+func newAuditMarker(cfg config.Config, st *store.Store) *store.AuditMarker {
+	return &store.AuditMarker{Store: st, Interval: auditMarkInterval(cfg)}
 }
 
 // refuseAirlockTestSettingsInProduction refuses the broker's local test inputs unless the store

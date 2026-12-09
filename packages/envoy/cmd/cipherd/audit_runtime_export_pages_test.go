@@ -372,7 +372,8 @@ func (l *pageLoad) record(a pageAnswer) {
 // broker builds at once: the bound, or one more in a build that admits one more. The pages past
 // those wait for a place and are refused meanwhile. The probe reads a period of no rows, and runs
 // before the burst's fixture row exists, so no held fill keeps a page more than the bound from its
-// work connection.
+// work connection. It waits for the brokers' own mark ticks to close that period first, since a
+// page of a period no mark has closed is refused in its place and never reaches the read held here.
 func (l *pageLoad) probe() {
 	r := l.r
 	r.t.Helper()
@@ -394,7 +395,9 @@ func (l *pageLoad) probe() {
 			return pgrelay.Steering{Hold: gate}
 		}))
 	}
-	q := grantLogPeriod(time.Now().Add(-3*time.Hour), time.Now().Add(-2*time.Hour))
+	since, until := time.Now().Add(-3*time.Hour), time.Now().Add(-2*time.Hour)
+	awaitGrantLogPeriodClosed(r.t, r.dsn, until)
+	q := grantLogPeriod(since, until)
 	var probes sync.WaitGroup
 	for _, slot := range l.slots {
 		for range l.bound + 2 {
@@ -433,8 +436,10 @@ func (l *pageLoad) probe() {
 }
 
 // run starts the readers: each reader account sends each broker a page of the period from since to
-// until every pageInterval, on a goroutine of its own, until stop.
+// until every pageInterval, on a goroutine of its own, until stop. It first waits for the brokers'
+// own mark ticks to close the period, so every page it sends reads one closed.
 func (l *pageLoad) run(since, until time.Time) {
+	awaitGrantLogPeriodClosed(l.r.t, l.r.dsn, until)
 	ctx, cancel := context.WithCancel(l.r.ctx)
 	l.cancel = cancel
 	q := grantLogPeriod(since, until)

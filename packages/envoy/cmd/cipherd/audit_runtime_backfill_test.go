@@ -295,6 +295,10 @@ func (b bfrScenario) compatibility(t *testing.T) {
 		return complete
 	}
 	if b.selected["backfill-reader-contract"] {
+		// The tested broker's own mark tick closes the fixtures' period, in the generation the
+		// rotation above made active. No rotation follows before the reads below end, and the
+		// previous broker's reads keep its own one-hour rule.
+		awaitGrantLogPeriodClosed(t, r.dbURL, at.Add(time.Hour))
 		statusBefore, bodyBefore, _ = fieldsGrantLog(r, at, 0, 5000)
 		decodedBefore = json.Unmarshal(bodyBefore, &envelopeBefore) == nil &&
 			json.Unmarshal(envelopeBefore["code"], &codeBefore) == nil &&

@@ -16,6 +16,9 @@ func TestGrantLogUsesWorkCapacityAndNeverFallsBackToRequests(t *testing.T) {
 	// Not parallel: its 100 ms request deadline (context.WithTimeout below) must expire only on the held work pool, and a test beside it can slow the request past that deadline before the pool.
 	ts, bearer, _ := newGrantLogServer(t)
 	period := grantLogPeriod{since: time.Now().Add(-72 * time.Hour), until: time.Now().Add(-48 * time.Hour)}
+	// The closure read uses the work pool too, so the held pool below fails the page there, before
+	// its read: either way on work capacity and never on the request pool's.
+	ts.closeByMark(t, period.until)
 	if status, body := ts.grantLog(t, bearer, period.params()); status != http.StatusOK {
 		t.Fatalf("grant-log before saturation = %d %s", status, body)
 	}

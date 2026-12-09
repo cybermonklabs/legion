@@ -119,10 +119,13 @@ func startAuditBurst(t *testing.T, ctx context.Context, admin *pgx.Conn, broker,
 	actor := "fixture"
 	b.Fixture.Actor = &actor
 	// Keep the hooks and fixture publication above in place. Only the page reads wait for
-	// frozen facts; the exporter's fill still arms each hook on its normal round.
+	// frozen facts; the exporter's fill still arms each hook on its normal round. They wait for
+	// the brokers' own mark ticks to close the burst's period too, now that the fixture row's
+	// transaction has committed: a page of a period no mark has closed is refused.
 	if !bfrRunCommand(t, broker, dsn, []string{"audit-facts", "backfill"}).complete(-1) {
 		t.Fatal("UNKNOWN: the real backfill did not complete before the burst's grant-log reads")
 	}
+	awaitGrantLogPeriodClosed(t, dsn, b.Until)
 	close(factsReady)
 	return b
 }

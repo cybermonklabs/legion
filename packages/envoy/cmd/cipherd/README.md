@@ -229,8 +229,16 @@ An active-generation mark must be later than the period end, with a transaction 
 `PruneAuditMarks` removes marks older than 24 hours across generations.
 It keeps the newest time, including ties, and changes no audit row or frozen fact.
 All three operations use the Store-owned work pool and never borrow request capacity.
-These store operations launch no ticker and change no HTTP admission policy.
-Serving must receive the canonical policy's table rights before those callers are enabled.
+Every serving process runs the mark tick, `store.AuditMarker`, which `main` starts beside the serving clock on the serving context.
+It writes a mark and then prunes at once and every 10 seconds of the broker's time unit, so `BROKER_TEST_SECOND` scales it as it scales the sweeper, whether or not the export bucket is set and whether or not anything reads the grant log.
+Each tick is bounded by half its interval, so a tick held on a lock or a dead connection gives back its election and its connection before the next tick is due.
+A step that fails is tried again at the next tick and never sooner: its first failure is one WARN line and its next success one INFO line.
+The tick runs through the drain, while the pod still answers pages, and stops when serving ends, before the store closes; it adds no setting.
+`GET /v1/grant-log` answers a period only once `AuditPeriodClosed` proves it closed, and refuses any other `400 PERIOD_NOT_CLOSED`: the one-hour settle time is gone.
+The page reads that closure in a statement of its own once it holds its page-build place and before its read, so the page bound covers every work connection a page takes, the closure read's included, and pages beyond the bound leave the audit exporter's connections alone.
+While every transaction takes at most 10 seconds, a period closes within about 30 seconds of its end.
+The tick, the prune and the closure read need SELECT, INSERT and DELETE on `audit_marks`; a serving role receives them only from the canonical rights policy, and no migration of this release grants them.
+A broker whose login neither owns the table nor holds those rights logs each failed tick at WARN and answers every grant-log page `500 INTERNAL`.
 
 `envoy-broker audit-facts backfill` freezes into `audit_facts_backfill` the facts of every audit
 row whose own `facts` is SQL NULL, the row an older broker wrote, in every source generation:

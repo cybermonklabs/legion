@@ -120,6 +120,7 @@ func TestATokenInCallerTextReachesNoRecord(t *testing.T) {
 		t.Fatalf("freeze the older rows: %+v, %v", pass, err)
 	}
 
+	ts.closeByMark(t, period.until)
 	status, body = ts.grantLog(t, reviewToken, period.params())
 	if status != http.StatusOK {
 		t.Fatalf("GET /v1/grant-log = %d %s, want 200", status, body)
@@ -220,6 +221,7 @@ func TestAuditRedactionLeavesTheSignedRequestUnchanged(t *testing.T) {
 		map[string]any{"command": []string{"curl", "-H", "Authorization: Bearer " + recordGitHubToken}, "reason": "again with " + recordSlackToken}); status != http.StatusOK {
 		t.Fatalf("POST /v1/grants/%s/values = %d %s, want 200", *read.GrantID, status, body)
 	}
+	ts.closeByMark(t, period.until)
 	status, body = ts.grantLog(t, reviewToken, period.params())
 	if status != http.StatusOK {
 		t.Fatalf("GET /v1/grant-log = %d %s, want 200", status, body)

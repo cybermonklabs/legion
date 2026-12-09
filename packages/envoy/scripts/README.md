@@ -204,7 +204,7 @@ Keyless credential kinds store `{}`, and a failed COMMIT leaves no facts.
 With the pinned previous broker still serving, the real `migrate` command keeps the old relation, tuples and enabled append-only trigger.
 Rows from before the expansion and rows the previous broker writes after it keep NULL facts.
 After each direct-insert reader fixture batch, the tested broker's real `audit-facts backfill` command must complete before the scenario reads those rows.
-The existing grant-log cursor, page size and one-hour settle rule do not change.
+The existing grant-log cursor and page size do not change; the scenario reads the fixtures' period once the tested broker's own mark tick has closed it, and a period that ends after now is refused `PERIOD_NOT_CLOSED`.
 A probe transaction evaluates the installed `at` default, which must assign the transaction id before it reads the clock.
 A marker transaction reads the clock and takes its id before the probe evaluates the `xact_id` default; the marker must still have a later id and a later time than the probe.
 Computing facts outside the caller's transaction must fail `facts-at-append`.

@@ -197,6 +197,9 @@ func (f auditFieldsRun) redaction(t *testing.T) bool {
 		}
 		return false
 	}
+	// Every row above is dated closedAt, two days back; the tested broker's own mark tick closes
+	// its period.
+	awaitGrantLogPeriodClosed(t, r.dbURL, closedAt.Add(time.Hour))
 	status, apiBody, events := fieldsGrantLog(r, closedAt, 0, 1000)
 	requestObserved := false
 	for _, ev := range events {

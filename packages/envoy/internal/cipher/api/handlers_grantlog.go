@@ -34,14 +34,6 @@ const (
 	// up to six bytes for each byte they hold (a control byte as \u0001, `<` as \u003c), so a
 	// row can reach about 52 KB and a page of a thousand about 52 MB.
 	grantLogLimit = store.MaxGrantLogPage
-	// grantLogSettleTime is how far before now a period's end must be for the period to count as
-	// closed. An audit id comes from a bigserial, which hands it out when the row is inserted
-	// and not when its transaction commits, so a row with a lower id can become visible after
-	// one with a higher id: a reader paging by id could pass that row's id before the row was
-	// there, and never answer it at all. An hour is far longer than any transaction the broker
-	// runs, so every row of a period that ended an hour ago has committed before the review
-	// reads it, and the review's answer is the whole period rather than nearly all of it.
-	grantLogSettleTime = time.Hour
 	// GrantLogPageBound is how many grant-log pages one broker process builds at once
 	// (grantLogPages), and GrantLogPageWait how long a page that finds every place taken waits
 	// for one before it is refused. A new value of either is chosen only by measuring, on the
@@ -202,6 +194,20 @@ type grantLogResponse struct {
 // (RFC 3339, half-open), ?after resumes after an audit id and ?limit bounds the page. The caller
 // has read the period whole when a page comes back shorter than its limit.
 //
+// It answers only a closed period, and refuses any other 400 PERIOD_NOT_CLOSED. An audit id comes
+// from a bigserial, which hands it out when the row is inserted and not when its transaction
+// commits, so a row with a lower id can become visible after one with a higher id: a reader paging
+// by id could pass that row's id before the row was there, and never answer it at all. A period is
+// closed once a committed mark of the active audit generation later than its end has an id no
+// greater than the snapshot horizon (store.AuditPeriodClosed): every transaction that could still
+// write a row of the period has then ended. Every broker process writes such a mark every 10
+// seconds (store.AuditMarker), so a period closes within about 30 seconds of its end. The closure
+// is read once every argument has been read and the page holds its place, in one short statement
+// of its own on the store's work pool before the page's read (store.ReadGrantLog), so no page
+// transaction holds the generation registry's lock, and the place bounds every work connection a
+// page takes, the closure read's included. An error of that read is 500 INTERNAL, never a closed
+// period.
+//
 // It logs nothing per row. Nothing per row, because the broker already wrote one
 // store.GrantLogMessage line for each decision as it made it, so a line here would say the same
 // thing a second time, once per row of a whole quarter, and drown the log the review's own
@@ -216,12 +222,13 @@ type grantLogResponse struct {
 //
 // One broker process builds at most GrantLogPageBound pages at once (grantLogPages), so pages
 // never hold every connection of the store's work pool, which the audit exporter's fills and runs
-// share. A page takes its place once its query is read, before its read takes a work connection,
-// and keeps it until its answer is written. One that finds every place taken waits up to
-// GrantLogPageWait for one, and if none frees it is refused 429 RATE_LIMITED as a ServiceAccount
-// token whose address bucket is spent is refused, Retry-After included (takeGrantLogPage), and
-// counted in cipher_grant_log_pages_refused_total; cipher_grant_log_pages_building reads the
-// places taken now.
+// share. A page takes its place once its query is read, before its closure read and its read take
+// a work connection, and keeps it until its answer is written. One that finds every place taken
+// waits up to GrantLogPageWait for one, and if none frees it is refused 429 RATE_LIMITED as a
+// ServiceAccount token whose address bucket is spent is refused, Retry-After included
+// (takeGrantLogPage), and counted in cipher_grant_log_pages_refused_total;
+// cipher_grant_log_pages_building reads the places taken now. A page of a period that has not
+// closed is refused once it holds a place, so it may first wait for one and be refused 429.
 func (s *server) listGrantLog(w http.ResponseWriter, r *http.Request, _ string) {
 	query := r.URL.Query()
 	since, ok := grantLogBound(w, query.Get("since"), "since")
@@ -230,11 +237,6 @@ func (s *server) listGrantLog(w http.ResponseWriter, r *http.Request, _ string) 
 	}
 	until, ok := grantLogBound(w, query.Get("until"), "until")
 	if !ok {
-		return
-	}
-	if until.After(time.Now().Add(-grantLogSettleTime)) {
-		writeError(w, http.StatusBadRequest, "PERIOD_NOT_CLOSED",
-			"until must be at least an hour before now, so that every row of the period has committed before the review reads it")
 		return
 	}
 	after, ok := grantLogNumber(w, query.Get("after"), "after", 0)
@@ -260,6 +262,20 @@ func (s *server) listGrantLog(w http.ResponseWriter, r *http.Request, _ string) 
 	// The audit table is the request machine's own store, and this route only reads it, so it
 	// reaches it through the machine the broker already wires rather than through a dependency
 	// of its own.
+	//
+	// The closure read is a statement of its own inside the page's place, before the page's read,
+	// so the bound covers its work connection too and no page transaction holds the generation
+	// registry's lock.
+	closed, err := store.AuditPeriodClosed(r.Context(), s.deps.Machine.Store, until)
+	if err != nil {
+		writeInternal(w, "read whether the grant-log period has closed", err)
+		return
+	}
+	if !closed {
+		writeError(w, http.StatusBadRequest, "PERIOD_NOT_CLOSED",
+			"until has not closed yet: no committed mark of the active audit generation yet proves that every transaction that could write a row of the period has ended; each broker marks every 10 seconds, so ask again shortly")
+		return
+	}
 	events, err := store.ReadGrantLog(r.Context(), s.deps.Machine.Store, store.GrantLogQuery{
 		Since: since, Until: until, After: after, Limit: int(limit),
 	})

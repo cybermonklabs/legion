@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -517,4 +520,161 @@ func TestGenerationRotationCannotSealAnOpenWriter(t *testing.T) {
 		t.Fatalf("the source and destination ticks committed %+v; want a fresh destination mark beyond %s", marks, until)
 	}
 	waitForAuditPeriodClosure(t, s, until)
+}
+
+// markTickLine is one line an AuditMarker wrote, as the tests below read it: its level, message
+// and step, and whether it carries an error.
+type markTickLine struct {
+	level   slog.Level
+	message string
+	step    string
+	err     bool
+}
+
+// markTickLines are the lines capture holds, in the order they were written.
+func markTickLines(capture *logtest.Recorder) []markTickLine {
+	var lines []markTickLine
+	for _, record := range capture.Records() {
+		line := markTickLine{level: record.Level, message: record.Message}
+		record.Attrs(func(attr slog.Attr) bool {
+			switch attr.Key {
+			case "step":
+				line.step = attr.Value.String()
+			case "error":
+				line.err = attr.Value.Any() != nil
+			}
+			return true
+		})
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// startAuditMarker runs an AuditMarker of s every AuditMarkInterval on a fake clock standing at
+// start, writing to a log of its own, until stop, which waits for Run to return, or the test's
+// end.
+func startAuditMarker(t *testing.T, s *Store, start time.Time) (fake *clocktest.Fake, capture *logtest.Recorder, stop func()) {
+	t.Helper()
+	fake, capture = clocktest.New(start), &logtest.Recorder{}
+	marker := &AuditMarker{Store: s, Interval: AuditMarkInterval, Clock: fake, Log: slog.New(capture)}
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		marker.Run(ctx)
+	}()
+	stop = sync.OnceFunc(func() {
+		cancel()
+		testwait.Receive(t, "the mark tick's Run to return once its context ended", returned)
+	})
+	t.Cleanup(stop)
+	return fake, capture, stop
+}
+
+// awaitMarkTickReturned waits until the marker's tick has returned and armed the next one at
+// next. While a tick runs, its bound, half an interval past the tick's start, is the one timer
+// armed on fake; the next tick, a whole interval past it, is armed once the tick has returned
+// (clock.Ticker).
+func awaitMarkTickReturned(t *testing.T, fake *clocktest.Fake, next time.Time) {
+	t.Helper()
+	fake.AwaitArmedWhere(t, "the mark tick to return and arm its next tick at "+next.String(), func(armed []time.Time) bool {
+		return len(armed) == 1 && armed[0].Equal(next)
+	})
+}
+
+// The mark tick writes a mark of the active generation and deletes the marks older than 24 hours
+// at once, with nothing reading the grant log, and again at each Interval on its clock. Ticks that
+// succeed log nothing, and Run returns once its context ends, leaving nothing armed.
+func TestTheMarkTickMarksAndPrunesAtOnceAndAtEachInterval(t *testing.T) {
+	s := expandedStore(t)
+	generation := readGenerations(t, s).Active
+	mustExec(t, s.Pool, `insert into audit_marks (marked_at, marker_xid, source_generation)
+		values (clock_timestamp() - interval '25 hours', '1'::xid8, $1)`, generation)
+	start := time.Unix(0, 0).UTC()
+	fake, capture, stop := startAuditMarker(t, s, start)
+	for tick := 1; tick <= 3; tick++ {
+		at := start.Add(time.Duration(tick-1) * AuditMarkInterval)
+		if tick > 1 {
+			fake.Set(at)
+		}
+		awaitMarkTickReturned(t, fake, at.Add(AuditMarkInterval))
+		marks := readAuditMarks(t, s)
+		if len(marks) != tick {
+			t.Fatalf("after tick %d the marks are %+v; want the %d the ticks wrote, and the expired one deleted", tick, marks, tick)
+		}
+		for _, mark := range marks {
+			if mark.Generation != generation || mark.XID == "1" {
+				t.Fatalf("after tick %d mark %+v is left; want only marks the ticks wrote, in the active generation %s", tick, mark, generation)
+			}
+		}
+	}
+	stop()
+	if armed := fake.Armed(); len(armed) != 0 {
+		t.Fatalf("Run left %v armed after it returned", armed)
+	}
+	if lines := markTickLines(capture); len(lines) != 0 {
+		t.Fatalf("ticks that succeeded logged %+v; want nothing", lines)
+	}
+}
+
+// A tick held up past its bound, half its interval on its clock, fails both its steps, and each
+// failure is logged once, at WARN. The next tick is its retry: a second failure logs nothing more,
+// and the first tick that succeeds again writes its mark and logs each step's recovery once, at
+// INFO. Each failing tick here waits behind a lock of audit_marks until its bound ends it, and its
+// backend, with its election, is gone before the test moves the clock to the next tick.
+func TestAMarkTickThatFailsIsTriedAgainAtTheNextTickAndLoggedOnce(t *testing.T) {
+	ctx := testwait.Context(t)
+	s := expandedStore(t)
+	watch := observer(t, s)
+	start := time.Unix(0, 0).UTC()
+	fake, capture, stop := startAuditMarker(t, s, start)
+	next := start.Add(AuditMarkInterval)
+	awaitMarkTickReturned(t, fake, next)
+
+	holder, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	mustExec(t, holder, `lock table audit_marks in access exclusive mode`)
+	failed := []markTickLine{
+		{slog.LevelWarn, auditMarkSteps[auditMarkStepMark].failed, "mark", true},
+		{slog.LevelWarn, auditMarkSteps[auditMarkStepPrune].failed, "prune", true},
+	}
+	for failure := 1; failure <= 2; failure++ {
+		fake.Set(next)
+		held := waitingBehind(t, watch, holder.Conn().PgConn().PID(), "insert into audit_marks%")
+		bound := next.Add(AuditMarkInterval / 2)
+		fake.AwaitArmedAt(t, "the held tick's bound", bound)
+		fake.Set(bound)
+		next = next.Add(AuditMarkInterval)
+		awaitMarkTickReturned(t, fake, next)
+		testwait.Until(t, "the held tick's backend to end", func() (bool, bool) {
+			var alive bool
+			if err := watch.QueryRow(ctx, `select exists (select from pg_stat_activity where pid = $1)`, int32(held)).Scan(&alive); err != nil {
+				t.Fatal(err)
+			}
+			return alive, !alive
+		})
+		if lines := markTickLines(capture); !slices.Equal(lines, failed) {
+			t.Fatalf("after %d failed ticks the marker logged %+v; want %+v: one warning for each step's run of failures", failure, lines, failed)
+		}
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fake.Set(next)
+	awaitMarkTickReturned(t, fake, next.Add(AuditMarkInterval))
+	// The lock held every read of audit_marks too, so the marks are read only now: the first
+	// tick's and this one's, none of the failed ticks'.
+	if marks := readAuditMarks(t, s); len(marks) != 2 {
+		t.Fatalf("the tick after the failures left the marks %+v; want the first tick's and its own alone", marks)
+	}
+	recovered := append(slices.Clone(failed),
+		markTickLine{slog.LevelInfo, AuditMarkRecoveredMessage, "mark", false},
+		markTickLine{slog.LevelInfo, AuditMarkRecoveredMessage, "prune", false})
+	if lines := markTickLines(capture); !slices.Equal(lines, recovered) {
+		t.Fatalf("after the tick that succeeded again the marker logged %+v; want %+v", lines, recovered)
+	}
+	stop()
 }

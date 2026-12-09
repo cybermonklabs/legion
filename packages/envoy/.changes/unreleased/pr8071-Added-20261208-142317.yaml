@@ -2,7 +2,10 @@ kind: Added
 body: |
   The audit store provides generation-scoped period marks, transaction-horizon closure reads,
   and expired-mark pruning through its separate work pool. Pruning keeps the newest mark and
-  changes no audit row or frozen fact. These store operations add no ticker or HTTP policy change.
+  changes no audit row or frozen fact. Every broker process now writes a mark and prunes at start
+  and every 10 seconds, and `GET /v1/grant-log` answers a period only once a committed mark later
+  than its end proves every transaction that could write it ended, in place of the one-hour rule;
+  otherwise it answers `PERIOD_NOT_CLOSED`, and a failed tick is one WARN line until it recovers.
   Partition-retention proofs compare generation, timestamp and row ID together, so repeated
   numeric IDs cannot hide a missing or changed retained tuple.
   The isolated partition oracle selects its reviewed stage before catalog inspection, requires the

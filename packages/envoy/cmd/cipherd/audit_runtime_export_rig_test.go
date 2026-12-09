@@ -611,9 +611,19 @@ func (r *exportRig) readerTokens() []string {
 }
 
 // grant-log is a real serving path on the work pool. Status and completion, never row bodies,
-// are retained.
+// are retained. It reads the period that ended two hours before the read, which awaitLogClosed
+// waits for the brokers to close.
 func (r *exportRig) readLog(ctx context.Context, slot int, token string) int {
 	return r.readPage(ctx, slot, token, time.Now().Add(-3*time.Hour), time.Now().Add(-2*time.Hour)).Status
+}
+
+// awaitLogClosed waits until the brokers' own mark ticks have closed the period that ended an hour
+// ago (awaitGrantLogPeriodClosed). Every period readLog reads ends two hours before its read, so
+// each read of the next hour reads a period closed by then, and a case that times its reads waits
+// here before it starts its clock rather than in the middle of it.
+func (r *exportRig) awaitLogClosed() {
+	r.t.Helper()
+	awaitGrantLogPeriodClosed(r.t, r.dsn, time.Now().Add(-time.Hour))
 }
 
 // readPage reads one page of the period from since to until from the broker in slot
