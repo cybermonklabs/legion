@@ -384,6 +384,8 @@ harness_test(
         "open-docs-2026-11-30.json",
         "testdata/opendocs/cgroup-sample.txt",
         ":common_scripts",
+        "//.github/scripts:ci-log-guard.sh",
+        "//.github/scripts:ci-retry.sh",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
     deadline = "LEGION_PROOF_DEADLINE_MS",

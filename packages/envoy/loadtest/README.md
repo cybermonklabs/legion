@@ -134,6 +134,9 @@ same step before and after its change, and compares the two rows.
 | `vm/vm.test.sh` | The test of `vm.sh`. It fakes `ssh`, `docker`, `curl`, `psql`, `nc`, `loadgen`, `sleep` and the profiling tunnel's `ssh -N -L`, and needs no VM, no instance and no network. It runs in parts: `bash loadtest/vm/vm.test.sh --parts` prints them, and `bash loadtest/vm/vm.test.sh` with no part prints the loop that runs them all, each alone. A part runs the shared setup and its own cases in a temporary directory of its own, so parts can run beside each other: `cd packages/envoy && bash loadtest/vm/vm.test.sh <part>` |
 | `vm/sample.test.sh` | The test of `sample.sh`. It fakes `getconf` and `sleep` and reads a prepared tree, so it needs no cgroup and no `/proc` of its own: `cd packages/envoy && bash loadtest/vm/sample.test.sh` |
 
+Run `bazel test //packages/envoy/loadtest:cluster_test` from the repository root to run every cluster harness part across four shards using only declared runfiles.
+The target's `data` includes `.github/scripts/ci-retry.sh` and `.github/scripts/ci-log-guard.sh` for `render-nats.sh` and the `units` part's damaged-chart fixture.
+
 This loop runs every part of `vm/vm.test.sh`, each alone, and fails when any part fails, as CI's
 fourteen pool entries do. The subshell keeps its `exit` from ending your shell.
 
