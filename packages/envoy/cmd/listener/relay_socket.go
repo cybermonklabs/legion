@@ -384,9 +384,9 @@ func (s *relaySockets) attach(socket *relaySocket, conn *websocket.Conn) bool {
 
 // stop closes every open socket with 1012, so each client opens it again at once on another
 // replica, refuses every upgrade after it 503, and then closes the sockets' own NATS connection.
-// It returns once each close frame is written, or its connection dropped for a client that reads
-// nothing, within relaySocketCloseGrace of end's unsubscribes (end). It is safe to call more than
-// once.
+// It waits for each close frame to be written or its connection to be dropped (end).
+// Each socket's close-write grace starts after its unsubscribes, drop and logging.
+// It is safe to call more than once.
 func (s *relaySockets) stop() {
 	if s == nil {
 		return
