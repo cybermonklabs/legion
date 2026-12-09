@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -917,6 +918,84 @@ func countOneInboxMoves(t *testing.T, here *oneInboxHere) {
 			}
 		}
 	}
+}
+
+// oneInboxGrowingBatchEnv, set to 1, makes TestTheMoveStatementRuleCountsEachStatementOfABatch the
+// process that test starts again (countOneInboxMovesWithAGrowingBatch).
+const oneInboxGrowingBatchEnv = "ONE_INBOX_GROWING_MOVE_BATCH"
+
+// TestTheMoveStatementRuleCountsEachStatementOfABatch holds c-p99's statement rule to the
+// statements a move runs, not to its round trips. The writes send their statements in batches
+// (store.WriteBatch), so a rule that counts a batch as one statement passes a write whose batch
+// grows with the asks it moves. The test starts this test binary again (oneInboxGrowingBatchEnv),
+// where each counted move first sends a batch of one statement for each ask it moves, on the
+// request's context and through the rig's own tracer, and countOneInboxMoves counts the moves. It
+// fails unless that process fails on the statement rule of each write whose move of many moves more
+// asks than its moves of one: patchIssue and putProjectDefaultAssignee.
+func TestTheMoveStatementRuleCountsEachStatementOfABatch(t *testing.T) {
+	if os.Getenv(oneInboxGrowingBatchEnv) == "1" {
+		countOneInboxMovesWithAGrowingBatch(t)
+		return
+	}
+	t.Parallel()
+	command := exec.CommandContext(t.Context(), os.Args[0],
+		"-test.run=^TestTheMoveStatementRuleCountsEachStatementOfABatch$", "-test.count=1", "-test.v")
+	command.Env = append(os.Environ(), oneInboxGrowingBatchEnv+"=1")
+	output, err := command.CombinedOutput()
+	text := string(output)
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	tail := strings.Join(lines[max(0, len(lines)-40):], "\n")
+	if strings.Contains(text, "--- SKIP: TestTheMoveStatementRuleCountsEachStatementOfABatch") {
+		t.Skipf("the moves did not run:\n%s", tail)
+	}
+	var counts []string
+	for _, line := range lines {
+		if strings.Contains(line, "c-p99: statements of ") {
+			counts = append(counts, strings.TrimSpace(line))
+		}
+	}
+	if err == nil {
+		t.Fatalf("the statement rule passed moves whose batch grew by one statement for each ask moved, so it counts "+
+			"each batch as one statement:\n%s", strings.Join(counts, "\n"))
+	}
+	for _, write := range []string{"patchIssue", "putProjectDefaultAssignee"} {
+		if !strings.Contains(text, "statement rule: "+write+" ran ") {
+			t.Errorf("the moves failed, but not on the statement rule of %s:\n%s\n%s", write, strings.Join(counts, "\n"), tail)
+		}
+	}
+}
+
+// countOneInboxMovesWithAGrowingBatch is the process TestTheMoveStatementRuleCountsEachStatementOfABatch
+// starts: c-p99's rig and moves, each move preceded by a batch of one statement for each ask it moves.
+func countOneInboxMovesWithAGrowingBatch(t *testing.T) {
+	here := bootOneInboxHere(t)
+	seedOneInboxPeople(t, here.side.database)
+	moves := seedOneInboxMoves(t, here.side.server)
+	here.side.corpus = &oneInboxCorpus{moves: moves}
+	grows := make(map[string]int, len(moves))
+	for _, move := range moves {
+		request := move.method + " " + move.path
+		if _, seen := grows[request]; seen {
+			t.Fatalf("two counted moves send %s", request)
+		}
+		grows[request] = len(move.asks)
+	}
+	pool := storetest.Traced(t, here.side.database.Pool, here.reads, nil)
+	handler := here.handler
+	here.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if statements, counted := grows[r.Method+" "+r.URL.Path]; counted {
+			batch := &pgx.Batch{}
+			for range statements {
+				batch.Queue("select 1")
+			}
+			if err := pool.SendBatch(r.Context(), batch).Close(); err != nil {
+				t.Errorf("send a batch of %d statements before %s %s: %v", statements, r.Method, r.URL.Path, err)
+			}
+		}
+		handler.ServeHTTP(w, r)
+	})
+	installOneInboxAudit(t, here.side.database)
+	countOneInboxMoves(t, here)
 }
 
 // quietOneInboxStatements answers the statements a counted write ran once it has run none for a
