@@ -38,10 +38,6 @@ Between two servers, a kept port still listens.
 The kernel accepts a connection into the socket's queue and nothing answers it until the next server starts and accepts it.
 A check that the server is down therefore sees a hang, not a refusal: poll with a timeout (`curl --max-time 2`) and take the timeout for down.
 
-`held-port.test.ts` runs the real envoy-listener of this checkout through both commands:
-it serves on the port the port file names in the helper's own PID, a competing bind is refused before the server runs, the listener holds the socket only on its own close-on-exec copy, a command that cannot run frees its port, and a keeper keeps its port, unanswered, between two listeners.
-It builds the listener with `go`, so CI runs it after `setup-go`.
-
 Every stage proof and rig takes its servers' ports this way.
 [`lib/rig.sh`](./rig.md#librigsh)'s `start_held`, `keep_port` and `start_kept` wrap it for the scripts that source the rig (Stage 1, `claude-backend-tmux.sh`, the docs rigs and the skill-scenarios rig).
 A daemon always serves on a keeper's socket, since its `legion.yaml` must name the port before it starts.

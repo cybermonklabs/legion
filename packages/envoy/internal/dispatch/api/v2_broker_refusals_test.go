@@ -33,6 +33,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // v2BrokerCalls is each /api/v2 credential route, "<method> <pattern>", with the calls of the
@@ -225,7 +226,7 @@ func readBrokerReference(t *testing.T) brokerReference {
 	out := t.TempDir()
 	command := exec.Command("go", "run", "./cmd/cipher-refgen", filepath.Join(module, "..", ".."), out)
 	command.Dir = module
-	if output, err := command.CombinedOutput(); err != nil {
+	if output, err := testgo.Output(command); err != nil {
 		t.Fatalf("write the broker's reference with cmd/cipher-refgen: %v\n%s", err, output)
 	}
 	page, err := os.ReadFile(filepath.Join(out, "api.md"))

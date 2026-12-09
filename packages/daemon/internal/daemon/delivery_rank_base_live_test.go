@@ -29,6 +29,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -44,6 +45,18 @@ func rankRun(t *testing.T, dir string, argv ...string) string {
 		t.Fatalf("%s: %v\n%s", strings.Join(argv, " "), err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+func rankGo(t *testing.T, dir string, env []string, args ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "go", args...)
+	cmd.Dir = dir
+	if len(env) != 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
+	if _, err := testgo.Output(cmd); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func rankWriteFile(t *testing.T, name, body string) string {
@@ -95,10 +108,10 @@ func (p *deliveryRankProof) buildBase() {
 		`git archive "$1" | tar -xf - -C "$2"`, "archive", rev, p.baseRoot)
 	p.baseLegion = filepath.Join(work, "legion")
 	p.baseDispatch = filepath.Join(work, "dispatch")
-	rankRun(t, filepath.Join(p.baseRoot, "packages/daemon"), "go", "build", "-o", p.baseLegion, "./cmd/legion")
-	rankRun(t, filepath.Join(p.baseRoot, "packages/envoy"), "go", "build", "-o", p.baseDispatch, "./cmd/dispatch")
+	rankGo(t, filepath.Join(p.baseRoot, "packages/daemon"), nil, "build", "-o", p.baseLegion, "./cmd/legion")
+	rankGo(t, filepath.Join(p.baseRoot, "packages/envoy"), nil, "build", "-o", p.baseDispatch, "./cmd/dispatch")
 	p.baseStandin = filepath.Join(work, "omp-standin")
-	rankRun(t, filepath.Join(p.root, "packages/daemon"), "go", "build", "-o", p.baseStandin, "./internal/runtime/tmux/testdata/omp-standin.go")
+	rankGo(t, filepath.Join(p.root, "packages/daemon"), nil, "build", "-o", p.baseStandin, "./internal/runtime/tmux/testdata/omp-standin.go")
 	p.baseContract = rankRun(t, p.baseRoot, "bash", "scripts/daemon-contract.sh")
 
 	// Build the fixture seed without relying on objects in the proof checkout.

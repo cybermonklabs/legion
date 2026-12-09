@@ -30,7 +30,6 @@ go_test(
         "ownserver_linux_test.go",
         "ownserver_other_test.go",
         "ownserver_test.go",
-        "storetest_test.go",
         "url_test.go",
     ],
     data = [

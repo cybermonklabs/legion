@@ -1113,14 +1113,12 @@ go_srcs(
     ],
 )
 
-# The listener alone, which scripts/e2e/lib/held-port.test.ts and
-# packages/daemon/internal/testenvoy build with the host go.
+# The listener alone, which packages/daemon/internal/testenvoy builds with the host go.
 # keep
 go_srcs(
     name = "listener_go_srcs",
     visibility = [
         "//packages/daemon/internal/testenvoy:__pkg__",
-        "//scripts/e2e/lib:__pkg__",
     ],
     deps = ["//packages/envoy/cmd/listener"],
 )

@@ -516,9 +516,7 @@ TEST_FIXTURES_SRC = "packages/test-fixtures/src/**"
 # The test job's run of the live proofs' libraries, cited by its step id: the root package.json's
 # test:e2e-lib (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`), which every runner
 # uses, under bun_test_run.py, which keeps its JUnit report. It leaves out
-# scripts/e2e/lib/nats-image.test.ts and scripts/e2e/lib/worker-tar.test.ts: lint runs both on
-# every run (no filter gates lint), so the natsfloor build nats-image.test.ts starts is not a
-# read of this job.
+# scripts/e2e/lib/worker-tar.test.ts: lint runs it on every run (no filter gates lint).
 E2E_LIB_TESTS = "e2e-lib-tests"
 
 
@@ -3178,6 +3176,9 @@ def browser_gate(filter, job):
          f"{at_browser(BROWSER_MP_RETENTION, BROWSER_MP)} runs it for the retention build "
          f"{at_browser(BROWSER_MP_TWO_BUILDS, BROWSER_MP)} rolls over where the given pair lacks a witness"),
         ("scripts/e2e/lib/held-port.py", "`packages/dispatch/e2e/run-server.sh#held_port` holds each stack's server port through it"),
+        ("packages/test-fixtures/src/go-command.ts",
+         "`packages/dispatch/e2e/harness-postgres.ts#goOutput` imports it, which `packages/dispatch/e2e/global-setup.ts#startStacks` "
+         "loads through e2e/harness-pool.ts, and `packages/dispatch/e2e/harness-up.ts#startStacks` too"),
         (f"{ENVOY}/scripts/lib/pg-url.sh", "`packages/dispatch/e2e/run-broker.sh#$e2e_dir/../../envoy/scripts/lib/pg-url.sh` sources it, and `packages/dispatch/e2e/harness-listeners.ts#realBrokerListeners` "
                                            f"starts that script in a one-process run on the fake broker: {at_browser(BROWSER_SHARD_SPECS)} and "
                                            f"{at_browser(BROWSER_ALONE_SPECS, BROWSER_ALONE)}"),

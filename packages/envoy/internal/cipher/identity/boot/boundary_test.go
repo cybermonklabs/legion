@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 const module = "github.com/sjawhar/envoy"
@@ -49,13 +50,9 @@ func TestEachProviderStaysInItsPackage(t *testing.T) {
 	}
 	list := exec.Command("go", "list", "-f", "{{.ImportPath}} {{join .Imports \" \"}}", "./...")
 	list.Dir = root
-	out, err := list.Output()
+	out, err := testgo.Output(list)
 	if err != nil {
-		var stderr string
-		if exit, ok := err.(*exec.ExitError); ok {
-			stderr = string(exit.Stderr)
-		}
-		t.Fatalf("go list ./... in %s: %v\n%s", root, err, stderr)
+		t.Fatalf("go list ./... in %s: %v", root, err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	if len(lines) == 0 || lines[0] == "" {

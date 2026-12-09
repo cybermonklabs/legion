@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
@@ -74,7 +75,7 @@ func installTool(ctx context.Context, dir, module, binary string) (string, error
 	cmd := exec.CommandContext(ctx, "go", "install", module)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOBIN="+dir, "GOWORK=off")
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := testgo.Output(cmd); err != nil {
 		return "", fmt.Errorf("go install %s: %v\n%s", module, err, out)
 	}
 	path := filepath.Join(dir, binary)

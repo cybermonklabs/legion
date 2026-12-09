@@ -491,14 +491,6 @@ job's `if:` tests one changes output and nothing runs in a job that is not
 selected: the groups decide which steps run, this filter decides whether the job
 they are in runs at all.
 
-## test: The workspace of the one go command left here - the listener
-
-The workspace of the one go command left here - the listener build
-scripts/e2e/lib/held-port.test.ts starts - and of the setup-go that installs the
-Go for it (packages/daemon/go.mod). The `legion` build of the private-name port
-harness, which put that binary's whole closure on this filter, is the
-private-names-port job's now, with the private_names_port filter.
-
 ## test: Both keyed-write harnesses read the route answers
 
 Both keyed-write harnesses read the route answers from the generated API
@@ -5134,9 +5126,7 @@ In a job that restores a cache entry (actions/cache/restore, or the restore half
 the restore runs before every step that can write a path the restore names. For the Go module
 cache, `~/go/pkg/mod`, that is every step that can run a go command: a `go` line of the step's own,
 a script that runs one, or a test that starts one. A lookup (`lookup-only: true`) extracts nothing
-and is not held to it. The step that broke this was a test: lint's "Check every NATS server a
-script starts or installs is one the floor takes" runs `bun test scripts/e2e/lib/nats-image.test.ts`,
-and that file runs `go build ./natsversion/cmd/natsfloor` when it loads.
+and is not held to it.
 
 Each restore step carries a `# why:` line naming this section: those of ci.yaml's job workflows,
 ci-caches.yaml, codeql.yaml, dispatch-browser.yaml, docs-site.yaml, dispatch-browser-nightly.yaml

@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // The paths release.yaml's LEGION_VERSION_ARGS lists are what the legion binary is built from
@@ -151,7 +153,7 @@ func legionBuildInputs(t *testing.T, root string, targets []string) (packages, m
 		goos, goarch, _ := strings.Cut(target, "/")
 		list := exec.Command(gocmd, "list", "-deps", "-f", format, ".")
 		list.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOWORK=")
-		out, err := list.Output()
+		out, err := testgo.Output(list)
 		if err != nil {
 			t.Fatalf("go list -deps ./cmd/legion for %s: %v", target, err)
 		}
@@ -178,7 +180,7 @@ func legionBuildInputs(t *testing.T, root string, targets []string) (packages, m
 	}
 	env := exec.Command(gocmd, "env", "GOWORK")
 	env.Env = append(os.Environ(), "GOWORK=")
-	out, err := env.Output()
+	out, err := testgo.Output(env)
 	if err != nil {
 		t.Fatalf("go env GOWORK: %v", err)
 	}

@@ -37,6 +37,7 @@ import (
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 
+	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -1078,11 +1079,7 @@ func storageModuleDir(t *testing.T) string {
 	}
 	list := exec.Command(goTool, "list", "-m", "-f", "{{.Dir}}", "cloud.google.com/go/storage")
 	list.Dir = dir
-	out, err := list.Output()
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		t.Fatalf("go list the pinned Storage module: %v: %s", err, exit.Stderr)
-	}
+	out, err := testgo.Output(list)
 	module := strings.TrimSpace(string(out))
 	if err != nil || module == "" {
 		t.Fatalf("go list names no directory of the pinned Storage module (%v): is it in the module cache?", err)

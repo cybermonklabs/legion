@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testgo"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -112,7 +113,7 @@ func newBoundaryGuard(dir string) *boundaryGuard {
 		expected: func() ([]string, error) {
 			list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", "./cmd/legion")
 			list.Dir = dir
-			out, err := list.Output()
+			out, err := testgo.Output(list)
 			if err != nil {
 				return nil, fmt.Errorf("go list -deps ./cmd/legion: %w", err)
 			}

@@ -504,7 +504,6 @@ func buildAgentSecrets(t *testing.T) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{
 		Name: "agent-secrets",
 		Dir:  filepath.Join("..", "cipher"),
-		Env:  append(os.Environ(), "GOTOOLCHAIN=go1.27.3"),
 	})
 }
 
@@ -516,7 +515,6 @@ func buildAgentSecretsWithTestTimeUnit(t *testing.T) string {
 		Name:  "agent-secrets-test-time-unit",
 		Dir:   filepath.Join("..", "cipher"),
 		Flags: []string{"-tags", "cipher_test_time_unit"},
-		Env:   append(os.Environ(), "GOTOOLCHAIN=go1.27.3"),
 	})
 }
 

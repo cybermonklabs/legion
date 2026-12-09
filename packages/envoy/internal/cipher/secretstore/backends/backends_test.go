@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // TestTheRegistryHoldsAStore: the registry holds at least one store, sorted by name, Lookup answers
@@ -137,13 +138,9 @@ func loadListing() (string, []listedPackage, error) {
 	args := []string{"-f", format, "./..."}
 	cmd := exec.Command("go", append([]string{"list"}, args...)...)
 	cmd.Dir = moduleRoot
-	out, err := cmd.Output()
+	out, err := testgo.Output(cmd)
 	if err != nil {
-		var stderr string
-		if exit, ok := err.(*exec.ExitError); ok {
-			stderr = string(exit.Stderr)
-		}
-		return "", nil, fmt.Errorf("go list %s: %v: %s", strings.Join(args, " "), err, stderr)
+		return "", nil, fmt.Errorf("go list %s: %w", strings.Join(args, " "), err)
 	}
 	lines := strings.Split(strings.TrimRight(string(out), "\r\n"), "\n")
 	pkgs := make([]listedPackage, 0, len(lines))

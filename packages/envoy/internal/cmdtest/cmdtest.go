@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // builds is the directory Run made for this test process's binaries, empty outside Run.
@@ -239,8 +240,8 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 	}
 	cmd := exec.Command(name, args...)
 	cmd.Dir, cmd.Env = c.Dir, c.Env
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Sprintf("%v\n%s", err, out)
+	if _, err := testgo.Output(cmd); err != nil {
+		return "", err.Error()
 	}
 	return binary, ""
 }

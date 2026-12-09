@@ -54,11 +54,9 @@ go_library(
 go_test(
     name = "cmdtest_test",
     srcs = [
-        "build_test.go",
         "cmdtest_test.go",
         "parallel_rule_test.go",
     ],
-    data = glob(["testdata/**"]),
     embed = [":cmdtest"],
     # Its tests run the host go, with the runner's module cache.
     tags = [

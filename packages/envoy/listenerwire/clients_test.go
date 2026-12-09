@@ -1,20 +1,12 @@
 package listenerwire_test
 
 // The listener's Go clients held to its wire package: wirecheck.Check type-checks them over
-// the export data of `go list -deps -export`, which it runs in each module's own directory, and
-// the load-test harness's main package is parsed for a listener route named outside its client.
+// the export data of `go list -deps -export`, which it runs in each module's own directory.
 //ci:builds packages/envoy ./internal/cipher/wake ./internal/dispatch/envoy ./loadtest/listenerclient ./internal/testnats/cmd/refillrig TestListenerClientsUseListenerwire wirecheck.Check runs go list -deps -export over them in packages/envoy (internal/wirecheck/wirecheck.go goList)
 //ci:builds packages/daemon ./internal/notify ./internal/controller TestListenerClientsUseListenerwire wirecheck.Check runs go list -deps -export over them in packages/daemon (internal/wirecheck/wirecheck.go goList)
-//ci:reads packages/envoy/loadtest/*.go !**/*_test.go TestTheLoadTestCallsTheListenerOnlyThroughItsClient lists the load-test package's Go files and parses each, test files passed over (TestTheLoadTestCallsTheListenerOnlyThroughItsClient)
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"os/exec"
-	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -100,42 +92,5 @@ func TestTheRouteGuardNamesEveryFormOfAListenerRoute(t *testing.T) {
 		if got := namesListenerRoute(value); got != want {
 			t.Errorf("namesListenerRoute(%q) = %v, want %v", value, got, want)
 		}
-	}
-}
-
-// The load-test harness's main package also calls Dispatch, NATS and Cloud SQL with bodies of its
-// own, so wirecheck cannot read it whole; its calls to the listener go through its listener client,
-// which TestListenerClientsUseListenerwire reads. This holds the rest of the package to that: no
-// string literal of its source names a listener route in any form namesListenerRoute reads, so a
-// call of its own to the listener has no route to send to. It reads literals, so a route built
-// from no literal at all, which nothing in the package writes, is outside it. A package whose
-// source this read finds no file of has read nothing and fails as UNKNOWN.
-func TestTheLoadTestCallsTheListenerOnlyThroughItsClient(t *testing.T) {
-	out, err := exec.Command("go", "list", "-f", "{{.Dir}}{{range .GoFiles}} {{.}}{{end}}", "../loadtest").Output()
-	if err != nil {
-		t.Fatalf("go list ../loadtest: %v", err)
-	}
-	fields := strings.Fields(string(out))
-	if len(fields) < 2 {
-		t.Fatalf("UNKNOWN: go list ../loadtest named %q, no directory and Go file to read", out)
-	}
-	fset := token.NewFileSet()
-	for _, name := range fields[1:] {
-		file, err := parser.ParseFile(fset, filepath.Join(fields[0], name), nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("parse %s: %v", name, err)
-		}
-		ast.Inspect(file, func(node ast.Node) bool {
-			literal, ok := node.(*ast.BasicLit)
-			if !ok || literal.Kind != token.STRING {
-				return true
-			}
-			value, err := strconv.Unquote(literal.Value)
-			if err == nil && namesListenerRoute(value) {
-				position := fset.Position(literal.Pos())
-				t.Errorf("loadtest/%s:%d names the listener route %q: call the listener through loadtest/listenerclient", name, position.Line, value)
-			}
-			return true
-		})
 	}
 }

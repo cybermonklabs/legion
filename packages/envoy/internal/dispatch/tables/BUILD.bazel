@@ -22,7 +22,7 @@ go_test(
         "order_test.go",
         "tables_test.go",
     ],
-    data = glob(["testdata/**"]) + [
+    data = [
         # The tests of the repository (-dispatch-root) read the module notes, walk packages/envoy
         # through Set.Packages, reading packages/envoy/go.mod's ignore lines and each Go file's
         # name, build constraint and imports, and run go list there, in the root Go workspace.
