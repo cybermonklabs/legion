@@ -50,6 +50,48 @@ for (const layoutCase of layoutCases) {
         }
       }).observe({ buffered: true, type: "longtask" });
       window.addEventListener("error", (event) => console.debug(`DIAG error ${event.message}`));
+      // The page's timers run on Playwright's clock once the row fixes its time. A native beat
+      // reports each second in which the clock's own timers did not run, with the clock's state.
+      const nativeSetTimeout = window.setTimeout.bind(window);
+      const nativeNow = performance.now.bind(performance);
+      let lastFake = nativeNow();
+      let started = false;
+      let reported = 0;
+      const fakeBeat = () => {
+        lastFake = nativeNow();
+        window.setTimeout(fakeBeat, 100);
+      };
+      /** The private state of Playwright 1.64.1's clock controller this beat reads. */
+      interface ClockState {
+        readonly _currentRealTimeTimer?: { readonly callAt: number; readonly promise?: unknown };
+        readonly _duringTick: boolean;
+        readonly _now: { readonly isFixedTime: boolean; readonly ticks: number };
+        readonly _realTime?: unknown;
+        readonly _timers: Map<number, { readonly callAt: number; readonly func: unknown; readonly type: string }>;
+      }
+      const beat = () => {
+        const clock = (globalThis as unknown as { __pwClock?: { controller: ClockState } })
+          .__pwClock?.controller;
+        if (clock !== undefined && !started) {
+          started = true;
+          lastFake = nativeNow();
+          window.setTimeout(fakeBeat, 100);
+        }
+        const now = nativeNow();
+        if (clock !== undefined && started && now - lastFake > 1000 && now - reported > 1000) {
+          reported = now;
+          const timers = [...clock._timers.values()].sort((a, b) => a.callAt - b.callAt);
+          const current = clock._currentRealTimeTimer;
+          console.debug(
+            `DIAG stall ${Math.round(now - lastFake)} ms at ${Math.round(now)}: ticks=${Math.round(clock._now.ticks)} fixed=${clock._now.isFixedTime} realTime=${clock._realTime !== undefined} loop=${current === undefined ? "none" : current.promise === undefined ? `armed@${Math.round(current.callAt)}` : "running"} duringTick=${clock._duringTick} timers=${timers.length} first=${timers
+              .slice(0, 6)
+              .map((t) => `${t.type}@${Math.round(t.callAt)}:${String(t.func).replace(/\s+/g, " ").slice(0, 100)}`)
+              .join(" | ")}`
+          );
+        }
+        nativeSetTimeout(beat, 250);
+      };
+      nativeSetTimeout(beat, 250);
     });
     const keep = await routeLayoutSockets(page, testInfo);
     await answerIssueReadMarks(page);

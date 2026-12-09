@@ -445,6 +445,26 @@ export function judgeIssueGeometry(place: ReadingPlace, reading: IssueGeometry):
   }));
 }
 
+/** DIAG ONLY, never pushed: the staged editor box and what its height is read from. */
+function diagBox(): unknown {
+  const box = document.querySelector("[data-editor-box]");
+  const style = box === null ? undefined : getComputedStyle(box);
+  const root = getComputedStyle(document.documentElement);
+  const of = (selector: string) => document.querySelector(selector)?.getBoundingClientRect().toJSON();
+  return {
+    box: box?.getBoundingClientRect().toJSON(),
+    composer: style?.getPropertyValue("--issue-composer-height"),
+    identity: style?.getPropertyValue("--issue-identity-height"),
+    inner: window.innerHeight,
+    maxHeight: style?.maxHeight,
+    rootComposer: root.getPropertyValue("--issue-composer-height"),
+    rootIdentity: root.getPropertyValue("--issue-identity-height"),
+    scrollHeight: box?.scrollHeight,
+    identityBlock: of("[data-identity-block]"),
+    foot: of("[data-issue-foot]"),
+  };
+}
+
 export function judgeIssuePair(
   place: ReadingPlace,
   referenceWidth: number,
@@ -456,21 +476,24 @@ export function judgeIssuePair(
   // DIAG ONLY, never pushed: every element whose box differs, in document order.
   const diffs: string[] = [];
   const count = Math.max(open.elements.length, reference.elements.length);
-  for (let index = 0; index < count && diffs.length < 80; index += 1) {
+  let lastDy = 0;
+  for (let index = 0; index < count && diffs.length < 120; index += 1) {
     const x = open.elements[index];
     const y = reference.elements[index];
     if (x === undefined || y === undefined || x.selector !== y.selector) {
       diffs.push(`#${index} list ${x?.selector} | ${y?.selector}`);
       continue;
     }
+    const dy = x.box.y - y.box.y;
     if (
       Math.abs(x.box.height - y.box.height) > 1 ||
-      Math.abs(x.box.y - y.box.y) > 1 ||
+      Math.abs(dy - lastDy) > 1 ||
       Math.abs(x.box.width - y.box.width) > 1 ||
       Math.abs(x.box.x - y.box.x) > 1
     ) {
-      diffs.push(`#${index} ${x.selector} ${boxText(x.box)} | ${boxText(y.box)}`);
+      diffs.push(`#${index} ${x.selector} ${boxText(x.box)} | ${boxText(y.box)} dy=${dy}`);
     }
+    lastDy = dy;
   }
   console.log(
     `DIAG_PAIR ${placeText(place, String(place.state))} ${open.elements.length}/${reference.elements.length}\n  ${diffs.join("\n  ")}`
@@ -903,6 +926,7 @@ export async function checkLayout(
       await state?.act(page, seed);
       await settleForComparison(page, inFlight);
       const candidate = await readBodyInput(page, read.width, read.body);
+      console.log(`DIAG_BOX candidate ${read.width} ${JSON.stringify(await page.evaluate(diagBox))}`);
       // These checks must pass on BOTH original loads, before any normalization can mask a fault.
       expect(
         judgeWidths(place, candidate).map(({ message }) => message),
@@ -953,6 +977,7 @@ export async function checkLayout(
       await state?.act(page, seed);
       await settleForComparison(page, inFlight);
       const reference = await readBodyInput(page, body, read.body === undefined ? undefined : body);
+      console.log(`DIAG_BOX reference ${read.width} ${JSON.stringify(await page.evaluate(diagBox))}`);
       expect(
         judgeWidths({ ...place, width: body }, reference).map(({ message }) => message),
         "unmodified reference P/B/font/rail/inset"
