@@ -1,0 +1,5 @@
+kind: Changed
+body: Updated the ygo dependency to v1.55.1-legion.19 to stay aligned with the shared document sync library.
+time: 2026-12-09T22:53:00.000000000Z
+custom:
+    Issue: pr8529

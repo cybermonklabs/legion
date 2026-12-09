@@ -1,5 +1,0 @@
-kind: Changed
-body: Update document synchronization to ygo v1.55.1-legion.19 and check first-sync and specification judgment work without CPU-clock comparisons.
-time: 2026-12-09T22:27:21.596991757Z
-custom:
-    Issue: clockless-document-work
