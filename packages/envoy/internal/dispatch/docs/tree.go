@@ -438,7 +438,9 @@ func documentMarkdownWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset,
 
 // documentRenderingWithLayout is documentMarkdownWithOffsets that records the rendering's
 // pmdoc.Layout as well, from the same render, for a rendering the room's replica may keep and
-// splice a changed block into later (renderedReplica.updateChangesMarkdown).
+// splice a changed block into later (renderedReplica.updateChangesMarkdown), and for a read that
+// matches the rendering's blocks in the grammar that render wrote it in (Layout.WritesMath,
+// closedVersionBlocks).
 func documentRenderingWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
 	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
 	countDocumentRender(markdown)

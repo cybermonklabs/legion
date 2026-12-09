@@ -85,7 +85,10 @@ func heldVersionBlocks(
 // block of it that a row of the document's index (indexed, by id) or a block of the live document
 // - live, with liveBlocks and liveMath from one read (textWithBlocksMath) - accounts for, under
 // that row's or live block's id. A block neither accounts for is left out. The version is parsed
-// by its renderer_version (stamp), and dollar-bearing text matches only within its grammar.
+// by its renderer_version (stamp), and its blocks are matched in the grammar of this build's
+// render of it, which wrote the markdown and offsets they are read from and can differ from the
+// stamp's: a build that creates math writes a base-grammar `$x$` as `\$x\$`, in the math
+// grammar. Dollar-bearing text matches only within that grammar.
 //
 // The passes run in order, each matching only blocks the passes before it left unmatched: typed
 // blocks by id (matchTypedBlocks); the rows, first aligned with the live blocks that have one
@@ -105,11 +108,11 @@ func closedVersionBlocks(stored string, stamp *int, live string, liveBlocks []mo
 	if err != nil {
 		return "", nil, err
 	}
-	markdown, offsets, err := documentMarkdownWithOffsets(tree)
+	markdown, offsets, layout, err := documentRenderingWithLayout(tree)
 	if err != nil {
 		return "", nil, err
 	}
-	match := newVersionMatch(markdown, offsets, pmdoc.StampReadsMath(stamp), liveBlocks, indexed)
+	match := newVersionMatch(markdown, offsets, layout.WritesMath(), liveBlocks, indexed)
 	match.readLive(live, liveMath, match.matchTypedBlocks())
 	anchors := match.alignRows()
 	match.claimRows(indexed)
