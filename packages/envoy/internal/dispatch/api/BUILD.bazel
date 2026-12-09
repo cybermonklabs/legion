@@ -1633,6 +1633,7 @@ go_test(
         "spec_form_terms_work_test.go",
         "spec_form_test.go",
         "spec_form_visible_test.go",
+        "spec_form_workload_reader_test.go",
         "spec_form_workload_test.go",
         "spec_results_test.go",
         "spec_source_test.go",
