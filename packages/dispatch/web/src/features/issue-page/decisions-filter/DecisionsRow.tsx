@@ -1,4 +1,4 @@
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import type { Actor, Artifact } from "../../../api/types";
@@ -21,14 +21,12 @@ import {
   AskAnswer,
   BodyAuthor,
   KeepOpen,
-  MoreWords,
   NODE_ROW_LAYOUT,
   NodeOptions,
   RowActs,
   RowMargin,
   RowReport,
   type Tone,
-  useClamp,
   useRowOnScreen,
 } from "../NodeRow";
 import { DeletedLine, lineOrKindWord, NodeParentLine, useNodeLine } from "../node-line";
@@ -75,8 +73,7 @@ interface RowPerson {
  * decisions to be shown the same way that they are, like the same card that you would see in
  * your inbox"). Its own Answer and Change answer write the answer, so the row draws neither.
  *
- * A decision draws its words - whole where it waits for the reader's review, cut as an agent's
- * words are anywhere else (ruling 6) - how it stands in the states the page declares
+ * A decision draws its words whole, how it stands in the states the page declares
  * (`NODE_STATE_WORDS.decision`), and the statements its `shaped` ties name, each by the name
  * the body gives it (`DecisionsFilterBody.tsx`) and each a link to that statement. A decision
  * of the review list draws Keep and Change with no focus, as the picture does; no other row
@@ -174,7 +171,6 @@ export function DecisionsRow({
   const standing = entryStanding(entry, agentText.author);
   const deleted = postDeletion({ deleted_at: node.deletedAt, deleted_by: node.deletedBy });
   const row = useRef<HTMLDivElement | null>(null);
-  const words = useRef<HTMLDivElement | null>(null);
   // Where the reader writes: an open question's options and Answer set it (R16).
   const writer = useOutlineWriter();
   const press = useRowOnScreen(row, focused);
@@ -183,11 +179,6 @@ export function DecisionsRow({
   // your inbox"): the card holds its head, its question, its options, its thread and the box
   // that answers it, and its own Answer and Change answer write the answer (`AskRowCard.tsx`).
   // Nothing of it is cut.
-  //
-  // A decision's words are cut at six lines, as an agent's words are on every row, unless it
-  // waits for the reader's review, which is what they are asked to read (rulings 1 and 6); and
-  // the node an address names, which the reader was sent to read, is drawn whole: R5 (d) cuts
-  // no other words.
   const askItem = entry.kind === "ask" ? conversationItem(node) : undefined;
   const askId = askItem?.kind === "ask" ? askItem.id : undefined;
   // Until the ask's read answers the row stands as it was, so nothing it drew goes while the
@@ -196,10 +187,6 @@ export function DecisionsRow({
   // Whether the row draws the question as the one ask card, which holds its own options, answer
   // and acts, so the row draws none of them itself.
   const cardOpen = cardAsk !== undefined;
-  const cuttable = !cardOpen && entry.kind === "decision" && !review;
-  const clamp = useClamp(words, cuttable);
-  const [opened, setOpened] = useState(false);
-  const clamped = clamp !== undefined && !opened && !body;
   const tone = toneOf(entry);
   // Each statement the entry shaped by its name, and none whose node holds no words: no
   // address, slug or id is drawn in a statement's place (R22).
@@ -211,12 +198,10 @@ export function DecisionsRow({
   // (`useRowAsk`).
   const rowWords = (
     <div
-      className={`relative text-[15px] leading-6 ${
+      className={`text-[15px] leading-6 ${
         standing?.token === "replaced" ? `line-through ${pageQuietText}` : pageWordsText
-      } ${clamped ? "overflow-clip" : ""}`}
+      }`}
       data-node-words=""
-      ref={words}
-      style={clamped ? { maxHeight: clamp.height } : undefined}
     >
       {deleted === null ? (
         <RowText focused={focused} markdown={node.text} source={node.source} tree={node.tree} />
@@ -225,12 +210,6 @@ export function DecisionsRow({
           <DeletedLine deleted={deleted} />
         </p>
       )}
-      {clamped && !clamp.pictures ? (
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-[linear-gradient(transparent,var(--color-page-paper))]"
-        />
-      ) : null}
     </div>
   );
   return (
@@ -263,17 +242,6 @@ export function DecisionsRow({
             rowWords
           ) : (
             <AskRowCard held={answerOf(writer, node.id)} read={cardAsk} />
-          )}
-          {/* G's control under cut words, the one every view that cuts a node's words draws,
-              so it opens and closes the rest as the outline's rows do. The body draws the words
-              whole, so it offers nothing to open there. */}
-          {clamp === undefined || body ? null : (
-            <MoreWords
-              hidden={clamp.hidden}
-              onToggle={() => setOpened((held) => !held)}
-              opened={opened}
-              tabStops={false}
-            />
           )}
           {node.options === undefined || cardOpen ? null : (
             <NodeOptions node={node} writer={writer} />
@@ -369,9 +337,7 @@ export function DecisionsRow({
               `NodeBody`), for a decision as for an ask: who made the node where the margin does
               not say it whole - "Author unknown", with its own shape, where the model holds no
               author, and an agent's whole session title where the margin names it by its role's
-              word alone (ruling 5) - and the control that keeps the body open (R6). The open
-              body also draws the rest of a cut text and what each option says beside its name,
-              in their own places above.
+              word alone (ruling 5) - and the control that keeps the body open (R6).
 
               Where the question's own card stands on the row, the card says who asked in its
               byline and holds its own Reply and its "⋯" with the copy handles (the design's

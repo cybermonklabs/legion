@@ -210,6 +210,14 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("IssueOutline | FootSlot | early return | if (issue.data === undefined) return …", {
     reason: REASONS[4],
   }),
+  ...answers(
+    "BodyFrame | FootSlot | form | <div className>",
+    cells(`${HOST} · Contents gives way, then stands beside the body again`)
+  ),
+  ...answers(
+    "BodyFrame | - | form | if (sizes.body.read() !== bodyEstimate || sizes.rail.read() !== railEstimate)",
+    cells(`${HOST} · Contents gives way, then stands beside the body again`)
+  ),
   ...answers("IssueOutline | - | form | (folded) ? …", { reason: REASONS[13] }),
   ...answers("IssueOutline | - | form | (issue.data === undefined || afterTheBody) ? …", {
     reason: REASONS[14],

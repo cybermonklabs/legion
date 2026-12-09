@@ -9792,7 +9792,7 @@ test("row 39: the sidebar's About names who opened the issue and when", async ({
 // Step 9's review, fix 1: at 1024 px the new page's Conversation drew the Contents pane over the
 // thread - two columns of text painted on one another, neither readable - because the row that
 // holds the pane and the body turned into a row of columns at 1280 px while the pane is drawn
-// from 1024 px up (`contents-frame.tsx`'s `CONTENTS_PANE_QUERY`). The rules are 21.2's 10 (no
+// from 1024 px up (`page-frame.tsx`'s `useContentsPaneFit`). The rules are 21.2's 10 (no
 // text is covered) and 1 (one grid), and the spec's R2 for this width.
 test("row 40: at 1024 px the Contents pane stands beside the Conversation, never over it", async ({
   page,

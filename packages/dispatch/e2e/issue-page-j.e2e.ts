@@ -2528,9 +2528,7 @@ test("a comment the Spec view's address keeps is drawn whole with the focus on i
         message: "the comment's row is not drawn again without the focus after ArrowUp",
       })
       .toBe(false);
-    // A row that cuts its words measures them after it is drawn, and draws "more" only then: the
-    // words are read once two reads a poll apart agree, so a cut that lands a frame after the
-    // focused look goes is read, not the words as they stood for that frame.
+    // Read after the row and its scroll settle, not in the frame where the DOM focus leaves it.
     await settledScrollTop(page);
     const unfocused = await settledValue("the comment's words after the focus left them", () =>
       comment.evaluate((row) => {

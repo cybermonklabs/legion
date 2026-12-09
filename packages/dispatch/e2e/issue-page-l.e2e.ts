@@ -30,11 +30,11 @@ import { seedReplyNesting } from "./issue-layout-seed";
 import {
   closeDetails,
   gotoIssue,
+  issueColumnAllocation,
   issueColumnWidth,
   openDetails,
   phase,
   showWholeHistory,
-  viewportClientWidth,
 } from "./issue-page";
 import {
   blockNode,
@@ -247,10 +247,7 @@ async function expectFormOnOutline(page: Page, when: string): Promise<void> {
     Math.abs(box.width - (outline?.width ?? 0)),
     `the form is ${box.width.toFixed(1)} px wide and the outline ${outline?.width.toFixed(1)} px ${when}`
   ).toBeLessThanOrEqual(1);
-  const viewport = await viewportClientWidth(page);
-  // At 761 px there is no rail or pane and the page retains its 14 px inset per side.
-  const atCompactInset = page.viewportSize()?.width === PHONE_FORM_MAX + 1;
-  const width = atCompactInset ? viewport - 2 * 14 : issueColumnWidth(viewport, { pane: 260 });
+  const width = issueColumnWidth(await issueColumnAllocation(page));
   expect(
     Math.abs(box.width - width),
     `the form is ${box.width.toFixed(1)} px wide, not the column's ${width} px ${when}`

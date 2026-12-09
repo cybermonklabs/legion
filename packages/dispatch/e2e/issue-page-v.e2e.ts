@@ -32,7 +32,7 @@ import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
 import { HEAD_SHA, PROJECT } from "./issue-layout-seed-support";
 import { requirementBlockId } from "./issue-layout-seed-text";
-import { gotoIssue, issueColumnWidth, issuePage, phase, viewportClientWidth } from "./issue-page";
+import { gotoIssue, issueColumnAllocation, issueColumnWidth, issuePage, phase } from "./issue-page";
 import {
   DESKTOP,
   expectIssuePageDrawn,
@@ -78,6 +78,7 @@ import {
 } from "./issue-page-v";
 import { expect, type Route, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { assertWhole } from "./unclipped";
 
 /**
  * The rows of the new issue page's Verification view, read on the real stack. Each row turns the
@@ -229,17 +230,19 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         await page.setViewportSize(DESKTOP);
       }
 
-      // The document is no wider than the screen. At 1440, 1024 and 800 px the body fills
-      // the window less the 56 px rail and 24 px per side, and the column it stands in. No
-      // Contents pane. At 760 px and below the body retains its 20 px reduction from the column
-      // and the card layout.
+      // The document is no wider than the screen. Above 760 px the body fills the independently
+      // measured allocation beside the rail, sidebar and comment drawer, less P's inset. There
+      // is no Contents pane in this view. Below, retain the 20 px reduction and card layout.
       const frame = await verificationFrame(page);
       expect(frame.page.scroll, `the page scrolls sideways at ${width} px`).toBeLessThanOrEqual(
         frame.page.viewport
       );
       if (width > 760) {
-        const viewport = await viewportClientWidth(page);
-        const measure = issueColumnWidth(viewport);
+        const allocation = await issueColumnAllocation(page);
+        if (width === 1440) {
+          expect(allocation.sidebar, "the Verification row must read the 22rem sidebar").toBe(22 * 16);
+        }
+        const measure = issueColumnWidth(allocation);
         expect(
           Math.abs(frame.body.width - measure),
           `the body is ${frame.body.width} px wide, not ${measure} px, at ${width} px`
@@ -613,10 +616,9 @@ test("the Verification filter says an issue holds no checks, in its own column",
 // its target, never as its address. A result an agent recorded names it by its role's word. A
 // check that serves two statements is drawn under each, names the other by its first words, and
 // is counted once. A statement that only a child's check serves is covered, carries no gap, and
-// says so in one line. A statement of 200 words is cut at six lines, and its "more" is a tab stop
-// between the chips and the check's link. With A opened, and again with the check's facts open,
-// every element stays inside its card and no two texts overlap, this issue's cards being the only
-// ones that hold what the view adds to a card.
+// says so in one line. A statement of 200 words is whole from its first render; Tab from the
+// chips reaches the check's link without an expansion action. With the words drawn, and again
+// with the check's facts open, every element stays inside its card without text overlap.
 // SLOW(>=2s): an issue, its child and their two documents seeded and waited for in the coverage
 // read, then the view loaded and read at two widths, with a walk by Tab at the first.
 test("the Verification view draws a check's links, its agent's role and a child's checks @phone", async ({
@@ -625,10 +627,6 @@ test("the Verification view draws a check's links, its agent's role and a child'
   test.setTimeout(180_000);
   await phase(browser, seedLinkedChecks, async (page, seeded) => {
     const { a, b, c, check } = seeded.nodes;
-    const cut = new RegExp(
-      `^${CONTROL_LABELS.read_more} · [\\d,]+ ${CONTROL_LABELS.read_more_words}$`,
-      "u"
-    );
     for (const width of [1440, 390]) {
       await page.setViewportSize({ height: width < 1024 ? PHONE.height : DESKTOP.height, width });
       await openPreset(page, seeded.key, "verification");
@@ -654,64 +652,33 @@ test("the Verification view draws a check's links, its agent's role and a child'
         `the legend does not count the check it draws twice once, in its state, at ${width} px`
       ).toEqual([1, 1]);
 
-      // A is cut at six lines, and its "more" opens it whole: at 1440 px from the keyboard, Tab
-      // from the chip All reaching it and then the link in the check's words; at 390 px by a
-      // press.
+      // A's final words are readable with no action on its text. The check's links keep their
+      // original tab stops immediately after the view's chips.
       const words = rowWords(statementA);
-      const more = rowMore(statementA);
-      // The page measures a statement's cut once the statement stands within a screen of the
-      // viewport, in the frame after it comes there, so A is brought there before its cut is read.
       await statementA.scrollIntoViewIfNeeded();
-      await expect(more, `statement A draws no "more" at ${width} px`).toHaveText(cut);
-      // The line has just matched its cut words above, so one reading of it is settled.
-      const heldBack = Number(/[\d,]+/u.exec(await more.innerText())?.[0]?.replace(/,/g, ""));
-      expect(
-        heldBack,
-        `statement A's cut holds back 20 words or fewer at ${width} px`
-      ).toBeGreaterThan(20);
-      // The words of A are set on 24 px lines, so six of them are more than five lines' height
-      // and no more than six.
-      const cutHeight = (await words.boundingBox())?.height ?? Number.NaN;
-      expect(cutHeight, `statement A is not cut at six lines at ${width} px`).toBeGreaterThan(
-        5 * 24
-      );
-      expect(cutHeight, `statement A is not cut at six lines at ${width} px`).toBeLessThanOrEqual(
-        6 * 24 + 1
-      );
-      const link = statementA.locator(`[data-verification-check-words] a[href="${RUNBOOK}"]`);
-      const walk = tabWalk(page, 20);
-      if (width === 1440) {
-        await verificationChip(page, "all").focus();
-        await walk(
-          more,
-          `Tab from the chip All does not reach statement A's "more" at ${width} px`
-        );
-        await page.keyboard.press("Enter");
-      } else {
-        await more.click();
-        await page.mouse.move(0, 0);
-      }
-      await expect(more, `"more" does not open statement A at ${width} px`).toHaveText(
-        CONTROL_LABELS.read_less
-      );
+      await expect(rowMore(statementA), `statement A needs expansion at ${width} px`).toHaveCount(0);
+      await expect(words).toContainText("stated200");
+      await assertWhole(words);
       expect(
         await words.evaluate((element) => element.scrollHeight - element.clientHeight),
-        `statement A hides a word once "more" opened it at ${width} px`
+        `statement A hides words at ${width} px`
       ).toBeLessThanOrEqual(1);
-      // Opened, the words of A, the check's link and chip, its "Also under" line and the line of
-      // checks elsewhere on C stay inside their cards and draw no text over another.
+      const link = statementA.locator(`[data-verification-check-words] a[href="${RUNBOOK}"]`);
+      const walk = tabWalk(page, 20);
+      if (width === 1440) await verificationChip(page, "all").focus();
+      // The words, check's links, Also under line and checks elsewhere stay inside their cards.
       expect(
         await boxesPastTheirCard(page),
-        `an element reaches past its card with statement A opened at ${width} px`
+        `an element reaches past its card with statement A whole at ${width} px`
       ).toEqual([]);
       expect(
         await overlappingTexts(page),
-        `two pieces of text are drawn over each other with statement A opened at ${width} px`
+        `two pieces of text overlap with statement A whole at ${width} px`
       ).toEqual([]);
       if (width === 1440) {
         await walk(
           link,
-          `Tab from statement A's "more" does not reach the link in the check's words at ${width} px`
+          `Tab from the view's chips does not reach the check's link at ${width} px`
         );
       }
 
@@ -1233,15 +1200,10 @@ test("the Verification view says nothing of a check's statements before the Veri
   });
 });
 
-// On a running build of the page, Tab from the first check's line of earlier results took 18
-// presses through the second statement's links before it reached that statement's
-// "more · 1,152 words", and the cut hid every one of them, so the focus was drawn nowhere on
-// screen. A statement cut at six lines keeps the controls of its hidden words out of the tab
-// order, and Tab in reading order reaches its "more" next; once "more" opens the words, a link in
-// them takes the focus where it is drawn.
-// SLOW(>=2s): an issue with one statement of 200 words seeded and its view loaded and walked by
-// Tab.
-test("the Verification view gives no tab stop to a link its cut statement hides", async ({
+// Long statements keep their last links readable and in the tab order from the first render,
+// after narrowing the body and after widening it again. No expansion action gates those links.
+// SLOW(>=2s): an issue with a 200-word statement, read and walked by Tab at four frame widths.
+test("the Verification view reaches a long statement's last link before and after resizing", async ({
   browser,
 }) => {
   const seed = async () => {
@@ -1249,8 +1211,8 @@ test("the Verification view gives no tab stop to a link its cut statement hides"
     return await createIssue({
       force: true,
       project: PROJECT,
-      spec: `:::requirement{#r-cut}\n${longWords("stated", 200)} Read [the runbook](${RUNBOOK}) last.\n:::\n`,
-      title: "A cut statement hides its last link",
+      spec: `:::requirement{#r-whole}\n${longWords("stated", 200)} Read [the runbook](${RUNBOOK}) last.\n:::\n`,
+      title: "A whole statement keeps its last link",
     });
   };
   await phase(browser, seed, async (page, seeded) => {
@@ -1258,59 +1220,23 @@ test("the Verification view gives no tab stop to a link its cut statement hides"
     await expectOpeningLanded(page);
     const card = verificationCardBoxes(page).first();
     const words = card.locator("[data-node-words]").first();
-    const more = card.locator("[data-node-more]");
     const link = words.locator(`a[href="${RUNBOOK}"]`);
-    // The page measures a statement's cut once the statement stands within a screen of the
-    // viewport, in the frame after it comes there, so it is brought there before its cut is read.
-    await card.scrollIntoViewIfNeeded();
-    await expect(more, "the statement of 200 words is not cut").toHaveText(/^more · /u);
-    // Whether the focused element is inside the statement's words and outside the box the cut
-    // draws them in.
-    const focusHidden = () =>
-      words.evaluate((element) => {
-        const focused = document.activeElement;
-        if (focused === null || !element.contains(focused)) return null;
-        const box = element.getBoundingClientRect();
-        const rect = focused.getBoundingClientRect();
-        const drawn = rect.bottom > box.top && rect.top < box.bottom;
-        return drawn ? null : (focused.textContent ?? "").trim();
-      });
-    expect(
-      await link.evaluate((element) => {
-        const box = element.closest("[data-node-words]")?.getBoundingClientRect();
-        return box !== undefined && element.getBoundingClientRect().top >= box.bottom;
-      }),
-      "the cut does not hide the statement's last link"
-    ).toBe(true);
-
-    // From the issue's row, where the view's own address leaves the focus, Tab to "more".
-    await expect(verificationIssueRow(page)).toBeFocused();
-    const hidden: string[] = [];
-    let reached = false;
-    for (let pressed = 0; pressed < 20 && !reached; pressed += 1) {
-      await page.keyboard.press("Tab");
-      // Tab moves the focus within the press itself, so the focus read just after it is settled.
-      const held = await focusHidden();
-      if (held !== null) hidden.push(held);
-      // Tab moves the focus within the press itself, so this one reading of it is settled.
-      reached = await more.evaluate((element) => element === document.activeElement);
+    for (const width of [1440, 390, 1024, 1440]) {
+      await page.setViewportSize({ height: DESKTOP.height, width });
+      await expect(card).toBeVisible();
+      await expect(words).toContainText("stated200");
+      await expect(card.locator("[data-node-more]")).toHaveCount(0);
+      await assertWhole(words);
+      await verificationIssueRow(page).focus();
+      await tabWalk(page, 20)(link, `Tab does not reach the last link at ${width} px`);
+      await expect(link).toBeFocused();
+      await expect(link).toBeInViewport();
+      await assertWhole(link);
+      expect(
+        await words.evaluate((element) => element.scrollHeight - element.clientHeight),
+        `the final link is in clipped words at ${width} px`
+      ).toBeLessThanOrEqual(1);
     }
-    expect(hidden, "Tab puts the focus on a link the cut statement hides").toEqual([]);
-    expect(reached, "Tab does not reach the cut statement's more in 20 presses").toBe(true);
-
-    // Opened, the words draw the link, and the focus reaches it where it is drawn.
-    await page.keyboard.press("Enter");
-    await expect(more, "Enter on more does not open the statement").toHaveText(
-      CONTROL_LABELS.read_less
-    );
-    await page.keyboard.press("Shift+Tab");
-    await expect(
-      link,
-      "Shift+Tab from less does not reach the opened statement's link"
-    ).toBeFocused();
-    expect(await focusHidden(), "the opened statement's link is focused outside its words").toBe(
-      null
-    );
   });
 });
 

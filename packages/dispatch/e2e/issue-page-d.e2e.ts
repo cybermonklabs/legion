@@ -17,6 +17,7 @@ import {
   filterRow,
   gotoIssue,
   iconRail,
+  issueColumnAllocation,
   issueColumnWidth,
   issuePage,
   issueRead,
@@ -198,10 +199,11 @@ test("the frame draws an icon rail, the responsive sidebar and the Contents pane
     await issueRead(page);
     await expectOpeningLanded(page);
 
-    // The page's column: the window less the rail.
+    // P includes the rail's room; each inset box and B's row deduct that rail once.
+    const viewport = await viewportClientWidth(page);
     const column = await boxOf(issuePage(page), "the page");
-    expect(column.x, "the page does not start at the rail's edge").toBe(56);
-    expect(column.width, "the page's column is not 1384 px wide").toBe(1384);
+    expect(column.x, "the rail-inclusive page does not start at P's left edge").toBe(0);
+    expect(column.width, "the page does not fill P with the comment drawer shut").toBe(viewport);
 
     // The sidebar in place of Details: 11.4 takes the panel away ("The Details panel, closed by
     // default… Every field it held has a place above"), and 11.2 puts every property it held in
@@ -233,7 +235,7 @@ test("the frame draws an icon rail, the responsive sidebar and the Contents pane
     expect(
       (await boxOf(issuePage(page), "the page")).width,
       "the sidebar took a column off the page"
-    ).toBe(1384);
+    ).toBe(viewport);
     // Leaving the issue and coming back draws the groups again, with nothing over the page.
     await iconRail(page)
       .getByRole("link", { name: /^Inbox/ })
@@ -247,14 +249,16 @@ test("the frame draws an icon rail, the responsive sidebar and the Contents pane
     await expect(marginShell(page), "coming back to the issue found a drawer open").toBeHidden();
     await expect(issueSidebar(page), "coming back to the issue found no sidebar").toBeVisible();
 
-    // The pane: 260 px against the rail with no view on. A view gets the entire column.
+    // Contents takes a quarter of measured B, clamped to 280-420 px, against the rail.
     const pane = await boxOf(contentsPane(page), "the Contents pane");
-    expect(pane.x, "the pane is not against the rail").toBe(56);
-    expect(pane.width, "the pane is not 260 px wide").toBe(260);
+    const bodyFrame = await boxOf(page.locator("[data-body-frame]"), "the body frame B");
+    expect(pane.x, "the pane is not against the rail").toBe(rail.width);
+    expect(pane.width, "the pane does not fit measured B").toBe(
+      Math.min(420, Math.max(280, Math.round(bodyFrame.width * 0.25)))
+    );
     // What is left for the body: the window less the rail, the Contents pane, the sidebar's own
     // column - which the design gives it beside the body from 1280 px up (11.2) - and 24 px per
     // side.
-    const viewport = await viewportClientWidth(page);
     const sidebarColumn = await boxOf(
       page.locator("aside[data-issue-sidebar-slot]"),
       "the sidebar's column"
@@ -272,7 +276,7 @@ test("the frame draws an icon rail, the responsive sidebar and the Contents pane
     expect(sidebarFit).toMatchObject({ position: "sticky", shrink: "0", scroll: "auto" });
     expect(sidebarFit.maxHeight).not.toBe("none");
     expect(await stageWidth(page), "the stage does not fill the column beside the pane").toBe(
-      issueColumnWidth(viewport, { pane: pane.width, rail: rail.width }) - sidebarColumn.width
+      issueColumnWidth(await issueColumnAllocation(page))
     );
     // It is sticky under the identity's height and as tall as the window less that height.
     const paneFit = await contentsPane(page).evaluate((element) => {
@@ -288,25 +292,25 @@ test("the frame draws an icon rail, the responsive sidebar and the Contents pane
       Math.round(paneFit.height),
       "the pane is not the window's height less the identity's"
     ).toBe(Math.round(paneFit.room));
-    // At 1240 px and below it is 240 px wide.
+    // A resize changes the share from measured B, not from a presumed sidebar subtraction.
     await page.setViewportSize(viewportAt(1240));
     await expect
-      .poll(async () => (await boxOf(contentsPane(page), "the Contents pane")).width, {
-        message: "the pane is not 240 px wide at 1240 px",
+      .poll(async () => {
+        const body = await boxOf(page.locator("[data-body-frame]"), "B at 1240 px");
+        const resized = await boxOf(contentsPane(page), "Contents at 1240 px");
+        return resized.width - Math.min(420, Math.max(280, Math.round(body.width * 0.25)));
       })
-      .toBe(240);
+      .toBe(0);
     await page.setViewportSize(viewportAt(1440));
     await gotoIssue(page, presetPath(key, "spec"));
     await expect(contentsPane(page), "a view draws the pane").toHaveCount(0);
     // The sidebar stands beside the body under a view too, so the stage is the window less the
     // rail, the sidebar's column and 24 px per side. No Contents pane under a view.
-    const viewViewport = await viewportClientWidth(page);
-    const viewSidebarColumn = await boxOf(
-      page.locator("aside[data-issue-sidebar-slot]"),
-      "the sidebar's column under a view"
-    );
+    const viewAllocation = await issueColumnAllocation(page);
+    expect(viewAllocation.sidebar, "the sidebar keeps its 22rem beside a view").toBe(22 * 16);
+    expect(viewAllocation.contents, "a view reserves no Contents room").toBe(0);
     expect(await stageWidth(page), "the stage under a view does not fill the column").toBe(
-      issueColumnWidth(viewViewport, { rail: rail.width }) - viewSidebarColumn.width
+      issueColumnWidth(viewAllocation)
     );
 
     // The rail follows `md`: drawn at 768 px, not at 767 px, where the compact bar's "Open

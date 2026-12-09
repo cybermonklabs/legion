@@ -14,38 +14,35 @@ import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { useDialog } from "../shell/useDialog";
 import { ContentsChosen } from "./contents-chosen";
 import { issueAddress } from "./issue-address";
-import { useFrameQuery } from "./page-frame";
+import { useContentsPaneFit } from "./page-frame";
 import { CONTROL_LABELS } from "./page-words";
 import type { SlotProps } from "./slot-props";
 import { ContentsSlot } from "./slots/contents";
 
-/** The Contents pane stands beside the outline from a frame width of 64 rem (1024 px at the
- *  default font size), the same threshold as `@min-[64rem]/frame:`. */
-export const CONTENTS_PANE_QUERY = "(min-width: 64rem)";
-
 /**
  * The Contents pane at the left of the issue page (R14, R8, the prototype's `#left`).
- * It draws `slots/contents.tsx` beside the outline from a frame width of 64 rem.
- * Below 64 rem the Outline control opens the same slot in a sheet (`OutlineSheet`).
- * Views without an outline use the whole column. The pane itself is 240 px wide until
- * `@min-[1241px]/frame:` widens it to 260 px.
+ * It draws `slots/contents.tsx` beside the outline where it fits the body frame B
+ * (`useContentsPaneFit`): a quarter of B, held to 280-420 px, from a B of 64 rem (1024 px at the
+ * default font size) where the column keeps 600 px beside it. Elsewhere the Outline control opens
+ * the same slot in a sheet (`OutlineSheet`). Views without an outline use the whole column.
  *
  * It stands under the band that stays at the top of the screen (`identity-block.ts`'s
  * `--issue-identity-height`), as tall as the window less that band, and scrolls what it holds
  * inside itself.
  */
 export function IssueContentsPane(props: SlotProps): ReactNode {
-  const paned = useFrameQuery(CONTENTS_PANE_QUERY);
+  const fit = useContentsPaneFit();
   const { hash, search } = useLocation();
   // Only Conversation draws the outline beside it: every filter draws its own view, and the
   // issue's own address opens Dashboard unless it names a node or a words filter.
   const outline = issueAddress(props.route, search, hash, undefined).preset === "conversation";
-  if (!paned || !outline) return null;
+  if (fit === undefined || !fit.stands || !outline) return null;
   return (
     <aside
       aria-label={CONTROL_LABELS.contents}
-      className={`sticky top-[var(--issue-identity-height,0px)] flex h-[calc(100dvh-var(--issue-identity-height,0px))] w-[240px] shrink-0 flex-col overflow-y-auto border-r @min-[1241px]/frame:w-[260px] ${pageLineBorder} ${pagePaneBg}`}
+      className={`sticky top-[var(--issue-identity-height,0px)] flex h-[calc(100dvh-var(--issue-identity-height,0px))] shrink-0 flex-col overflow-y-auto border-r ${pageLineBorder} ${pagePaneBg}`}
       data-testid="issue-contents"
+      style={{ width: `${fit.width}px` }}
     >
       <ContentsSlot {...props} />
     </aside>
@@ -53,7 +50,8 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
 }
 
 /**
- * Below a frame width of 64 rem, the Outline control beside the view control opens this sheet
+ * Where the Contents pane does not fit the body frame (`useContentsPaneFit`), the Outline control
+ * beside the view control opens this sheet
  * from 56 px below the top to the foot of the page (the prototype's `#viewbar .ob` and `#sheet`).
  * The sheet holds, from its
  * head down, `tools` - the controls the view row moves here on a phone, which a later part

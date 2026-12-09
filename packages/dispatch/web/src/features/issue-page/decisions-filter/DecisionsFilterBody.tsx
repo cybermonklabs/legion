@@ -309,9 +309,8 @@ export function DecisionsFilterBody({
   // R7 under a press. A press focuses what it lands on as it goes down, before it ends, so the
   // row taking the focus would open its body and draw its acts, and the row the focus left would
   // close its own, while the press is held: every row under the one that closed would move up,
-  // a cut answer or decision of the pressed row would be drawn whole and push down what stands
-  // under its words, and the click that ends the press would land on something else, so a link
-  // or a control of a row the reader was not on would never fire. So the focus a press gives a
+  // and the pressed row's new body and acts could move its controls before the click lands. A
+  // link or a control of a row the reader was not on would then never fire. So the focus a press gives a
   // row is taken once the press is over, and only while that row still holds the focus, which
   // `usePressFocus` does for the outline and this list alike; a key's move takes it at once. The
   // press is marked on the whole list, since the foot's rows stand outside the tree element.

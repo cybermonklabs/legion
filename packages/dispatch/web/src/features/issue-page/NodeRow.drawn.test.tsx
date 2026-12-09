@@ -14,7 +14,6 @@ import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
-import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { api } from "../../api/client";
 import type {
   Actor,
@@ -42,7 +41,6 @@ import {
   ReferenceNamesProvider,
   usePublishReferenceNames,
 } from "../refs/reference-names";
-import { measureNearWords } from "./clamp-fixtures";
 import {
   AGENT,
   artifact,
@@ -526,8 +524,7 @@ test("a deleted comment's row draws the deleted line, its actor named as the pag
 
 // R2 of dispatch://INFRA-1523: a message its author edited says ` · edited` after its time, as
 // its byline does on every surface (`EditedMark`). The row says it at its right, outside its
-// words, so no cut of the words takes it: an agent's words cut at six lines, or a folded
-// branch's one line. A message nobody edited says nothing of an edit.
+// words, so a branch folded to one line keeps it. A message nobody edited says nothing of an edit.
 test("an edited message's row says edited after its time, whole or folded, outside its words", () => {
   const at = `${new Date().getFullYear()}-11-05T12:00:00Z`;
   const planner: Author = { kind: "agent", name: "Planner", reader: false };
@@ -2726,10 +2723,9 @@ test("a role in words whose read sent no reading reads as its token and links to
   }
 });
 
-/** Lays every element out `height` px tall for the rows drawn until the answer is called: no
- *  DOM of a unit test lays anything out, and the cut reads the words' own boxes
- *  (`clamp-measurer.ts`'s `measureClamp`). An element's words run `height` px, or what `words`
- *  gives for it. */
+/** Lays every element out `height` px tall until restored. An element's words run `height` px,
+ *  or what `words` gives for it. A restored height cut must fail the whole-text assertions even
+ *  though the test DOM lays out no boxes of its own. */
 function layOut(
   height: number,
   words: (element: HTMLElement) => number = () => height
@@ -2752,67 +2748,34 @@ function layOut(
   };
 }
 
-// Ruling 1, and the reviewer's reading of it: "more · N words" opens the rest of a cut text, so
-// it is drawn only while the words are cut. A row whose body is open draws its words whole, and
-// no control that would open what is already open. The count is written with its thousands
-// separator. The page measures only the words of rows near the viewport, so each
-// row's words are brought near and measured before the row is read.
-test("more is drawn on a cut row and never beside words a body draws whole", async () => {
+// Long words stay whole for every author and node kind, whether or not focus opens the body.
+test("long node words are whole without a more control, with the body closed or open", () => {
   const text = Array.from({ length: 3000 }, (_unused, at) => `word${at + 1}`).join(" ");
-  const long = node({ id: "message-1", text, type: "message" });
-  const planner: Author = { kind: "agent", name: "Planner", reader: false };
-  // 3,000 words over 400 lines of 24 px: six lines are drawn and 394 of 400 parts are held back.
   const restore = layOut(9600);
-  const near = installIntersectionObserver();
   try {
-    const cut = renderRow(long, { author: planner, body: false });
-    try {
-      await measureNearWords(near);
-      expect(cut.container.querySelector("[data-node-more]")?.textContent).toBe(
-        `${CONTROL_LABELS.read_more} · 2,955 ${CONTROL_LABELS.read_more_words}`
-      );
-      expect(cut.container.querySelector<HTMLElement>("[data-node-words]")?.style.maxHeight).toBe(
-        "144px"
-      );
-    } finally {
-      cut.unmount();
-    }
-    const open = renderRow(long, { author: planner, body: true });
-    try {
-      await measureNearWords(near);
-      expect(
-        open.container.querySelector("[data-node-more]"),
-        "a row whose body is open still draws more"
-      ).toBeNull();
-      expect(open.container.querySelector<HTMLElement>("[data-node-words]")?.style.maxHeight).toBe(
-        ""
-      );
-    } finally {
-      open.unmount();
-    }
-    // Ruling 6: a statement is an agent's words as much as its comment is, and is cut the same;
-    // a person's words never are.
-    const statement = renderRow(node({ id: "spec#b-r1", text, type: "requirement" }), {
-      body: false,
-    });
-    try {
-      await measureNearWords(near);
-      expect(statement.container.querySelector("[data-node-more]")).not.toBeNull();
-    } finally {
-      statement.unmount();
-    }
-    const person = renderRow(node({ id: "comment-1", text, type: "comment" }), {
-      author: { kind: "person", name: "bob", reader: false },
-      body: false,
-    });
-    try {
-      await measureNearWords(near);
-      expect(person.container.querySelector("[data-node-more]")).toBeNull();
-    } finally {
-      person.unmount();
+    for (const body of [false, true]) {
+      for (const [type, author] of [
+        ["message", { kind: "agent", name: "Planner", reader: false }],
+        ["requirement", { kind: "agent", name: "Planner", reader: false }],
+        ["comment", { kind: "person", name: "bob", reader: false }],
+      ] as const) {
+        const row = renderRow(node({ id: `${type}-long`, text, tree: displayTree(text), type }), {
+          author,
+          body,
+        });
+        try {
+          const words = row.container.querySelector<HTMLElement>("[data-node-words]");
+          expect(words?.textContent).toContain("word3000");
+          expect(words?.style.maxHeight).toBe("");
+          expect(words?.className).not.toContain("overflow-clip");
+          expect(words?.querySelector(':scope > span[aria-hidden="true"]')).toBeNull();
+          expect(row.container.querySelector("[data-node-more]")).toBeNull();
+        } finally {
+          row.unmount();
+        }
+      }
     }
   } finally {
-    near.restore();
     restore();
   }
 });
@@ -2821,11 +2784,9 @@ test("more is drawn on a cut row and never beside words a body draws whole", asy
 const LONG_WORDS = Array.from({ length: 3000 }, (_unused, at) => `word${at + 1}`).join(" ");
 
 /**
- * What a row in view draws in the commit that draws it from `next`, before the page is painted:
- * the row is drawn from `first` and measured as its coming near measures it, then, if `relaidOut`
- * is given, laid out again by it and measured again as it stands in view, and then drawn from
- * `next` with every animation frame held, so none runs. `words` is how tall the browser lays a
- * row's words out (`layOut`). `cutBefore` is whether the row was cut before `next` was drawn.
+ * What a row in view draws in the commit that draws it from `next`, before the page is painted.
+ * `relaidOut` changes its mocked geometry as a width change would; every animation frame stays
+ * held while the new reading arrives, so whole text cannot depend on a later frame.
  */
 async function redrawnInView({
   first,
@@ -2837,16 +2798,18 @@ async function redrawnInView({
   readonly next: TreeNode;
   readonly relaidOut?: () => void;
   readonly words: (element: HTMLElement) => number;
-}): Promise<{ cutBefore: boolean; maxHeight: string | undefined; more: string | undefined }> {
+}): Promise<{
+  cutBefore: boolean;
+  maxHeight: string | undefined;
+  more: string | undefined;
+  text: string | null | undefined;
+}> {
   const restore = layOut(9600, words);
-  const near = installIntersectionObserver();
   try {
     const row = renderRow(first, { body: false });
     try {
-      await measureNearWords(near);
       if (relaidOut !== undefined) {
         relaidOut();
-        await measureNearWords(near);
       }
       const cutBefore = row.container.querySelector("[data-node-more]") !== null;
       const frames: FrameRequestCallback[] = [];
@@ -2862,6 +2825,7 @@ async function redrawnInView({
           cutBefore,
           maxHeight: row.container.querySelector<HTMLElement>("[data-node-words]")?.style.maxHeight,
           more: row.container.querySelector("[data-node-more]")?.textContent ?? undefined,
+          text: row.container.querySelector("[data-node-words]")?.textContent,
         };
       } finally {
         frame.mockRestore();
@@ -2870,19 +2834,13 @@ async function redrawnInView({
       row.unmount();
     }
   } finally {
-    near.restore();
     restore();
   }
 }
 
-// Decision 263: a row in view is cut before the page paints it, also where its words arrive
-// after the row. A statement is drawn from its document's blocks before the coverage read
-// brings its words, so its row mounts in view with none: the mount measures it whole, and the
-// batch its coming near starts holds it in view at that length. The commit that brings its words
-// measures it again as one that mounts, and it is drawn cut with no animation frame run. CI run
-// 44547033390 caught it otherwise at 390 px: the words were drawn whole, 472 px tall, and stayed
-// whole for the 59 frames recorded after.
-test("a row in view whose words arrive after it is drawn cut before the page is painted", async () => {
+// A statement can mount before the coverage read brings its words. Their first commit must
+// already render the last word whole, without an expansion action or another animation frame.
+test("a row in view whose words arrive after it draws them whole before the page is painted", async () => {
   const statement = { id: "spec#b-r1", type: "requirement" } as const;
   const drawn = await redrawnInView({
     first: node({ ...statement, text: "" }),
@@ -2891,59 +2849,45 @@ test("a row in view whose words arrive after it is drawn cut before the page is 
     words: (element) => ((element.textContent ?? "").trim() === "" ? 0 : 9600),
   });
   expect(drawn.cutBefore, "a row with no words was cut").toBe(false);
-  expect(drawn.more, "the words that arrived were drawn whole in view").toBe(
-    `${CONTROL_LABELS.read_more} · 2,955 ${CONTROL_LABELS.read_more_words}`
-  );
-  expect(drawn.maxHeight).toBe("144px");
+  expect(drawn.more, "the words that arrived need an expansion action").toBeUndefined();
+  expect(drawn.maxHeight).toBe("");
+  expect(drawn.text).toContain("word3000");
 });
 
-// Decision 261: a row in view keeps its length unless it draws other words. A new comment on the
-// issue adds an address to the names read, which then reads under a key of its own, so every
-// block row drawn from that read takes a new reading of the same words (`tree-drafts.ts`'s
-// `treeOf`). A row measured whole, whose words then run past the cut, as a narrower width runs
-// them, is held whole in view by the batch that measures it again; a new reading of the same
-// words draws nothing new, so the row stays whole, with no animation frame run.
-test("a row held whole in view stays whole when a later read draws the same words anew", async () => {
+// A narrower layout and a new reading of the same words must leave the last words drawn whole.
+test("a row stays whole after resizing and a later read draws the same words anew", async () => {
   const statement = { id: "spec#b-r1", text: LONG_WORDS, type: "requirement" } as const;
   // The server reads one text into one tree (`pmdoc.DisplayJSON`), where the page's own parse
   // gives each block a new id, so the later read's answer is a copy of the first.
   const reading = displayTree(LONG_WORDS);
-  // Five lines of 24 px where the row is first measured, which six lines hold whole.
+  // Start at five lines, then narrow the words' room so they run 400 lines.
   let run = 120;
   const drawn = await redrawnInView({
     first: node({ ...statement, tree: reading }),
     next: node({ ...statement, tree: structuredClone(reading) }),
-    // The words now run 400 lines, and the batch holds the row in view at its length.
+    // The words now run 400 lines.
     relaidOut: () => {
       run = 9600;
     },
     words: () => run,
   });
-  expect(drawn.cutBefore, "the batch cut a row in view").toBe(false);
-  expect(drawn.more, "a new reading of the same words cut the row held whole in view").toBe(
-    undefined
-  );
+  expect(drawn.cutBefore, "a long row was cut before resizing").toBe(false);
+  expect(drawn.more, "resizing or a new reading cut the row").toBeUndefined();
   expect(drawn.maxHeight).toBe("");
+  expect(drawn.text).toContain("word3000");
 });
 
-// issue page decision 350 and G's clamp: a reference in a row's words takes its name after the
-// row was first drawn and measured - the page's batched read answers last - and its name can run
-// the words longer or shorter than the words its author wrote. The row measures its cut again,
-// as it does for words of another value (`useClamp`), in the commit the name lands in, before the
-// page is painted: a row measured whole in view whose words the name runs past six lines is drawn
-// cut with "more" under it, rather than run past its room under the length measured for the
-// words written. With no animation frame run, only that commit's own measure can cut it.
-test("a row whose reference takes its name after it is measured is measured again", async () => {
+// A late reference name can run much longer than its written address. Naming still resolves
+// before paint, and the row's text stays whole without a cut-only redraw callback.
+test("a row whose reference takes its name later keeps its last words whole", async () => {
   const address = "dispatch://CORE-1/spec#b-r1";
   const text = `${LONG_WORDS} Read ${address} first.`;
   const said = node({ id: "message-1", text, tree: readingOf(text), type: "message" });
   const planner: Author = { kind: "agent", name: "Planner", reader: false };
-  // The words with the address as written lay out five lines of 24 px, which six lines hold
-  // whole; with its name in its place they lay out 400.
+  // The written address lays out five lines; the resolved name makes the text run 400.
   const restore = layOut(9600, (element) =>
     (element.textContent ?? "").includes("Draw the rows") ? 9600 : 120
   );
-  const near = installIntersectionObserver();
   try {
     const row = renderRow(said, {
       author: planner,
@@ -2951,7 +2895,6 @@ test("a row whose reference takes its name after it is measured is measured agai
       published: publishedNames(new Map(), { asked: [address] }),
     });
     try {
-      await measureNearWords(near);
       const words = () => row.container.querySelector<HTMLElement>("[data-node-words]");
       expect(words()?.textContent, "the address was not drawn as written").toContain(address);
       expect(
@@ -2968,11 +2911,9 @@ test("a row whose reference takes its name after it is measured is measured agai
           row.publish(publishedNames(new Map([[address, "Draw the rows"]])));
         });
         expect(words()?.textContent).toContain("Read Draw the rows first.");
-        expect(
-          row.container.querySelector("[data-node-more]")?.textContent,
-          "the row was not measured again when the name ran its words past six lines"
-        ).toContain(CONTROL_LABELS.read_more);
-        expect(words()?.style.maxHeight).toBe("144px");
+        expect(row.container.querySelector("[data-node-more]")).toBeNull();
+        expect(words()?.style.maxHeight).toBe("");
+        expect(words()?.textContent).toContain("word3000");
       } finally {
         frame.mockRestore();
       }
@@ -2980,7 +2921,6 @@ test("a row whose reference takes its name after it is measured is measured agai
       row.unmount();
     }
   } finally {
-    near.restore();
     restore();
   }
 });

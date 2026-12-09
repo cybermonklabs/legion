@@ -1,13 +1,10 @@
-import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type CSSProperties,
   type ReactNode,
   type RefObject,
-  useCallback,
   useLayoutEffect,
   useMemo,
   useRef,
-  useState,
 } from "react";
 import { Link } from "react-router-dom";
 
@@ -48,7 +45,6 @@ import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { overlaps } from "../shell/ViewportAnchor";
 import { AskRowCard, useRowAsk } from "./AskRowCard";
 import { agentRoleWord } from "./agent-role";
-import { type Clamp, clampRedrawn, sameClamp, watchClamp } from "./clamp-measurer";
 import type { PointMark } from "./current-point";
 import { DecisionActions } from "./DecisionActions";
 import { useDocumentStage } from "./document-stage";
@@ -97,19 +93,15 @@ import { titleReading } from "./statement-rules";
  * node the model holds no author for draws none on its row, and an agent is named by its role's
  * word: the body says "Author unknown", and gives an agent's whole title (rulings 5 and 6).
  *
- * A drawn row draws its node's words whole (ruling 1). An agent's words, of every kind, and an
- * answered question are cut at six lines where more than 20 words would be hidden, and
- * "more · N words" opens the rest in place; a row of pictures the sixth line crosses is drawn
- * whole, and a person's words and a question that waits on the reader are never cut. A folded
- * branch is the one place a row draws a single line (R1): its first line, cut at a word by
- * `firstLineOf`, and how many nodes it holds; its focus draws its words whole and keeps the
- * count after them.
+ * A drawn row draws its node's words whole. A folded branch is the one place a row draws a
+ * single line (R1): its first line, cut at a word by `firstLineOf`, and how many nodes it holds;
+ * its focus draws its words whole and keeps the count after them.
  *
  * The body is drawn for the focused row, for a row pinned open, and while the cycle key opens
- * every body: it adds what the row does not carry - the rest of a cut text, an option's own
- * words, who made it where the row does not say, the facts, what the coverage read counts, the
- * gaps in full, Keep and Change - and the control that keeps it open (R6). The focus opens it,
- * never the pointer, and no element of the row carries a `title`.
+ * every body: it adds what the row does not carry - an option's own words, who made it where the
+ * row does not say, the facts, what the coverage read counts, the gaps in full, Keep and Change -
+ * and the control that keeps it open (R6). The focus opens it, never the pointer, and no element
+ * of the row carries a `title`.
  *
  * The row is a `treeitem` of the tree's one tab stop: the focused row is the only row that takes
  * the focus, and nothing inside a row takes any, so Tab from outside enters the tree once and
@@ -225,7 +217,6 @@ export function NodeRow({
   threadRead?: ThreadMark;
 }): ReactNode {
   const row = useRef<HTMLDivElement | null>(null);
-  const words = useRef<HTMLDivElement | null>(null);
   const stage = useDocumentStage(editing);
   // Where the reader writes: a row's Reply and an open question's Answer set it (R16).
   const writer = useOutlineWriter();
@@ -247,33 +238,6 @@ export function NodeRow({
   // A folded branch draws one line and its count (R1); its focus draws its words whole.
   const collapsed = expanded === false;
   const oneLine = collapsed && !body;
-  // The prototype's `CUT_LINES`: an agent's words and an answered question may be cut, the
-  // reader's own words and a question waiting on the reader never are (ruling 1). An agent's
-  // words are every kind's - a statement, a check, a plan task, a decision and a result, which an
-  // agent's document or run holds, as much as its comment - so a twenty-line statement opens on
-  // six lines in every view (ruling 6). A person's words, the issue's own and a child's title
-  // are drawn whole.
-  const cuttable =
-    !oneLine &&
-    !cardOpen &&
-    editing === undefined &&
-    (node.type === "ask"
-      ? node.state === "answered" && !node.waiting
-      : author.kind !== "person" && node.type !== "issue" && node.type !== "child_issue");
-  // What `RowText` draws the words from: a later read that brings other words - a statement's,
-  // which its document's blocks draw before the coverage read brings them - draws them cut, and
-  // one that brings the same words in new objects leaves the row as it stands (`useClamp`).
-  const clamp = useClamp(words, cuttable, node.tree ?? node.text);
-  // A reference in the words takes its name after they are first drawn - the page's batched
-  // read answers last, and a party's own read after it - and its words can run longer or shorter
-  // than the words written: the row measures its cut again, as for words of another value
-  // (`useClamp`), so no word is cut short of the room or drawn past it (issue page decision 350).
-  const redrawn = useCallback(() => {
-    const element = words.current;
-    if (cuttable && element !== null) clampRedrawn(element);
-  }, [cuttable]);
-  const [opened, setOpened] = useState(false);
-  const clamped = clamp !== undefined && !opened && !body;
 
   const press = useRowOnScreen(row, focused, BELOW_WHAT_STAYS, placesItself);
 
@@ -289,9 +253,8 @@ export function NodeRow({
     );
   const edges = node.alsoUnder.length > 0 || node.chips.length > 0 || node.gaps.length > 0;
   // The node's ties, its gap words and a focused branch's count, at the end of its words, on
-  // their line, as the prototype's `.trail` stands inside its `.body` (ruling 5). Where the words
-  // are cut, or being edited, they stand under them instead, beside the control that opens the
-  // rest, so a cut never hides one.
+  // their line, as the prototype's `.trail` stands inside its `.body` (ruling 5). While the words
+  // are being edited, or the ask card stands in their place, the trail stands under them.
   const trail =
     !edges && count === null ? null : (
       <span
@@ -302,10 +265,7 @@ export function NodeRow({
         {edges ? <NodeEdges node={node} tabStops={tabStops} /> : null}
       </span>
     );
-  const trailInWords = !clamped && editing === undefined && !cardOpen;
-  // "more · N words" opens the rest of a cut text, and closes it again; a body draws the words
-  // whole, so a row whose body is open draws no such control (ruling 1).
-  const more = clamp !== undefined && !body;
+  const trailInWords = editing === undefined && !cardOpen;
   // The row's own words, which the card stands in place of once the ask's read has answered
   // (`useRowAsk`).
   const rowWords = oneLine ? (
@@ -321,12 +281,10 @@ export function NodeRow({
     </p>
   ) : (
     <div
-      className={`relative text-[15px] leading-6 ${
+      className={`text-[15px] leading-6 ${
         context ? pageQuietText : own ? pageInkText : pageWordsText
-      } ${clamped ? "overflow-clip" : ""}`}
+      }`}
       data-node-words=""
-      ref={words}
-      style={clamped ? { maxHeight: clamp.height } : undefined}
     >
       {editing !== undefined ? (
         <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
@@ -338,7 +296,6 @@ export function NodeRow({
         <RowText
           focused={focused}
           markdown={node.text}
-          onRedrawn={redrawn}
           source={node.source}
           tabStops={tabStops}
           tree={node.tree}
@@ -356,12 +313,6 @@ export function NodeRow({
         </p>
       )}
       {trailInWords ? trail : null}
-      {clamped && !clamp.pictures ? (
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-[linear-gradient(transparent,var(--color-page-paper))]"
-        />
-      ) : null}
     </div>
   );
   return (
@@ -409,18 +360,8 @@ export function NodeRow({
           data-node-own={own ? "" : undefined}
         >
           {cardAsk === undefined ? rowWords : <AskRowCard held={held} read={cardAsk} />}
-          {more || (!oneLine && !trailInWords && trail !== null) ? (
-            <p className="flex min-w-0 flex-wrap items-baseline">
-              {more ? (
-                <MoreWords
-                  hidden={clamp.hidden}
-                  onToggle={() => setOpened((held) => !held)}
-                  opened={opened}
-                  tabStops={tabStops}
-                />
-              ) : null}
-              {trailInWords ? null : trail}
-            </p>
+          {!oneLine && !trailInWords && trail !== null ? (
+            <p className="flex min-w-0 flex-wrap items-baseline">{trail}</p>
           ) : null}
           {node.options === undefined || oneLine || cardOpen ? null : (
             <NodeOptions node={node} tabStops={tabStops} writer={writer} />
@@ -730,7 +671,7 @@ function stateTone(node: TreeNode): keyof typeof pageStateText {
  * the node's fold control where it holds nodes, named by what pressing it does. A folded
  * branch's dot keeps a halo, as the prototype's `.card.collapsed` does, beside the count of what
  * it holds. Out of the tab order, as every control inside a row is (R9), unless `tabStops` holds.
- * A press leaves the focus where it is, as 'more', an option and the acts do: focusing the row
+ * A press leaves the focus where it is, as an option and the acts do: focusing the row
  * would open its body, and a folded row with its body open draws its words whole, not the one
  * line the fold is for (R1). On a phone the fold control's box is 24 px square, the least target
  * WCAG 2.5.8 allows (`NODE_ROW_LAYOUT.foldControl`).
@@ -908,9 +849,9 @@ export function RowMargin({
               </>
             )}
             {/* A post its author edited says so after its time, as its byline does on every
-                surface (`EditedMark`, INFRA-1523, R2): here at the right of the row, which no
-                cut of its words reaches, so a post cut to six lines or folded to one keeps it.
-                The mark is the page's own word (`CONTROL_LABELS.post_edited`). */}
+                surface (`EditedMark`, INFRA-1523, R2): here at the right of the row, so a branch
+                folded to one line keeps it. The mark is the page's own word
+                (`CONTROL_LABELS.post_edited`). */}
             <EditedMark
               at={node.editedAt}
               className="whitespace-nowrap"
@@ -1518,8 +1459,7 @@ function NodeReference({
  * of a check and of a result (`NodeFacts.tsx`), the gaps said in full, the two counts the
  * coverage read carries for a requirement, what a reader does with a decision
  * (`DecisionActions.tsx`), and the control that keeps the body open once the focus leaves it.
- * The node's words are the row's own, drawn whole there with the rest of a cut text once the
- * body is open.
+ * The node's words are the row's own, drawn whole whether or not the body is open.
  */
 function NodeBody({
   author,
@@ -1636,92 +1576,4 @@ export function KeepOpen({
       </button>
     </p>
   );
-}
-
-/**
- * The control under cut words (ruling 1): "more · N words", `hidden` the words the cut holds
- * back, which draws the rest in place, and "less" once `opened` holds. A press on it leaves the
- * focus where it is: focusing the row would draw the words whole under the pointer and move the
- * control before the press ends, so the press would land on nothing. It is out of the tab order
- * unless `tabStops` holds. A row of the outline and `CutWords` draw it, and so can any view that
- * cuts a node's words; `className` adds the place it takes in its own box.
- */
-export function MoreWords({
-  className,
-  hidden,
-  onToggle,
-  opened,
-  tabStops,
-}: {
-  className?: string;
-  hidden: number;
-  onToggle: () => void;
-  opened: boolean;
-  tabStops: boolean;
-}): ReactNode {
-  return (
-    <button
-      className={`dispatch-inline-link text-xs leading-[22px] font-medium underline decoration-page-hair underline-offset-[3px] ${pageQuietText}${className === undefined ? "" : ` ${className}`}`}
-      data-node-more=""
-      onClick={onToggle}
-      onMouseDown={(event) => event.preventDefault()}
-      tabIndex={tabStops ? undefined : -1}
-      type="button"
-      {...pageChrome}
-    >
-      {opened ? (
-        CONTROL_LABELS.read_less
-      ) : (
-        <>
-          {CONTROL_LABELS.read_more} · <span {...authorText}>{hidden.toLocaleString()}</span>{" "}
-          {CONTROL_LABELS.read_more_words}
-        </>
-      )}
-    </button>
-  );
-}
-
-/**
- * Where a row cuts its words, read from the words as the browser laid them out, which is the
- * prototype's own reading (`measureClamps`), by the page's one measurer (`clamp-measurer.ts`):
- * for a row that may be cut - an agent's words and an answered question - as it mounts in view,
- * before the page is painted, and while it stands within one screen of the viewport but wholly
- * outside the view, and again when its width or its words change or the page's typeface
- * arrives; never for any other row. A row in view keeps its length until a scroll leaves it
- * wholly outside the view, save where it draws other words: `drawnFrom` is what the words are
- * drawn from, and where a commit draws them from other words, a row measured before is measured
- * again in that commit as one that mounts, before the page is painted (`clampRedrawn`). Other
- * words are words of another value, as TanStack Query's `replaceEqualDeep` compares two answers of
- * a read (`api/queries.ts`): a later read answers the same words in objects of its own - a names
- * read under a new key, which a new comment on the issue starts, shares none with the last - and
- * a row drawn from them draws nothing new, so it keeps its length. A caller that cannot say what
- * its words are drawn from passes nothing. Undefined where the words are drawn whole, or not
- * measured yet; a row the reader scrolled away from keeps the cut it last had, save one measured
- * on the fallback face, which is measured again once the typeface arrives.
- */
-export function useClamp(
-  words: RefObject<HTMLElement | null>,
-  cuttable: boolean,
-  drawnFrom?: unknown
-): Clamp | undefined {
-  const [clamp, setClamp] = useState<Clamp | undefined>(undefined);
-  useLayoutEffect(() => {
-    const element = words.current;
-    if (!cuttable || element === null) {
-      setClamp(undefined);
-      return;
-    }
-    return watchClamp(element, (next) => setClamp((held) => (sameClamp(held, next) ? held : next)));
-  }, [cuttable, words]);
-  // After the watch above: in a commit that watches the words anew, the measurer has not
-  // measured them yet, and leaves them to the mount's own pass.
-  const drawn = useRef(drawnFrom);
-  useLayoutEffect(() => {
-    // `replaceEqualDeep` gives back the old value where the new one holds the same values.
-    const same = replaceEqualDeep(drawn.current, drawnFrom) === drawn.current;
-    drawn.current = drawnFrom;
-    const element = words.current;
-    if (!same && cuttable && element !== null) clampRedrawn(element);
-  }, [cuttable, drawnFrom, words]);
-  return cuttable ? clamp : undefined;
 }

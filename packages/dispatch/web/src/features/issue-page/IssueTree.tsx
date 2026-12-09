@@ -46,7 +46,7 @@ import {
 } from "./outline-writer";
 import { useOutlineWriter } from "./outline-writer-context";
 import { editNote, NoteOwnAct, noteAfterDraw, type OwnAct } from "./own-act";
-import { useFrameQuery } from "./page-frame";
+import { useContentsPaneFit } from "./page-frame";
 import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
 import { abortOnReaderAct } from "./reader-acts";
@@ -267,9 +267,14 @@ export function IssueTree({
   // it, so the reader reads it where they are, and the next key, move or leaving the tree lets
   // it go. `row` is undefined where the key was pressed with no row focused.
   const [report, setReport] = useState<{ readonly line: string; readonly row?: string }>();
-  // A filter's rows are drawn whole at every width: they are its own kinds alone, a level or two
-  // deep, and the one-node-at-a-time reading is the conversation's.
-  const zoomed = useFrameQuery(ZOOMED_TREE_QUERY) && rootRow;
+  // Below the width the Contents pane fits beside it (`useContentsPaneFit`) the tree is read one
+  // node at a time, one level below the node it is on, where three levels of indent and a row's
+  // own words do not fit together. It is the pane's own decision, so no width - a zoomed browser,
+  // a fractional device-pixel ratio - draws the pane beside a tree read one node at a time, or
+  // neither. A filter's rows are drawn whole at every width: they are its own kinds alone, a
+  // level or two deep, and the one-node-at-a-time reading is the conversation's.
+  const fit = useContentsPaneFit();
+  const zoomed = fit !== undefined && !fit.stands && rootRow;
   const setFocusedNode = useSetFocusedNode();
   const writer = useOutlineWriter();
   const navigate = useNavigate();
@@ -1754,13 +1759,6 @@ export function useReleaseFocus({
     [editing, letGo]
   );
 }
-
-/** The widths the tree is read one node at a time at, one level below the node it is on: below
- *  1024 px, where three levels of indent and a row's own words do not fit together. It is
- *  the exact negation of the width the Contents pane is drawn from (`contents-frame.tsx`'s
- *  `CONTENTS_PANE_QUERY`), so no width - a zoomed browser, a fractional device-pixel ratio -
- *  draws the pane beside a tree read one node at a time, or neither. */
-const ZOOMED_TREE_QUERY = "not all and (min-width: 64rem)";
 
 /** One ask the Contents list makes of the outline (`outline-request.tsx`): the node to go to,
  *  where there is one, and whether Focus branch is on as it asks. `seq` is one past the last

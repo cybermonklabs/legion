@@ -21,11 +21,11 @@ import {
 import { PLAN_ORDER_TASKS, requirementBlockId } from "./issue-layout-seed-text";
 import {
   gotoIssue,
+  issueColumnAllocation,
   issueColumnWidth,
   issuePage,
   phase,
   presetToggle,
-  viewportClientWidth,
 } from "./issue-page";
 import {
   DESKTOP,
@@ -599,8 +599,9 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     }).toPass({ timeout: 5_000 });
     await page.setViewportSize(DESKTOP);
     const box = await boxOf(planBody(page), "the view's box at 1440 px");
-    const viewport = await viewportClientWidth(page);
-    const width = issueColumnWidth(viewport);
+    const allocation = await issueColumnAllocation(page);
+    expect(allocation.sidebar, "the Plan row must read the beside-body 22rem sidebar").toBe(22 * 16);
+    const width = issueColumnWidth(allocation);
     expect(box.width, "the Plan view does not fill the content column").toBeCloseTo(width, 0);
     expect(
       box.width,

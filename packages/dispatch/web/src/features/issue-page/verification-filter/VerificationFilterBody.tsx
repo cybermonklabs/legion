@@ -42,7 +42,6 @@ import {
 import { parseNodeReference } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
-import { CutWords } from "../CutWords";
 import { chipName } from "../first-line";
 import type { NodeChip, TreeNode } from "../issue-tree";
 import { NodeFacts } from "../NodeFacts";
@@ -819,9 +818,9 @@ const RESULT_FACTS = "mt-1 min-w-0 [&_dl]:grid-cols-[fit-content(50%)_minmax(0,1
 
 /** What a pointer's press inside a check's words, its latest result's cell or a statement's
  *  words belongs to rather than to the row: a link or a button, whose press is its own (a link
- *  in the words, the link of a statement's parent line, a statement's "more" control, the copy
- *  control, the line of earlier results), and the drawn facts, where a reader reads and selects
- *  as in the facts beside the words. */
+ *  in the words, the link of a statement's parent line, the copy control, the line of earlier
+ *  results), and the drawn facts, where a reader reads and selects as in the facts beside the
+ *  words. */
 const OWN_PRESS = "a, button, [data-node-body]";
 
 /** Whether a pointer's press belongs to a link, a button or the drawn facts inside the element
@@ -1087,15 +1086,14 @@ function Headings(): ReactNode {
 /**
  * One statement with the checks that serve it (the prototype's `.vt tr`, and its `.vcard` at
  * 760 px and below): how it stands at the commit the page names, its words, the node its words
- * came from as one line, and its gap where no check serves it. Its words are cut as an agent's
- * are on every row: a twenty-line statement opened this view on a wall of text.
+ * came from as one line, and its gap where no check serves it. Its words are drawn whole.
  *
  * It is a row of the tree, and its checks are one group of rows under it, drawn open; a
  * statement no check of this issue serves holds no group and so says nothing of being open. A
  * pointer's press on its words cell does what Enter on its row does: it opens the facts of each
- * of its checks, or shuts them where all of them are drawn; a press on its "more" control, on a
- * link in its words or on its parent line's link is that control's own. The control and the
- * links are tab stops, as every control of the view is. As a card its left edge is the
+ * of its checks, or shuts them where all of them are drawn; a press on a link in its words or on
+ * its parent line's link is that link's own. The links are tab stops, as every control of the
+ * view is. As a card its left edge is the
  * statement's teal, or the failed red where it reads Not met or no check serves it, so the card
  * says so before its words are read. How it stands is the issue's reading of it, whatever a
  * words query left of its checks.
@@ -1167,13 +1165,12 @@ function Statement({
             {VERIFICATION_WORDS.states[statement.state]}
           </span>
         </p>
-        <CutWords
+        <div
           className={`min-w-0 text-[15px] leading-6 ${pageWordsText}`}
-          tabStops
-          whole={false}
+          data-node-words=""
         >
           <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
-        </CutWords>
+        </div>
         {node.parentLine === undefined ? null : (
           <NodeParentLine line={node.parentLine} spaced tabStops />
         )}
@@ -1385,8 +1382,8 @@ function Check({
           />
         )}
         {check.earlier.length === 0 ? null : (
-          // The press leaves the focus where it is, as the "more" control's does (`CutWords`):
-          // the focus a pointer's press puts in the row draws the latest result's facts above
+          // The press leaves the focus where it is: the focus a pointer's press puts in the row
+          // draws the latest result's facts above
           // this line, which moves it from under the pointer before the press ends, and the
           // click then opens the facts and not the earlier results this line opens in place.
           <button

@@ -79,11 +79,11 @@ import {
 import {
   filterRow,
   gotoIssue,
+  issueColumnAllocation,
   issueColumnWidth,
   issuePage,
   phase,
   presetToggle,
-  viewportClientWidth,
 } from "./issue-page";
 import {
   DESKTOP,
@@ -759,12 +759,11 @@ test("with no filter the page is the conversation, each node edited once, folded
     await expectIssuePageDrawn(page);
     await expectOpeningLanded(page);
 
-    // At 1440 px, the outline fills the window less the 56 px rail, 260 px Contents pane,
-    // and 24 px per side. Its gaps to the stage's inner edges still match within one pixel.
+    // The outline fills the independently measured allocation beside the rail, Contents, the
+    // beside-body sidebar and any comment drawer, less P's inset on each side.
     const place = await placeInStage(tree(page));
     expect(place, "the tree stands in no stage").not.toBeNull();
-    const viewport = await viewportClientWidth(page);
-    const width = issueColumnWidth(viewport, { pane: 260 });
+    const width = issueColumnWidth(await issueColumnAllocation(page));
     expect(
       Math.abs((place?.width ?? 0) - width),
       `the tree is ${place?.width} px wide, not the column's ${width} px`

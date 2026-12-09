@@ -1,15 +1,19 @@
 import { expect, spyOn, test } from "bun:test";
 import { act, renderHook } from "@testing-library/react";
 import { type ReactNode, useContext, useSyncExternalStore } from "react";
-import { CONTENTS_PANE_QUERY } from "./contents-frame";
 import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import {
   BodyFrame,
   BodyFrameSizeContext,
   BodyFrameSizeProvider,
+  createFrameSizeSource,
   PageFrame,
+  useContentsPaneFit,
   useFrameQuery,
 } from "./page-frame";
+
+/** A frame query at the width of the Contents pane's 64rem gate. */
+const FROM_64REM = "(min-width: 64rem)";
 
 test.each([
   [1440, true, false],
@@ -24,7 +28,7 @@ test.each([
       () => {
         renders.push({
           narrow: useFrameQuery(HEADER_SCROLLS_QUERY),
-          paned: useFrameQuery(CONTENTS_PANE_QUERY),
+          paned: useFrameQuery(FROM_64REM),
         });
       },
       {
@@ -66,8 +70,8 @@ test("frame queries track container resizing without a window resize", () => {
     const view = renderHook(
       () => ({
         narrow: useFrameQuery(HEADER_SCROLLS_QUERY),
-        paned: useFrameQuery("(min-width: 64rem)"),
-        zoomed: useFrameQuery("not all and (min-width: 64rem)"),
+        paned: useFrameQuery(FROM_64REM),
+        zoomed: useFrameQuery(`not all and ${FROM_64REM}`),
       }),
       {
         wrapper: ({ children }: { children: ReactNode }) => (
@@ -166,8 +170,9 @@ test("the body frame measures B beside the sidebar, and P, B and its rail resize
         );
         return {
           // The nearest frame inside the body frame is B; P is read from its own source.
-          body: useFrameQuery(CONTENTS_PANE_QUERY),
-          page: useFrameQuery(CONTENTS_PANE_QUERY, sizes?.page),
+          body: useFrameQuery(FROM_64REM),
+          fit: useContentsPaneFit(),
+          page: useFrameQuery(FROM_64REM, sizes?.page),
           rail,
           sizes,
         };
@@ -184,15 +189,27 @@ test("the body frame measures B beside the sidebar, and P, B and its rail resize
     );
     // The first render reads B as P less the sidebar's declared 22rem, and P as the shell gave it.
     expect(firstRender[0]).toEqual({ body: 1440 - 22 * 16, page: 1440 });
-    // Before the first paint both are the laid-out boxes: B below 64rem, P above it.
+    // Before the first paint both are the laid-out boxes: B below 64rem, P above it. The Contents
+    // pane's fit reads B, so the pane gives way and the body frame's row does not turn.
     const sizes = view.result.current.sizes;
-    expect(view.result.current).toMatchObject({ body: false, page: true, rail: 0 });
+    expect(view.result.current).toMatchObject({
+      body: false,
+      fit: { stands: false, width: 280 },
+      page: true,
+      rail: 0,
+    });
     const frame = document.querySelector("[data-page-frame]");
     const body = document.querySelector("[data-body-frame]");
     const row = document.querySelector<HTMLElement>("[data-body-frame] > div");
-    // B alone crosses 64rem: P's answer stays.
+    expect(row?.classList.contains("flex-col"), "the row turned with no pane beside it").toBe(true);
+    // B alone crosses 64rem: P's answer stays, and the pane stands with the row turned for it.
     boxes.resize(body, 1088);
-    expect(view.result.current).toMatchObject({ body: true, page: true });
+    expect(view.result.current).toMatchObject({
+      body: true,
+      fit: { stands: true, width: 280 },
+      page: true,
+    });
+    expect(row?.classList.contains("flex-row"), "the row did not turn for the pane").toBe(true);
     // P alone narrows across it: B's answer stays.
     boxes.resize(frame, 1000);
     expect(view.result.current).toMatchObject({ body: true, page: false });
@@ -211,4 +228,61 @@ test("the body frame measures B beside the sidebar, and P, B and its rail resize
     laidOut.mockRestore();
     boxes.restore();
   }
+});
+
+test("the Contents pane's fit reads B, the rail and P's inset, and redraws only where it changes", () => {
+  const page = createFrameSizeSource({ rem: 16, width: 1440 });
+  const body = createFrameSizeSource({ rem: 16, width: 1088 });
+  const rail = createFrameSizeSource({ rem: 16, width: 56 });
+  const sizes = { body, page, rail };
+  let renders = 0;
+  const view = renderHook(
+    () => {
+      renders += 1;
+      return useContentsPaneFit();
+    },
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <BodyFrameSizeContext.Provider value={sizes}>{children}</BodyFrameSizeContext.Provider>
+      ),
+    }
+  );
+  // A quarter of 1088 px is 272 px, held to 280; the column keeps 1088 - 56 - 2 * 24 - 280 px.
+  const first = view.result.current;
+  expect(first).toEqual({ stands: true, width: 280 });
+  // P and the rail move and the fit does not: the same fit, with no redraw.
+  const drawn = renders;
+  act(() => page.update({ rem: 16, width: 1500 }));
+  act(() => rail.update({ rem: 16, width: 0 }));
+  expect(renders, "a change that moved no fit redrew its reader").toBe(drawn);
+  expect(view.result.current).toBe(first);
+  // B grows: a quarter of 1600 px.
+  act(() => body.update({ rem: 16, width: 1600 }));
+  expect(view.result.current).toEqual({ stands: true, width: 400 });
+  // Below a B of 64rem the pane gives way, whatever room the column keeps.
+  act(() => body.update({ rem: 16, width: 1023 }));
+  expect(view.result.current).toEqual({ stands: false, width: 280 });
+  // Only the measured rail changes while B stays at 1024: 96 px leaves exactly 600; 97 leaves 599.
+  act(() => {
+    body.update({ rem: 16, width: 1024 });
+    rail.update({ rem: 16, width: 96 });
+  });
+  expect(view.result.current).toEqual({ stands: true, width: 280 });
+  act(() => rail.update({ rem: 16, width: 97 }));
+  expect(view.result.current).toEqual({ stands: false, width: 280 });
+  // P's inherited inset follows rem as CSS does. At a 10 px root it is 15 px per side:
+  // 945 - 35 - 2 * 15 - 280 = 600, which a fixed 24 px deduction would incorrectly refuse.
+  act(() => {
+    page.update({ rem: 10, width: 1200 });
+    body.update({ rem: 10, width: 945 });
+    rail.update({ rem: 10, width: 35 });
+  });
+  expect(view.result.current).toEqual({ stands: true, width: 280 });
+  act(() => body.update({ rem: 10, width: 944 }));
+  expect(view.result.current).toEqual({ stands: false, width: 280 });
+  view.unmount();
+  // Outside a body frame's sources there is nothing to fit.
+  const outside = renderHook(() => useContentsPaneFit());
+  expect(outside.result.current).toBeUndefined();
+  outside.unmount();
 });

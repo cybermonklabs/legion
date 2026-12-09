@@ -12,10 +12,9 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { getArtifact, getAsk, getIssueDecisions, listComments } from "./api";
-import { nextFrames } from "./frames";
 import { seedDecisionsFilter, seedReviewList } from "./issue-layout-seed";
 import { OPEN_QUESTION_BLOCK_ID } from "./issue-layout-seed-text";
-import { gotoIssue, issueColumnWidth, phase, viewportClientWidth } from "./issue-page";
+import { gotoIssue, issueColumnAllocation, issueColumnWidth, phase } from "./issue-page";
 import {
   DESKTOP,
   drawnRows,
@@ -84,9 +83,9 @@ import { expectLoadSettled, watchApiRequests } from "./traffic";
  *   `Shift+C`, `Shift+K`, where a load and, at 1440 px, `t d` leave the focus (the tester's
  *   F23), and a press on the link of a row that has no focus; and its 390 px `t d` reading, a
  *   row of its own that reads part P's header band first (decisions 80, 127, 135 and 141).
- * - **c-layout**, "under Decisions a row draws the outline's layout, short names and the
- *   six-line cut": G's layout and group readings on every row of the view, each statement named
- *   within 32 characters, the cut of a long answered question, and the view's width.
+ * - **c-layout**, "under Decisions a row draws the outline's layout, short names and whole
+ *   text": G's layout and group readings on every row of the view, each statement named within
+ *   32 characters, whole long questions, and the view's width.
  * - **the address the view draws no row for**, one row: "an address the view draws no row for
  *   draws the outline's line for it in the view's place, with the focus on that line": under
  *   Verification a comment of the issue, which the view draws as a row of its own, a comment
@@ -751,18 +750,12 @@ async function expectTdReachesTheList(page: Page, key: string, at: string): Prom
     .toEqual({ inList: true, onScreen: true });
 }
 
-// c-layout (the outline's layout and its six-line cut, kept under this view): the
-// checkpoint's c-row walk of the Decisions view. Every row the view draws, the foot's included,
-// reads G's layout and groups: one left edge, the kind's tag after the first line, the group's
-// place, no "Author unknown" in a group, the colours of a link in a node's words, which the
-// seed writes into one question. A statement on an "informs" line is named within 32 characters
-// and by no address, which G's group reading, of chips alone, does not see. At 1440 px a long
-// question a person answered is cut at six lines and a long one that waits on the reader is
-// drawn whole, in a list that fills the column. At 390 px nothing is wider than the screen.
-// SLOW(>=2s): the whole issue seeded with three questions, two of them long, then the view
-// loaded and every row read off the page's layout at two widths, with the foot's unfolding and
-// the cut waited on.
-test("under Decisions a row draws the outline's layout, short names and the six-line cut @phone", async ({
+// c-layout: every row, including the foot, keeps the outline's layout and group readings.
+// Statement names fit 32 characters without addresses, long questions stay whole, and the list
+// fills its independently measured allocation beside the sidebar.
+// SLOW(>=2s): a whole issue with three questions, two long, loaded and read at two widths with
+// the foot unfolded.
+test("under Decisions a row draws the outline's layout, short names and whole text @phone", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -834,17 +827,13 @@ test("under Decisions a row draws the outline's layout, short names and the six-
       ).toEqual([]);
 
       if (size.width === DESKTOP.width) {
-        // Each long question is drawn whole: in this view a question is the ask card, which
-        // cuts nothing (Verification v29 row 21). The page measures a row's cut once the row
-        // stands within a screen of the viewport, in the frames after it comes there, so each
-        // row is brought into view and read two frames later.
+        // Each long question is drawn as the shared ask card, with no text expansion action.
         for (const [what, question] of [
           ["the long answered question", seeded.answered],
           ["the long question that waits on the reader", seeded.waiting],
         ] as const) {
           const row = nodeRow(page, question).first();
           await row.scrollIntoViewIfNeeded();
-          await nextFrames(page);
           await expect(
             row.locator(`[data-ask-card="${question}"]`),
             `${where} draws no card for ${what}`
@@ -852,9 +841,8 @@ test("under Decisions a row draws the outline's layout, short names and the six-
           await expect(row.locator("[data-node-more]"), `${where} cuts ${what}`).toHaveCount(0);
         }
         const width = (await decisionsBody(page).boundingBox())?.width ?? 0;
-        // The window less the 56 px rail and 24 px per side. No Contents pane.
-        const viewport = await viewportClientWidth(page);
-        const available = issueColumnWidth(viewport);
+        // Each external horizontal allocation is measured independently of the list.
+        const available = issueColumnWidth(await issueColumnAllocation(page));
         expect(
           Math.abs(width - available),
           `${where}: the list is ${width} px wide, not the column's ${available} px`

@@ -83,8 +83,9 @@ export interface TreeKeyboard {
   readonly onReveal: (id: string) => void;
   /** Roots the tree at one node; the issue's own id is the whole tree. */
   readonly onZoom: (id: string) => void;
-  /** Whether the tree is read one node at a time, which is how it is drawn below 1024 px
-   *  (`ZOOMED_TREE_QUERY`): there the arrows that would walk into a branch zoom into it instead. */
+  /** Whether the tree is read one node at a time, which is how it is drawn where the Contents
+   *  pane does not fit beside it (`useContentsPaneFit`, below 1024 px at the default font size):
+   *  there the arrows that would walk into a branch zoom into it instead. */
   readonly oneNodeAtATime: boolean;
   /** Whether every read the tree is built from holds its answer (`slots/body.tsx`). Until then
    *  the next open question or the decision behind a row may be a node that has not arrived, so

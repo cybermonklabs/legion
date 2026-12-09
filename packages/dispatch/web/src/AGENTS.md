@@ -27,7 +27,7 @@
 
 `bun run e2e:layout` checks cut text, counted groups and sideways scroll at 360, 900, 1280, 1440, 1920, 2560 and 3840 px.
 Every new issue-page route also covers 390, 760, 761, 762, 768, 1024, 1279, 1631 and 1664 px.
-Rail-inclusive page frame P excludes the retained comment drawer and chooses the shared 14/24 px inset at 48rem.
+Rail-inclusive page frame P excludes the retained comment drawer and chooses the shared 0.875rem/1.5rem inset at 48rem (14/24 px at the default font size).
 Rail-inclusive body frame B excludes the horizontal property-sidebar allocation and precedes Contents.
 Body views read B; shell inset consumers inherit P's inset.
 Deduct the icon rail, Contents and each external panel once, never an internal or above-body sidebar again.
@@ -37,6 +37,8 @@ Their equal-B work runs in exactly two extra default-context cases, including th
 Every pair uses default hidden scrollbars, asserts its exact viewport and B, and validates both original P/B/font/rail/inset inputs before reference-only shell normalization.
 Header, view-row and sidebar checks stay outside the compared body subtree.
 All drawn body/Contents descendants remain subject to the 1 px comparison.
+Contents takes a rounded quarter of B, clamped to 280–420 px, and stands from 64rem only while the body keeps 600 px after rail, pane and P-derived insets.
+The pane, body row, Outline fallback and one-node-at-a-time reading share `page-frame.tsx`'s `useContentsPaneFit`.
 The Contents proof reads proportional/clamped width, remaining room, first paint, pane/Outline switching and focus.
 The whole-text proof reads the last word's painted Range rectangles inside every clipping ancestor before and after a frame change.
 It requires zero `data-node-more` controls.

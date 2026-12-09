@@ -273,8 +273,14 @@ Shared widths are 360, 900, 1280, 1440, 1920, 2560 and 3840 px.
 Every new issue-page route also reads 390, 760, 761, 762, 768, 1024, 1279, 1631 and 1664 px.
 The property sidebar follows the body through 760 px, folds above it from 761 to 1279 px, and reserves its own sticky, nonshrinking 22rem column from 1280 px.
 Its button and `Shift+M` change no horizontal body allocation; the key is inert outside the middle band.
-Rail-inclusive P excludes an open external comment drawer and chooses the shared 14/24 px inset at 48rem.
+Rail-inclusive P excludes an open external comment drawer and chooses the shared 0.875rem/1.5rem inset at 48rem (14/24 px at the default font size).
 Rail-inclusive B is the measured allocation beside the property sidebar, before Contents.
+Contents takes 25% of B, rounded and clamped to 280–420 px.
+It stands beside the body only from a B of 64rem and while the body keeps 600 px after one rail deduction, the pane and P's inset on each side.
+`useContentsPaneFit` in `web/src/features/issue-page/page-frame.tsx` supplies that one decision to the pane, its row, the Outline sheet fallback and the conversation's one-node-at-a-time reading.
+Node text is drawn whole in Conversation, Decisions and Verification, without a height cut, fade or expansion control.
+Reader-controlled branch folds, Keep open and history/list reveals remain independent of that rule.
+Real-stack column checks use `issueColumnAllocation` in `e2e/issue-page.ts` to measure client width, rail, beside-body sidebar, comment drawer and Contents, and select the inset from P without copying the judged column.
 The instrument checks the actual column, boxed header children, view-row root, fold band and sidebar edges, never the `display: contents` header's box.
 It deducts each occupied horizontal region once and does not deduct today's internal sidebar again.
 `issue-conversation-new` and `issue-document-new` use classic scrollbars for unmodified width, inset, sidebar, comment-preservation and drawer-resize readings.

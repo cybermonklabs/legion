@@ -1,6 +1,7 @@
 import {
   createContext,
   type ReactNode,
+  useCallback,
   useContext,
   useLayoutEffect,
   useReducer,
@@ -160,8 +161,9 @@ export function BodyFrameSizeProvider({
  * of everything it holds, so a body view's frame queries, its `@…/frame:` classes and the
  * `layout-*` variants read B, while the header and the view row above it read P. B includes the
  * rail's room, and its one row deducts that room once, as padding (`--issue-rail-width`); the
- * row turns where the Contents pane stands beside the column (`CONTENTS_PANE_QUERY`). Its width
- * is what the property sidebar leaves beside it, where that stands beside the body.
+ * row turns where the Contents pane stands beside the column, on the pane's own fit
+ * (`useContentsPaneFit`), so the row and the pane follow one decision. Its width is what the
+ * property sidebar leaves beside it, where that stands beside the body.
  *
  * B and the rail are read from the laid-out boxes before the first paint, then on each resize of
  * either box: B from its observed box, the rail from the row's own padding, which changes the
@@ -174,6 +176,7 @@ export function BodyFrame({ children }: { children: ReactNode }): ReactNode {
   const frame = useRef<HTMLDivElement>(null);
   const row = useRef<HTMLDivElement>(null);
   const redraw = useRedrawBeforePaint();
+  const paned = useContentsPaneFit()?.stands === true;
   useLayoutEffect(() => {
     const body = frame.current;
     const inner = row.current;
@@ -201,7 +204,7 @@ export function BodyFrame({ children }: { children: ReactNode }): ReactNode {
     <div className="@container/frame min-w-0 flex-1" data-body-frame="" ref={frame}>
       <FrameSizeContext.Provider value={sizes?.body ?? nearest}>
         <div
-          className="flex min-w-0 flex-col items-stretch pl-[var(--issue-rail-width,0px)] @min-[64rem]/frame:flex-row @min-[64rem]/frame:items-start"
+          className={`flex min-w-0 pl-[var(--issue-rail-width,0px)] ${paned ? "flex-row items-start" : "flex-col items-stretch"}`}
           ref={row}
         >
           {children}
@@ -212,8 +215,8 @@ export function BodyFrame({ children }: { children: ReactNode }): ReactNode {
 }
 
 /** Only the named frame is observed. A resize rerenders a reader only if its answer changes. A
- *  reader reads its nearest frame, or the one it names: the view row, above the body frame,
- *  names B where it decides for the body (`BodyFrameSizeContext`). */
+ *  reader reads its nearest frame, or the one it names: P or B from `BodyFrameSizeContext`
+ *  where its nearest frame is the other. */
 export function useFrameQuery(query: string, named?: FrameSizeSource): boolean {
   const nearest = useContext(FrameSizeContext);
   const frame = named ?? nearest;
@@ -227,4 +230,81 @@ export function useFrameQuery(query: string, named?: FrameSizeSource): boolean {
     const matches = bound === "min" ? size.width >= limit : size.width <= limit;
     return negated === undefined ? matches : !matches;
   });
+}
+
+/** What the Contents pane takes of the body frame B, and whether it stands there at all. */
+export interface ContentsPaneFit {
+  /** The pane's width, in px: a quarter of B, rounded and held to 280-420 px. */
+  readonly width: number;
+  /** Whether the pane stands beside the column. Where it does not, the view row's Outline
+   *  control opens the same list in a sheet (`OutlineSheet`), and the conversation's tree is read
+   *  one node at a time (`IssueTree.tsx`). */
+  readonly stands: boolean;
+}
+
+/**
+ * How the Contents pane fits a body frame B `frameWidth` px wide: it takes a quarter of B,
+ * rounded and held to 280-420 px, and stands beside the column only from a B of 64rem (`remPx`
+ * the root font's size), and only where the column keeps 600 px once B's row has deducted the
+ * rail's room (`railWidth`) once, the page's inset (`insetPx`, which P chooses) on each side, and
+ * the pane itself.
+ */
+export function computeContentsPaneFit({
+  frameWidth,
+  insetPx,
+  railWidth,
+  remPx,
+}: {
+  readonly frameWidth: number;
+  readonly insetPx: number;
+  readonly railWidth: number;
+  readonly remPx: number;
+}): ContentsPaneFit {
+  const width = Math.min(420, Math.max(280, Math.round(frameWidth * 0.25)));
+  const remainingBody = frameWidth - railWidth - 2 * insetPx - width;
+  return { stands: frameWidth >= 64 * remPx && remainingBody >= 600, width };
+}
+
+/**
+ * The Contents pane's fit (`computeContentsPaneFit`) on the page's measured frames
+ * (`BodyFrameSizeContext`): B's width and rem, the rail's room B's row deducts, and the inset P
+ * chooses. Every reader of the decision reads it here - the pane, the body frame's row that holds
+ * it (`BodyFrame`), the view row's Outline control and the tree read one node at a time
+ * (`IssueTree.tsx`) - so no width draws both the pane and the Outline control, or neither. A
+ * reader rerenders only where the pane's width or the decision changes. Undefined outside a
+ * `BodyFrameSizeProvider`, where there is no body frame to fit.
+ */
+export function useContentsPaneFit(): ContentsPaneFit | undefined {
+  const sizes = useContext(BodyFrameSizeContext);
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const stops =
+        sizes === null
+          ? []
+          : [sizes.page, sizes.body, sizes.rail].map((source) => source.subscribe(listener));
+      return () => {
+        for (const stop of stops) stop();
+      };
+    },
+    [sizes]
+  );
+  const held = useRef<ContentsPaneFit | undefined>(undefined);
+  const read = useCallback((): ContentsPaneFit | undefined => {
+    if (sizes === null) return undefined;
+    const body = sizes.body.read();
+    const page = sizes.page.read();
+    const next = computeContentsPaneFit({
+      frameWidth: body.width,
+      insetPx: (page.width >= 48 * page.rem ? 1.5 : 0.875) * page.rem,
+      railWidth: sizes.rail.read().width,
+      remPx: body.rem,
+    });
+    // A source can change without moving the pane's width or its display decision. Keep the
+    // snapshot stable then: a fresh object on every read would redraw forever.
+    const previous = held.current;
+    if (previous?.width === next.width && previous.stands === next.stands) return previous;
+    held.current = next;
+    return next;
+  }, [sizes]);
+  return useSyncExternalStore(subscribe, read);
 }

@@ -1141,14 +1141,6 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   release_claim: "Release",
   /** Turns a suggestion down, beside Accept. */
   reject: "Reject",
-  /** Opens, in place, the rest of the words a row cut at six lines, and closes them again: an
-   *  agent's words and an answered question are cut where more than 20 words would be hidden,
-   *  and the control says how many, "more · 80 words" (the architect's ruling 1 on R1, the
-   *  prototype's `CUT_LINES`). The count is the node's own and carries
-   *  `AUTHOR_TEXT_ATTRIBUTE`. */
-  read_more: "more",
-  read_less: "less",
-  read_more_words: "words",
   /** What reopening does, as the control's own words rather than a tooltip (R11). */
   reopen_into_backlog: "Reopen into Backlog",
   /** Reopens a resolved comment's thread, in the panel's facts of the focused row. */

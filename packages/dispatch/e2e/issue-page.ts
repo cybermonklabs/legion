@@ -14,6 +14,7 @@ import {
   type Preset,
 } from "../web/src/features/issue-page/page-words";
 import { withIssuePage } from "./issue-page-option";
+import { settledValue } from "./settled";
 
 /**
  * How a browser row opens the new issue page and reads its frame: the
@@ -60,12 +61,59 @@ export function viewportClientWidth(page: Page): Promise<number> {
   return page.evaluate(() => document.documentElement.clientWidth);
 }
 
-/** The width inside the 24 px insets after subtracting the rail and any Contents pane. */
-export function issueColumnWidth(
-  viewport: number,
-  { rail = 56, pane = 0 }: { rail?: number; pane?: number } = {}
-): number {
-  return viewport - rail - pane - 2 * 24;
+/** Independently measured horizontal allocations, never read from the column being judged. */
+export interface IssueColumnAllocation {
+  readonly clientWidth: number;
+  readonly rail: number;
+  readonly sidebar: number;
+  readonly comment: number;
+  readonly contents: number;
+  /** The expected shell inset, selected by P rather than the narrower B or the column's padding. */
+  readonly inset: number;
+}
+
+/** Reads occupied boxes once the allocation settles. Only the beside-body sidebar and desktop
+ *  comment drawer take horizontal room; the fold and phone sheet do not. */
+export function issueColumnAllocation(page: Page): Promise<IssueColumnAllocation> {
+  return settledValue("the issue column's independent allocations", () =>
+    page.evaluate(() => {
+      const root = document.documentElement;
+      const frame = document.querySelector("[data-page-frame]");
+      if (frame === null) throw new Error("The issue column has no page frame P");
+      const widthOf = (selector: string): number => {
+        const element = document.querySelector(selector);
+        return element?.checkVisibility({ visibilityProperty: true })
+          ? element.getBoundingClientRect().width
+          : 0;
+      };
+      const rem = Number.parseFloat(getComputedStyle(root).fontSize);
+      return {
+        clientWidth: root.clientWidth,
+        comment:
+          window.innerWidth > 761
+            ? widthOf('[data-testid="desktop-margin-shell"][data-details]')
+            : 0,
+        contents: widthOf('aside[data-testid="issue-contents"]'),
+        inset: (frame.getBoundingClientRect().width >= 48 * rem ? 1.5 : 0.875) * rem,
+        rail: widthOf('[data-testid="icon-rail"]'),
+        sidebar: window.matchMedia("(min-width: 80rem)").matches
+          ? widthOf("[data-issue-sidebar-slot]")
+          : 0,
+      };
+    })
+  );
+}
+
+/** The client width less each occupied region once and the P-derived inset on each side. */
+export function issueColumnWidth({
+  clientWidth,
+  comment,
+  contents,
+  inset,
+  rail,
+  sidebar,
+}: IssueColumnAllocation): number {
+  return clientWidth - rail - sidebar - comment - contents - 2 * inset;
 }
 
 /** Whether the page is at a phone's width for the issue page and its dialogs: below 768 px,
@@ -277,12 +325,12 @@ export async function closeDetails(page: Page): Promise<void> {
   await expect(issueSidebar(page), "the sidebar did not fold away").toBeHidden();
 }
 
-/** The Contents pane at the page's left, from 1024 px up with no view on. */
+/** The Contents pane where its quarter share fits beside the body (`useContentsPaneFit`). */
 export function contentsPane(page: Page): Locator {
   return page.getByTestId("issue-contents");
 }
 
-/** The Outline control beside the view control, below 1024 px with no view on. */
+/** The Outline control where Contents does not fit beside the conversation. */
 export function outlineControl(page: Page): Locator {
   return page.getByRole("button", { exact: true, name: CONTROL_LABELS.outline });
 }

@@ -15,7 +15,6 @@ import { MemoryRouter, type NavigateFunction, useLocation } from "react-router-d
 import { type HeldNotifications, holdNotifications } from "../../../__tests__/commits";
 import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
-import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { installResizeObserver } from "../../../__tests__/scroll-box";
 import { api } from "../../../api/client";
 import {
@@ -50,7 +49,6 @@ import {
 } from "../../refs/reference-names";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { useKeymapScope } from "../../shell/keymap";
-import { measureNearWords } from "../clamp-fixtures";
 import { artifact, issueTree, node, openAsk, READER } from "../decisions-filter/decisions-fixtures";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { DocumentStage, DocumentStages } from "../document-stage";
@@ -902,24 +900,18 @@ test("a statement changed after its tie says Changed since", () => {
   }
 });
 
-// R5: an agent's decision's words are drawn whole in its cell, with no limit of lines, with the
-// focus on the cell or without it. The words are laid out 9,600 px tall, past the six lines at
-// which the outline cuts an agent's words behind "more · N words" (`useClamp`); the cell draws
-// every line of them and no such control.
-test("an agent's decision draws its words whole in its cell at any length, with the focus or without it", async () => {
+// An agent's decision is drawn whole in its cell, with the focus or without it. The mocked tall
+// layout makes a restored height cut fail these assertions; browser rows read the painted words.
+test("an agent's decision draws its words whole in its cell at any length, with the focus or without it", () => {
   const words = Array.from({ length: 60 }, (_unused, at) => `word${at + 1}`).join(" ");
   const text = `Draw every statement whole. ${words}`;
   const restore = layOut(9600);
-  const near = installIntersectionObserver();
   const { read, view } = drawBody(
     issueTree([statement("r1"), statement("r2"), decisionNode("d1", { text })]),
     [decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r1"))], text })]
   );
   const cell = view.container.querySelector<HTMLElement>("[data-spec-cell][data-decision-id]");
-  const expectWhole = async (when: string): Promise<void> => {
-    // The page measures only the words of rows near the viewport, so a cut would be read once
-    // they are measured.
-    await measureNearWords(near);
+  const expectWhole = (when: string): void => {
     const drawn = cell?.querySelector<HTMLElement>("[data-spec-quote] [data-node-words]");
     expect(drawn?.textContent, `the cell's words are not drawn ${when}`).toBe(text);
     expect(drawn?.style.maxHeight, `the cell's words are cut ${when}`).toBe("");
@@ -927,15 +919,14 @@ test("an agent's decision draws its words whole in its cell at any length, with 
   };
   try {
     if (cell === null) throw new Error("the body draws no cell for the agent's decision");
-    await expectWhole("with no focus");
+    expectWhole("with no focus");
     act(() => cell.focus());
-    await expectWhole("with the focus on the cell");
+    expectWhole("with the focus on the cell");
     act(() => rowOf(view, "spec#b-r2").focus());
-    await expectWhole("once the focus left the cell");
+    expectWhole("once the focus left the cell");
   } finally {
     view.unmount();
     read.mockRestore();
-    near.restore();
     restore();
   }
 });
@@ -1429,25 +1420,18 @@ test("a statement's words are drawn as its author wrote them", () => {
   }
 });
 
-// R6: a statement's words are whole, with no limit of lines, with the focus or without it, and
-// the chips it carries stay after its last word, as a row of the outline draws its trail. The
-// words are laid out 9,600 px tall, past the six lines at which the outline cuts an agent's
-// words behind "more · N words" with a fade (`useClamp`); the row draws every line, no such
-// control and no fade, and its trail stays the last child of its words' box.
-test("a statement's words are drawn whole at any length, with no more control, with the focus or without it", async () => {
+// A statement stays whole, with its chips after the last word, before and after focus changes.
+// The mocked tall layout makes a restored height cut fail these assertions.
+test("a statement's words are drawn whole at any length, with no more control, with the focus or without it", () => {
   const words = Array.from({ length: 60 }, (_unused, at) => `word${at + 1}`).join(" ");
   const restore = layOut(9600);
-  const near = installIntersectionObserver();
   const { read, view } = drawBody(
     issueTree([
       statement("r1"),
       statement("r2", { gaps: ["shaped_disagreement"], text: `**R2.** ${words}` }),
     ])
   );
-  const expectWhole = async (when: string): Promise<void> => {
-    // The page measures only the words of rows near the viewport, so a cut would be read once
-    // they are measured.
-    await measureNearWords(near);
+  const expectWhole = (when: string): void => {
     const row = rowOf(view, "spec#b-r2");
     const box = row.querySelector<HTMLElement>("[data-node-words]");
     expect(box?.textContent, `the statement's words are not drawn ${when}`).toContain("word60");
@@ -1461,15 +1445,14 @@ test("a statement's words are drawn whole at any length, with no more control, w
     ).toBe(true);
   };
   try {
-    await expectWhole("with no focus");
+    expectWhole("with no focus");
     act(() => rowOf(view, "spec#b-r2").focus());
-    await expectWhole("with the focus on it");
+    expectWhole("with the focus on it");
     act(() => rowOf(view, "spec#b-r1").focus());
-    await expectWhole("once the focus left it");
+    expectWhole("once the focus left it");
   } finally {
     view.unmount();
     read.mockRestore();
-    near.restore();
     restore();
   }
 });
@@ -1574,7 +1557,6 @@ test("a row the address named that is no statement is drawn by its kind, with no
 test("a row the address keeps is drawn whole with the focus elsewhere", async () => {
   const text = `${"These words take a line of their own. ".repeat(60)}[Guide](/settings)`;
   const restore = layOut(9600);
-  const near = installIntersectionObserver();
   const { read, view } = drawBody(
     issueTree([
       statement("r1"),
@@ -1588,15 +1570,15 @@ test("a row the address keeps is drawn whole with the focus elsewhere", async ()
     const statementRow = rowOf(view, "spec#b-r1");
     act(() => row.focus());
     act(() => statementRow.focus());
-    await measureNearWords(near);
     expect(statementRow).toHaveFocus();
     expect(row.querySelector("[data-node-more]")).toBeNull();
     expect(row.querySelector<HTMLElement>("[data-node-words]")?.style.maxHeight).toBe("");
-    expect(within(row).getByRole("link", { name: "Guide" })).toHaveAttribute("tabindex", "-1");
+    await waitFor(() =>
+      expect(within(row).getByRole("link", { name: "Guide" })).toHaveAttribute("tabindex", "-1")
+    );
   } finally {
     view.unmount();
     read.mockRestore();
-    near.restore();
     restore();
   }
 });
@@ -2071,10 +2053,8 @@ test("Retry over a failed read of the Verification document's blocks reads them 
   }
 });
 
-/** Lays every element out `height` px tall until the answer is called, as
- *  `NodeRow.drawn.test.tsx` does: no DOM of a unit test lays anything out, and a row's cut reads
- *  its words' own boxes (`measureClamp`), so a case that shows a statement or a cell drawn whole
- *  lays its words out taller than a cut at six lines would leave them. */
+/** Supplies a tall layout so a restored height cut cannot hide behind the unit-test DOM's
+ *  unmeasured boxes. */
 function layOut(height: number): () => void {
   const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
   Object.defineProperty(HTMLElement.prototype, "scrollHeight", {

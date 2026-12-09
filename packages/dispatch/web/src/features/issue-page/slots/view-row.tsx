@@ -1,24 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
-import {
-  type ReactNode,
-  type RefObject,
-  useContext,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-} from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import { pagePaperBg } from "../../../theme/classes";
 import { framePageInset, frameRailOffset, pageLineBorder } from "../../../theme/shell-classes";
-import { CONTENTS_PANE_QUERY, OutlineSheet } from "../contents-frame";
+import { OutlineSheet } from "../contents-frame";
 import { IssuePresets } from "../IssuePresets";
 import { HEADER_SCROLLS_QUERY } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
-import { BodyFrameSizeContext, useFrameQuery } from "../page-frame";
+import { useContentsPaneFit, useFrameQuery } from "../page-frame";
 import { filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { useWaitingCount } from "../threads/ThreadList";
@@ -51,9 +44,9 @@ import { useIssueKeymap } from "../useIssueKeymap";
  * and under the navigation's backdrop (`z-20`), so an open navigation dims it as it dims the
  * page, and its height is published (`VIEW_ROW_HEIGHT_PROPERTY`).
  *
- * Whether the Outline control stands is the body's: the row asks the body frame B, as the
- * Contents pane does (`IssueContentsPane`), so where the outline is drawn exactly one of the two
- * stands.
+ * Whether the Outline control stands is the body's: the row reads the Contents pane's fit on the
+ * body frame B (`useContentsPaneFit`), as the pane does (`IssueContentsPane`), so where the
+ * outline is drawn exactly one of the two stands.
  */
 export function ViewRowSlot(props: SlotProps): ReactNode {
   const { issue, route } = props;
@@ -73,7 +66,7 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   // The Threads control's count, by Threads' own rule over the reader's unread threads (R1).
   const waiting = useWaitingCount(issue.key, issue.project);
   const threads = threadsSignal(waiting);
-  const paned = useFrameQuery(CONTENTS_PANE_QUERY, useContext(BodyFrameSizeContext)?.body);
+  const fit = useContentsPaneFit();
   const row = useRef<HTMLDivElement | null>(null);
   useViewRowHeight(row);
   useIssueKeymap(issue.key);
@@ -89,7 +82,9 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
         // The Outline control stands only beside the outline: every filter draws its own view, and
         // Dashboard draws none.
         outline={
-          paned || address.preset !== "conversation" ? undefined : <OutlineSheet slot={props} />
+          fit?.stands === true || address.preset !== "conversation" ? undefined : (
+            <OutlineSheet slot={props} />
+          )
         }
         signals={signals}
         threads={threads}

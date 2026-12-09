@@ -49,6 +49,7 @@
  * | either · an issue address that names no issue                     | no (5) | no (5)  | no (5)  |
  * | either · the issue page choice moves to today's page              | no (6) | no (6)  | no (6)  |
  * | either · a phone width                                            | no (7) | no (7)  | no (7)  |
+ * | box · Contents gives way, then stands beside the body again        | cell   | cell    | cell    |
  * | box editing a comment · the box hidden                            | no (8) | no (8)  | no (8)  |
  * | box editing a comment · where the box puts the reader back        | no (9) | no (9)  | no (9)  |
  *
@@ -84,6 +85,7 @@ import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from
 import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, cleanup, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { ReactNode } from "react";
 
 import {
   BODY,
@@ -122,6 +124,13 @@ import {
   STOPPED_IN_BOX,
   writeField,
 } from "../issue-page/composer-fixture";
+import type { FrameFixture } from "../issue-page/frame-width-fixture";
+import {
+  BodyFrame,
+  BodyFrameSizeContext,
+  createFrameSizeSource,
+  FrameSizeContext,
+} from "../issue-page/page-frame";
 import type { TreeNode } from "../issue-page/issue-tree";
 import type { OutlineWriter } from "../issue-page/outline-writer-context";
 import { COMPOSER_ANSWER_WORDS, CONTROL_LABELS } from "../issue-page/page-words";
@@ -277,7 +286,8 @@ afterEach(() => {
  */
 async function openBox(
   stopped?: { readonly key: MutationKey; readonly request: SentRequest },
-  keptOnIssue?: string
+  keptOnIssue?: string,
+  frame?: FrameFixture
 ): Promise<Box> {
   const user = userEvent.setup();
   let client = signedInAsReader(newQueryClient());
@@ -293,11 +303,11 @@ async function openBox(
       replyTo: null,
     });
   }
-  let page = drawBoxPage(client, BOX_READS);
+  let page = drawBoxPage(client, BOX_READS, undefined, undefined, frame);
   return {
     client: () => client,
     comeBack: () => {
-      page = drawBoxPage(client, BOX_READS);
+      page = drawBoxPage(client, BOX_READS, undefined, undefined, frame);
     },
     leave: () => page.view.unmount(),
     press: async (nodeId, key) => {
@@ -309,7 +319,7 @@ async function openBox(
     reload: () => {
       endAsAReload(() => page.view.unmount());
       client = signedInAsReader(newQueryClient());
-      page = drawBoxPage(client, BOX_READS);
+      page = drawBoxPage(client, BOX_READS, undefined, undefined, frame);
     },
     user,
     writer: () => page.writer(),
@@ -415,6 +425,48 @@ const seeded = (
 
 // ---------------------------------------------------------------------------------------------
 // The write line.
+
+// The real BodyFrame keeps its children mounted as its row turns with the Contents fit.
+for (const held of HELD) {
+  test(`${HOST} · Contents gives way, then stands beside the body again · ${held}`, async () => {
+    const sizes = {
+      body: createFrameSizeSource({ rem: 16, width: 1440 }),
+      page: createFrameSizeSource({ rem: 16, width: 1440 }),
+      rail: createFrameSizeSource({ rem: 16, width: 0 }),
+    };
+    // Correct the initial B estimate before paint, as the real body beside a sidebar does.
+    const rect = Element.prototype.getBoundingClientRect;
+    const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element
+    ) {
+      return this.hasAttribute("data-body-frame") ? new DOMRect(0, 0, 1088, 900) : rect.call(this);
+    });
+    restores.push(() => boxes.mockRestore());
+    const frame: FrameFixture = {
+      resize(width) {
+        act(() => sizes.body.update({ rem: 16, width }));
+      },
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <FrameSizeContext.Provider value={sizes.page}>
+          <BodyFrameSizeContext.Provider value={sizes}>
+            <BodyFrame>{children}</BodyFrame>
+          </BodyFrameSizeContext.Provider>
+        </FrameSizeContext.Provider>
+      ),
+    };
+    const box = await openBox(seeded(held, STOPPED_ON_ISSUE), undefined, frame);
+    await holdOnIssue(box, held);
+    const field = writeField();
+    const row = document.querySelector("[data-body-frame] > div");
+    expect(row?.classList.contains("flex-row")).toBe(true);
+    for (const width of [1023, 1088]) {
+      frame.resize(width);
+      expect(row?.classList.contains(width < 1024 ? "flex-col" : "flex-row")).toBe(true);
+      expect(writeField(), "the fit change remounted the draft field").toBe(field);
+      expect(writeHeld()).toEqual(expectedBack(held));
+    }
+  });
+}
 
 // A Reply on another row is the host's move: a reply typed for bob's comment is kept for it, a
 // line says so and names bob, and the box opens on the other row with that row's own start; bob's

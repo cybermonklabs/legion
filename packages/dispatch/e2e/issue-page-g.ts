@@ -158,7 +158,7 @@ export function rowWords(row: Locator): Locator {
   return row.locator(SELECTORS.nodeWords).first();
 }
 
-/** The control that opens the rest of the words a row cut at six lines, and closes them. */
+/** The forbidden expansion control, located only to assert that whole node text needs none. */
 export function rowMore(row: Locator): Locator {
   return row.locator("[data-node-more]");
 }
@@ -868,9 +868,6 @@ export interface RowGroup {
   }[];
   /** The bottom of what the row draws under its bullet's line. */
   readonly contentBottom: number;
-  /** Whether the row's words are cut, which draws the chips beside the control that opens the
-   *  rest. */
-  readonly cut: boolean;
   readonly fold: { readonly height: number; readonly width: number } | null;
   /** The page's grey for a bullet and its ink, as computed. */
   readonly grey: string;
@@ -924,7 +921,6 @@ export function rowGroups(page: Page): Promise<RowGroup[]> {
           })),
           contentBottom:
             row.querySelector("[data-node-content]")?.getBoundingClientRect().bottom ?? 0,
-          cut: row.querySelector("[data-node-more]") !== null,
           fold: fold === undefined ? null : { height: fold.height, width: fold.width },
           grey,
           group:
@@ -1015,11 +1011,9 @@ export function expectRowGroups(
         addresses.test(chip.text),
         `${at} draws an address or a slug on a chip: "${chip.text}"`
       ).toBe(false);
-      if (!row.cut) {
-        expect(chip.inWords, `${at} draws the chip "${chip.text}" on a line under its words`).toBe(
-          true
-        );
-      }
+      expect(chip.inWords, `${at} draws the chip "${chip.text}" on a line under its words`).toBe(
+        true
+      );
     }
     for (const link of row.links) {
       expect(
@@ -1415,12 +1409,11 @@ export interface LongRowsSeed {
 /**
  * One issue whose spec opens with one long statement the planner wrote, which a check of its
  * Verification document serves and no result proves, and whose conversation is the reader's
- * comment and, under it, `LONG_ROWS` replies of the planner's of 160 short words each, which a
- * row cuts at six lines at either width and draws whole shorter than a phone's screen, with a
- * run of `OWN_ROWS` replies of the reader's own of the same words after the first
- * `ROWS_ABOVE_OWN`, which no cut ever shortens. Drawn whole they make a page many screens tall,
- * so a jump into it lands on rows no batch measured. The statement is the body's first row, and
- * the check nothing proves keeps it open in an outline folded to what is open.
+ * comment and, under it, `LONG_ROWS` replies of the planner's of 160 short words each, drawn
+ * whole and shorter than a phone's screen, with a run of `OWN_ROWS` replies of the reader's own
+ * after the first `ROWS_ABOVE_OWN`. Together they make a page many screens tall, so a long jump
+ * reaches rows not seen at load. The statement is the body's first row, and the check nothing
+ * proves keeps it open in an outline folded to what is open.
  */
 export async function seedLongRows(): Promise<LongRowsSeed> {
   await createProject({ key: PROJECT, name: "Rows" });
@@ -1445,9 +1438,8 @@ export async function seedLongRows(): Promise<LongRowsSeed> {
   });
   const specSlug =
     ((await getIssue(key)).artifacts ?? []).find((artifact) => artifact.primary)?.slug ?? "";
-  // A question that waits on the reader, which an outline that opens with the focus on such a
-  // question focuses in place of its first row, so the statement keeps its cut.
-  await createAsk(key, { question: "At which width is the cut read?", urgency: "high" }, asPlanner);
+  // An opening question keeps focus off the first statement, so focus cannot explain whole text.
+  await createAsk(key, { question: "At which width are the words read?", urgency: "high" }, asPlanner);
   const head = await createComment(key, { body: "Each reply under this one is long." });
   const rows: string[] = [];
   const own: string[] = [];
@@ -1486,10 +1478,9 @@ export interface WideNoteSeed {
  * outline takes the spec's first callout for the issue's summary and draws no row of it
  * (`spec-summary.ts`), so a note that stood first would have no row, and its table would be
  * drawn nowhere on the Conversation view.
- * A row cuts words taller than six lines (ruling 1), and the table is two lines tall, so its row
- * draws it whole. It is an issue of its own, so no seed another row reads changes,
- * and no row that reads every row of `seedRows` - c-row-layout reads where each typed row's first
- * line ends against its tag - meets a table wider than a row's words.
+ * It is an issue of its own, so no seed another row reads changes, and no row that reads every
+ * row of `seedRows` - c-row-layout reads where each typed row's first line ends against its tag -
+ * meets a table wider than a row's words.
  */
 export async function seedWideNote(): Promise<WideNoteSeed> {
   await createProject({ key: PROJECT, name: "Rows" });

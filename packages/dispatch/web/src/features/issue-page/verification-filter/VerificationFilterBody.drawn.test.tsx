@@ -14,7 +14,6 @@ import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { countEngineParses, displayTree } from "../../../__tests__/display-trees";
-import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { api } from "../../../api/client";
 import { issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
 import type { Actor, CheckBlock, IssueCheckResults, IssueCoverage } from "../../../api/types";
@@ -24,7 +23,6 @@ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap } from "../../shell/keymap";
-import { measureNearWords } from "../clamp-fixtures";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import type { IssueTreeReads, TreeNode } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
@@ -2501,10 +2499,8 @@ test("a check under two statements names the other by its words with no mark of 
   }
 });
 
-/** Lays every element out `height` px tall until the answer is called, as
- *  `NodeRow.drawn.test.tsx` lays a row out: no DOM of a unit test lays anything out, and a
- *  statement's cut reads the words' own boxes (`CutWords`, through `NodeRow.tsx`'s
- *  `measureClamp`). */
+/** Supplies a tall layout so a restored height cut cannot hide behind the unit-test DOM's
+ *  unmeasured boxes. */
 function layOut(height: number): () => void {
   const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
   Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
@@ -2524,15 +2520,10 @@ function layOut(height: number): () => void {
   };
 }
 
-// The keyboard reaches each control of the view by Tab: each chip, the "more" control of a cut
-// statement, each check's words, each link in a check's words, each link in the words of a node
-// an address named, the line of earlier results and, in the opened facts, the copy control of a
-// command. This reads that each of them holds tab index 0, so none is out of the tab order; the
-// order Tab takes them in is read in the browser, where row 4 of `e2e/issue-page-v.e2e.ts` walks
-// it. The view passes `tabStops` to `CutWords`, `NodeFacts` and `RowText`, so none of them takes
-// its controls out of the tab order. In document order the issue's row comes before the chip
-// All, so the Tab after `t k` reaches the first chip. The page measures only the words of rows
-// near the viewport, so the rows' words are brought near and measured before the cut is read.
+// Tab reaches each chip, each check's words and links, links in a named node, earlier results,
+// and command-copy controls. Links at the end of a long statement are available immediately:
+// no expansion control or hidden-link tab-order pass stands between them and the reader.
+// Browser row 4 of `e2e/issue-page-v.e2e.ts` reads their real tab order.
 test("each control of the view is a tab stop", async () => {
   const user = userEvent.setup();
   const summary = readsCore2();
@@ -2549,11 +2540,8 @@ test("each control of the view is a tab stop", async () => {
   // and the tree's keys reach no link inside a row.
   const noted = "See [the notes](https://example.com/notes) first.";
   const named = node({ id: "comment-1", text: noted, tree: displayTree(noted), type: "comment" });
-  // Sixty words over 400 lines of 24 px: six lines are drawn and 59 words are held back, more
-  // than the twenty a cut must hide, so the statement is cut and draws its "more" control.
-  const long = Array.from({ length: 60 }, (_unused, at) => `word${at + 1}`).join(" ");
+  const long = `${Array.from({ length: 60 }, (_unused, at) => `word${at + 1}`).join(" ")} [Last](https://example.com/last)`;
   const restore = layOut(9600);
-  const near = installIntersectionObserver();
   try {
     const view = drawBody(
       [statementNode("r1", long, [linkedCheckNode(linked), checkNode(plain)]), named],
@@ -2561,7 +2549,6 @@ test("each control of the view is a tab stop", async () => {
       { named: [named.id] }
     );
     try {
-      await measureNearWords(near);
       // In document order the issue's row, the tree's one tab stop, comes before the chip All.
       expect(
         [...view.container.querySelectorAll("[data-verification-issue], [data-verification-chip]")]
@@ -2575,10 +2562,21 @@ test("each control of the view is a tab stop", async () => {
 
       const chips = [...view.container.querySelectorAll<HTMLElement>("[data-verification-chip]")];
       expect(chips).toHaveLength(4);
-      const more = view.container.querySelector<HTMLElement>(
-        "[data-verification-card] [data-node-more]"
+      const statementWords = view.container.querySelector<HTMLElement>(
+        "[data-verification-card] [data-node-words]"
       );
-      expect(more?.textContent?.startsWith(CONTROL_LABELS.read_more)).toBe(true);
+      expect(statementWords?.textContent).toContain("word60");
+      expect(statementWords?.style.maxHeight).toBe("");
+      expect(statementWords?.className).not.toContain("clip");
+      expect(view.container.querySelector("[data-node-more]")).toBeNull();
+      const lastLink = await waitFor(() => {
+        const link = statementWords?.querySelector<HTMLAnchorElement>(
+          'a[href="https://example.com/last"]'
+        );
+        expect(link).toBeDefined();
+        expect(link).not.toBeNull();
+        return link ?? null;
+      });
       const words = [
         ...view.container.querySelectorAll<HTMLElement>("[data-verification-check-words]"),
       ];
@@ -2626,7 +2624,7 @@ test("each control of the view is a tab stop", async () => {
           `chip ${chip.getAttribute("data-verification-chip")}`,
           chip,
         ]),
-        ["more", more],
+        ["last link of the long statement", lastLink],
         ...words.map((one, at): [string, HTMLElement] => [`words of check ${at + 1}`, one]),
         ...links.map((link): [string, HTMLElement] => [`link ${link.getAttribute("href")}`, link]),
         ...otherLinks.map((link): [string, HTMLElement] => [
@@ -2643,7 +2641,6 @@ test("each control of the view is a tab stop", async () => {
       view.unmount();
     }
   } finally {
-    near.restore();
     restore();
     summary.mockRestore();
   }

@@ -13,19 +13,16 @@ import {
   PHONE,
   phase,
   plannerActor,
-  rowMore,
   unfoldEveryBranch,
 } from "./issue-page-g";
+import { settledValue } from "./settled";
 import { expect, test } from "./test";
+import { assertWhole } from "./unclipped";
 
 /**
- * Part G of the new issue page, decision 261: no cut changes a row the reader can see. A slice
- * cuts only rows wholly outside the view, and a row in view keeps its length until it lies wholly
- * outside it. The row of decision 260 that a slice holds is not enough for this: when the held
- * row is taller than the view, its top stays and its cut takes away the words the reader was
- * reading, and when it stands wholly in view, its cut moves every row under it. So this row reads
- * what the reader sees - the words under the middle of the view, and the top of the element that
- * holds them - for 60 frames after each jump, and allows no change at all.
+ * Whole rows must leave the reader's place stable after a long jump, including a landing inside
+ * a row taller than the view. Read the words under the middle of the view and the element that
+ * holds them for 60 frames, so preserving only the row's top cannot hide changing words.
  */
 
 const PROJECT = "VIEW";
@@ -50,8 +47,8 @@ interface TallRowsSeed {
 
 /**
  * One issue whose conversation is the reader's comment and, under it, `ROWS` replies of the
- * planner's: most of 160 words, which a row cuts at six lines, and three of 1,500 to 2,000 words,
- * which are taller than the view at both widths when drawn whole. Every word is told apart by its
+ * planner's: most of 160 words, and three of 1,500 to 2,000 words, which are taller than the view
+ * at both widths. Every word is told apart by its
  * row and its place, so the words under one point of the view name where the reader is.
  */
 async function seedTallRows(): Promise<TallRowsSeed> {
@@ -74,8 +71,7 @@ async function seedTallRows(): Promise<TallRowsSeed> {
   return { key, rows, tallest };
 }
 
-/** Opens issue `key` at `size` on a fresh load, waits until it draws every row the seed wrote,
- *  and until the rows drawn at load are cut, so no cut of theirs lands during a reading. */
+/** Opens issue `key` at `size` on a fresh load and settles every whole row the seed wrote. */
 async function openTallRows(
   page: Page,
   seeded: TallRowsSeed,
@@ -94,15 +90,19 @@ async function openTallRows(
     )
     .toBeGreaterThan(ROWS);
   await expect(
-    rowMore(nodeRow(page, seeded.rows[0] ?? "")),
-    `${where} the first row was not cut`
-  ).toHaveCount(1);
+    nodeRows(page).locator("[data-node-more]"),
+    `${where} a row needs expansion`
+  ).toHaveCount(0);
+  await assertWhole(nodeRow(page, seeded.tallest).locator("[data-node-words]"));
+  await settledValue(`${where} the whole rows before the jump`, () =>
+    nodeRows(page).evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height))
+  );
 }
 
 /** What the reader saw at the middle of the view after a jump, and for 60 frames after it. */
 interface ViewRead {
-  /** How many rows stood in view, uncut, in the task of the jump: rows no batch had measured. */
-  readonly uncutInView: number;
+  /** How many rows in view have words and no expansion control in the task of the jump. */
+  readonly wholeInView: number;
   /** The words at the point read at the middle of the view (`jumpAndWatch` says which) in the
    *  task of the jump, and after 60 frames. */
   readonly before: string | null;
@@ -113,10 +113,9 @@ interface ViewRead {
 
 /** Jumps the page, as a fast drag of the scrollbar does, either so the middle of row `row`
  *  stands at the middle of the view or to `share` of the page's height, and reads in the same
- *  task, then for 60 frames, the words the reader reads at the middle of the view. Where the
- *  middle falls depends on the page's height, which the cuts of earlier batches still change, so
- *  it can fall on a row's byline or between two rows: the point read is the middle of the line
- *  of words that spans the view's middle, or of the line in view nearest it. */
+ *  task, then for 60 frames, the words the reader reads at the middle of the view. The middle
+ *  can fall on a row's byline or between two rows: read the middle of the words' line that spans
+ *  it, or of the line in view nearest it. */
 function jumpAndWatch(page: Page, to: { row: string } | { share: number }): Promise<ViewRead> {
   return page.evaluate(async (target): Promise<ViewRead> => {
     if ("row" in target) {
@@ -142,7 +141,7 @@ function jumpAndWatch(page: Page, to: { row: string } | { share: number }): Prom
       .map((element) => ({ box: element.getBoundingClientRect(), element }))
       .sort((a, b) => distance(a.box) - distance(b.box))[0];
     // Its line that spans the middle, else its line nearest it, among the lines drawn inside both
-    // the box, which clips a cut row's words, and the view.
+    // the words' box and the view.
     let line: DOMRect | undefined;
     if (words !== undefined) {
       const walker = document.createTreeWalker(words.element, NodeFilter.SHOW_TEXT);
@@ -180,7 +179,7 @@ function jumpAndWatch(page: Page, to: { row: string } | { share: number }): Prom
     const top = held?.getBoundingClientRect().top ?? 0;
     const read = {
       before: wordsAtMiddle(),
-      uncutInView: inView.filter(
+      wholeInView: inView.filter(
         (row) =>
           row.querySelector("[data-node-words]") != null &&
           row.querySelector("[data-node-more]") == null
@@ -198,13 +197,12 @@ function jumpAndWatch(page: Page, to: { row: string } | { share: number }): Prom
   }, to);
 }
 
-/** Fails unless the jump landed on rows no batch measured, with words under the middle of the
- *  view, and records a failure, without stopping the row, when those words or the element that
- *  holds them moved, so one run reports every jump. */
+/** Fails unless the jump landed on whole rows with words under the middle of the view, and
+ *  reports every jump whose words or containing element moved. */
 function expectViewHeld(read: ViewRead, where: string): void {
   expect(
-    read.uncutInView,
-    `${where} the jump landed on no row a batch had not measured`
+    read.wholeInView,
+    `${where} the jump landed on no whole row`
   ).toBeGreaterThan(0);
   expect(read.before, `${where} no words stand at the middle of the view`).not.toBeNull();
   expect
@@ -218,16 +216,11 @@ function expectViewHeld(read: ViewRead, where: string): void {
     .toBeLessThanOrEqual(1);
 }
 
-// Decision 261, as the root tester measured it on a copy of a real issue: after each jump, on a
-// fresh load at each width, the words under the middle of the view and the element that holds them
-// stay where they stood for 60 frames. Three jumps at each width: a landing at the middle of the
-// tallest row, which crosses the view's top and is the row decision 260 holds; a jump from the top
-// to the page's middle; and a jump from the foot up to a third of the way down. It carries `@phone`
-// for the reason the decision-252 row gives: the phone project lays the page out at three device
-// pixels to the CSS pixel.
-// SLOW(>=2s): forty-five long rows seeded, three of them taller than the view, loaded six times at
-// two widths, each load waited out until its rows are drawn and the rows at load are cut.
-test("no cut moves the words at the middle of the view after a long jump or a landing inside the tallest row @phone", async ({
+// Read fresh loads at both widths after three jumps: into the tallest row, from top to middle,
+// and from foot to a third of the way down. The phone keeps its device-pixel scroll coverage.
+// SLOW(>=2s): forty-five long rows, three taller than the view, loaded six times and watched for
+// 60 frames after each jump.
+test("whole text stays in place after a long jump or a landing inside the tallest row @phone", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -247,12 +240,8 @@ test("no cut moves the words at the middle of the view after a long jump or a la
         `${at}, a jump from the top to the middle:`
       );
 
-      await openTallRows(page, seeded, size, at);
-      // The jump to the foot puts the issue column's bottom at the view's bottom: the outline's
-      // end with the box under it, which is the document's foot at the desktop width, while at
-      // 760 px and below the sidebar and the page's own foot stand after the column. There the
-      // last row is in view, which decision 261 keeps whole, so the foot's batch is waited out on
-      // the row lying wholly above the view, which it cuts.
+      // Put the issue column's foot at the view's foot. Below 761 px the sidebar and page foot
+      // follow the column, so this is deliberately not the document's end.
       const above = await page.evaluate((rows) => {
         const column = document.querySelector('[data-testid="issue-column"]');
         if (column === null) throw new Error("the page draws no issue column");
@@ -271,9 +260,9 @@ test("no cut moves the words at the middle of the view after a long jump or a la
       }, seeded.rows);
       expect(above, `${at} no row lies wholly above the view at the foot`).not.toBeNull();
       await expect(
-        rowMore(nodeRow(page, above ?? "")),
-        `${at} the row wholly above the view at the foot was not cut`
-      ).toHaveCount(1);
+        nodeRow(page, above ?? "").locator("[data-node-more]"),
+        `${at} the row wholly above the view at the foot needs expansion`
+      ).toHaveCount(0);
       expectViewHeld(
         await jumpAndWatch(page, { share: 0.3 }),
         `${at}, a jump from the foot up to a third of the way down:`

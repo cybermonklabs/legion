@@ -21,6 +21,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { KEY_HOURS } from "../writes/write-words";
 import { useCurrentPoint } from "./current-point";
+import type { FrameFixture } from "./frame-width-fixture";
 import { IssueComposer } from "./IssueComposer";
 import { IssueTree } from "./IssueTree";
 import { FOOT_BOX_TEST_ID } from "./identity-block";
@@ -342,7 +343,8 @@ export function drawBoxPage(
   client: QueryClient,
   reads: BoxReads,
   place: Place = {},
-  root: TreeNode = outline()
+  root: TreeNode = outline(),
+  frame?: FrameFixture
 ): BoxPage {
   client.setQueryData(["asks", KEY], reads.asks);
   // The threaded asks a question's card is drawn from (`AskRowCard.tsx`), answered with none,
@@ -368,7 +370,7 @@ export function drawBoxPage(
       </QueryClientProvider>
     </MemoryRouter>
   );
-  const view = render(draw(place));
+  const view = render(draw(place), frame);
   return {
     press: async (user, nodeId, key) => {
       const row = rowOf(nodeId);
