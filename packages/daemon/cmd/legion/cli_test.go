@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/envoy/clitest"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -51,7 +52,13 @@ var legionBuild = sync.OnceValues(func() (string, error) {
 	if deadline, ok := os.LookupEnv(testDeadlineEnv); ok {
 		ldflags += " -X github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=" + deadline
 	}
-	if out, err := testgo.Output(exec.Command("go", "build", "-ldflags", ldflags, "-o", binary, ".")); err != nil {
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return "", err
+	}
+	build := exec.Command("go", "build", "-ldflags", ldflags, "-o", binary, ".")
+	build.Dir = dir
+	if out, err := testgo.Output(build); err != nil {
 		return "", fmt.Errorf("go build: %v\n%s", err, out)
 	}
 	return binary, nil

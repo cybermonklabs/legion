@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
 )
 
@@ -68,7 +69,13 @@ func CompiledDependencies(pattern string) (importer.Lookup, error) {
 // listExports asks the go command where the compiler left the types of pattern and of each
 // package it imports, and answers the lookup that opens them by import path.
 func listExports(pattern string) (importer.Lookup, error) {
-	listed, err := testgo.Output(exec.Command("go", "list", "-deps", "-export", "-json=ImportPath,Export", pattern))
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return nil, err
+	}
+	list := exec.Command("go", "list", "-deps", "-export", "-json=ImportPath,Export", pattern)
+	list.Dir = dir
+	listed, err := testgo.Output(list)
 	if err != nil {
 		return nil, fmt.Errorf("ask the go command where the dependencies of %s were compiled: %w", pattern, err)
 	}
@@ -118,6 +125,10 @@ type Package struct {
 // because it type-checks them with a word planted in their text as well. Like
 // CompiledDependencies, it takes no *testing.T, so the caller decides how to fail.
 func CheckPackage(fset *token.FileSet, imports types.Importer, path, dir string) (*Package, error) {
+	dir, err := testcheckout.Path(dir)
+	if err != nil {
+		return nil, err
+	}
 	listed, err := build.ImportDir(dir, 0)
 	if err != nil {
 		return nil, fmt.Errorf("list the source of %s in %s: %w", path, dir, err)

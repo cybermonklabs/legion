@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
 )
 
@@ -139,9 +140,9 @@ func buildDir() (string, error) {
 func envoyModule() (string, error) {
 	root := os.Getenv(RootEnv)
 	if root == "" {
-		dir, err := os.Getwd()
+		dir, err := testcheckout.Find()
 		if err != nil {
-			return "", fmt.Errorf("read the working directory: %w", err)
+			return "", err
 		}
 		for {
 			if _, err := os.Stat(filepath.Join(dir, "packages", "envoy", "go.mod")); err == nil {

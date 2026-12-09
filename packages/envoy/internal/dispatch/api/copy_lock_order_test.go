@@ -6,8 +6,6 @@
 
 package api
 
-//ci:builds packages/envoy ./cmd/dispatch buildCopyLockGraph go list -deps -export ./cmd/dispatch in packages/envoy
-
 import (
 	"bytes"
 	"encoding/json"
@@ -29,6 +27,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
 )
 
@@ -293,7 +292,11 @@ func copyLockGraph(t *testing.T) *lockGraph {
 // buildCopyLockGraph reads the packages from its own go list and the files on disk, which
 // `go test -overlay` does not reach: a mutation probe of the guard edits the file itself.
 func buildCopyLockGraph() (*lockGraph, error) {
-	root, err := filepath.Abs("../../..")
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return nil, err
+	}
+	root, err := filepath.Abs(filepath.Join(dir, "../../.."))
 	if err != nil {
 		return nil, err
 	}

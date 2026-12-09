@@ -2,8 +2,6 @@
 
 package natscallout
 
-//ci:builds packages/envoy ./internal/cipher/config ./natsgrant TestOnlyTheDispatchServiceGetsTheRoomSubjects declaredValues runs go list -deps -export for each named type's package
-
 import (
 	"bytes"
 	"encoding/json"
@@ -34,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
 )
 
@@ -246,7 +245,7 @@ func declaredValues[T ~string](t *testing.T, conversion string) []T {
 	t.Helper()
 	named := reflect.TypeFor[T]()
 	path, typeName := named.PkgPath(), named.Name()
-	module, err := filepath.Abs("../../..")
+	module, err := filepath.Abs(testcheckout.In(t, "../../.."))
 	require.NoError(t, err)
 	list := exec.Command("go", "list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export", path)
 	list.Dir = module

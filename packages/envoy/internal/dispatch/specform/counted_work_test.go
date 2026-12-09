@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
 )
 
@@ -108,6 +109,7 @@ func countedCommand(t *testing.T, what string, env []string, name string, args .
 	var out []byte
 	var err error
 	if name == "go" {
+		cmd.Dir = testcheckout.Dir(t)
 		out, err = testgo.Output(cmd)
 	} else {
 		out, err = cmd.CombinedOutput()

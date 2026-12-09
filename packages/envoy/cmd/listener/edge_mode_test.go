@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
 )
 
@@ -542,7 +543,9 @@ func TestAnEdgeRefusalNamesOnlyTheRefusedTopics(t *testing.T) {
 func TestEdgeListenerLinksNoDispatchStore(t *testing.T) {
 	t.Parallel()
 	const self = "github.com/sjawhar/envoy/cmd/listener"
-	out, err := testgo.Output(exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", "."))
+	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", ".")
+	list.Dir = testcheckout.Dir(t)
+	out, err := testgo.Output(list)
 	if err != nil {
 		t.Fatalf("go list -deps: %v", err)
 	}

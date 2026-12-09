@@ -37,11 +37,6 @@ go_test(
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
     ],
     embed = [":storetest"],
-    # Its tests run the host go, with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/testpg/testdb",

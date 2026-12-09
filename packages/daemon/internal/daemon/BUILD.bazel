@@ -836,6 +836,7 @@ go_test(
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/contracts:fixtures/capability-redaction.json",  # keep
         "//packages/daemon/internal/api:state_golden_test.go",  # keep
+        "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
         "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
         "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
         "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
@@ -846,7 +847,7 @@ go_test(
         "//packages/pi-shared:src/workspace-recreated.ts",  # keep
     ],
     embed = [":daemon"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -946,6 +947,7 @@ go_test(
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testgo",
         "//packages/envoy/testnatscallout",

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
 )
 
@@ -15,7 +16,9 @@ import (
 func TestListenerwireImportsOnlyTheStandardLibraryAndHttpoutage(t *testing.T) {
 	const self = "github.com/sjawhar/envoy/listenerwire"
 	const rule = "github.com/sjawhar/envoy/httpoutage"
-	out, err := testgo.Output(exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}} {{.Standard}}", "."))
+	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}} {{.Standard}}", ".")
+	list.Dir = testcheckout.Dir(t)
+	out, err := testgo.Output(list)
 	if err != nil {
 		t.Fatalf("go list -deps: %v", err)
 	}

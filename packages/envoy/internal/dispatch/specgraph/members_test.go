@@ -1,7 +1,5 @@
 package specgraph
 
-//ci:builds packages/envoy/internal/dispatch/specgraph . TestEachHistoryOfThePackageIsAnInputType runs go list -deps -export over the imports of the package's non-test source
-
 import (
 	"bytes"
 	"encoding/json/jsontext"
@@ -27,6 +25,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
 )
 
@@ -125,7 +124,7 @@ var libraryInputTypes = []reflect.Type{reflect.TypeFor[Input](), reflect.TypeFor
 // package from an input whose members the marks already read.
 func TestEachHistoryOfThePackageIsAnInputType(t *testing.T) {
 	t.Parallel()
-	dir, err := filepath.Abs(".")
+	dir, err := filepath.Abs(testcheckout.Dir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

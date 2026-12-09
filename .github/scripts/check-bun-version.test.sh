@@ -745,4 +745,43 @@ YAML
 run_check "$root"
 check "an unsnapshotted workflow is read" "$(is "$status" 1)"
 
+# module_bazel <root> <version_file value> [line…]: a MODULE.bazel whose bun_toolchain call reads
+# its release from the value given, with the extra lines after it.
+module_bazel() {
+  local root=$1 version_file=$2
+  shift 2
+  {
+    printf 'module(name = "fixture")\n\n'
+    printf 'bun_toolchain = use_repo_rule("//bazel/bun:repositories.bzl", "bun_toolchain")\n\n'
+    printf 'bun_toolchain(\n    name = "bun",\n    ci_tools = "//:.github/ci-tools.yaml",\n'
+    printf '    version_file = "%s",\n)\n' "$version_file"
+    printf '%s\n' "$@"
+  } > "$root/MODULE.bazel"
+}
+
+echo "case: rule 12 — Bazel's Bun reads the pin"
+root=$(fixture bazel-green)
+module_bazel "$root" "//:.bun-version"
+run_check "$root"
+check "a MODULE.bazel whose bun_toolchain reads .bun-version passes" "$(is "$status" 0)"
+
+root=$(fixture bazel-other-file)
+module_bazel "$root" "//:bun-version.txt"
+run_check "$root"
+check "a bun_toolchain that reads another file fails" "$(is "$status" 1)"
+check "names the call's line" "$(contains "$out" "MODULE.bazel${colon}5: bun_toolchain reads its release from //:bun-version.txt")"
+
+root=$(fixture bazel-no-call)
+printf 'module(name = "fixture")\n' > "$root/MODULE.bazel"
+run_check "$root"
+check "a MODULE.bazel with no bun_toolchain fails" "$(is "$status" 1)"
+check "says so" "$(contains "$out" "calls bazel/bun/repositories.bzl's bun_toolchain 0 times")"
+
+root=$(fixture bazel-archive)
+module_bazel "$root" "//:.bun-version" \
+  'http_archive(name = "bun_x64", urls = ["https://github.com/oven-sh/bun/releases/download/bun-v1.3.14/bun-linux-x64.zip"])'
+run_check "$root"
+check "a Bun archive beside the rule fails" "$(is "$status" 1)"
+check "names its line" "$(contains "$out" "MODULE.bazel${colon}10: names a Bun archive of its own")"
+
 summary "check-bun-version.sh"

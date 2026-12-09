@@ -1,13 +1,12 @@
 package specgraph
 
-//ci:builds packages/envoy/internal/dispatch/specgraph . TestSpecgraphReachesNoStore go list -deps .
-
 import (
 	"os/exec"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
 )
 
@@ -16,7 +15,9 @@ import (
 // whole import graph, its tests' imports aside.
 func TestSpecgraphReachesNoStore(t *testing.T) {
 	t.Parallel()
-	out, err := testgo.Output(exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", "."))
+	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", ".")
+	list.Dir = testcheckout.Dir(t)
+	out, err := testgo.Output(list)
 	if err != nil {
 		t.Fatalf("go list -deps: %v\n%s", err, out)
 	}

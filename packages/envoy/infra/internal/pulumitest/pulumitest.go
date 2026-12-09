@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
 )
 
@@ -163,7 +164,9 @@ func Plugin(t testing.TB) string {
 }
 
 // buildPlugin builds the plugin into a temporary directory. It returns the directory even when
-// the build fails, so Main removes it.
+// the build fails, so Main removes it. The build runs in the checkout's directory of the test's
+// package (testcheckout): under Bazel the working directory is the runfiles tree, whose links
+// go:embed refuses.
 func buildPlugin() (string, error) {
 	dir, err := os.MkdirTemp("", "envoy-infra-plugin-")
 	if err != nil {
@@ -171,6 +174,9 @@ func buildPlugin() (string, error) {
 	}
 	build := exec.Command("go", "build", "-ldflags", "-X main.version=0.0.1", "-o", filepath.Join(dir, PluginName),
 		"github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra")
+	if build.Dir, err = testcheckout.Find(); err != nil {
+		return dir, fmt.Errorf("build the plugin: %w", err)
+	}
 	if out, err := testgo.Output(build); err != nil {
 		return dir, fmt.Errorf("build the plugin: %v\n%s", err, out)
 	}

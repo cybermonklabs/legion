@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
 )
 
@@ -101,16 +102,21 @@ func removeCountedWalkBuild() {
 	}
 }
 
-// countedWalkOutput runs name with args, and env added to the test's own, under ctx, and returns
-// what it wrote and why it failed. Go builds stream stderr and return stdout alone; measured
-// child-binary runs keep both streams together. A run that ctx ends fails with ctx's error.
-// Go's steps use its own pipes and the counted child starts no process, so no other process
-// holds this output open.
+// countedWalkOutput runs name with args, and env added to the test's own, under ctx, in this
+// package's directory of the checkout (testcheckout.Find): under go test the test's own directory,
+// and under Bazel the checkout's, since the runfiles directory holds no module for `go test -c .`.
+// Go builds stream stderr and return stdout alone; measured child-binary runs keep both streams
+// together. A run that ctx ends fails with ctx's error. Go's steps use its own pipes and the
+// counted child starts no process, so no other process holds this output open.
 func countedWalkOutput(ctx context.Context, env []string, name string, args ...string) (string, error) {
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return "", err
+	}
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
 	var out []byte
-	var err error
 	if name == "go" {
 		out, err = testgo.Output(cmd)
 	} else {
