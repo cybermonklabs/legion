@@ -5,14 +5,15 @@ body: |-
   It prints stacks only if none was printed earlier.
 
   A watch's cleanup can diagnose an ended bound if the test has already failed.
-  It prints stacks read as the test ends, unless the test already printed its own give-up diagnostics.
+  It reads and prints stacks during that cleanup, unless the test already printed its own give-up diagnostics.
   Bounds taken by later cleanups add no second dump.
   Failures after the watch's cleanup get no dump of earlier bounds.
 
   Below the top level, last-reading pointers from exported fields are followed only to basic values or values with formatting methods.
   Supported methods are String, Error and Format.
-  Other pointers, including pointers in unexported fields, print as addresses.
-  No method of an unexported field's value is called.
+  No pointer is followed and no method is called in an unexported field or in any value below it.
+  This includes an anonymous embedded field of an unexported type and the exported fields below it.
+  Pointers that are not followed print as addresses.
 time: 2026-12-07T17:58:50Z
 custom:
     Issue: pr7940
