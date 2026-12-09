@@ -1,0 +1,44 @@
+{
+  "seeds": {
+    "before": "insert into projects (key, name, default_assignee, visibility) values ('CTLKEEP', 'Controller keep', 'owner@example.invalid', 'public');",
+    "landed": "insert into projects (key, name, default_assignee, visibility) values ('CTLKEEP', 'Controller keep', 'owner@example.invalid', 'public');",
+    "new": "insert into projects (key, name, default_assignee, visibility) values ('CTLKEEP', 'Controller keep', 'owner@example.invalid', 'public');"
+  },
+  "assertions": [
+    {
+      "name": "the named public project survives the upgrade",
+      "query": "select jsonb_build_object('key', key, 'name', name, 'assignee', default_assignee, 'owner', owner, 'visibility', visibility) from projects where key = 'CTLKEEP'",
+      "expected": {
+        "key": "CTLKEEP",
+        "name": "Controller keep",
+        "assignee": "owner@example.invalid",
+        "owner": "owner@example.invalid",
+        "visibility": "public"
+      }
+    },
+    {
+      "name": "N retains the controller relation before consumer setup",
+      "query": "select to_jsonb(to_regclass('public.project_controllers') is not null)",
+      "expected": true
+    }
+  ],
+  "effects": [
+    {
+      "effect": "creates project_controllers with project_key, session, written_at, publication_revision and published_session, its primary key, project foreign key and validation checks; it writes no data",
+      "readers": ["internal/dispatch/api/project_controller.go readProjectController"],
+      "probe": "the old API reads the named controller binding"
+    }
+  ],
+  "consumer_setup": "insert into project_controllers (project_key, session, written_at, publication_revision, published_session) values ('CTLKEEP', 'controller-session-fixed', timestamptz '2026-12-01 00:00:00+00', 7, 'controller-session-fixed');",
+  "consumer_probes": [
+    {
+      "name": "the old API reads the named controller binding",
+      "path": "/api/v2/projects/CTLKEEP/controller",
+      "expected": {
+        "session": "controller-session-fixed",
+        "written_at": "2026-12-01T00:00:00Z",
+        "revision": 7
+      }
+    }
+  ]
+}
