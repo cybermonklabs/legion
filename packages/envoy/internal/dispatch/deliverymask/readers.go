@@ -68,7 +68,7 @@ type Limits struct {
 // One Readers serves one pass. It reads deployment limits and each project's shared-reader row once.
 // It also resolves each person and reads each session's tied people once.
 type Readers struct {
-	q          access.Querier
+	q          store.Queryer
 	limits     Limits
 	limitsRead bool
 	// people is each person's visibility argument (personReaders).
@@ -86,13 +86,13 @@ type sharedRow struct {
 }
 
 // NewReaders is a Readers that reads through q.
-func NewReaders(q access.Querier) *Readers {
+func NewReaders(q store.Queryer) *Readers {
 	return &Readers{q: q, people: map[string][]byte{}}
 }
 
 // NewReadersWithLimits uses the complete pair the caller read for this send or pass.
 // Neither the pair nor this Readers may be reused for a later try.
-func NewReadersWithLimits(q access.Querier, limits Limits) *Readers {
+func NewReadersWithLimits(q store.Queryer, limits Limits) *Readers {
 	r := NewReaders(q)
 	r.limits, r.limitsRead = limits, true
 	return r
@@ -211,7 +211,7 @@ var unseenByAnyQuery = `
 
 // unseenByAny is which of sessions some viewer of viewers, each a visibility argument, does not
 // see, in one statement.
-func unseenByAny(ctx context.Context, q access.Querier, sessions []string, viewers [][]byte) (map[string]bool, error) {
+func unseenByAny(ctx context.Context, q store.Queryer, sessions []string, viewers [][]byte) (map[string]bool, error) {
 	rows, err := q.Query(ctx, unseenByAnyQuery, sessions, viewersArray(viewers))
 	if err != nil {
 		return nil, fmt.Errorf("read which sessions a copy's readers do not see: %w", err)

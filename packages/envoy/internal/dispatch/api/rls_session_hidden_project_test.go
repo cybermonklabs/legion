@@ -377,7 +377,7 @@ func TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing(t *testing.T) {
 						if between != nil {
 							between()
 						}
-						return request, sweep.send(t, row.route, tourRequest{Path: request.path, Query: request.query, Body: request.sent(t, session), As: tourBearer(token)}, "")
+						return request, sweep.send(t, row.route, tourRequest{Path: request.path, Query: request.query, Header: request.header, Body: request.sent(t, session), As: tourBearer(token)}, "")
 					}
 					if row.missing != "" {
 						var groupsBefore string

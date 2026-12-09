@@ -99,7 +99,7 @@ type indexExplain struct {
 	// under the role and the viewer's settings, and the one statement it sent whose text holds
 	// holding is the one explained, with the arguments it bound: the plan of the statement
 	// production builds rather than of a copy the test keeps.
-	record  func(ctx context.Context, q refs.Queryer) error
+	record  func(ctx context.Context, q store.Queryer) error
 	holding string
 	// viewer is the viewer whose settings the EXPLAIN runs under.
 	viewer model.Viewer
@@ -226,7 +226,7 @@ func groupCRowsOf(statement, kind string) string {
 
 // groupCRecorded is the EXPLAIN of a read of groups C and F over groupCFixture: the statement read
 // sends whose text holds holding.
-func groupCRecorded(holding string, read func(ctx context.Context, q refs.Queryer) error) *indexExplain {
+func groupCRecorded(holding string, read func(ctx context.Context, q store.Queryer) error) *indexExplain {
 	return &indexExplain{fixture: groupCFixture, viewer: groupCViewer, record: read, holding: holding}
 }
 
@@ -238,7 +238,7 @@ func groupCEdges(direction, kind, id string) *indexExplain {
 
 // groupCEdgesHolding is groupCEdges for a node whose read is the statement holding holding.
 func groupCEdgesHolding(holding, direction, kind, id string) *indexExplain {
-	return groupCRecorded(holding, func(ctx context.Context, q refs.Queryer) error {
+	return groupCRecorded(holding, func(ctx context.Context, q store.Queryer) error {
 		_, err := refs.Edges(ctx, q, groupCActor, refs.Query{Direction: direction, Kind: kind, ID: id})
 		return err
 	})
@@ -247,7 +247,7 @@ func groupCEdgesHolding(holding, direction, kind, id string) *indexExplain {
 // groupCCounts is the EXPLAIN of refs.BacklinkCounts' count of the edges at the node of kind whose
 // id is id.
 func groupCCounts(kind, id string) *indexExplain {
-	return groupCRecorded("count(*)::int", func(ctx context.Context, q refs.Queryer) error {
+	return groupCRecorded("count(*)::int", func(ctx context.Context, q store.Queryer) error {
 		_, err := refs.BacklinkCounts(ctx, q, groupCActor, kind, []string{id}, nil)
 		return err
 	})
@@ -256,7 +256,7 @@ func groupCCounts(kind, id string) *indexExplain {
 // groupCNode is the EXPLAIN of refs.Node's load of the node of kind whose id is id, the
 // statement of its kind's loader, which holds holding.
 func groupCNode(kind, id, holding string) *indexExplain {
-	return groupCRecorded(holding, func(ctx context.Context, q refs.Queryer) error {
+	return groupCRecorded(holding, func(ctx context.Context, q store.Queryer) error {
 		_, _, err := refs.Node(ctx, q, groupCActor, kind, id, false)
 		return err
 	})
@@ -266,14 +266,14 @@ func groupCNode(kind, id, holding string) *indexExplain {
 // id of id names, within REFX-1 for an item of an issue: refs.ResolvePrefixes' batched read and
 // refs.ResolvePrefix's read of one, each the statement that holds holding.
 func groupCShortID(kind, id, holding string) *indexExplain {
-	return groupCRecorded(holding, func(ctx context.Context, q refs.Queryer) error {
+	return groupCRecorded(holding, func(ctx context.Context, q store.Queryer) error {
 		_, _, err := refs.ResolvePrefixes(ctx, q, &groupCActor, []refs.ShortID{{Kind: kind, Scope: groupCScope(kind), Prefix: id[:35]}}, text.Origins{})
 		return err
 	})
 }
 
 func groupCPrefix(kind, id, holding string) *indexExplain {
-	return groupCRecorded(holding, func(ctx context.Context, q refs.Queryer) error {
+	return groupCRecorded(holding, func(ctx context.Context, q store.Queryer) error {
 		_, err := refs.ResolvePrefix(ctx, q, groupCActor, kind, groupCScope(kind), id[:35], refs.Viewer{})
 		if many := (*refs.ErrPrefixAmbiguous)(nil); errors.Is(err, pgx.ErrNoRows) || errors.As(err, &many) {
 			return nil
@@ -324,7 +324,7 @@ var (
 	groupCCountAsk     = groupCCounts("ask", groupCAsk)
 	groupCCountMessage = groupCCounts("message", groupCMessage)
 	groupCCountPart    = groupCCounts("component", groupCComponent)
-	groupCOutgoing     = groupCRecorded("document_ref", func(ctx context.Context, q refs.Queryer) error {
+	groupCOutgoing     = groupCRecorded("document_ref", func(ctx context.Context, q store.Queryer) error {
 		_, err := refs.Outgoing(ctx, q, groupCActor, groupCArtifact)
 		return err
 	})
@@ -647,7 +647,7 @@ var indexDisposition = map[string]indexUse{
 		{at: "api/anchors.go var issueAnchorArtifactQuery", form: indexFormLeakproof, keptBy: "artifacts_issue_key",
 			explain: groupCStatement(issueAnchorArtifactQuery, fmt.Sprintf("%s-%d", groupCProject, groupCRead), groupCArtifact)},
 		{at: "api/write_advice.go movedApprovalArtifacts", form: indexFormLeakproof, keptBy: "artifacts_pkey",
-			explain: groupCRecorded("from artifacts where id = any", func(ctx context.Context, q refs.Queryer) error {
+			explain: groupCRecorded("from artifacts where id = any", func(ctx context.Context, q store.Queryer) error {
 				_, err := movedApprovalArtifacts(ctx, q, []model.AskApprovalDocument{{ArtifactID: groupCArtifact}})
 				return err
 			})},
@@ -735,7 +735,7 @@ var indexDisposition = map[string]indexUse{
 		// security, and the lowest id of each one's events through an owner-run lookup function.
 		{at: "events/identity.go const openedEventIDsStatement (OpenedEventIDs, QueueOpenedEventIDs)", form: indexFormOwnerLookup,
 			explain: &indexExplain{fixture: groupDFixture, viewer: groupCViewer, holding: "dispatch_ask_opened_event_ids",
-				record: func(ctx context.Context, q refs.Queryer) error {
+				record: func(ctx context.Context, q store.Queryer) error {
 					_, err := events.OpenedEventIDs(ctx, q, []string{groupCAsk})
 					return err
 				},
@@ -746,7 +746,7 @@ var indexDisposition = map[string]indexUse{
 		// under row security.
 		{at: "events/identity.go AskOpenedEventIDSQL (api/asks.go loadAsk)", form: indexFormOwnerLookup,
 			explain: &indexExplain{fixture: groupDFixture, viewer: groupCViewer, holding: "dispatch_ask_opened_event_ids",
-				record: func(ctx context.Context, q refs.Queryer) error {
+				record: func(ctx context.Context, q store.Queryer) error {
 					_, err := (&server{}).loadAsk(ctx, q.(queryer), groupCAsk)
 					return err
 				},
@@ -773,7 +773,7 @@ var indexDisposition = map[string]indexUse{
 		// through an owner-run lookup function, then each event by its primary key.
 		{at: "refs/graph.go loadAskNodes", form: indexFormOwnerLookup,
 			explain: &indexExplain{fixture: append(slices.Clone(groupCFixture), groupCAskEditRows), viewer: groupCViewer, holding: "from asks k where",
-				record: func(ctx context.Context, q refs.Queryer) error {
+				record: func(ctx context.Context, q store.Queryer) error {
 					_, _, err := refs.Node(ctx, q, groupCActor, "ask", groupCAsk, false)
 					return err
 				},
@@ -842,7 +842,7 @@ var indexDisposition = map[string]indexUse{
 		{at: "decisionread/decisions.go versionEventRead (Decisions shaped links)", form: indexFormOwnerLookup,
 			explain: withLookup(&indexExplain{fixture: groupDFixture, viewer: groupCViewer,
 				holding: "dispatch_document_version_event",
-				record: func(ctx context.Context, q refs.Queryer) error {
+				record: func(ctx context.Context, q store.Queryer) error {
 					_, err := decisionread.Decisions(ctx, q, groupCActor, []decisionread.Node{{Kind: refs.BlockNodeKind, ID: groupDDocument + "#b1"}})
 					return err
 				}}, "dispatch_document_version_event", groupCArtifact, 1)},
@@ -964,24 +964,24 @@ var indexDisposition = map[string]indexUse{
 		// same sources over a stored row's columns and reads through a Queryer, so its statement is
 		// the one recorded.
 		{at: "delivery/attribution.go attributionCandidates", form: indexFormOwnerLookup,
-			explain: withLookup(groupGRecorded("from unnest($1::text[], $2::int[])", func(ctx context.Context, q refs.Queryer) error {
+			explain: withLookup(groupGRecorded("from unnest($1::text[], $2::int[])", func(ctx context.Context, q store.Queryer) error {
 				_, err := delivery.NewAttributor(refs.Renames{}).ResolvedCandidates(ctx, q, []delivery.PullRequestKey{{Repo: groupGRepo, Number: groupCRead}})
 				return err
 			}), "dispatch_issue_links_at_url", []string{groupGPullURL})},
 	}},
 	"pull_request_heads_repo_head": {group: "G", readers: []indexReader{
 		{at: "delivery/pull_request_heads.go var headStoredAtQuery (HeadStoredAt)", form: indexFormOwnerLookup,
-			explain: withLookup(groupGRecorded("select exists", func(ctx context.Context, q refs.Queryer) error {
+			explain: withLookup(groupGRecorded("select exists", func(ctx context.Context, q store.Queryer) error {
 				_, err := delivery.HeadStoredAt(ctx, q, groupGRepo, groupGHead, delivery.HeadAnswers{})
 				return err
 			}), "dispatch_pull_request_heads_at_commit", groupGRepo, groupGHead)},
 		{at: "delivery/linked_pull_requests.go const linkedHeadJoin (HeadsAttributedTo)", form: indexFormOwnerLookup,
-			explain: withLookup(groupGRecorded("linked_pulls as materialized", func(ctx context.Context, q refs.Queryer) error {
+			explain: withLookup(groupGRecorded("linked_pulls as materialized", func(ctx context.Context, q store.Queryer) error {
 				_, err := delivery.NewAttributor(refs.Renames{}).HeadsAttributedTo(ctx, q, groupCTextEnd, delivery.HeadAnswers{})
 				return err
 			}), "dispatch_pull_request_head_of", groupGRepo, groupCRead)},
 		{at: "delivery/merge_holds.go var mergedPullRequestOfQuery (MergedPullRequestOf)", form: indexFormOwnerLookup,
-			explain: withLookup(groupGRecorded("number = $2 and state = 'merged'", func(ctx context.Context, q refs.Queryer) error {
+			explain: withLookup(groupGRecorded("number = $2 and state = 'merged'", func(ctx context.Context, q store.Queryer) error {
 				_, _, err := delivery.MergedPullRequestOf(ctx, q, groupGRepo, groupCRead, delivery.HeadAnswers{})
 				return err
 			}), "dispatch_pull_request_head_of", groupGRepo, groupCRead)},
@@ -992,7 +992,7 @@ var indexDisposition = map[string]indexUse{
 	}},
 	"pull_request_heads_merged_head_ref": {group: "G", readers: []indexReader{
 		{at: "delivery/merge_holds.go var landingQuery (LandingOf)", form: indexFormOwnerLookup,
-			explain: withLookup(groupGRecorded("head_ref = $2", func(ctx context.Context, q refs.Queryer) error {
+			explain: withLookup(groupGRecorded("head_ref = $2", func(ctx context.Context, q store.Queryer) error {
 				_, err := delivery.LandingOf(ctx, q, groupGRepo, groupGBranch, delivery.HeadAnswers{})
 				return err
 			}), "dispatch_pull_request_heads_merged_from", groupGRepo, groupGBranch)},
@@ -1011,13 +1011,13 @@ var indexDisposition = map[string]indexUse{
 	"embeddings_window_owner": {group: "H", readers: []indexReader{
 		{at: "refs/blocks.go const blockEmbeddingStatesStatement (BlockEmbeddingStates)", form: indexFormOwnerLookup,
 			explain: withLookup(groupHWindows(&indexExplain{holding: "dispatch_owner_windows",
-				record: func(ctx context.Context, q refs.Queryer) error {
+				record: func(ctx context.Context, q store.Queryer) error {
 					_, err := refs.BlockEmbeddingStates(ctx, q, refs.DocumentWindowKind, groupCArtifact)
 					return err
 				}}), "dispatch_owner_windows", refs.DocumentWindowKind, groupCArtifact)},
 		{at: "refs/blocks.go windowsStatement (WriteDocumentWindows)", form: indexFormOwnerLookup,
 			explain: withLookup(groupHWindows(&indexExplain{holding: "dispatch_owner_windows",
-				record: func(ctx context.Context, q refs.Queryer) error {
+				record: func(ctx context.Context, q store.Queryer) error {
 					return refs.WriteDocumentWindows(ctx, q.(pgx.Tx), groupCArtifact, "# Sheet\n\nA line.\n", nil)
 				}}), "dispatch_owner_windows", refs.DocumentWindowKind, groupCArtifact)},
 	}},
@@ -1070,7 +1070,7 @@ var indexDisposition = map[string]indexUse{
 	"pull_request_texts_messages_not_read": {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
 	// The writing check's partial index of the outcomes it does not count (migration
 	// 20261119050001): its predicate calls cardinality, which is not leakproof.
-	"writing_check_events_uncounted_idx": {group: "H", systemOnly: "no request read keys it: writing_check_events is of class X (store.RowSecurityClasses), on which the role migration 20261208180235_dispatch_app_role revokes every privilege of dispatch_app, and no statement of this release reads it; its one writer, store.InsertWritingCheckEvent (api's recordWritingCheck, for a Rewrite request's rewrite_requested row), inserts in a transaction of its own under the server's lifetime context, which the request store runs on the system pool (store.WithSystemWork)"},
+	"writing_check_events_uncounted_idx": {group: "H", systemOnly: "no request read keys it: writing_check_events is of class X (store.RowSecurityClasses), on which the role migration 20261209203104_dispatch_app_role revokes every privilege of dispatch_app, and no statement of this release reads it; its one writer, store.InsertWritingCheckEvent (api's recordWritingCheck, for a Rewrite request's rewrite_requested row), inserts in a transaction of its own under the server's lifetime context, which the request store runs on the system pool (store.WithSystemWork)"},
 }
 
 // The fixture of group G: groupCRows stored pull request heads, each of a repository of its own
@@ -1097,7 +1097,7 @@ var (
 
 // groupGRecorded is the EXPLAIN of the statement read sends whose text holds holding, over
 // groupGFixture, under groupCViewer.
-func groupGRecorded(holding string, read func(ctx context.Context, q refs.Queryer) error) *indexExplain {
+func groupGRecorded(holding string, read func(ctx context.Context, q store.Queryer) error) *indexExplain {
 	return &indexExplain{fixture: groupGFixture, viewer: groupCViewer, record: read, holding: holding}
 }
 
@@ -1109,7 +1109,7 @@ func groupGWindowRecorded(holding string) *indexExplain {
 			select lower(repo), number, 'alice', number, 'APPROVED', head_sha, now(), true from pull_request_heads`,
 		`analyze pull_request_heads, pull_request_reviews`)
 	return &indexExplain{fixture: fixture, viewer: groupCViewer, holding: holding,
-		record: func(ctx context.Context, q refs.Queryer) error {
+		record: func(ctx context.Context, q store.Queryer) error {
 			_, err := delivery.ReadWindow(ctx, q, groupGRepo)
 			return err
 		}}
@@ -1128,7 +1128,7 @@ var groupGShippedRecorded = &indexExplain{viewer: groupCViewer, holding: "dispat
 			select d.repo, split_part(d.repo, '-', 2)::integer, d.commit_sha, d.id from deploys d`,
 		`update delivery_pull_requests set merged_at = now() - interval '2 hours'`,
 		`analyze deploys, pull_request_deploys, delivery_pull_requests`),
-	record: func(ctx context.Context, q refs.Queryer) error {
+	record: func(ctx context.Context, q store.Queryer) error {
 		_, err := delivery.ListPullRequestsInWindow(ctx, q, time.Now().Add(-3*time.Hour), time.Now())
 		return err
 	}}
@@ -2251,13 +2251,13 @@ func requireGraphReadsKeepTheirIndexesWhileAProjectIsPrivate(t *testing.T, datab
 	}{
 		{"refs.Edges' read of the edges into an issue (graph_edges)", "graph_tuples_as_of_in", "dispatch_tuple_end_visible",
 			&indexExplain{fixture: privateGraphFixture, viewer: groupCViewer, holding: "from graph_edges g",
-				record: func(ctx context.Context, q refs.Queryer) error {
+				record: func(ctx context.Context, q store.Queryer) error {
 					_, err := refs.Edges(ctx, q, groupCActor, refs.Query{Direction: "in", Kind: "issue", ID: groupCProject + "-7"})
 					return err
 				}}},
 		{"refs.Node's read of a person (graph_nodes)", "graph_nodes_pkey", "dispatch_node_visible",
 			&indexExplain{fixture: privateGraphFixture, viewer: groupCViewer, holding: "from graph_nodes",
-				record: func(ctx context.Context, q refs.Queryer) error {
+				record: func(ctx context.Context, q store.Queryer) error {
 					_, _, err := refs.Node(ctx, q, groupCActor, "person", "person-7", false)
 					return err
 				}}},

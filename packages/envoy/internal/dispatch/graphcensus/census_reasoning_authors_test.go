@@ -99,7 +99,7 @@ func TestTheCensusHoldsEachReasoningNodesAuthorToANode(t *testing.T) {
 		}
 	}
 	for _, session := range []string{claimed, podSession} {
-		if _, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindSession, session); err != nil || !held {
+		if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindSession, session); err != nil || !held {
 			t.Fatalf("the write that names the session %s as its writer made no node of it (held %t, %v)", session, held, err)
 		}
 	}

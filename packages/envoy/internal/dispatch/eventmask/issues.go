@@ -66,6 +66,12 @@ func issueState(eventType string) bool {
 	return eventType == "issue.created" || eventType == "issue.updated" || eventType == "issue.closed"
 }
 
+// Claims and releases carry the same parent chain as state writes, including a close's release.
+// Keep their stored chain whole and apply the same visible-prefix mask to each reader's copy.
+func issueAncestryEvent(eventType string) bool {
+	return issueState(eventType) || eventType == "issue.claimed" || eventType == "issue.released"
+}
+
 func child(eventType string) bool {
 	return eventType == "child.added" || eventType == "child.removed" || eventType == "child.status"
 }
@@ -79,7 +85,7 @@ var quotedReferencesChanged = []byte(`"` + model.ReferencesChangedKey + `"`)
 // ReadIssues reads fields that can name another issue, ask or document.
 // A block reference names its document. Other event payloads need no decode.
 func ReadIssues(eventType string, payload []byte) (IssuePayload, error) {
-	named := issueState(eventType) || child(eventType) || result(eventType) || eventType == delivery.AttributionEventType
+	named := issueAncestryEvent(eventType) || child(eventType) || result(eventType) || eventType == delivery.AttributionEventType
 	if !named && !bytes.Contains(payload, quotedReferencesChanged) {
 		return IssuePayload{}, nil
 	}
@@ -118,7 +124,7 @@ func ReadIssues(eventType string, payload []byte) (IssuePayload, error) {
 	}
 	var err error
 	switch {
-	case issueState(eventType):
+	case issueAncestryEvent(eventType):
 		if read.parent, err = key("parent"); err != nil {
 			return IssuePayload{}, err
 		}
@@ -230,7 +236,7 @@ func (read IssuePayload) Mask(eventType string, eventID int64, hidden Hidden, wi
 				set[member] = null
 			}
 		}
-	case issueState(eventType):
+	case issueAncestryEvent(eventType):
 		if hidden.Priorities && read.HasAdvances {
 			set["advances"] = json.RawMessage("[]")
 		} else if reached := hidden.AdvancesAt[eventID]; reached != nil {

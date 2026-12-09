@@ -341,6 +341,7 @@ func titledActor(session string) map[string]any {
 type actorRequest struct {
 	path    map[string]string
 	query   url.Values
+	header  http.Header
 	body    map[string]any
 	session string
 	file    string
@@ -665,7 +666,7 @@ func (s *actorSweep) failedMessage(t *testing.T, issue tourIssue, session string
 // owes it (graphstore.QueueSessionRecorded).
 func (s *actorSweep) recorded(t *testing.T, session string) {
 	t.Helper()
-	if _, held, err := graphstore.ReadNode(t.Context(), s.database.Pool, graphstore.KindSession, session); err != nil || !held {
+	if _, held, err := graphstore.ReadAnyNode(t.Context(), s.database.Pool, graphstore.KindSession, session); err != nil || !held {
 		t.Errorf("the store holds a node of %s: %t (err %v), want one", session, held, err)
 	}
 }
@@ -867,7 +868,7 @@ func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic(t *testing.T
 					session = request.session
 				}
 				before := refused.count()
-				response := sweep.send(t, row.route, tourRequest{Path: request.path, Query: request.query, Body: request.sent(t, session), As: cmp.Or(request.as, tourBearer("agent-token"))}, "")
+				response := sweep.send(t, row.route, tourRequest{Path: request.path, Query: request.query, Header: request.header, Body: request.sent(t, session), As: cmp.Or(request.as, tourBearer("agent-token"))}, "")
 				answers[index][phase] = response.Code
 				if want := sweepWant(row.write.refused, response.Code); response.Code != want {
 					t.Errorf("answered %d %s, want %d; refused:\n\t%s", response.Code, cutBody(response.Body.String()), want, refused.since(before))
@@ -1071,6 +1072,20 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	}))
 	both(http.MethodPost, "/artifacts/{id}/comments", onDocument(map[string]any{"body": "A remark the sweep's session leaves on a document."}))
 	both(http.MethodPatch, "/comments/{id}", onID(ownComment, func() map[string]any { return map[string]any{"body": "A remark of the session's own, edited."} }))
+	v2(http.MethodPut, "/comments/{id}/body", sessionActorWrite{
+		setup: func(t *testing.T, sweep *actorSweep, session string) actorRequest {
+			id := ownComment(t, sweep, session)
+			_, etag := commentBodyRead(t, sweep.handler, id)
+			return actorRequest{path: map[string]string{"id": id}, header: http.Header{"If-Match": {etag}},
+				body: map[string]any{"body": "A remark of the session's own, saved at its ETag."}}
+		},
+		stored: func(t *testing.T, sweep *actorSweep, sent sweepSent) {
+			stored := readThreadComment(t, sweep.handler, sent.request.path["id"])
+			if stored.Body != sent.request.body["body"] {
+				t.Errorf("the conditional save stored %q, want %q", stored.Body, sent.request.body["body"])
+			}
+		},
+	})
 	both(http.MethodDelete, "/comments/{id}", onID(ownComment, none))
 	v1(http.MethodPost, "/comments/{id}/resolve", onID(ownComment, none))
 	// /api/v2's state of a comment, an ask, a delivery and a result is one route of several

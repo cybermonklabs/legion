@@ -28,7 +28,7 @@ func keepEnded(t *testing.T, client *bus.Client, role string, expected uint64) u
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	item := listenerCopy(role, "", "a copy a walk has ended")
-	ack, err := client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
+	ack, err := client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, bus.KeptRoleSubject(role)))
 	if err != nil {
 		t.Fatalf("keep a copy on role %s's lane: %v", role, err)
 	}
@@ -300,7 +300,7 @@ func keepOnNewStream(t *testing.T, rig *hourRig, role, sender, summary string) l
 	waitFor(t, "a copy kept on the stream created again", func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, err := rig.client().PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
+		_, err := rig.client().PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, bus.KeptRoleSubject(role)))
 		return err == nil
 	})
 	return rig.copyOf(role, item.EventID)
@@ -475,14 +475,15 @@ func TestALaneHeadReadThatSaysNothingIsLeftStillHoldsAWalkedCopyPastItsCursor(t 
 		t.Fatalf("read role %s's kept lane: %v", role, err)
 	}
 	finished := walkedKeptCopy{seq: stored.Sequence, stored: stored.Time}
+	lane := keptLane{role: role}
 
 	var control keptSweepHold
-	if left := laneHasCopiesLeft(ctx, harness.config, role, []walkedKeptCopy{finished}, &control); left || control.kept.seq != 0 {
+	if left := laneHasCopiesLeft(ctx, harness.config, lane, []walkedKeptCopy{finished}, &control); left || control.kept.seq != 0 {
 		t.Fatalf("control: the lane whose cursor passed its one walked copy reads left %v and holds %+v, want nothing left and no hold", left, control)
 	}
 	newer := walkedKeptCopy{seq: stored.Sequence + 1000, stored: time.Now()}
 	var hold keptSweepHold
-	left := laneHasCopiesLeft(ctx, harness.config, role, []walkedKeptCopy{finished, newer}, &hold)
+	left := laneHasCopiesLeft(ctx, harness.config, lane, []walkedKeptCopy{finished, newer}, &hold)
 	if left {
 		t.Fatalf("the lane head read says copies are left, want it to say none: the lane holds nothing past its cursor")
 	}
@@ -504,7 +505,7 @@ func TestAStreamWithNoIdentityIsWalkedFromItsFirstCopy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	item := listenerCopy(role, "", "a copy kept on a stream with no identity")
-	ack, err := harness.client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
+	ack, err := harness.client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, bus.KeptRoleSubject(role)))
 	if err != nil {
 		t.Fatalf("keep a copy on role %s's lane: %v", role, err)
 	}
@@ -552,7 +553,7 @@ func TestTheNextWalkStartsAtTheOldestCopyAnyLaneHoldsItAt(t *testing.T) {
 	keepHeld := func(role string) uint64 {
 		t.Helper()
 		item := listenerCopy(role, "", "a copy whose lane's cursor no read can decode")
-		ack, err := harness.client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
+		ack, err := harness.client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, bus.KeptRoleSubject(role)))
 		if err != nil {
 			t.Fatalf("keep a copy on role %s's lane: %v", role, err)
 		}

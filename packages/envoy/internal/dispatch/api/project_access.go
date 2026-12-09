@@ -244,7 +244,7 @@ func (s *server) listAccessGroups(w http.ResponseWriter, r *http.Request) {
 }
 
 // checkAccessGroupOwner allows the caller to create a missing group, or to edit a group they own.
-func checkAccessGroupOwner(ctx context.Context, q access.Querier, name, caller string, creating bool) (exists bool, err error) {
+func checkAccessGroupOwner(ctx context.Context, q store.Queryer, name, caller string, creating bool) (exists bool, err error) {
 	owner, err := access.ReadGroupOwner(ctx, q, name)
 	if creating && errors.Is(err, access.ErrGroupNotFound) {
 		return false, nil

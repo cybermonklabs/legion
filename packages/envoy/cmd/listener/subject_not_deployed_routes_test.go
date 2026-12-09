@@ -557,7 +557,7 @@ func TestAKeepTheBusRefusesAfterTheWakeAnswers503AndCostsNothing(t *testing.T) {
 			rig.limit(1, 1)
 			delivery := *rig.deps.delivery
 			publishes := 0
-			delivery.keepPublish = func(context.Context, string, contracts.Envelope, string) (contracts.StoredAck, error) {
+			delivery.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (contracts.StoredAck, error) {
 				publishes++
 				// As internal/bus's subjectNotDeployed names it: the sentinel, the stream and the topic.
 				return contracts.StoredAck{}, fmt.Errorf("%w (stream %s, topic %s)", bus.ErrSubjectNotDeployed, bus.Stream, kept)
@@ -584,7 +584,8 @@ func TestAKeepTheBusRefusesAfterTheWakeAnswers503AndCostsNothing(t *testing.T) {
 // lane. While the deployed stream captures the role's public kept lane and not PRIV's form of it,
 // the question for a send naming PRIV to a role of no project is refused, so the route reports no
 // wake for a keep the bus would refuse. The control is the same question for a send that names no
-// project, which the public lane answers.
+// project, which the public lane answers. A send that asks for a keep time keeps on the lane of
+// that keep time in the same form, so its question is asked, and answered, the same way.
 func TestTheKeptLaneQuestionIsAskedOfTheFormTheKeepStoresIn(t *testing.T) {
 	t.Parallel()
 	const (
@@ -607,11 +608,25 @@ func TestTheKeptLaneQuestionIsAskedOfTheFormTheKeepStoresIn(t *testing.T) {
 	}
 	privateProjectsCopy{v: cfg.privateProjects}.Apply(kvwatch.Entry{Key: project, Revision: 1, Value: data, Op: kvwatch.OpPut}, kvwatch.Read{})
 
-	if err := keptLaneRefusal(t.Context(), cfg, role, project); !errors.Is(err, bus.ErrSubjectNotDeployed) {
+	if err := keptLaneRefusal(t.Context(), cfg, role, project, 0); !errors.Is(err, bus.ErrSubjectNotDeployed) {
 		t.Fatalf("the kept lane question for a send naming %s to role %s answered %v, want a refusal wrapping bus.ErrSubjectNotDeployed: its keep stores on %s", project, role, err, private)
 	}
-	if err := keptLaneRefusal(t.Context(), cfg, role, ""); err != nil {
+	if err := keptLaneRefusal(t.Context(), cfg, role, "", 0); err != nil {
 		t.Fatalf("control: the kept lane question for a send naming no project answered %v, want none: its keep stores on %s, which the stream captures", err, public)
+	}
+
+	const keepFor = 3 * time.Hour
+	timed := bus.KeptRoleForSubject(keepFor, role)
+	privateTimed := contracts.PrivateSubject(project, timed)
+	if !rig.harness.client.DeployedStreamCaptures(timed) || rig.harness.client.DeployedStreamCaptures(privateTimed) {
+		t.Fatalf("the narrowed stream captures %s = %t and %s = %t, want the public keep-time lane alone, so the rows below could not answer",
+			timed, rig.harness.client.DeployedStreamCaptures(timed), privateTimed, rig.harness.client.DeployedStreamCaptures(privateTimed))
+	}
+	if err := keptLaneRefusal(t.Context(), cfg, role, project, keepFor); !errors.Is(err, bus.ErrSubjectNotDeployed) {
+		t.Fatalf("the kept lane question for a send naming %s to role %s that asks for %s answered %v, want a refusal wrapping bus.ErrSubjectNotDeployed: its keep stores on %s", project, role, keepFor, err, privateTimed)
+	}
+	if err := keptLaneRefusal(t.Context(), cfg, role, "", keepFor); err != nil {
+		t.Fatalf("control: the kept lane question for a send naming no project that asks for %s answered %v, want none: its keep stores on %s, which the stream captures", keepFor, err, timed)
 	}
 }
 

@@ -135,9 +135,7 @@ func (held runHeld) empty() bool {
 }
 
 // readRunHeld reads, in one select on q, what the store and the two tables hold of run.
-func readRunHeld(t *testing.T, q interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, run string) runHeld {
+func readRunHeld(t *testing.T, q store.Queryer, run string) runHeld {
 	t.Helper()
 	var held runHeld
 	if err := q.QueryRow(context.Background(), `
@@ -387,9 +385,7 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 		"graph_tuples "+graphstore.KindInteraction+"/"+heldOlder+" "+graphstore.AttributeFrame, "going_events going_events 1")
 
 	// A record held open: a second connection reads no run more than it read before.
-	count := func(q interface {
-		QueryRow(context.Context, string, ...any) pgx.Row
-	}) [3]int {
+	count := func(q store.Queryer) [3]int {
 		t.Helper()
 		var counts [3]int
 		if err := q.QueryRow(ctx, `

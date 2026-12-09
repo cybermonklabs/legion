@@ -13,7 +13,7 @@
 -- This migration reads and rewrites no row, so the census admits it at every table size.
 -- The trigger definitions stay in place and call these bodies on their next firing.
 -- The release before this one sets no viewer and keeps its reads and writes.
--- The role migration 20261208180235 stays last and revokes PUBLIC EXECUTE on priority_members_recompute.
+-- The role migration 20261209203104 stays last and revokes PUBLIC EXECUTE on priority_members_recompute.
 
 create or replace function public.priority_members_recompute(
   p_root_keys text[],

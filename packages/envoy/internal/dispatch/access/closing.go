@@ -25,7 +25,7 @@ func ClosedToDeveloperBoxesSQL(p string) string {
 // ProjectClosed reports whether project key is closing or private as q reads it
 // (ClosedToDeveloperBoxesSQL). A key no project holds is pgx.ErrNoRows, unwrapped, which each
 // caller answers as it must.
-func ProjectClosed(ctx context.Context, q Querier, key string) (bool, error) {
+func ProjectClosed(ctx context.Context, q store.Queryer, key string) (bool, error) {
 	var closed bool
 	err := q.QueryRow(ctx, `select `+ClosedToDeveloperBoxesSQL("p")+` from projects p where p.key = $1`, key).Scan(&closed)
 	return closed, err

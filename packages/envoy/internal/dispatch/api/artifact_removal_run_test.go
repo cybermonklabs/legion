@@ -80,7 +80,7 @@ func (r runDocumentRig) outOfDocument(t *testing.T, what, documentID string) []s
 func (r runDocumentRig) storedNode(t *testing.T, what, refKey string) (string, []graphstore.Tuple) {
 	t.Helper()
 	ctx := context.Background()
-	node, held, err := graphstore.ReadNode(ctx, r.database.Pool, graphstore.KindArtifact, refKey)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, r.database.Pool, graphstore.KindArtifact, refKey)
 	if err != nil || !held {
 		t.Fatalf("%s: read the node of %s: held=%t, %v", what, refKey, held, err)
 	}

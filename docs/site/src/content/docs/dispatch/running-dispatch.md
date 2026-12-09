@@ -416,9 +416,10 @@ Sign in, then open **Settings**:
 
 - **Projects**: create your first project, with a key such as `CORE` and a name.
 - **Projects → Default assignee**: name the person each project's unowned work lands on, in the
-  projects table's own column. An issue created with no assignee, by an agent on the shared token
-  and under no parent that names one, goes to that person, and so does every question on an issue
-  nobody holds. Every project names one, so the page moves a default from one person to another
+  projects table's own column. An issue created without `unassigned: true` or an assignee, by an
+  agent on the shared token and under no parent that names one, goes to that person. A question
+  without an explicit recipient on an unassigned issue also reaches that person. Every project
+  names one, so the page moves a default from one person to another
   and clears none. A person moves it here, and an agent names a project's first one in the call
   that creates the project.
 - **Projects → Default repository**: name the repository each project's work is done in, in the
@@ -730,6 +731,46 @@ the use of the other servers or programs. A call that only the App's own credent
 the webhook redelivery sweep's, is charged to no installation and is in no count. Neither is a
 call to GitHub's `GET /rate_limit` endpoint, nor an answer of `304 Not Modified`, which GitHub
 does not charge. A read of a repository that is named `rate_limit` is counted.
+
+### Native cost receipts
+
+Dispatch also emits `github-native-cost-receipt/v1` JSON records to stderr from its one shared
+GitHub counter. The stream starts before its installation-sending clients, keeps one immutable
+execution ID across the interval, checkpoints every minute even without requests, and closes at
+orderly shutdown. Keep each participant's full stream from its opening receipt through its close
+or its first checkpoint after the approved interval, including requests that span a boundary. A
+restart is a new participant, even on the same host.
+
+The legacy own-call fields above remain counts. Native receipts keep HTTP-attempt counts,
+answered REST request units and received GraphQL primary points separate, by caller and
+installation. REST request units include answered 304 and `/rate_limit` requests; they do not
+claim charged REST points. A GraphQL price, including zero, is retained before pacing or an
+early error return and is not discarded by a reset change.
+
+Use the shared reader, built from its pinned checkout root, with an approved
+`github-native-cost-manifest/v1` manifest:
+
+```sh
+BIN=/absolute/owned/scratch/github-native-cost
+MANIFEST=/absolute/path/manifest.json
+go -C packages/envoy build -o "$BIN" ./cmd/github-native-cost
+"$BIN" --manifest "$MANIFEST"
+```
+
+Run the binary directly, not with `go run`, to preserve `PASS`/exit 0, `FAIL`/exit 3 and
+`UNKNOWN`/exit 4. The manifest fixes the prospective half-open interval, deployed revision, App,
+caller, repositories, sending installations and separate native budgets before outcomes. Supply
+independent deployment/process membership for every eligible execution, including quiet senders,
+joins and leaves; do not derive that population from cost logs. The reader checks the supplied
+population against stream sequences, attempt pairing and start/closing coverage, but cannot
+authenticate the census or its approval. Missing membership or receipts, unknown installations,
+unfinished or unpriced judged-caller attempts and unbounded timeout penalties leave the result
+`UNKNOWN`, without a passing budget verdict. Boundary uncertainty is reported as lower/upper
+amounts: PASS requires every upper amount within budget; FAIL requires a lower amount above
+budget with complete evidence. Sampled installation usage is never a caller charge or budget,
+and reading-only historical inputs remain `UNKNOWN`. `packages/envoy/githubrate/native-cost.md`
+publishes the complete schemas, membership rules, JSON result fields and reusable
+PASS/FAIL/UNKNOWN fixtures.
 
 ## Behind a proxy
 

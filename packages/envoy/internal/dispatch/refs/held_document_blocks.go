@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // blockParentDifference is one block whose part_of in the store is not what the render gives:
@@ -42,7 +43,7 @@ type blockParentDifference struct {
 // having clause is that rule, and the two array_aggs carry the far ends the pass retracts.
 func heldBlockParentDifferences(
 	ctx context.Context,
-	q Queryer,
+	q store.Queryer,
 	refKey string,
 	blockIDs []string,
 	parentIDs []*string,
@@ -112,7 +113,7 @@ func heldBlockParentDifferences(
 // retracts none of them (unheldLinks). A copy's copied_from is retracted where its block goes
 // instead, by the pass that states the block gone (heldCopiedFrom), or, where the version's write
 // deferred that pass, by a settlement's claim if one reads the block's row first.
-func heldLinkKinds(ctx context.Context, q Queryer) ([]string, error) {
+func heldLinkKinds(ctx context.Context, q store.Queryer) ([]string, error) {
 	blockRefKinds, err := BlockRefKinds(ctx, q)
 	if err != nil {
 		return nil, err
@@ -132,7 +133,7 @@ func heldLinkKinds(ctx context.Context, q Queryer) ([]string, error) {
 // first settlement to read the row, whose claim retracts the relation (docs' claimCopies), or the
 // block-index reconciliation's index pass ends it. One probe a block, through
 // graph_tuples_current, whose predicate the kind written into the text proves.
-func heldCopiedFrom(ctx context.Context, q Queryer, refKey string, ids []string) (map[string][]string, error) {
+func heldCopiedFrom(ctx context.Context, q store.Queryer, refKey string, ids []string) (map[string][]string, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -191,7 +192,7 @@ func heldCopiedFrom(ctx context.Context, q Queryer, refKey string, ids []string)
 // block node again for each member, its id left to a join filter: on a document of 1,000 blocks
 // that removed 499,500 rows, and a document of 150,000 blocks is the read this pass makes
 // (TestTheHeldDocumentReadProbesEachMembersNodeOnce).
-func heldDocumentBlocks(ctx context.Context, q Queryer, refKey string) ([]string, error) {
+func heldDocumentBlocks(ctx context.Context, q store.Queryer, refKey string) ([]string, error) {
 	rows, err := q.Query(ctx, `
 		select member.id
 		from (

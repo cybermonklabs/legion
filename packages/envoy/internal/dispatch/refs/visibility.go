@@ -57,7 +57,7 @@ import (
 // lateral probes by key that each stop at their first row, so however many ids a read passes, the
 // planner cannot hash-join a sequential read of a whole table, as it did for a plain join to
 // issues from about 80 ids with 12,000 issues. Each of those loaders names its probes.
-type nodeLoader func(ctx context.Context, q Queryer, who model.Actor, kind string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error
+type nodeLoader func(ctx context.Context, q store.Queryer, who model.Actor, kind string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error
 
 // nodeKind is one node kind's entry in the registry below: the loader that reads the kind's
 // nodes, and the predicate that decides which of them the acting person may see

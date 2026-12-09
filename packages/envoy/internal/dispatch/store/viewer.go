@@ -848,13 +848,6 @@ func switchesToOwner(ctx context.Context, tx pgx.Tx) (bool, error) {
 	return user == RequestRole, nil
 }
 
-// Queryer is what a rule read as the owner sends its statements through (AsOwnerIn): a pool's
-// statements and a transaction's alike.
-type Queryer interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
 // AsOwnerIn runs fn as the table owner on q, for a rule that reads through AsOwner and may be
 // handed a pool or a transaction (plan D5).
 //

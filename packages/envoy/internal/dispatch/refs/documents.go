@@ -100,7 +100,7 @@ func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
 //
 // A block of the document is named by its id's prefix, the reference key and '#', so one read per
 // table answers for the document and for its blocks together.
-func DocumentIsCited(ctx context.Context, q Queryer, artifactID, refKey string) (bool, error) {
+func DocumentIsCited(ctx context.Context, q store.Queryer, artifactID, refKey string) (bool, error) {
 	var cited bool
 	if err := q.QueryRow(ctx, `
 		select exists(select 1 from refs r

@@ -42,7 +42,7 @@
 -- rollback: the function keeps its signature and its answers, and the release before row security
 -- runs as the owner and meets no policy.
 --
--- It names no role, so it comes before 20261208180235_dispatch_app_role.
+-- It names no role, so it comes before 20261209203104_dispatch_app_role.
 
 create or replace function public.dispatch_document_matches(query tsquery, project text) returns table (artifact_id uuid)
 language sql stable rows 10 security definer set search_path = pg_catalog, public

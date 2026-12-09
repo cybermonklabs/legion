@@ -13,6 +13,7 @@ import {
   requestApproval,
 } from "./api";
 import { pressMenuItem, startAskBack } from "./ask-card";
+import { doorRowsFault } from "./door-rows";
 import {
   barAction,
   composer,
@@ -41,6 +42,7 @@ import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 import {
   ANCHOR,
+  AUTOSAVED_DOOR_ROWS,
   type BoxWorld,
   type BoxWorldOptions,
   type CommentRecipients,
@@ -474,14 +476,20 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await clearLine();
       for (const door of ["[[", "@", "#"] as const) {
         await page.keyboard.type(`${door}${QUERY}`);
+        // Autosave can make this spec and its issue match; only the complete host tail may follow.
+        await expect
+          .poll(
+            async () =>
+              doorRowsFault(await pickerRows(list), DOOR_ROWS[door], AUTOSAVED_DOOR_ROWS[door]),
+            { message: `the ${door} door's rows` }
+          )
+          .toBeUndefined();
         if (door === "#") {
           // Autosave can make this document's own issue match. Keep the target first.
           await expect.poll(async () => (await pickerRows(list))[0]).toBe(DOOR_ROWS[door][0]);
           expect((await pickerRows(list)).every((row) => row.startsWith("Issues: "))).toBe(true);
         } else if (door === "[[") {
-          // Autosave can settle and index this document's own `[[` query before the picker's
-          // search reads it, so the picker may also list the host issue and its spec.md. Those two
-          // are the only other rows it may hold, and it still offers each row of the door, in order.
+          // Autosave can index this document's query, but no other rows may join the door's.
           const host = ["Issues: Where a person writes", "Documents: spec.md"];
           await expect
             .poll(async () => (await pickerRows(list)).filter((row) => !host.includes(row)), {

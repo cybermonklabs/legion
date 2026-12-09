@@ -1740,3 +1740,15 @@
 {"document":"dispatch-openapi-v2.json","method":"POST","route":"/api/v2/issues/{key}/status-writes","status":"200","path":"$.claim.actor.act","target":"ActorAct","holder":"Actor","probe":"WRITE"}
 {"document":"dispatch-openapi-v2.json","method":"POST","route":"/api/v2/issues/{key}/status-writes","status":"200","path":"$.created_by","target":"Actor","holder":"IssueWithWriteAdvice","probe":"WRITE"}
 {"document":"dispatch-openapi-v2.json","method":"POST","route":"/api/v2/issues/{key}/status-writes","status":"200","path":"$.created_by.act","target":"ActorAct","holder":"Actor","probe":"WRITE"}
+{"document":"dispatch-openapi.json","method":"GET","route":"/api/v1/issues/{key}/map","status":"200","path":"$.lanes[].head.claim","target":"IssueClaim","holder":"IssueMapHead","probe":"GET"}
+{"document":"dispatch-openapi.json","method":"GET","route":"/api/v1/issues/{key}/map","status":"200","path":"$.lanes[].head.claim.actor","target":"Actor","holder":"IssueClaim","probe":"GET"}
+{"document":"dispatch-openapi.json","method":"GET","route":"/api/v1/issues/{key}/map","status":"200","path":"$.lanes[].head.claim.actor.act","target":"ActorAct","holder":"Actor","probe":"GET"}
+{"document":"dispatch-openapi.json","method":"GET","route":"/api/v1/issues/{key}/map","status":"200","path":"$.lanes[].cards[].claim","target":"IssueClaim","holder":"IssueMapCard","probe":"GET"}
+{"document":"dispatch-openapi.json","method":"GET","route":"/api/v1/issues/{key}/map","status":"200","path":"$.lanes[].cards[].claim.actor","target":"Actor","holder":"IssueClaim","probe":"GET"}
+{"document":"dispatch-openapi.json","method":"GET","route":"/api/v1/issues/{key}/map","status":"200","path":"$.lanes[].cards[].claim.actor.act","target":"ActorAct","holder":"Actor","probe":"GET"}
+{"document":"dispatch-openapi-v2.json","method":"GET","route":"/api/v2/issues/{key}/map","status":"200","path":"$.lanes[].head.claim","target":"IssueClaim","holder":"IssueMapHead","probe":"GET"}
+{"document":"dispatch-openapi-v2.json","method":"GET","route":"/api/v2/issues/{key}/map","status":"200","path":"$.lanes[].head.claim.actor","target":"Actor","holder":"IssueClaim","probe":"GET"}
+{"document":"dispatch-openapi-v2.json","method":"GET","route":"/api/v2/issues/{key}/map","status":"200","path":"$.lanes[].head.claim.actor.act","target":"ActorAct","holder":"Actor","probe":"GET"}
+{"document":"dispatch-openapi-v2.json","method":"GET","route":"/api/v2/issues/{key}/map","status":"200","path":"$.lanes[].cards[].claim","target":"IssueClaim","holder":"IssueMapCard","probe":"GET"}
+{"document":"dispatch-openapi-v2.json","method":"GET","route":"/api/v2/issues/{key}/map","status":"200","path":"$.lanes[].cards[].claim.actor","target":"Actor","holder":"IssueClaim","probe":"GET"}
+{"document":"dispatch-openapi-v2.json","method":"GET","route":"/api/v2/issues/{key}/map","status":"200","path":"$.lanes[].cards[].claim.actor.act","target":"ActorAct","holder":"Actor","probe":"GET"}

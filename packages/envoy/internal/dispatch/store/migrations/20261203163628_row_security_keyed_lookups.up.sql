@@ -46,7 +46,7 @@
 -- rollback: the functions keep their signatures and answers, and the release before row security
 -- runs as the owner and meets no policy.
 --
--- It names no role, so it comes before 20261208180235_dispatch_app_role.
+-- It names no role, so it comes before 20261209203104_dispatch_app_role.
 
 create or replace function public.dispatch_going_request_id_visible(request_id uuid) returns boolean
 language sql stable cost 0.0001 parallel safe security definer set search_path = pg_catalog, public

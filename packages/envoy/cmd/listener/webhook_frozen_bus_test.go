@@ -339,3 +339,42 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 		})
 	}
 }
+
+// Slack's answer deadline runs on its own clock, independent of the signature window.
+// The bus acknowledgement clock stays still, so only the answer clock can end the publish.
+func TestSlackAnswerClockExpiresWithoutMovingItsSignatureClock(t *testing.T) {
+	t.Parallel()
+	signatureClock := clocktest.New(time.Unix(1_700_000_000, 0))
+	answerTime := time.Unix(1_800_000_000, 0)
+	answerClock := clocktest.New(answerTime)
+	ackClock := clocktest.New(time.Unix(0, 0))
+	frozen := newFrozenWebhookBus(t, bus.WithPublishAcknowledgementClock(ackClock))
+	pub := observedWebhookPublish{frozen.client, make(chan context.Context, 1), make(chan error, 1)}
+	handler := webhook.SlackHandler(webhookSecret, pub, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil),
+		webhook.NoSlackChannelProject, webhook.WithSlackClock(signatureClock), webhook.WithSlackAnswerClock(answerClock))
+
+	frozen.freeze(t)
+	sentBefore := frozen.client.Conn.Stats().OutMsgs
+	answered := startWebhookDelivery(handler, slackDelivery(signatureClock.Now(),
+		slackEvent("Ev_answer_clock", "hello world")).WithContext(t.Context()))
+	publishCtx := testwait.Receive(t, "the signed Slack delivery to reach the frozen publisher", pub.started)
+	deadline := answerTime.Add(webhook.SlackAnswerBudget)
+	answerClock.AwaitArmedAt(t, "the Slack answer budget", deadline)
+	testwait.Until(t, "the Slack delivery to send its publish on the frozen connection", func() (uint64, bool) {
+		sent := frozen.client.Conn.Stats().OutMsgs
+		return sent, sent > sentBefore
+	})
+
+	answerClock.Advance(webhook.SlackAnswerBudget - time.Nanosecond)
+	if err := publishCtx.Err(); err != nil {
+		t.Fatalf("Slack publish context immediately before the answer deadline = %v, want nil", err)
+	}
+	answerClock.Advance(time.Nanosecond)
+	if err := publishCtx.Err(); err != context.DeadlineExceeded {
+		t.Fatalf("Slack publish context at the answer deadline = %v, want context.DeadlineExceeded", err)
+	}
+	if err := testwait.Receive(t, "the Slack publish to end at the answer deadline", pub.result); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Slack publish error = %v, want context.DeadlineExceeded", err)
+	}
+	wantDeliveryFailed(t, "the Slack delivery", testwait.Receive(t, "the Slack delivery to answer 503", answered))
+}

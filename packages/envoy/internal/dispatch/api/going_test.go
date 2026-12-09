@@ -471,10 +471,10 @@ func TestAGoingTerminalWriteForAMissingRunFailsNoSweep(t *testing.T) {
 		t.Fatalf("the run read after the deleted one holds %v, want %s", frames, ending)
 	}
 	requireNoFrameOf(t, rig.database, deleted.ID, "the run deleted under the sweep")
-	if _, held, err := graphstore.ReadNode(ctx, rig.database.Pool, graphstore.KindInteraction, deleted.ID); err != nil || !held {
+	if _, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, rig.database.Pool, graphstore.KindInteraction, deleted.ID); err != nil || !held {
 		t.Fatalf("the deleted run's interaction node reads held %t (%v), want it standing: the delete removes the row alone", held, err)
 	}
-	staleNode, held, err := graphstore.ReadNode(ctx, rig.database.Pool, graphstore.KindInteraction, stale.ID)
+	staleNode, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, rig.database.Pool, graphstore.KindInteraction, stale.ID)
 	if err != nil || !held || staleNode.State != graphstore.StateGone {
 		t.Fatalf("the node of run %s, two hours old, reads held %t at state %q (%v) after the sweep, want it standing and gone",
 			stale.ID, held, staleNode.State, err)
@@ -495,7 +495,7 @@ func TestAGoingTerminalWriteForAMissingRunFailsNoSweep(t *testing.T) {
 	if _, err := endGoingRun(ctx, rig.database.Pool, nobodys, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); !errors.Is(err, errGoingRunGone) {
 		t.Fatalf("ending a run nobody recorded: %v, want %v", err, errGoingRunGone)
 	}
-	if _, held, err := graphstore.ReadNode(ctx, rig.database.Pool, graphstore.KindInteraction, nobodys); err != nil || held {
+	if _, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, rig.database.Pool, graphstore.KindInteraction, nobodys); err != nil || held {
 		t.Fatalf("a run nobody recorded reads a node held %t (%v), want none", held, err)
 	}
 	requireNoFrameOf(t, rig.database, nobodys, "a run nobody recorded")

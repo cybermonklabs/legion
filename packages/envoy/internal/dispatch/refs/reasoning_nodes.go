@@ -528,7 +528,7 @@ func (p pinnedParent) parent(nodeID string) (*model.NodeParent, int) {
 // by it, so the address a lens's on answers is the one the read of the node answers, and is the
 // parent loadReasoningNodes names. It reads no predicate: its caller has read the node through
 // one.
-func PinnedParent(ctx context.Context, q Queryer, kind, id string) (*model.NodeParent, error) {
+func PinnedParent(ctx context.Context, q store.Queryer, kind, id string) (*model.NodeParent, error) {
 	var pinned pinnedParent
 	err := q.QueryRow(ctx, `select `+pinnedParentColumns("pinned")+` from (`+pinnedParentSQL(`$1::text`, `$2::text`)+`) pinned`,
 		kind, id).Scan(pinned.targets()...)
@@ -581,7 +581,7 @@ func PinnedParent(ctx context.Context, q Queryer, kind, id string) (*model.NodeP
 // its kind, its store id and its address; any other is resolved through its own kind's loader, in
 // one more read for the whole batch (resolveNodes), so it carries the id and the address that
 // loader answers - an artifact's uuid, a block's node id.
-func loadReasoningNodes(ctx context.Context, q Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select held.id, held.made_by, held.made_at, state, visibility, held.project_key, `+standingText[kind]("held", "$4")+`,
 		       case when placed_parent.state_held is distinct from $3 or pinned.version is not null then placed.to_kind end,
@@ -660,7 +660,7 @@ func heldNodesWhere(kind string) string {
 // placeReasoningNodes gives each node its parent, as loadReasoningNodes says, and adds it to nodes:
 // a parent the statement named at a version, with that version, as it named it; one of a standing
 // kind by its own address; and any other through its loader.
-func placeReasoningNodes(ctx context.Context, q Queryer, who model.Actor, placed []placedNode, nodes map[[2]string]resolvedNode) error {
+func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, placed []placedNode, nodes map[[2]string]resolvedNode) error {
 	var lookups []edgeRow
 	for _, one := range placed {
 		if one.parentKind != "" && one.pinned == nil && !slices.Contains(standingKinds, one.parentKind) {

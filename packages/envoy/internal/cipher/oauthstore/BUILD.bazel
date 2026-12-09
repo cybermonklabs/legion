@@ -9,6 +9,7 @@ go_library(
         "exchange.go",
         "minted.go",
         "result_grants.go",
+        "session_bindings.go",
         "store.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/oauthstore",

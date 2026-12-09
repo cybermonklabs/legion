@@ -66,7 +66,7 @@ func advanceBusPriority(t *testing.T, database *store.Store, key, id string, cre
 		t.Fatal(err)
 	}
 	if create {
-		if err := prioritystore.Create(t.Context(), tx, id, map[string]string{"title": id}, withholdAlice, at); err != nil {
+		if err := prioritystore.Create(t.Context(), tx, id, prioritystore.Attributes{Title: id}, withholdAlice, at); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -779,7 +779,7 @@ func TestStoredExcerptsUnderTheRequestRoleLeaveOutADocumentOwedWhole(t *testing.
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	served := func(ctx context.Context, q Queryer, reader string) []string {
+	served := func(ctx context.Context, q store.Queryer, reader string) []string {
 		t.Helper()
 		stored, err := StoredExcerpts(ctx, q, model.Actor{}, "issue", "OPEN-2")
 		if err != nil {

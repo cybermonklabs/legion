@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -61,9 +62,6 @@ type writeAdvice struct {
 	// SupersededApproval is set by a document write that stored a version replacing the one a
 	// person or a plan review had approved; nil (omitted) everywhere else.
 	SupersededApproval *supersededApproval `json:"superseded_approval,omitempty"`
-	// StandingReview is the person's review the issue's specification already carries, set only
-	// on a question opened on an issue (createAskFor); nil (omitted) everywhere else.
-	StandingReview *standingReview `json:"standing_review,omitempty"`
 	// MovedApprovalRequest is set by a document write that took an open approval request back
 	// from the person it waits on; nil (omitted) everywhere else.
 	MovedApprovalRequest *movedApprovalRequest `json:"moved_approval_request,omitempty"`
@@ -713,7 +711,7 @@ func (s *server) supersededApprovalAdvice(
 // outside that list, the retired `decisions` step a daemon of the release before wrote, is left
 // out, and a project's stored list of that step alone reads as [spec], as every read of a stored
 // list does (gatedStepsWithout).
-func supersededApprovalGates(ctx context.Context, q docs.Queryer, artifactID string) ([]supersededApprovalGate, error) {
+func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID string) ([]supersededApprovalGate, error) {
 	rows, err := q.Query(ctx, `
 		select g.issue, g.step
 		from design_gates g
@@ -746,7 +744,7 @@ func supersededApprovalGates(ctx context.Context, q docs.Queryer, artifactID str
 // right below version. A document with no review at all, an approval of an older version, an
 // approval of version itself (the approval carry's own review) and a changes request each report
 // nothing.
-func newestReviewAsApproval(ctx context.Context, q docs.Queryer, artifactID string, version int) (*supersededApproval, error) {
+func newestReviewAsApproval(ctx context.Context, q store.Queryer, artifactID string, version int) (*supersededApproval, error) {
 	review, err := docs.NewestReview(ctx, q, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the document's newest review: %w", err)
@@ -895,7 +893,7 @@ func (s *server) movedApprovalRequestAdvice(
 // whose row is missing is simply absent from the map, which is what the caller reports it as.
 func movedApprovalArtifacts(
 	ctx context.Context,
-	q docs.Queryer,
+	q store.Queryer,
 	documents []model.AskApprovalDocument,
 ) (map[string]model.Artifact, error) {
 	ids := make([]string, len(documents))

@@ -412,10 +412,17 @@ function highlightsCode(dist: Dist): boolean {
   return [...dist.files.keys()].some((file) => highlighterWorker.test(file));
 }
 
+/** The issue map's own chunk, as a build's dist names it: `IssueMap`, which the Children tab loads
+ *  lazily (features/issue/ChildrenTab.tsx). A build from before the map draws the tab's list
+ *  alone, and like the highlighter (`highlightsCode`) the walk meets pages of both builds, so
+ *  whether the tab shows the map is chosen by the build that served the page. */
+const issueMapChunk = /^\/assets\/IssueMap-[A-Za-z0-9_-]+\.js$/;
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
   const highlights = highlightsCode(dist);
+  const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
@@ -547,8 +554,24 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/conversation`,
     },
     {
+      // The child's row of the list, and the child's card on the map above it, which the map's own
+      // chunk draws: the list is read alone, since the card carries the child's title too. A build
+      // without the map (`issueMapChunk`) draws the list alone, so on its page the row is the
+      // landmark.
+      loads: ["issue-map"],
       route: "/issues/:key/*",
-      shows: (page) => [page.locator("#issue-children-panel").getByText(shown.child)],
+      shows: (page) => [
+        page.locator("#issue-children-panel > ul > li").getByText(shown.child),
+        ...(maps
+          ? [
+              page
+                .locator("#issue-children-panel")
+                .getByTestId("issue-map")
+                .locator("[data-map-card]")
+                .getByText(shown.child, { exact: true }),
+            ]
+          : []),
+      ],
       url: `${issue}/children`,
     },
     {
