@@ -1,23 +1,36 @@
 /** The worker's side of the stack's two-process control server (`e2e/harness-pool.ts`): reads
  *  `DISPATCH_E2E_CONTROL_PORT` from the worker's stack record through `harnessPort`
- *  (`e2e/harness-ports.ts`) and stops, starts or restores Dispatch A and B.
+ *  (`e2e/harness-ports.ts`) and stops, kills, starts or restores Dispatch A and B; and reads what
+ *  each of them logged from the copy the harness keeps (`DISPATCH_E2E_PROCESS_LOG_DIR`).
  *
  *  This lives in its own module rather than `e2e/harness-processes.ts` because `e2e/harness-ports.ts`
  *  imports `e2e/harness-processes.ts`, so readers of the stack record that need both live here
  *  without a cycle. */
 
-import { harnessPort } from "./harness-ports";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { harnessPort, stackValue } from "./harness-ports";
 import { type DispatchProcess, harnessProcessCount } from "./harness-processes";
 
 /** The stack's two-process control server port (`e2e/harness-pool.ts`), written into the stack's
  *  record in two-process mode so a row can stop, start or restore Dispatch A or B. */
 export const controlPortVariable = "DISPATCH_E2E_CONTROL_PORT";
 
+/** The directory, in the stack's record in two-process mode, where the harness copies Dispatch
+ *  A's and B's output as `dispatch-a.log` and `dispatch-b.log`, every restart of each appended
+ *  to its one file (`e2e/harness-start.ts`, `processLogDir`). */
+export const processLogVariable = "DISPATCH_E2E_PROCESS_LOG_DIR";
+
 /** Options for `startProcess`. */
 export interface StartProcessOptions {
   /** An absolute path to a web dist directory that overrides the process's initial build until
    *  `restoreProcesses` (or another `startProcess`) puts it back. */
   readonly webDist?: string;
+  /** An absolute path to an envoy-dispatch that the process runs in place of the run's own, on
+   *  the same database, port and settings, until `restoreProcesses` (or another `startProcess`)
+   *  puts it back: another build of the server, such as one of `main`. */
+  readonly binary?: string;
 }
 
 /** Reads `DISPATCH_E2E_CONTROL_PORT` from this worker's stack record through `harnessPort`, which
@@ -80,22 +93,59 @@ export async function stopProcess(target: DispatchProcess): Promise<void> {
   await postControl(`/stop/${target}`);
 }
 
+/** Kills one Dispatch process (`a` or `b`) of this worker's stack through the stack's control
+ *  server: the proxy routes around it first, then its process group receives SIGKILL with no
+ *  SIGTERM before it, so it stores nothing it still holds, and this resolves once it has exited.
+ *  `startProcess` or `restoreProcesses` starts it again. */
+export async function killProcess(target: DispatchProcess): Promise<void> {
+  await postControl(`/kill/${target}`);
+}
+
 /** Starts one Dispatch process (`a` or `b`) of this worker's stack again on its kept port, with an
- *  optional web dist override, and resolves once `/healthz` answers 200 and the proxy routes to it
- *  again. */
+ *  optional web dist or binary override, and resolves once `/healthz` answers 200 and the proxy
+ *  routes to it again. */
 export async function startProcess(
   target: DispatchProcess,
   options?: StartProcessOptions
 ): Promise<void> {
-  await postControl(
-    `/start/${target}`,
-    options?.webDist === undefined ? undefined : { webDist: options.webDist }
-  );
+  const body = {
+    ...(options?.webDist === undefined ? {} : { webDist: options.webDist }),
+    ...(options?.binary === undefined ? {} : { binary: options.binary }),
+  };
+  await postControl(`/start/${target}`, Object.keys(body).length === 0 ? undefined : body);
+}
+
+/** The file under `directory`, the harness's `processLogDir`, that Dispatch `target`'s output is
+ *  copied to, every restart of it appended (`processLogVariable`). */
+export function processLogFile(directory: string, target: DispatchProcess): string {
+  return join(directory, `dispatch-${target}.log`);
+}
+
+/** Every line Dispatch `target` of this worker's stack has logged since the run started, across
+ *  its restarts, as the harness copied it (`processLogVariable`). It refuses a run whose stack
+ *  keeps no copy: one not in two-process mode, or servers started outside the harness pool. */
+export function processLogLines(
+  target: DispatchProcess,
+  env: NodeJS.ProcessEnv = process.env
+): string[] {
+  const directory = stackValue(env, processLogVariable) ?? "";
+  if (directory === "") {
+    throw new Error(
+      `Cannot read Dispatch ${target.toUpperCase()}'s log: ${processLogVariable} is unset; the ` +
+        "harness pool (e2e/harness-pool.ts) sets it for each stack it starts in two-process mode."
+    );
+  }
+  try {
+    return readFileSync(processLogFile(directory, target), "utf8").split("\n");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
 }
 
 /** Starts every stopped Dispatch process of this worker's stack and restarts any process serving a
- *  web dist override back onto the build the run gave it. Does nothing when both already run as
- *  given. */
+ *  web dist or binary override back onto the build the run gave it. Does nothing when both already
+ *  run as given. */
 export async function restoreProcesses(): Promise<void> {
   await postControl("/restore");
 }

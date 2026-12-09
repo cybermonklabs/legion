@@ -21,6 +21,7 @@ type documentTestHooks interface {
 	ResidentRooms() []string
 	AskBlockAttributes(ctx context.Context, artifactID string) (map[string]map[string]any, error)
 	RoomCounters(artifactID string) (docs.RoomCounters, error)
+	YjsState(ctx context.Context, artifactID string) (docs.YjsState, error)
 	HoldRoomPersistence(artifactID string, duration time.Duration) error
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
 	AwaitLiveWriteParked(ctx context.Context, artifactID string, point docs.LiveWritePausePoint) error
@@ -120,6 +121,22 @@ func (s *server) getRoomCounters(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, counters)
+}
+
+// getYjsState answers {"live": base64, "stored": base64}: this process's live room of the
+// document as an encoded Yjs state, and the state a fresh load of its stored history decodes to
+// (docs.Service.YjsState), each null where there is none.
+func (s *server) getYjsState(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	state, err := hooks.YjsState(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, state)
 }
 
 // holdPersistenceInput is the body of POST /api/v1/artifacts/{id}/_test/hold-persistence.

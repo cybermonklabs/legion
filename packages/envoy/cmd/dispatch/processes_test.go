@@ -127,6 +127,19 @@ func (p *dispatchPair) name(one *dispatchProcess) string {
 	return "B"
 }
 
+// stop stops each of processes as a deploy stops one, SIGTERM and its graceful shutdown, and
+// waits for each to exit. It signals every one before it waits for the first, so their shutdowns
+// run at once.
+func stop(t *testing.T, processes ...*dispatchProcess) {
+	t.Helper()
+	for _, p := range processes {
+		p.Terminate(t)
+	}
+	for _, p := range processes {
+		p.WaitExit(t, "SIGTERM")
+	}
+}
+
 // ───── a process of another build ───────────────────────────────────────────
 
 // otherBuild keeps a row of the registry live for a process of the build commit, as a process of

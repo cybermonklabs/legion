@@ -2,6 +2,7 @@ package docs
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -14,12 +15,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -49,6 +53,7 @@ var fullCommitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 const (
 	hocuspocusSyncType           = 0
 	hocuspocusQueryAwarenessType = 3
+	hocuspocusStatelessType      = 5
 	hocuspocusSyncStatusType     = 8
 )
 
@@ -170,22 +175,88 @@ var statusFrameShapes = []statusFrameShape{
 			return socket
 		},
 	},
+	{
+		name:   "edit-refused",
+		about:  "A writable page's handshake, then an edit the room answers with 1, then an edit by the same client that puts a list in a requirement: the room sends the refusal message naming the list's client and clock, answers the list with a SyncStatus of 0, and closes the socket with 4413 DOC_UPDATE_REFUSED.",
+		expect: []string{frameAcknowledged, frameAcknowledged, frameNotStored},
+		arrange: func(t *testing.T) *statusFramePage {
+			_, artifactID, serverURL := statusFrameRoom(t)
+			socket := dialStatusFramePage(t, serverURL, artifactID, writableStatusFramePage())
+			socket.handshake()
+			// The page's client types a paragraph before the list, so the refusal names a clock past
+			// that edit's, and packages/proof-editor/tests/refusal-trace.test.ts plays both edits to
+			// the pending sync, which keeps the earlier one. The room takes the earlier edit first:
+			// the list continues its client's clock, and without that edit it would park unjudged.
+			socket.sendSync(ygsync.EncodeUpdate(docspeer.Transact(socket.doc, typeParagraph(socket.doc, "An edit before the refused one."))))
+			socket.readUntil("the room's SyncStatus for the first edit", func() bool { return len(socket.statuses) == 2 })
+			list := pageChild("requirement", "bullet_list")(t, socket.doc)
+			socket.refusing(list)
+			socket.sendSync(ygsync.EncodeUpdate(list))
+			socket.readTheAnswers("the room's SyncStatus for the list")
+			return socket
+		},
+	},
+	{
+		name:   "edit-parks",
+		about:  "A writable page's handshake, then an edit whose structs build on edits the room lacks: the room parks it and answers it with a SyncStatus of 1, as an earlier build does, with no refusal message and no close.",
+		expect: []string{frameAcknowledged, frameAcknowledged},
+		arrange: func(t *testing.T) *statusFramePage {
+			service, artifactID, serverURL := statusFrameRoom(t)
+			socket := dialStatusFramePage(t, serverURL, artifactID, writableStatusFramePage())
+			socket.handshake()
+			// The history's update types into a requirement its predecessor creates, on a base this
+			// room never held.
+			socket.sendSync(ygsync.EncodeUpdate(makeGuardedHistory(t, false).update))
+			socket.readTheAnswers("the room's SyncStatus for the parked edit")
+			if service.srv.GetDoc(artifactID).PendingStats().Guarded == 0 {
+				t.Fatal("the room answered the edit and parks none of it")
+			}
+			return socket
+		},
+	},
+	{
+		name:   "step2-refused",
+		about:  "A writable page asks for the document and, holding it, makes an edit and then, by the same client at later clocks, puts a list in a requirement before it answers the room's SyncStep1, so its SyncStep2 holds both, as a reconnect's holds the edits the page has not sent: the room sends the refusal message naming the list's client and clock alone, answers the SyncStep2 with a SyncStatus of 0, and closes the socket with 4413 DOC_UPDATE_REFUSED.",
+		expect: []string{frameNotStored},
+		arrange: func(t *testing.T) *statusFramePage {
+			_, artifactID, serverURL := statusFrameRoom(t)
+			socket := dialStatusFramePage(t, serverURL, artifactID, writableStatusFramePage())
+			// The page answers the room's SyncStep1 once it holds the room's document and has made
+			// both edits, so the trace carries the document the edits build on, which
+			// packages/proof-editor/tests/refusal-trace.test.ts builds its page on, and the SyncStep2
+			// still holds both. A page that held the document before it dialed is sent none of it.
+			socket.holdStep1 = true
+			socket.sendSync(ygsync.EncodeSyncStep1(socket.doc))
+			socket.readUntil("the room's SyncStep1 and its document", func() bool { return socket.heldStep1 != nil && socket.step2s == 1 })
+			docspeer.Transact(socket.doc, typeParagraph(socket.doc, "An edit the SyncStep2 holds beside the list."))
+			list := pageChild("requirement", "bullet_list")(t, socket.doc)
+			socket.refusing(list)
+			socket.answerHeldStep1()
+			socket.readTheAnswers("the room's SyncStatus for the page's SyncStep2")
+			return socket
+		},
+	},
 }
 
 // TestCaptureTheStatusFrameFixtures writes the traces cmd/dispatch's
-// TestTheStatusPeerReadsEachCapturedTrace reads: for each shape, every message one page's
-// document socket wrote and read, from the dial to the end of the capture, with how the socket
-// ended and the state of each frame the page sent that the room answers with a SyncStatus. It
-// runs only when statusFramesDirectoryEnv names a directory, and then needs statusFramesCommitEnv.
-// The row owed-status-at-the-end runs only with statusFramesOwedEnv=1 too: it holds only where the
-// room answers an edit once what the room integrated of it is stored, which a room that answers
-// when it applies the edit does not.
+// TestTheStatusPeerReadsEachCapturedTrace reads, and packages/proof-editor's
+// tests/refusal-trace.test.ts reads two of: for each shape, every message one page's document
+// socket wrote and read, from the dial to the end of the capture, with the payload of each
+// stateless message the room sent, how the socket ended, and the state of each frame the page
+// sent that the room answers with a SyncStatus. It runs only when statusFramesDirectoryEnv names
+// a directory, and then needs statusFramesCommitEnv. The row owed-status-at-the-end runs only with
+// statusFramesOwedEnv=1 too: it holds only where the room answers an edit once what the room
+// integrated of it is stored, which a room that answers when it applies the edit does not.
 //
 // Each row checks that its run bore out its expect lines before it writes them: the SyncStatus
 // flags the page read are, in order, the 1 of each acknowledged frame and the 0 of each frame not
 // stored; the socket ended where a frame has no answer and is open where one is pending; and the
-// page sent one frame the room answers for each expect line. A row whose run did otherwise fails
-// and writes no trace.
+// page sent one frame the room answers for each expect line. A row whose room refuses a frame
+// checks the refusal too: the one stateless message the page read is the refusal message, naming
+// the client and clock the row's refused edit starts at and no other, it and then the refused
+// frame's SyncStatus of 0 are the last messages the page read, and the room closed the socket with
+// 4413 DOC_UPDATE_REFUSED; every other row's page read no stateless message. A row whose run did
+// otherwise fails and writes no trace.
 func TestCaptureTheStatusFrameFixtures(t *testing.T) {
 	t.Parallel()
 	directory := os.Getenv(statusFramesDirectoryEnv)
@@ -218,7 +289,7 @@ func TestCaptureTheStatusFrameFixtures(t *testing.T) {
 			if err := os.WriteFile(path, socket.trace(shape, commit, ygo), 0o644); err != nil {
 				t.Fatalf("write the trace: %v", err)
 			}
-			t.Logf("wrote %s: %d messages, end %s, expect %v", path, len(socket.lines), socket.end(), shape.expect)
+			t.Logf("wrote %s: %d message and stateless lines, end %s, expect %v", path, len(socket.lines), socket.end(), shape.expect)
 		})
 	}
 }
@@ -245,16 +316,20 @@ func ygoBuild() (string, error) {
 	return "", errors.New("the test binary's build information names no module for github.com/reearth/ygo")
 }
 
-// statusFrameRoom is a document on an open issue with its seeded text stored, served over HTTP by
-// a service of its own on a database of its own whose room appends a test can hold
-// (newHeldAppendsService). Its settlement waits an hour, so no repair of the room's sends a page a
-// frame the row did not arrange.
+// statusFrameSeed is the text of every row's room: a paragraph, and a requirement, which the
+// refusal rows put a list in.
+const statusFrameSeed = "before\n\n:::requirement{#requirement}\nRequired.\n:::\n"
+
+// statusFrameRoom is a document on an open issue with its seeded text (statusFrameSeed) stored,
+// served over HTTP by a service of its own on a database of its own whose room appends a test can
+// hold (newHeldAppendsService). Its settlement waits an hour, so no repair of the room's sends a
+// page a frame the row did not arrange.
 func statusFrameRoom(t *testing.T) (service *Service, artifactID, serverURL string) {
 	t.Helper()
 	database := storetest.Open(t)
-	artifactID = createDocument(t, database, "before")
+	artifactID = createDocument(t, database, statusFrameSeed)
 	service, server := newHeldAppendsService(t, database)
-	seedServiceText(t, service, artifactID, "before")
+	seedServiceText(t, service, artifactID, statusFrameSeed)
 	waitForLandedAppends(t, service, artifactID)
 	return service, artifactID, server.URL
 }
@@ -268,21 +343,34 @@ func writableStatusFramePage() url.Values {
 // statusFramePage is one page's document socket that records every whole websocket message it
 // writes and reads, in the order it wrote or read them, and behaves as a browser's provider does:
 // it applies each sync message of the room's to its own copy of the document and answers the
-// room's SyncStep1 with a SyncStep2. It counts what a row waits for: the flag of each SyncStatus,
-// in order, the SyncStep2, Update and awareness messages it read, and the frames it sent that the
-// room answers with a SyncStatus. One goroutine, the row's, writes and reads it.
+// room's SyncStep1 with a SyncStep2, at once unless a row holds that answer back (holdStep1). It
+// counts what a row waits for: the flag of each SyncStatus, in order, the SyncStep2, Update and
+// awareness messages it read, and the frames it sent that the room answers with a SyncStatus. One
+// goroutine, the row's, writes and reads it.
 type statusFramePage struct {
 	t          *testing.T
 	connection *gws.Conn
 	artifactID string
 	doc        *crdt.Doc
-	// lines are the trace's message lines: "sent <hex>" and "read <hex>".
-	lines     []string
+	// lines are the trace's message lines: "sent <hex>" and "read <hex>", and after the read line
+	// of each stateless message its "stateless <payload>" line.
+	lines []string
+	// reads is the Hocuspocus type of each message the page read, in order.
+	reads     []uint64
 	statuses  []uint64
 	step2s    int
 	updates   int
 	awareness int
 	answered  int
+	// stateless is the payload of each stateless message the page read, in order.
+	stateless []string
+	// holdStep1, set before the page asks for the document, has it keep the room's SyncStep1 in
+	// heldStep1 rather than answer it, until the row answers it (answerHeldStep1).
+	holdStep1 bool
+	heldStep1 []byte
+	// refused is the client and clock a row whose room refuses a frame names, which the room's
+	// refusal message must name alone (refusing); nil for a row whose room refuses nothing.
+	refused *[2]uint64
 	// ended is the error the read that found the socket's end returned, nil while it is open.
 	ended error
 }
@@ -353,12 +441,58 @@ func (s *statusFramePage) readToTheEnd(what string) {
 	}
 }
 
+// readTheAnswers reads the room's messages until the page holds a SyncStatus for each frame it
+// sent that the room answers with one, and then, where the last of them is a 0, on to the
+// socket's end, the close that follows a refused frame's SyncStatus. A room that took the frame
+// answers it 1, which requireArranged then fails on, rather than wait for an end that never comes.
+func (s *statusFramePage) readTheAnswers(what string) {
+	s.t.Helper()
+	s.readUntil(what, func() bool { return len(s.statuses) == s.answered })
+	if last := len(s.statuses) - 1; last >= 0 && s.statuses[last] == 0 {
+		s.readToTheEnd("the close after " + what)
+	}
+}
+
+// refusing names, for update, an edit of the page's that the row sends and the room refuses, the
+// client and clock the room's refusal message must name alone: the update's client, and the first
+// clock it inserts at. The update inserts for one client, as one edit of a page does.
+func (s *statusFramePage) refusing(update []byte) {
+	s.t.Helper()
+	ranges, err := insertedRanges(update)
+	if err != nil || len(ranges) == 0 {
+		s.t.Fatalf("read what the refused edit inserts: %d ranges, %v", len(ranges), err)
+	}
+	first := ranges[0]
+	for _, span := range ranges {
+		if span.client != first.client {
+			s.t.Fatalf("the refused edit inserts for the clients %d and %d, and the row names one", first.client, span.client)
+		}
+		first.clock = min(first.clock, span.clock)
+	}
+	s.refused = &[2]uint64{uint64(first.client), first.clock}
+}
+
+// answerHeldStep1 answers the room's SyncStep1 the page held (holdStep1) as a provider answers
+// it: with the SyncStep2 of what the page's copy of the document holds now that the room's state
+// vector lacks.
+func (s *statusFramePage) answerHeldStep1() {
+	s.t.Helper()
+	if s.heldStep1 == nil {
+		s.t.Fatal("the page holds no SyncStep1 of the room's to answer")
+	}
+	reply, err := ygsync.EncodeSyncStep2(s.doc, s.heldStep1)
+	if err != nil {
+		s.t.Fatalf("answer the room's SyncStep1: %v", err)
+	}
+	s.sendSync(reply)
+}
+
 // readOne reads the room's next message, until rowDeadline, and records it. A read that fails on
 // anything but that deadline is the socket's end: a close frame, or the connection closed under
 // it. A read that reaches the deadline fails the test, naming what it waited for. A sync message
 // is applied to the page's copy of the document, and the room's SyncStep1 answered with the page's
-// SyncStep2; the flag of a SyncStatus and each SyncStep2, Update and awareness message are
-// counted.
+// SyncStep2 or held (holdStep1); a stateless message's payload is recorded after its read line;
+// the flag of a SyncStatus and each SyncStep2, Update and awareness message are counted.
 func (s *statusFramePage) readOne(what string) {
 	s.t.Helper()
 	_ = s.connection.SetReadDeadline(rowDeadline(s.t))
@@ -376,6 +510,7 @@ func (s *statusFramePage) readOne(what string) {
 	if !named {
 		s.t.Fatalf("read the document name and type of the room's message %x", message)
 	}
+	s.reads = append(s.reads, kind)
 	switch kind {
 	case hocuspocusSyncType:
 		payload := message[read:]
@@ -389,7 +524,11 @@ func (s *statusFramePage) readOne(what string) {
 		}
 		switch syncKind {
 		case ygsync.MsgSyncStep1:
-			s.sendSync(reply)
+			if s.holdStep1 {
+				s.heldStep1 = payload
+			} else {
+				s.sendSync(reply)
+			}
 		case ygsync.MsgSyncStep2:
 			s.step2s++
 		case ygsync.MsgUpdate:
@@ -397,6 +536,22 @@ func (s *statusFramePage) readOne(what string) {
 		}
 	case hocuspocusAwareness:
 		s.awareness++
+	case hocuspocusStatelessType:
+		payload, err := encoding.NewDecoder(message[read:]).ReadVarString()
+		if err != nil {
+			s.t.Fatalf("read the payload of the room's stateless message %x: %v", message, err)
+		}
+		// The stateless line writes the payload as a JSON string, which holds any text on one
+		// line and reads back the same in Go and in the browser's TypeScript, UTF-8 text alone.
+		if !utf8.ValidString(payload) {
+			s.t.Fatalf("the room's stateless message %x holds a payload that is not UTF-8, which a trace's stateless line cannot write", message)
+		}
+		quoted, err := json.Marshal(payload)
+		if err != nil {
+			s.t.Fatalf("write the payload of the room's stateless message %x as JSON: %v", message, err)
+		}
+		s.stateless = append(s.stateless, payload)
+		s.lines = append(s.lines, "stateless "+string(quoted))
 	case hocuspocusSyncStatusType:
 		flag, err := encoding.NewDecoder(message[read:]).ReadVarUint()
 		if err != nil {
@@ -409,7 +564,9 @@ func (s *statusFramePage) readOne(what string) {
 // requireArranged fails the test unless the run bore out expect: the page sent one frame the room
 // answers with a SyncStatus for each expect line, the flags it read are, in order, 1 for each
 // acknowledged frame and 0 for each frame not stored, and the socket ended where a frame has no
-// answer and is open where one is pending.
+// answer and is open where one is pending. A close frame's reason must be one an end line can
+// write, and the page must have read the room's refusal (requireRefusal) where the row's room
+// refuses a frame (refusing), and no stateless message where it does not.
 func (s *statusFramePage) requireArranged(expect []string) {
 	s.t.Helper()
 	if len(expect) != s.answered {
@@ -437,19 +594,69 @@ func (s *statusFramePage) requireArranged(expect []string) {
 	if !slices.Equal(s.statuses, flags) {
 		s.t.Fatalf("the page read the SyncStatus flags %v, and the row's expect lines %v call for %v", s.statuses, expect, flags)
 	}
+	if closed, framed := s.closeFrame(); framed && (closed.Text == "" || strings.ContainsFunc(closed.Text, func(r rune) bool { return r < '!' || r > '~' })) {
+		s.t.Fatalf("the room closed the socket with %d and the reason %q, which a trace's end line cannot write: it takes one word of printable ASCII", closed.Code, closed.Text)
+	}
+	if s.refused != nil {
+		s.requireRefusal()
+	} else if len(s.stateless) > 0 {
+		s.t.Fatalf("the page read the stateless messages %q, and the row arranges none", s.stateless)
+	}
 }
 
-// end is the trace's end line's word: closed once the server ended the socket, open while it is
-// open.
+// requireRefusal fails the test unless the page read the room's refusal of the frame the row
+// named (refusing): one stateless message, the refusal message, whose pairs are the client and
+// clock the row named and no other; that message and then a SyncStatus as the last two messages
+// the page read; and the socket's end with the close 4413 DOC_UPDATE_REFUSED.
+func (s *statusFramePage) requireRefusal() {
+	s.t.Helper()
+	if len(s.stateless) != 1 {
+		s.t.Fatalf("the page read the stateless messages %q, and the row expects the refusal message alone", s.stateless)
+	}
+	payload, prefixed := strings.CutPrefix(s.stateless[0], contracts.DocumentUpdateRefusedMessagePrefix)
+	var pairs [][]uint64
+	if !prefixed || json.Unmarshal([]byte(payload), &pairs) != nil || len(pairs) != 1 || !slices.Equal(pairs[0], s.refused[:]) {
+		s.t.Fatalf("the room's stateless message is %q, and the row expects %s[[%d,%d]], naming the refused edit's client and first clock alone",
+			s.stateless[0], contracts.DocumentUpdateRefusedMessagePrefix, s.refused[0], s.refused[1])
+	}
+	if last := len(s.reads) - 1; last < 1 || s.reads[last-1] != hocuspocusStatelessType || s.reads[last] != hocuspocusSyncStatusType {
+		s.t.Fatalf("the page read messages of the types %v, and the row expects the refusal message and then a SyncStatus last", s.reads)
+	}
+	closed, framed := s.closeFrame()
+	if !framed || closed.Code != contracts.DocumentTooLargeCloseCode || closed.Text != contracts.DocumentUpdateRefusedCloseReason {
+		s.t.Fatalf("the socket ended with %v, and the row expects the close %d %s", s.ended, contracts.DocumentTooLargeCloseCode, contracts.DocumentUpdateRefusedCloseReason)
+	}
+}
+
+// closeFrame is the close frame the room ended the socket with, and whether it sent one. gorilla
+// reports a connection that ended with no close frame either as an error of the connection or as
+// a CloseError of the code 1006 (CloseAbnormalClosure), which RFC 6455 keeps out of every close
+// frame.
+func (s *statusFramePage) closeFrame() (*gws.CloseError, bool) {
+	var closed *gws.CloseError
+	if !errors.As(s.ended, &closed) || closed.Code == gws.CloseAbnormalClosure {
+		return nil, false
+	}
+	return closed, true
+}
+
+// end is the trace's end line after its word "end": "open" while the socket is open; "closed",
+// the close's code and its reason once the room ended the socket with a close frame; and "closed"
+// alone once the connection ended under the socket with no close frame (closeFrame).
 func (s *statusFramePage) end() string {
-	if s.ended != nil {
+	closed, framed := s.closeFrame()
+	switch {
+	case s.ended == nil:
+		return "open"
+	case !framed:
 		return "closed"
 	}
-	return "open"
+	return fmt.Sprintf("closed %d %s", closed.Code, closed.Text)
 }
 
 // trace is the file of the row's trace: its two header comments, the shape's sentence as a
-// comment, each message line, the end line, and the shape's expect lines.
+// comment, each message line with the stateless line after each stateless message's, the end line,
+// and the shape's expect lines.
 func (s *statusFramePage) trace(shape statusFrameShape, commit, ygo string) []byte {
 	var trace strings.Builder
 	fmt.Fprintf(&trace, "# status-frames trace %s\n", shape.name)

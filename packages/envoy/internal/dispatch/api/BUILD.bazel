@@ -257,6 +257,7 @@ go_library(
         "route_api_v1_artifacts_{id}_~test_newer-content+post.go",
         "route_api_v1_artifacts_{id}_~test_outside-schema+post.go",
         "route_api_v1_artifacts_{id}_~test_room-counters+get.go",
+        "route_api_v1_artifacts_{id}_~test_yjs-state+get.go",
         "route_api_v1_artifacts_~test_quiesce+post.go",
         "route_api_v1_artifacts_~test_rooms+get.go",
         "route_api_v1_asks_open+get.go",

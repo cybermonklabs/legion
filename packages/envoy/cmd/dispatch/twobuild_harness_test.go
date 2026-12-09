@@ -337,13 +337,6 @@ func shortCommit(commit string) string {
 	return commit
 }
 
-// stop stops p as a deploy does, SIGTERM and its graceful shutdown, and waits for it to exit.
-func stop(t *testing.T, p *dispatchProcess) {
-	t.Helper()
-	p.Terminate(t)
-	p.WaitExit(t, "SIGTERM")
-}
-
 // getJSON reads path from p as the test's login and decodes it into into.
 func getJSON(t *testing.T, p *dispatchProcess, path string, into any) []byte {
 	t.Helper()

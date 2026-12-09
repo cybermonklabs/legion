@@ -1,18 +1,27 @@
 import type { ParagraphReading } from "@legion/proof-editor/reading";
-import { MessageType, readField } from "@legion/proof-editor/sync-wire";
+import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import {
   type Browser,
   expect,
+  type JSHandle,
   type Locator,
   type Page,
   type Route,
   type WebSocketRoute,
 } from "@playwright/test";
-import { createDecoder, readVarUint } from "lib0/decoding";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { Ask } from "../web/src/api/types";
+import type { EditorHandle } from "../web/src/features/doc/editor";
+import type { TestEditorHandleCallback } from "../web/src/features/doc/test-editor-handle";
 
 import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";
+import {
+  type ClientClockRange,
+  carriesClocks,
+  type DocumentFrame,
+  documentFrame,
+  updateClocks,
+} from "./document-frames";
 import { settledState } from "./settled";
 import { asUser } from "./users";
 
@@ -414,18 +423,298 @@ export function openDocumentSockets(page: Page): () => number {
   return () => open;
 }
 
-/** Identifies a Hocuspocus server acknowledgement without duplicating its wire constants. */
-function isSyncStatusFrame(message: string | Buffer): boolean {
-  if (typeof message === "string") {
-    return false;
+/** Has `page` hand this suite each document page's mounted editor (`ProofDocument`'s
+ *  `registerTestEditorHandle`), by its document's id: the callback the page's code calls is
+ *  installed before each load, and a page without it hands its editor to nothing. A mount's
+ *  teardown takes back its own editor only, so the teardown of an editor a refusal replaced
+ *  leaves the editor that replaced it. Install it before the page's first navigation. */
+export async function exposeEditorHandles(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const handles = new Map<string, EditorHandle>();
+    const take: TestEditorHandleCallback = (artifactId, handle) => {
+      handles.set(artifactId, handle);
+      return () => {
+        if (handles.get(artifactId) === handle) handles.delete(artifactId);
+      };
+    };
+    window.__dispatchEditorHandles = handles;
+    window.__dispatchOnEditorHandle = take;
+  });
+}
+
+declare global {
+  interface Window {
+    /** The mounted editors `exposeEditorHandles` took, by document id; the page's own code sets
+     *  nothing here. */
+    __dispatchEditorHandles?: Map<string, EditorHandle>;
   }
-  try {
-    const decoder = createDecoder(message);
-    readField(decoder); // the document name
-    return readVarUint(decoder) === MessageType.SyncStatus;
-  } catch {
-    return false;
-  }
+}
+
+/** The editor mounted now for document `artifactId` on a page `exposeEditorHandles` set up,
+ *  once there is one: the handle of the page's own editor, whose commands (`retypeBlock`,
+ *  `blockMenuItems` and the rest) a row runs with `evaluate`. An admission after a refusal mounts
+ *  another editor, which a row takes by calling this again. */
+export async function mountedEditorHandle(
+  page: Page,
+  artifactId: string
+): Promise<JSHandle<EditorHandle>> {
+  await expect
+    .poll(() => page.evaluate((id) => window.__dispatchEditorHandles?.has(id) === true, artifactId))
+    .toBe(true);
+  return page.evaluateHandle((id) => {
+    const handle = window.__dispatchEditorHandles?.get(id);
+    if (handle === undefined) throw new Error(`no editor is mounted for document ${id}`);
+    return handle;
+  }, artifactId);
+}
+
+/** A row of the browser's store of unsent document edits (`dispatch-pending-edits`,
+ *  `packages/proof-editor/src/pending-edits.ts`), as a row reads it: its key, the Yjs update it
+ *  holds, when it was recorded, and `kind` for a recovery row. */
+export interface PendingEditRow {
+  readonly key: readonly [artifactId: string, clientId: number, seq: number];
+  readonly update: Uint8Array;
+  readonly at: number;
+  readonly kind?: string;
+}
+
+/** Writes `rows` into the page's store of unsent document edits as the next rows of Yjs client
+ *  `clientId` of document `artifactId`, in order and in the shape `pending-edits.ts` stores them,
+ *  in one transaction, and answers their keys. It is the browser suite's test-only path to an
+ *  earlier page's unsent edits: `clientId` names that page's document, never the page's own, and a
+ *  writable admission of the document then restores each row and sends it in an Update frame of
+ *  its own (`pending-sync.ts`, `admit`). `page` must be on the dashboard's origin, and its document
+ *  not admitted yet: a page that has admitted restores nothing more until it opens the document
+ *  again. */
+export async function seedPendingEdits(
+  page: Page,
+  artifactId: string,
+  clientId: number,
+  rows: readonly Uint8Array[]
+): Promise<PendingEditRow["key"][]> {
+  const seqs = await page.evaluate(
+    async ({ artifactId, clientId, rows }) => {
+      const decoded = rows.map((row) => Uint8Array.from(atob(row), (char) => char.charCodeAt(0)));
+      const open = indexedDB.open("dispatch-pending-edits", 1);
+      // The store `pending-edits.ts` creates, for a browser that has not opened it yet.
+      open.onupgradeneeded = () => {
+        open.result.createObjectStore("edits", { keyPath: ["artifactId", "clientId", "seq"] });
+      };
+      const opened = Promise.withResolvers<IDBDatabase>();
+      open.onsuccess = () => opened.resolve(open.result);
+      open.onerror = () => opened.reject(open.error);
+      const database = await opened.promise;
+      try {
+        const transaction = database.transaction("edits", "readwrite");
+        const store = transaction.objectStore("edits");
+        const committed = Promise.withResolvers<void>();
+        transaction.oncomplete = () => committed.resolve();
+        transaction.onerror = () => committed.reject(transaction.error);
+        transaction.onabort = () =>
+          committed.reject(transaction.error ?? new Error("the seed aborted"));
+        const read = Promise.withResolvers<IDBCursor | null>();
+        const request = store.openKeyCursor(
+          IDBKeyRange.bound([artifactId, clientId, 0], [artifactId, clientId, Number.MAX_VALUE]),
+          "prev"
+        );
+        request.onsuccess = () => read.resolve(request.result);
+        request.onerror = () => read.reject(request.error);
+        const last = await read.promise;
+        const after = last === null ? 0 : (last.primaryKey as [string, number, number])[2];
+        const seqs = decoded.map((update, index) => {
+          const seq = after + index + 1;
+          store.add({ artifactId, at: Date.now(), clientId, seq, update });
+          return seq;
+        });
+        await committed.promise;
+        return seqs;
+      } finally {
+        database.close();
+      }
+    },
+    { artifactId, clientId, rows: rows.map((row) => Buffer.from(row).toString("base64")) }
+  );
+  return seqs.map((seq) => [artifactId, clientId, seq] as const);
+}
+
+/** Every row of the page's store of unsent document edits that document `artifactId` holds, from
+ *  every client, in IndexedDB key order. */
+export async function pendingEditRows(page: Page, artifactId: string): Promise<PendingEditRow[]> {
+  const rows = await page.evaluate(async (artifactId) => {
+    const open = indexedDB.open("dispatch-pending-edits", 1);
+    open.onupgradeneeded = () => {
+      open.result.createObjectStore("edits", { keyPath: ["artifactId", "clientId", "seq"] });
+    };
+    const opened = Promise.withResolvers<IDBDatabase>();
+    open.onsuccess = () => opened.resolve(open.result);
+    open.onerror = () => opened.reject(open.error);
+    const database = await opened.promise;
+    try {
+      const read =
+        Promise.withResolvers<
+          {
+            artifactId: string;
+            at: number;
+            clientId: number;
+            kind?: string;
+            seq: number;
+            update: Uint8Array;
+          }[]
+        >();
+      const request = database
+        .transaction("edits", "readonly")
+        .objectStore("edits")
+        .getAll(IDBKeyRange.bound([artifactId], [artifactId, []]));
+      request.onsuccess = () => read.resolve(request.result);
+      request.onerror = () => read.reject(request.error);
+      const stored = await read.promise;
+      return stored.map(({ at, clientId, kind, seq, update }) => {
+        let binary = "";
+        for (const byte of update) binary += String.fromCharCode(byte);
+        return { at, clientId, kind, seq, update: btoa(binary) };
+      });
+    } finally {
+      database.close();
+    }
+  }, artifactId);
+  return rows.map(({ at, clientId, kind, seq, update }) => ({
+    at,
+    key: [artifactId, clientId, seq] as const,
+    update: Uint8Array.from(Buffer.from(update, "base64")),
+    ...(kind === undefined ? {} : { kind }),
+  }));
+}
+
+/** What the mounted editor of document `artifactId` holds in its Yjs document, its memory of the
+ *  document: each client's next clock, the structs and deletions it parks (each a Yjs v2 update,
+ *  or null), and its own client id. It reads the editor's sync plugin state (`y-sync$`), whose
+ *  `doc` is the connection's document. */
+export interface EditorMemory {
+  readonly clientID: number;
+  readonly state: ReadonlyMap<number, number>;
+  readonly pendingStructs: Uint8Array | null;
+  readonly pendingDeletes: Uint8Array | null;
+}
+
+export async function editorMemory(page: Page, artifactId: string): Promise<EditorMemory> {
+  const read = await page.evaluate((id) => {
+    const handle = window.__dispatchEditorHandles?.get(id);
+    if (handle === undefined) throw new Error(`no editor is mounted for document ${id}`);
+    // EditorState keeps each plugin's state under its key, which its type does not name: the
+    // sync plugin's is `y-sync$`, whose `doc` is the connection's document.
+    const pluginStates = handle.view.state as unknown as Record<
+      string,
+      { doc?: Y.Doc } | undefined
+    >;
+    const doc = pluginStates["y-sync$"]?.doc;
+    if (doc === undefined) throw new Error(`the editor of ${id} holds no Yjs document`);
+    const encoded = (bytes: Uint8Array | null | undefined) => {
+      if (bytes === null || bytes === undefined) return null;
+      let binary = "";
+      for (const byte of bytes) binary += String.fromCharCode(byte);
+      return btoa(binary);
+    };
+    return {
+      clientID: doc.clientID,
+      pendingDeletes: encoded(doc.store.pendingDs),
+      pendingStructs: encoded(doc.store.pendingStructs?.update),
+      state: [...doc.store.clients].map(([client, structs]): [number, number] => {
+        const last = structs.at(-1);
+        return [client, last === undefined ? 0 : last.id.clock + last.length];
+      }),
+    };
+  }, artifactId);
+  const bytes = (text: string | null) =>
+    text === null ? null : Uint8Array.from(Buffer.from(text, "base64"));
+  return {
+    clientID: read.clientID,
+    pendingDeletes: bytes(read.pendingDeletes),
+    pendingStructs: bytes(read.pendingStructs),
+    state: new Map(read.state),
+  };
+}
+
+/** Whether `memory` holds any struct of `range`, integrated or parked. */
+export function memoryHolds(memory: EditorMemory, range: ClientClockRange): boolean {
+  if ((memory.state.get(range.client) ?? 0) > range.from) return true;
+  if (memory.pendingStructs === null) return false;
+  return Y.decodeUpdateV2(memory.pendingStructs).structs.some(
+    (struct) =>
+      !(struct instanceof Y.Skip) &&
+      struct.id.client === range.client &&
+      struct.id.clock < range.to &&
+      range.from < struct.id.clock + struct.length
+  );
+}
+
+/** Whether the Yjs update `update` holds any struct of `range`. */
+export function updateHolds(update: Uint8Array, range: ClientClockRange): boolean {
+  return carriesClocks(updateClocks(update), range);
+}
+
+/** The greatest frame index `transport` has seen so far, or -1 before any: a row counts sends
+ *  after it. Each side's frames are kept in the order their indexes were given, so the last of
+ *  each is its greatest. */
+export function lastFrameIndex(transport: DocumentTransport): number {
+  return Math.max(
+    -1,
+    transport.clientFrames().at(-1)?.index ?? -1,
+    transport.serverFrames().at(-1)?.index ?? -1
+  );
+}
+
+/** One close of a routed document socket: who closed it (the server, the page, or the
+ *  transport's `sever()`) with the code and reason it closed with. */
+export interface DocumentSocketClose {
+  readonly socket: number;
+  readonly by: "server" | "page" | "sever";
+  readonly code?: number;
+  readonly reason?: string;
+}
+
+/** What `documentTransport` answers. */
+export interface DocumentTransport {
+  hold(): void;
+  holdServerFrames(): void;
+  release(): Promise<void>;
+  releaseServerFrames(): Promise<void>;
+  sever(): Promise<void>;
+  /** Every close of a routed socket, in the order they happened, each recorded on the side that
+   *  closed first: a server's close carries the code and reason the page is handed. */
+  closes(): readonly DocumentSocketClose[];
+  /** Every frame the page wrote on a routed socket, in order, across reconnects and reloads: a
+   *  frame a hold keeps from the server included, since the page sent it. */
+  clientFrames(): readonly DocumentFrame[];
+  /** Every frame the server sent on a routed socket, in the order it sent them: an
+   *  acknowledgement still kept from the page included. */
+  serverFrames(): readonly DocumentFrame[];
+  /** Holds from now each frame the page writes that `select` takes, on whichever socket, and
+   *  forwards every other one as it comes. The page's pending sync matches the server's
+   *  acknowledgements to its SyncStep2 and Update frames in the order it wrote them, so the
+   *  server's acknowledgement of a frame that overtook a held one is kept from the page until
+   *  the acknowledgement of every frame the page wrote before it on that socket has reached it:
+   *  each acknowledgement reaches the page in the place of the frame it answers, and none is
+   *  made up. A row that waits for a later frame while an earlier one is held reads the server's
+   *  side (`serverFrames()`), since the page's waits for that acknowledgement. */
+  holdClientFrames(select: (frame: DocumentFrame) => boolean): void;
+  /** The frames held now, in the order the page wrote them. */
+  heldClientFrames(): readonly DocumentFrame[];
+  /** Stops holding and sends each held frame once, in the order the page wrote them, on the
+   *  socket it came on. A frame whose socket has closed since is dropped, never sent on the
+   *  socket that replaced it: the page sends what it holds again on its own after a reconnect.
+   *  With `next`, holds from then on what `next` takes, as `holdClientFrames(next)` would, with
+   *  no frame between the release and that hold. */
+  releaseClientFrames(next?: (frame: DocumentFrame) => boolean): Promise<{
+    readonly sent: readonly DocumentFrame[];
+    readonly dropped: readonly DocumentFrame[];
+  }>;
+  /** How many SyncStep2 and Update frames the page wrote after the frame numbered `after` (all
+   *  of them without it) carry a struct of `range`: each send of an edit, by the clocks its
+   *  structs have. It throws for a frame among them it cannot read, which it cannot count. */
+  clientSendCounts(
+    range: ClientClockRange,
+    after?: number
+  ): { readonly update: number; readonly step2: number };
 }
 
 /**
@@ -436,60 +725,178 @@ function isSyncStatusFrame(message: string | Buffer): boolean {
  * the top of the margin, which is the state the link's hold exists for, and a reconnect after
  * `sever()` waits. `release()` connects what is held and anything that arrives afterwards.
  * `holdServerFrames()` holds only tag-8 server acknowledgements on connected routes, while still
- * applying each client update to the server. Install it before the page's first navigation: only
- * sockets opened afterwards are routed, and Playwright has no fallthrough for WebSocket routes.
+ * applying each client update to the server. `holdClientFrames()` holds the frames the page
+ * writes that it selects and forwards the others, and the transport keeps every frame it saw in
+ * either direction (`clientFrames()`, `serverFrames()`). Install it before the page's first
+ * navigation: only sockets opened afterwards are routed, and Playwright has no fallthrough for
+ * WebSocket routes.
  */
 export async function documentTransport(
   page: Page,
   { holding = false }: { holding?: boolean } = {}
-): Promise<{
-  hold: () => void;
-  holdServerFrames: () => void;
-  release: () => Promise<void>;
-  releaseServerFrames: () => Promise<void>;
-  sever: () => Promise<void>;
-}> {
+): Promise<DocumentTransport> {
+  /** One routed socket. `closed` once either side closed it or `sever()` did, after which
+   *  nothing more is sent on it. `pending` is what the page wrote before the socket connected;
+   *  `unanswered` is each SyncStep2 and Update the page wrote on it, in that order, whose
+   *  acknowledgement has not reached the page; `forwarded` is those of them the server has, in
+   *  the order it got them, which is the order it answers them in; `answers` is each
+   *  acknowledgement the server sent that waits for an earlier frame's to reach the page. */
+  interface Socket {
+    readonly id: number;
+    readonly route: WebSocketRoute;
+    server?: WebSocketRoute;
+    closed: boolean;
+    closeForwarded: boolean;
+    readonly pending: DocumentFrame[];
+    readonly unanswered: DocumentFrame[];
+    readonly forwarded: DocumentFrame[];
+    readonly answers: Map<DocumentFrame, string | Buffer>;
+  }
   const connects: (() => void)[] = [];
   const heldServerFrames: { message: string | Buffer; route: WebSocketRoute }[] = [];
-  const live: WebSocketRoute[] = [];
+  const heldClientFrames: { frame: DocumentFrame; socket: Socket }[] = [];
+  const clientFrames: DocumentFrame[] = [];
+  const serverFrames: DocumentFrame[] = [];
+  const live: Socket[] = [];
+  const closes: DocumentSocketClose[] = [];
+  let selectClientFrame: ((frame: DocumentFrame) => boolean) | undefined;
   let holdingServerFrames = false;
   let releasing = !holding;
-  const connect = (route: WebSocketRoute): WebSocketRoute => {
-    const server = route.connectToServer();
-    live.push(route);
-    server.onMessage((message) => {
-      if (holdingServerFrames && isSyncStatusFrame(message)) {
-        heldServerFrames.push({ message, route });
-        return;
-      }
-      route.send(message);
-    });
-    return server;
+  let nextSocket = 0;
+  let nextFrame = 0;
+  /** Sends a page frame to the server, or keeps it until `socket` connects; false for a closed
+   *  socket. */
+  const send = (socket: Socket, frame: DocumentFrame): boolean => {
+    if (socket.closed) return false;
+    if (socket.server === undefined) {
+      socket.pending.push(frame);
+      return true;
+    }
+    if (frame.sync === "step2" || frame.sync === "update") socket.forwarded.push(frame);
+    socket.server.send(frame.message);
+    return true;
   };
-  await page.routeWebSocket(/\/ws\/doc\//u, (route) => {
-    if (releasing) {
-      connect(route);
+  /** Hands the page a frame the server sent, or keeps a held acknowledgement for later. */
+  const deliver = (socket: Socket, message: string | Buffer, acknowledgement: boolean) => {
+    if (acknowledgement && holdingServerFrames) {
+      heldServerFrames.push({ message, route: socket.route });
       return;
     }
-    // The page's sync messages are buffered rather than dropped: the provider sends its first
-    // one the moment the socket opens, and a connection that misses it never syncs at all.
-    let server: WebSocketRoute | undefined;
-    const pending: (string | Buffer)[] = [];
+    socket.route.send(message);
+  };
+  await page.routeWebSocket(/\/ws\/doc\//u, (route) => {
+    const id = nextSocket++;
+    const socket: Socket = {
+      answers: new Map(),
+      closeForwarded: false,
+      closed: false,
+      forwarded: [],
+      id,
+      pending: [],
+      route,
+      unanswered: [],
+    };
+    /** Marks the socket closed `by` one side with `code` and `reason`, and records the close
+     *  unless the other side's came first: true when it is the close, which its caller then
+     *  forwards to the other side. */
+    const closedBy = (
+      by: "page" | "server",
+      code: number | undefined,
+      reason: string | undefined
+    ): boolean => {
+      socket.closed = true;
+      socket.pending.length = 0;
+      if (socket.closeForwarded) return false;
+      socket.closeForwarded = true;
+      closes.push({ by, code, reason, socket: id });
+      return true;
+    };
+    // A close handler replaces Playwright's own forwarding of a close, so each side's handler
+    // forwards the close to the other as Playwright would, with its code and reason, and records
+    // it: whichever side closed first is the close, and the other side's handler then finds it
+    // forwarded. A socket never connected is closed on the page's side alone.
+    route.onClose((code, reason) => {
+      if (closedBy("page", code, reason)) void (socket.server ?? route).close({ code, reason });
+    });
     route.onMessage((message) => {
-      if (server === undefined) {
-        pending.push(message);
-        return;
-      }
-      server.send(message);
+      const frame = documentFrame(message, "page", nextFrame++, id);
+      clientFrames.push(frame);
+      if (frame.sync === "step2" || frame.sync === "update") socket.unanswered.push(frame);
+      if (selectClientFrame?.(frame) === true) heldClientFrames.push({ frame, socket });
+      else send(socket, frame);
     });
-    connects.push(() => {
-      server = connect(route);
-      for (const message of pending.splice(0)) {
-        server.send(message);
-      }
-    });
+    const connect = () => {
+      if (socket.closed) return;
+      const server = route.connectToServer();
+      socket.server = server;
+      live.push(socket);
+      server.onClose((code, reason) => {
+        if (!closedBy("server", code, reason)) return;
+        void route.close({
+          ...(code === undefined ? {} : { code }),
+          ...(reason === undefined ? {} : { reason }),
+        });
+      });
+      server.onMessage((message) => {
+        const frame = documentFrame(message, "server", nextFrame++, id);
+        serverFrames.push(frame);
+        if (frame.type !== MessageType.SyncStatus) {
+          deliver(socket, message, false);
+          return;
+        }
+        const answered = socket.forwarded.shift();
+        if (answered === undefined) {
+          deliver(socket, message, true);
+          return;
+        }
+        socket.answers.set(answered, message);
+        for (let first = socket.unanswered[0]; first !== undefined; first = socket.unanswered[0]) {
+          const answer = socket.answers.get(first);
+          if (answer === undefined) break;
+          socket.answers.delete(first);
+          socket.unanswered.shift();
+          deliver(socket, answer, true);
+        }
+      });
+      // The page's sync messages are buffered rather than dropped while its connection is held:
+      // the provider sends its first one the moment the socket opens, and a connection that
+      // misses it never syncs at all.
+      for (const frame of socket.pending.splice(0)) send(socket, frame);
+    };
+    if (releasing) connect();
+    else connects.push(connect);
   });
   return {
+    clientFrames: () => clientFrames,
+    serverFrames: () => serverFrames,
+    closes: () => closes,
+    holdClientFrames: (select) => {
+      selectClientFrame = select;
+    },
+    heldClientFrames: () => heldClientFrames.map(({ frame }) => frame),
+    releaseClientFrames: async (next) => {
+      selectClientFrame = next;
+      const sent: DocumentFrame[] = [];
+      const dropped: DocumentFrame[] = [];
+      for (const { frame, socket } of heldClientFrames.splice(0)) {
+        (send(socket, frame) ? sent : dropped).push(frame);
+      }
+      return { dropped, sent };
+    },
+    clientSendCounts: (range, after = -1) => {
+      let update = 0;
+      let step2 = 0;
+      for (const frame of clientFrames) {
+        if (frame.index <= after) continue;
+        if (frame.unreadable !== undefined) {
+          throw new Error(`frame ${frame.index} cannot be read: ${frame.unreadable}`);
+        }
+        if (!carriesClocks(frame, range)) continue;
+        if (frame.sync === "update") update++;
+        if (frame.sync === "step2") step2++;
+      }
+      return { step2, update };
+    },
     hold: () => {
       releasing = false;
     },
@@ -509,8 +916,12 @@ export async function documentTransport(
       }
     },
     sever: async () => {
-      for (const route of live.splice(0)) {
-        await route.close({ code: 1012, reason: "transport blip" });
+      for (const socket of live.splice(0)) {
+        if (!socket.closed) {
+          closes.push({ by: "sever", code: 1012, reason: "transport blip", socket: socket.id });
+        }
+        socket.closed = true;
+        await socket.route.close({ code: 1012, reason: "transport blip" });
       }
     },
   };

@@ -242,6 +242,8 @@ go_test(
         "older_build_test.go",
         "one_answer_test.go",
         "outbox_load_steps_test.go",
+        "page_update_check_multiprocess_test.go",
+        "page_update_check_test.go",
         "parallel_rule_memory_test.go",
         "parallelism_memory_test.go",
         "parent_status_fix_boot_test.go",
@@ -311,6 +313,7 @@ go_test(
         "twobuild_nodes_test.go",
         "twobuild_owner_lock_test.go",
         "twobuild_p0_token_test.go",
+        "twobuild_page_update_check_test.go",
         "twobuild_previous_cli_test.go",
         "twobuild_previous_doc_read_test.go",
         "twobuild_priority_members_test.go",
@@ -532,6 +535,15 @@ filegroup(
     name = "reads_scripts_guides",
     srcs = ["README.md"],
     visibility = ["//scripts:__pkg__"],
+)
+
+# The status-frame traces //packages/proof-editor's tests/refusal-trace.test.ts reads by relative
+# path, named in its bun_test data.
+# keep
+filegroup(
+    name = "reads_proof_editor",
+    srcs = glob(["testdata/status-frames/*.trace"]),
+    visibility = ["//packages/proof-editor:__pkg__"],
 )
 
 # The command served_addresses_e2e_test.go builds with the host go (cmd/dev-oidc-issuer, through

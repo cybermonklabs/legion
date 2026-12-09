@@ -45,10 +45,10 @@ import {
   type StackDatabase,
   stackPostgres,
 } from "./harness-postgres";
-import { isDispatchProcess } from "./harness-processes";
+import { harnessProcessCount, isDispatchProcess } from "./harness-processes";
 import { type Harness, type HarnessProcessControl, startHarness } from "./harness-start";
 import { Interrupted } from "./local-instance-support";
-import { controlPortVariable } from "./process-control";
+import { controlPortVariable, processLogVariable } from "./process-control";
 import { armsStopListener } from "./signal-ignores";
 
 /** What this module's own lines are prefixed with, as every starter in `e2e/` names itself. */
@@ -245,13 +245,16 @@ function sendControl(res: ServerResponse, status: number, message?: string): voi
   res.end(message);
 }
 
-/** Parses the optional JSON body of `POST /start/{a|b}`: either empty or `{"webDist": "<abs>"}`.
- *  Returns the refusal sentence on invalid input. */
+/** Parses the optional JSON body of `POST /start/{a|b}`: either empty or an object of
+ *  `{"webDist": "<abs>", "binary": "<abs>"}`, each field optional. Returns the refusal sentence on
+ *  invalid input. */
 function parseStartBody(
   pathname: string,
   raw: string
-): { readonly webDist: string | undefined } | { readonly refusal: string } {
-  if (raw.trim() === "") return { webDist: undefined };
+):
+  | { readonly webDist: string | undefined; readonly binary: string | undefined }
+  | { readonly refusal: string } {
+  if (raw.trim() === "") return { binary: undefined, webDist: undefined };
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -262,23 +265,29 @@ function parseStartBody(
     return { refusal: `POST ${pathname} body must be a JSON object.` };
   }
   const record = parsed as Record<string, unknown>;
-  const unexpected = Object.keys(record).filter((key) => key !== "webDist");
+  const unexpected = Object.keys(record).filter((key) => key !== "webDist" && key !== "binary");
   if (unexpected.length > 0) {
     return {
       refusal: `POST ${pathname} body has unexpected field(s): ${unexpected.join(", ")}.`,
     };
   }
-  const { webDist } = record;
+  const { binary, webDist } = record;
   if (webDist !== undefined && (typeof webDist !== "string" || !isAbsolute(webDist))) {
     return {
       refusal: `POST ${pathname} field webDist must be an absolute path, not ${JSON.stringify(webDist)}.`,
     };
   }
-  return { webDist };
+  if (binary !== undefined && (typeof binary !== "string" || !isAbsolute(binary))) {
+    return {
+      refusal: `POST ${pathname} field binary must be an absolute path, not ${JSON.stringify(binary)}.`,
+    };
+  }
+  return { binary, webDist };
 }
 
 /** Runs one HTTP control server on `127.0.0.1:0` in this runner process for a two-process stack,
- *  so worker processes can stop, start or restore Dispatch A and B without holding the Supervisor. */
+ *  so worker processes can stop, kill, start or restore Dispatch A and B without holding the
+ *  Supervisor. */
 async function startControlServer(control: HarnessProcessControl): Promise<ControlServer> {
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
@@ -296,7 +305,7 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
       sendControl(res, 204);
       return;
     }
-    const toggle = /^\/(stop|start)(?:\/(.*))?$/.exec(pathname);
+    const toggle = /^\/(stop|kill|start)(?:\/(.*))?$/.exec(pathname);
     if (toggle !== null) {
       const target = toggle[2] ?? "";
       if (!isDispatchProcess(target)) {
@@ -307,12 +316,13 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
         );
         return;
       }
-      if (toggle[1] === "stop") {
+      if (toggle[1] === "stop" || toggle[1] === "kill") {
         if (body.trim() !== "") {
           sendControl(res, 400, `POST ${pathname} takes no request body.`);
           return;
         }
-        await control.stop(target);
+        if (toggle[1] === "stop") await control.stop(target);
+        else await control.kill(target);
       } else {
         const parsed = parseStartBody(pathname, body);
         if ("refusal" in parsed) {
@@ -327,7 +337,7 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
     sendControl(
       res,
       400,
-      `Unknown control path ${JSON.stringify(pathname)}; expected /stop/{a|b}, /start/{a|b} or /restore.`
+      `Unknown control path ${JSON.stringify(pathname)}; expected /stop/{a|b}, /kill/{a|b}, /start/{a|b} or /restore.`
     );
   };
 
@@ -459,6 +469,11 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         : undefined;
     const startStack = async (index: number): Promise<void> => {
       const logDir = count === 1 ? undefined : join(runDir, `worker-${index}`, "log");
+      // In two-process mode each server's output is also copied where a row reads what that one
+      // process logged (`processLogLines`, e2e/process-control.ts), beside wherever `logDir`
+      // sends it.
+      const processLogDir =
+        harnessProcessCount === 2 ? join(runDir, `worker-${index}`, "processes") : undefined;
       const database =
         postgres === undefined ? undefined : await postgres.start(index, stopping.signal);
       // Everything from here on runs with a server of this stack's own up, so each of them - the
@@ -486,12 +501,14 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
           env: own,
           listeners: options.listeners,
           logDir,
+          processLogDir,
           signal: stopping.signal,
         });
         if (harness.processControl !== undefined) {
           control = await startControlServer(harness.processControl);
           own[controlPortVariable] = String(control.port);
         }
+        if (processLogDir !== undefined) own[processLogVariable] = processLogDir;
         stacks.push({
           bus: stackOwnBus,
           control,

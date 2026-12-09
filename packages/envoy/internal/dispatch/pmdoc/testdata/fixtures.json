@@ -9249,6 +9249,905 @@
     }
   },
   {
+    "name": "editor-frames-ask",
+    "markdown": ":::ask{#q-frames urgency=\"med\" multiple=\"false\"}\nEdit the ask body.\n\n* keep: Keep the frames\n* drop: Drop the frames\n:::\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "ask",
+          "attrs": {
+            "urgency": "med",
+            "multiple": false,
+            "shaped": null,
+            "blockId": "q-frames"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Edit the ask body."
+                }
+              ]
+            },
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000004"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "keep: Keep the frames"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "drop: Drop the frames"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Before insertion."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000008"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Insertion slot."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000009"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "After insertion."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ATEBAAcBC3Byb3NlbWlycm9yAwNhc2sHAAEAAwlwYXJhZ3JhcGgHAAEBBgQAAQISRWRpdCB0aGUgYXNrIGJvZHkuKAABAQdibG9ja0lkAXcIYi0wMDAwMDGHAQEDC2J1bGxldF9saXN0BwABFgMJbGlzdF9pdGVtBwABFwMJcGFyYWdyYXBoBwABGAYEAAEZFWtlZXA6IEtlZXAgdGhlIGZyYW1lcygAARgHYmxvY2tJZAF3CGItMDAwMDA0KAABFwVsYWJlbAF3A+KAoigAARcIbGlzdFR5cGUBdwZidWxsZXQoAAEXBnNwcmVhZAF5KAABFwdibG9ja0lkAXcIYi0wMDAwMDOHARcDCWxpc3RfaXRlbQcAATQDCXBhcmFncmFwaAcAATUGBAABNhVkcm9wOiBEcm9wIHRoZSBmcmFtZXMoAAE1B2Jsb2NrSWQBdwhiLTAwMDAwNigAATQFbGFiZWwBdwPigKIoAAE0CGxpc3RUeXBlAXcGYnVsbGV0KAABNAZzcHJlYWQBeSgAATQHYmxvY2tJZAF3CGItMDAwMDA1KAABFgZzcHJlYWQBeSgAARYHYmxvY2tJZAF3CGItMDAwMDAyKAABAAd1cmdlbmN5AXcDbWVkKAABAAhtdWx0aXBsZQF5KAABAAVzdGF0ZQF/KAABAAthbnN3ZXJlZF9ieQF/KAABAAthbnN3ZXJlZF9hdAF/KAABAAhzZWxlY3RlZAF/KAABAAZhbnN3ZXIBfygAAQAHaW52YWxpZAF/KAABAAtjb3BpZWRfZnJvbQF/KAABABRjb3BpZWRfZnJvbV9kb2N1bWVudAF/KAABAAdibG9ja0lkAXcIcS1mcmFtZXOHAQADCXBhcmFncmFwaAcAAV4GBAABXxFCZWZvcmUgaW5zZXJ0aW9uLigAAV4HYmxvY2tJZAF3CGItMDAwMDA3hwFeAwlwYXJhZ3JhcGgHAAFyBgQAAXMPSW5zZXJ0aW9uIHNsb3QuKAABcgdibG9ja0lkAXcIYi0wMDAwMDiHAXIDCXBhcmFncmFwaAcAAYQBBgQAAYUBEEFmdGVyIGluc2VydGlvbi4oAAGEAQdibG9ja0lkAXcIYi0wMDAwMDkA",
+    "rendered_by_milkdown": ":::ask{#q-frames urgency=\"med\" multiple=\"false\"}\nEdit the ask body.\n\n* keep: Keep the frames\n* drop: Drop the frames\n:::\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Edit the ask body."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "keep: Keep the frames"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "drop: Drop the frames"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Before insertion."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Insertion slot."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After insertion."
+        }
+      ]
+    }
+  },
+  {
+    "name": "editor-frames-callout",
+    "markdown": ":::callout{#k-frames kind=\"note\" title=\"Frames\"}\nEdit the callout body.\n:::\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "callout",
+          "attrs": {
+            "kind": "note",
+            "title": "Frames",
+            "blockId": "k-frames"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Edit the callout body."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Before insertion."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Insertion slot."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "After insertion."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARQBAAcBC3Byb3NlbWlycm9yAwdjYWxsb3V0BwABAAMJcGFyYWdyYXBoBwABAQYEAAECFkVkaXQgdGhlIGNhbGxvdXQgYm9keS4oAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMSgAAQAEa2luZAF3BG5vdGUoAAEABXRpdGxlAXcGRnJhbWVzKAABAAdibG9ja0lkAXcIay1mcmFtZXOHAQADCXBhcmFncmFwaAcAAR0GBAABHhFCZWZvcmUgaW5zZXJ0aW9uLigAAR0HYmxvY2tJZAF3CGItMDAwMDAyhwEdAwlwYXJhZ3JhcGgHAAExBgQAATIPSW5zZXJ0aW9uIHNsb3QuKAABMQdibG9ja0lkAXcIYi0wMDAwMDOHATEDCXBhcmFncmFwaAcAAUMGBAABRBBBZnRlciBpbnNlcnRpb24uKAABQwdibG9ja0lkAXcIYi0wMDAwMDQA",
+    "rendered_by_milkdown": ":::callout{#k-frames kind=\"note\" title=\"Frames\"}\nEdit the callout body.\n:::\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Edit the callout body."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Before insertion."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Insertion slot."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After insertion."
+        }
+      ]
+    }
+  },
+  {
+    "name": "editor-frames-check",
+    "markdown": ":::check{#c-frames}\nEdit the check body.\n:::\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "check",
+          "attrs": {
+            "when": "before_merge",
+            "subject": null,
+            "program": null,
+            "ci_repo": null,
+            "blockId": "c-frames"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Edit the check body."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Before insertion."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Insertion slot."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "After insertion."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARgBAAcBC3Byb3NlbWlycm9yAwVjaGVjawcAAQADCXBhcmFncmFwaAcAAQEGBAABAhRFZGl0IHRoZSBjaGVjayBib2R5LigAAQEHYmxvY2tJZAF3CGItMDAwMDAxKAABAAZzZXJ2ZXMBfygAAQAHc3VyZmFjZQF/KAABAANydW4BfygAAQAEd2hlbgF3DGJlZm9yZV9tZXJnZSgAAQAQbmVnYXRpdmVfY29udHJvbAF/KAABAAhjaV9jaGVjawF/KAABAAdibG9ja0lkAXcIYy1mcmFtZXOHAQADCXBhcmFncmFwaAcAAR8GBAABIBFCZWZvcmUgaW5zZXJ0aW9uLigAAR8HYmxvY2tJZAF3CGItMDAwMDAyhwEfAwlwYXJhZ3JhcGgHAAEzBgQAATQPSW5zZXJ0aW9uIHNsb3QuKAABMwdibG9ja0lkAXcIYi0wMDAwMDOHATMDCXBhcmFncmFwaAcAAUUGBAABRhBBZnRlciBpbnNlcnRpb24uKAABRQdibG9ja0lkAXcIYi0wMDAwMDQA",
+    "rendered_by_milkdown": ":::check{#c-frames when=\"before_merge\"}\nEdit the check body.\n:::\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Edit the check body."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Before insertion."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Insertion slot."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After insertion."
+        }
+      ]
+    }
+  },
+  {
+    "name": "editor-frames-decision",
+    "markdown": ":::decision{#d-frames}\nEdit the decision body.\n:::\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "decision",
+          "attrs": {
+            "uncertainty": null,
+            "uncertainty_reason": null,
+            "shaped": null,
+            "from_ask": null,
+            "replaced": false,
+            "decided_by": null,
+            "kept_by": null,
+            "kept_text_sum": null,
+            "blockId": "d-frames"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Edit the decision body."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Before insertion."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Insertion slot."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "After insertion."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARMBAAcBC3Byb3NlbWlycm9yAwhkZWNpc2lvbgcAAQADCXBhcmFncmFwaAcAAQEGBAABAhdFZGl0IHRoZSBkZWNpc2lvbiBib2R5LigAAQEHYmxvY2tJZAF3CGItMDAwMDAxKAABAAhyZXBsYWNlZAF5KAABAAdibG9ja0lkAXcIZC1mcmFtZXOHAQADCXBhcmFncmFwaAcAAR0GBAABHhFCZWZvcmUgaW5zZXJ0aW9uLigAAR0HYmxvY2tJZAF3CGItMDAwMDAyhwEdAwlwYXJhZ3JhcGgHAAExBgQAATIPSW5zZXJ0aW9uIHNsb3QuKAABMQdibG9ja0lkAXcIYi0wMDAwMDOHATEDCXBhcmFncmFwaAcAAUMGBAABRBBBZnRlciBpbnNlcnRpb24uKAABQwdibG9ja0lkAXcIYi0wMDAwMDQA",
+    "rendered_by_milkdown": ":::decision{#d-frames replaced=\"false\"}\nEdit the decision body.\n:::\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Edit the decision body."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Before insertion."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Insertion slot."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After insertion."
+        }
+      ]
+    }
+  },
+  {
+    "name": "editor-frames-plain",
+    "markdown": "Edit the plain body.\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Edit the plain body."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Before insertion."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Insertion slot."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "After insertion."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARABAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEURWRpdCB0aGUgcGxhaW4gYm9keS4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABFwYEAAEYEUJlZm9yZSBpbnNlcnRpb24uKAABFwdibG9ja0lkAXcIYi0wMDAwMDKHARcDCXBhcmFncmFwaAcAASsGBAABLA9JbnNlcnRpb24gc2xvdC4oAAErB2Jsb2NrSWQBdwhiLTAwMDAwM4cBKwMJcGFyYWdyYXBoBwABPQYEAAE+EEFmdGVyIGluc2VydGlvbi4oAAE9B2Jsb2NrSWQBdwhiLTAwMDAwNAA=",
+    "rendered_by_milkdown": "Edit the plain body.\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Edit the plain body."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Before insertion."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Insertion slot."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After insertion."
+        }
+      ]
+    }
+  },
+  {
+    "name": "editor-frames-plan_task",
+    "markdown": ":::plan_task{#t-frames}\nEdit the plan_task body.\n:::\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "plan_task",
+          "attrs": {
+            "parent": null,
+            "owner": null,
+            "merges": null,
+            "blockId": "t-frames"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Edit the plan_task body."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Before insertion."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Insertion slot."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "After insertion."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARUBAAcBC3Byb3NlbWlycm9yAwlwbGFuX3Rhc2sHAAEAAwlwYXJhZ3JhcGgHAAEBBgQAAQIYRWRpdCB0aGUgcGxhbl90YXNrIGJvZHkuKAABAQdibG9ja0lkAXcIYi0wMDAwMDEoAAEABnNlcnZlcwF/KAABAAVuZWVkcwF/KAABAAVzdGVwcwF/KAABAAdibG9ja0lkAXcIdC1mcmFtZXOHAQADCXBhcmFncmFwaAcAASAGBAABIRFCZWZvcmUgaW5zZXJ0aW9uLigAASAHYmxvY2tJZAF3CGItMDAwMDAyhwEgAwlwYXJhZ3JhcGgHAAE0BgQAATUPSW5zZXJ0aW9uIHNsb3QuKAABNAdibG9ja0lkAXcIYi0wMDAwMDOHATQDCXBhcmFncmFwaAcAAUYGBAABRxBBZnRlciBpbnNlcnRpb24uKAABRgdibG9ja0lkAXcIYi0wMDAwMDQA",
+    "rendered_by_milkdown": ":::plan_task{#t-frames}\nEdit the plan\\_task body.\n:::\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Edit the plan_task body."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Before insertion."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Insertion slot."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After insertion."
+        }
+      ]
+    }
+  },
+  {
+    "name": "editor-frames-reading",
+    "markdown": "::::decision{#d-frames}\nThe reading's decision.\n\n:::reading{#rd-frames}\nEdit the reading body.\n:::\n::::\n\n::::decision{#d-slot}\nBefore insertion.\n\nInsertion slot.\n::::\n\nAfter insertion.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "decision",
+          "attrs": {
+            "uncertainty": null,
+            "uncertainty_reason": null,
+            "shaped": null,
+            "from_ask": null,
+            "replaced": false,
+            "decided_by": null,
+            "kept_by": null,
+            "kept_text_sum": null,
+            "blockId": "d-frames"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The reading's decision."
+                }
+              ]
+            },
+            {
+              "type": "reading",
+              "attrs": {
+                "blockId": "rd-frames"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000002"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Edit the reading body."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "decision",
+          "attrs": {
+            "uncertainty": null,
+            "uncertainty_reason": null,
+            "shaped": null,
+            "from_ask": null,
+            "replaced": false,
+            "decided_by": null,
+            "kept_by": null,
+            "kept_text_sum": null,
+            "blockId": "d-slot"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Before insertion."
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000004"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Insertion slot."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "After insertion."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARwBAAcBC3Byb3NlbWlycm9yAwhkZWNpc2lvbgcAAQADCXBhcmFncmFwaAcAAQEGBAABAhdUaGUgcmVhZGluZydzIGRlY2lzaW9uLigAAQEHYmxvY2tJZAF3CGItMDAwMDAxhwEBAwdyZWFkaW5nBwABGwMJcGFyYWdyYXBoBwABHAYEAAEdFkVkaXQgdGhlIHJlYWRpbmcgYm9keS4oAAEcB2Jsb2NrSWQBdwhiLTAwMDAwMigAARsHYmxvY2tJZAF3CXJkLWZyYW1lcygAAQAIcmVwbGFjZWQBeSgAAQAHYmxvY2tJZAF3CGQtZnJhbWVzhwEAAwhkZWNpc2lvbgcAATgDCXBhcmFncmFwaAcAATkGBAABOhFCZWZvcmUgaW5zZXJ0aW9uLigAATkHYmxvY2tJZAF3CGItMDAwMDAzhwE5AwlwYXJhZ3JhcGgHAAFNBgQAAU4PSW5zZXJ0aW9uIHNsb3QuKAABTQdibG9ja0lkAXcIYi0wMDAwMDQoAAE4CHJlcGxhY2VkAXkoAAE4B2Jsb2NrSWQBdwZkLXNsb3SHATgDCXBhcmFncmFwaAcAAWEGBAABYhBBZnRlciBpbnNlcnRpb24uKAABYQdibG9ja0lkAXcIYi0wMDAwMDUA",
+    "rendered_by_milkdown": "::::decision{#d-frames replaced=\"false\"}\nThe reading's decision.\n\n:::reading{#rd-frames}\nEdit the reading body.\n:::\n::::\n\n:::decision{#d-slot replaced=\"false\"}\nBefore insertion.\n\nInsertion slot.\n:::\n\nAfter insertion.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "The reading's decision."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Edit the reading body."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Before insertion."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Insertion slot."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After insertion."
+        }
+      ]
+    }
+  },
+  {
+    "name": "editor-frames-requirement",
+    "markdown": ":::requirement{#r-frames}\nEdit the requirement body.\n:::\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "requirement",
+          "attrs": {
+            "blockId": "r-frames"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Edit the requirement body."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Before insertion."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Insertion slot."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "After insertion."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARIBAAcBC3Byb3NlbWlycm9yAwtyZXF1aXJlbWVudAcAAQADCXBhcmFncmFwaAcAAQEGBAABAhpFZGl0IHRoZSByZXF1aXJlbWVudCBib2R5LigAAQEHYmxvY2tJZAF3CGItMDAwMDAxKAABAAdibG9ja0lkAXcIci1mcmFtZXOHAQADCXBhcmFncmFwaAcAAR8GBAABIBFCZWZvcmUgaW5zZXJ0aW9uLigAAR8HYmxvY2tJZAF3CGItMDAwMDAyhwEfAwlwYXJhZ3JhcGgHAAEzBgQAATQPSW5zZXJ0aW9uIHNsb3QuKAABMwdibG9ja0lkAXcIYi0wMDAwMDOHATMDCXBhcmFncmFwaAcAAUUGBAABRhBBZnRlciBpbnNlcnRpb24uKAABRQdibG9ja0lkAXcIYi0wMDAwMDQA",
+    "rendered_by_milkdown": ":::requirement{#r-frames}\nEdit the requirement body.\n:::\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Edit the requirement body."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Before insertion."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Insertion slot."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After insertion."
+        }
+      ]
+    }
+  },
+  {
     "name": "email-autolinks-in-a-spec",
     "markdown": "Write to first@b.test for access.\n\nOr write to second@b.test.\n\nBelow the contacts.\n",
     "pm_json": {
