@@ -21,14 +21,18 @@ This bound ends one try, not the start step or test row.
 
 The real-clock bound can trigger a resend while the client clock stays held.
 A fake-clock row can still end the try first by moving its fake after the code arms the timer.
-No verdict may depend on elapsed duration or require an exact number of tries.
-A row can observe the dropped send and require at least one resend.
+No verdict depends on elapsed duration.
+A row on a held clock, or on a clock it never moves, leaves each try to the real-clock bound: it can observe the dropped send and require at least one resend, and it requires no exact number of tries.
+A row on a fake that it moves ends each try by its own move, so it may require an exact number of tries.
+The real-clock bound adds a try to such a row only if the row stalls `RequestTimeout` on the wall clock between a send and its move, and the row then fails naming the count.
 
 No clock reaches a timer that nats.go runs itself.
 The test sets such a timer short on its own client, and only where no verdict reads how long the timer took: `WithReconnectWait` for the 1 s `ReconnectWait`, `WithRequestWait` for the 10 s request wait, and `WithSilentCutPingInterval` for the pings of `WithSilentCutDetection`.
 A test that needs nats.go to redial soon gives `WithReconnectWait` the package's short wait by default, `shortReconnectWait` (`bus.ShortReconnectWait` in package `bus_test`), and waits for the reconnect it needs.
 Some rows give their own client 5 ms or 10 ms instead (`keeper_test.go`, `stream_cap_reconnect_test.go`, `stream_flap_request_test.go`, `stream_generation_test.go`).
 Each of those values is set on that one client, and no verdict of those rows reads how long a reconnect took.
+No option sets the flush of a subscription's drain: nats.go's `checkDrained` flushes with its own fixed 10 s (`nc.Flush()`, nats.go v1.55.0 `nats.go:5516` and `:6162-6164`).
+A row whose verdict needs that flush to end, `TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery`, waits it out through `testwait`, and no verdict reads how long it took.
 A client whose requests, start and stored writes the test needs answered takes its waits through `answered` (`bus.Answered`).
 With a test give-up, `answered` samples the time left once for its request wait and start guard, so a request or start step begun later can run past that original give-up.
 It also supplies an acknowledgement fake whose moment stands still, wrapped by `movedAtTheGiveUp` (`bus.MovedAtTheGiveUp`).
