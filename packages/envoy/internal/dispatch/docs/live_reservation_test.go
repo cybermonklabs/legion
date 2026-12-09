@@ -385,3 +385,149 @@ func TestAReservationEndsItsSlotOnceWhicheverWayItsTransactionEnds(t *testing.T)
 		}
 	})
 }
+
+// reservedTransaction begins a transaction holding the owner of artifactID, the document of issue
+// DOC-1, and a reservation of its flush, writer slot and room (LiveWriteReservation), as the API's
+// live writes begin theirs, and joins the service to it. It answers the joined context, which
+// carries the reservation, and the ledger; the transaction rolls back, the ledger is discarded and
+// the reservation released when t ends.
+func reservedTransaction(t *testing.T, ctx context.Context, service *Service, artifactID string) (context.Context, *Ledger) {
+	t.Helper()
+	reservation := service.ReserveLiveWrite(artifactID)
+	t.Cleanup(reservation.Release)
+	tx, err := service.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, reservation.Steps()...)...)
+	if err != nil {
+		t.Fatalf("begin holding the document's owner and its reservation: %v", err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	joined, ledger := service.Join(reservation.Context(ctx), tx)
+	t.Cleanup(ledger.Discard)
+	return joined, ledger
+}
+
+// An edit with no operation, which is how a caller reads a document's token, made in a transaction
+// whose reservation holds the document's writer slot reads the document without waiting on that
+// slot, which is the transaction's own (joinRead): it answers the token, and its commit goes
+// through, well within the deadline that stands for the client's patience.
+func TestAReservedEditWithNoOperationWaitsOnNoSlotOfItsOwn(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "Alpha paragraph.\n")
+	service := newTestServiceOn(t, database)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
+	ctx, cancel := context.WithTimeout(store.WithTransactionTracking(context.Background()), 10*time.Second)
+	defer cancel()
+	joined, ledger := reservedTransaction(t, ctx, service, artifactID)
+	outcome, err := service.ApplyOps(joined, artifactID, []model.EditOp{}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
+	if err != nil {
+		t.Fatalf("the edit with no operation under its own reservation: %v", err)
+	}
+	if outcome.Token == "" {
+		t.Errorf("the edit with no operation answered no token")
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+}
+
+// A comment anchored to a mark the document already holds, in a transaction whose reservation
+// holds the document's writer slot, verifies the mark - a read of the room, before any fork - and
+// then joins the document's write, pins its version and commits, without waiting on the slot that
+// is its own (joinRead), as the API's anchored comment create does (api/anchors.go, VerifyMark
+// before JoinWrite).
+func TestAReservedMarkAnchorVerifiesItsMarkWaitingOnNoSlotOfItsOwn(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before the anchor")
+	service := newTestServiceOn(t, database)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "before the anchor")
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if _, err := commentAnchor(service, artifactID, "c1", "before", alice); err != nil {
+		t.Fatalf("place the mark the comment anchors to: %v", err)
+	}
+	waitForLandedAppends(t, service, artifactID)
+	ctx, cancel := context.WithTimeout(store.WithTransactionTracking(context.Background()), 10*time.Second)
+	defer cancel()
+	joined, ledger := reservedTransaction(t, ctx, service, artifactID)
+	joined = WithCommentMarks(joined)
+	if _, err := service.VerifyMark(joined, artifactID, MarkComment, "c1"); err != nil {
+		t.Fatalf("verify the mark under its own reservation: %v", err)
+	}
+	if err := service.JoinWrite(joined, artifactID); err != nil {
+		t.Fatalf("join the document's write: %v", err)
+	}
+	if _, err := service.SnapshotVersion(joined, artifactID, alice); err != nil {
+		t.Fatalf("pin the anchor's version: %v", err)
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+}
+
+// A request whose reservation took a warm room's writer slot and that is refused before its first
+// document write - its transaction rolled back, its reservation released - leaves the room as it
+// stood: the same generation, the same settlement armed, and the warmed mark in place. A slot moves
+// those only once the transaction's first write opens it (openWriter).
+func TestARefusedReservationLeavesAWarmRoomAsItWas(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "Alpha paragraph.\n")
+	service := newTestServiceOn(t, database)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
+	editLiveTree(t, service, artifactID, replaceRun("Alpha", "Beta"))
+	type roomMarks struct {
+		generation uint64
+		settle     any
+		armed      bool
+		warmed     *warmedRoom
+	}
+	read := func(t *testing.T) roomMarks {
+		t.Helper()
+		state := service.lockExistingState(artifactID)
+		if state == nil {
+			t.Fatalf("the document's room is not resident")
+		}
+		defer service.unlockState(artifactID, state)
+		return roomMarks{generation: state.roomGeneration, settle: state.settle, armed: service.isSettleTimerArmed(state.settle), warmed: state.warmed}
+	}
+	warmed := &warmedRoom{load: &residentLoad{}}
+	state := service.lockExistingState(artifactID)
+	if state == nil {
+		t.Fatalf("the document's room is not resident")
+	}
+	state.warmed = warmed
+	service.unlockState(artifactID, state)
+	t.Cleanup(func() {
+		if state := service.lockExistingState(artifactID); state != nil {
+			state.warmed = nil
+			service.unlockState(artifactID, state)
+		}
+	})
+	before := read(t)
+	if !before.armed {
+		t.Fatalf("the browser's edit left no settlement armed")
+	}
+
+	ctx := store.WithTransactionTracking(context.Background())
+	reservation := service.ReserveLiveWrite(artifactID)
+	tx, err := database.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, reservation.Steps()...)...)
+	if err != nil {
+		t.Fatalf("begin holding: %v", err)
+	}
+	_ = tx.Rollback(ctx)
+	reservation.Release()
+
+	after := read(t)
+	if after.generation != before.generation {
+		t.Errorf("the refused request moved the room's generation from %d to %d", before.generation, after.generation)
+	}
+	if after.settle != before.settle || !after.armed {
+		t.Errorf("the refused request took over the room's armed settlement (armed after: %t)", after.armed)
+	}
+	if after.warmed != warmed {
+		t.Errorf("the refused request cleared the room's warmed mark")
+	}
+}

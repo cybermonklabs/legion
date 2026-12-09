@@ -346,7 +346,7 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 // write waits for it (awaitRetirement), and forks from the room the close was refused, or from the
 // store once it closed, never from a room the close then takes away under it.
 func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID string) (*liveWrite, error) {
-	write, err := s.reserveLiveWrite(ctx, artifactID)
+	write, err := s.reserveLiveWrite(ctx, artifactID, true)
 	if err != nil {
 		return nil, err
 	}
@@ -355,9 +355,12 @@ func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 }
 
 // reserveLiveWrite takes artifactID's writer slot as openLiveWrite does, for no ledger yet: a
-// reservation (LiveWriteReservation) takes it before its transaction begins and hands it to the
-// transaction's ledger at its first write.
-func (s *Service) reserveLiveWrite(ctx context.Context, artifactID string) (*liveWrite, error) {
+// reservation (LiveWriteReservation) takes it before its transaction begins, with opened false,
+// and hands it to the transaction's ledger at its first write, which opens it then (openWriter).
+// A slot taken unopened moves nothing of the room's but the slot: a request the reservation
+// precedes that is refused before its first document write leaves the room's generation, its
+// armed settlement and its warmed mark as they were.
+func (s *Service) reserveLiveWrite(ctx context.Context, artifactID string, opened bool) (*liveWrite, error) {
 	write := &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), done: make(chan struct{})}
 	for {
 		state := s.lockState(artifactID)
@@ -375,17 +378,9 @@ func (s *Service) reserveLiveWrite(ctx context.Context, artifactID string) (*liv
 		}
 		if state.liveWriter == nil {
 			state.liveWriter = write
-			state.roomGeneration = s.nextRoomGeneration()
-			// A writer takes up a room a late departure's settlement loaded: the room stays once
-			// that settlement has ended (retireSettlementRoom). A load of that room that has not
-			// taken the record yet sets no mark while this write holds the slot (onLoadDocument),
-			// so the room is taken up whichever of the two comes first.
-			state.warmed = nil
-			// The take-over runs whatever the record already says, so it always stops an
-			// armed timer: `settleDeferred || takeOver…` would skip the call on a record
-			// that already defers one, and leave a timer to fire under this write.
-			took := s.takeOverSettlementLocked(state)
-			state.settleDeferred = state.settleDeferred || took
+			if opened {
+				s.openWriterLocked(state)
+			}
 			s.unlockState(artifactID, state)
 			write.state = state
 			break
@@ -401,9 +396,38 @@ func (s *Service) reserveLiveWrite(ctx context.Context, artifactID string) (*liv
 	return write, nil
 }
 
+// openWriterLocked is what a write that holds state's slot does to the room once it opens, with
+// state's lock held: it moves the room's generation and takes over the settlement (openLiveWrite
+// says why), and takes up a room a late departure's settlement loaded.
+func (s *Service) openWriterLocked(state *roomState) {
+	state.roomGeneration = s.nextRoomGeneration()
+	// A writer takes up a room a late departure's settlement loaded: the room stays once that
+	// settlement has ended (retireSettlementRoom). A load of that room that has not taken the
+	// record yet sets no mark while this write holds the slot (onLoadDocument), so the room is
+	// taken up whichever of the two comes first.
+	state.warmed = nil
+	// The take-over runs whatever the record already says, so it always stops an armed timer:
+	// `settleDeferred || takeOver…` would skip the call on a record that already defers one, and
+	// leave a timer to fire under this write.
+	took := s.takeOverSettlementLocked(state)
+	state.settleDeferred = state.settleDeferred || took
+}
+
+// openWriter opens a write whose slot a reservation took unopened (reserveLiveWrite), at the
+// transaction's first write to the document (LiveWriteReservation.take).
+func (s *Service) openWriter(write *liveWrite) {
+	state := write.state
+	state.mu.Lock()
+	s.openWriterLocked(state)
+	s.unlockState(write.artifactID, state)
+}
+
 // awaitLiveWriter waits until no other transaction holds artifactID's writer slot, so a read
-// joined to a transaction sees every write committed before it.
+// joined to a transaction sees every write committed before it. The slot the caller's own
+// reservation holds (LiveWriteReservation) is the caller's, and waits on nothing: it ends only
+// with the caller's request.
 func (s *Service) awaitLiveWriter(ctx context.Context, artifactID string) error {
+	own := reservationFor(ctx, artifactID).held()
 	for {
 		state := s.lockExistingState(artifactID)
 		if state == nil {
@@ -411,7 +435,7 @@ func (s *Service) awaitLiveWriter(ctx context.Context, artifactID string) error 
 		}
 		writer := state.liveWriter
 		s.unlockState(artifactID, state)
-		if writer == nil {
+		if writer == nil || writer == own {
 			return nil
 		}
 		select {

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -20,9 +21,9 @@ import (
 // holders is no part of the transaction it precedes, and a transaction that waited is no longer
 // open while it waits. The transaction then takes each key again at transaction level in its first
 // round trip, which Postgres grants at once to a session that already holds the key in that mode,
-// and gives back the session hold in the same round trip. From there on the transaction holds what
-// it held before the hold existed - the same transaction-level locks, released at its end - and its
-// own lock calls, which still run, return at once.
+// and gives back the session hold in the same round trip. From there on the transaction holds the
+// locks it takes itself - the same transaction-level locks, released at its end - from its start
+// rather than from its own call of each, and those calls, which still run, return at once.
 //
 // The order rule. A hold is an exact prefix of its transaction's own lock sequence: the same lock
 // calls, in the same order, each call keeping its own order (owner_lock's hash order for an owner
@@ -48,8 +49,15 @@ var ErrHoldEnds = errors.New("the hold ends at this step")
 // yet been asked for in the transaction (in one call, an owner that may hash below one the hold
 // took), or an owner the hold holds shared asked for exclusive, which would wait on the hold's own
 // shared holders. Waiting for it could close a cycle the transaction without the hold never forms,
-// so the lock refuses instead; the caller's transaction rolls back, which frees everything.
+// so the lock refuses instead; the caller's transaction rolls back, which frees everything. A hold
+// read on the pool can miss an owner the transaction's own read then finds - a row written between
+// the two reads - and BeginHoldingAndLock reads such a hold again; a hold no read makes whole is
+// the caller's mistake, which it answers.
 var ErrHoldIncomplete = errors.New("an owner lock inside a held transaction is not the hold's next lock call")
+
+// HoldAttempts is how many times BeginHoldingAndLock reads and takes its hold before it answers
+// what the last attempt met.
+const HoldAttempts = 3
 
 // AdvisoryKey is one advisory lock in the three spellings a hold takes it in: Session, the
 // session-level lock a hold waits for outside the transaction; Xact, the transaction-level lock the
@@ -68,12 +76,14 @@ type AdvisoryKey struct {
 
 // HoldStep is one lock call of a hold, in the order the transaction makes its calls: owners, taken
 // in owner_lock's order (HoldOwners, HoldOwnersShared), or other advisory keys, in the order given
-// (HoldKeys), and then a check that runs once the step's keys are held (Then).
+// (HoldKeys), and then a check that runs once the step's keys are held (Then). A step's keys are
+// waited for as long as the caller's context lasts, or for at most a budget (Within).
 type HoldStep struct {
 	owners []Owner
 	shared bool
 	keys   []AdvisoryKey
 	then   func(ctx context.Context, q Queryer) error
+	budget time.Duration
 }
 
 // HoldOwners holds owners' exclusive owner locks, the keys LockOwners takes, in its order.
@@ -92,6 +102,15 @@ func HoldKeys(keys ...AdvisoryKey) HoldStep { return HoldStep{keys: keys} }
 // hold at its step.
 func (s HoldStep) Then(check func(ctx context.Context, q Queryer) error) HoldStep {
 	s.then = check
+	return s
+}
+
+// Within bounds the wait for the step's keys to budget in all, as a lock_timeout of budget bounds
+// the wait of the statement that takes them inside a transaction: its last try waits no longer than
+// what is left of budget, and a try that then ends at its lock_timeout ends the hold with that
+// try's own error (SQLSTATE 55P03, lock_not_available), the error such a statement ends with.
+func (s HoldStep) Within(budget time.Duration) HoldStep {
+	s.budget = budget
 	return s
 }
 
@@ -288,6 +307,32 @@ func (p *Pool) BeginHolding(ctx context.Context, options pgx.TxOptions, steps ..
 	return &trackedTx{Tx: tx, conn: conn, release: release, beforeCommit: beforeCommit}, nil
 }
 
+// BeginHoldingAndLock begins a held transaction (BeginHolding) of the steps hold reads, and runs
+// lock in it: the transaction's own first lock calls, those the hold was read for. The hold is read
+// on the pool and the transaction reads its locks again, and a row written between the two reads
+// can make the second name an owner the first did not (ErrHoldIncomplete), or a check of the hold
+// find what it was read from moved (ErrHoldStale). Then the transaction rolls back, which frees
+// everything, and the hold is read and taken again, HoldAttempts times in all; past that it answers
+// the last attempt's error. Any other error of the begin or of lock it answers as it is.
+func (p *Pool) BeginHoldingAndLock(
+	ctx context.Context, options pgx.TxOptions, hold func(context.Context) []HoldStep, lock func(context.Context, pgx.Tx) error,
+) (pgx.Tx, error) {
+	for attempt := 1; ; attempt++ {
+		tx, err := p.BeginHolding(ctx, options, hold(ctx)...)
+		if err == nil {
+			if err = lock(ctx, tx); err == nil {
+				return tx, nil
+			}
+			rollback, cancel := duty.LeaseCall()
+			_ = tx.Rollback(rollback)
+			cancel()
+		}
+		if attempt == HoldAttempts || (!errors.Is(err, ErrHoldIncomplete) && !errors.Is(err, ErrHoldStale)) {
+			return nil, err
+		}
+	}
+}
+
 // holdRun is one BeginHolding: its connection, the release of ctx's mark, the keys it holds at
 // session level in the order it took them, and the owners among them by lock key, each with
 // whether it is held shared: those of the steps it reached, which a check that ends the hold
@@ -301,8 +346,16 @@ type holdRun struct {
 }
 
 // begin waits for every step's keys, runs each step's check, begins and takes the keys over into
-// the transaction. Every failure frees what the run holds (free) before it answers.
+// the transaction. Every failure frees what the run holds (free) before it answers, and so does a
+// panic - of a check, of the resolve, of the begin - which it raises again once the run is free, so
+// no connection holding session locks outlives the panic the server's handler recovers.
 func (r *holdRun) begin(ctx context.Context, options pgx.TxOptions, steps []HoldStep) (pgx.Tx, error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			r.free()
+			panic(recovered)
+		}
+	}()
 	keys, ownersOf, err := r.resolve(ctx, steps)
 	if err != nil {
 		r.free()
@@ -311,8 +364,12 @@ func (r *holdRun) begin(ctx context.Context, options pgx.TxOptions, steps []Hold
 	r.owners = map[string]bool{}
 waits:
 	for index, step := range steps {
+		var deadline time.Time
+		if step.budget > 0 {
+			deadline = time.Now().Add(step.budget)
+		}
 		for _, key := range keys[index] {
-			if held, err := WaitForSessionLock(ctx, r.conn, key.Session, key.Args...); err != nil {
+			if held, err := waitForSessionLockUntil(ctx, r.conn, deadline, key.Session, key.Args...); err != nil {
 				if held {
 					r.held = append(r.held, key)
 				}

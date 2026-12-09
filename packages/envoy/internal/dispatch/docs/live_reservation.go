@@ -14,12 +14,16 @@ import (
 // (store.Pool.BeginHolding) holds the rest the same way, in that order, through a reservation:
 // its hold steps flush the other rooms and take the slot once the owner is held, then hold the
 // room, so the transaction waits for none of them. The transaction's first write to the document
-// (joinLiveWrite) then takes over the slot the reservation holds and flushes nothing again.
+// (joinLiveWrite) then takes over the slot the reservation holds and flushes nothing again. The
+// transaction therefore holds the room from its start rather than from its first write's fork
+// read (readFork), and the slot from before it began.
 
 // LiveWriteReservation is one live write's writer slot, taken before its transaction begins, and
 // the flush before it. It is made for one document and one transaction attempt
-// (Service.ReserveLiveWrite). Its slot goes to the transaction's ledger at the transaction's first
-// write to the document, and from there ends as every live write's does: with the ledger's
+// (Service.ReserveLiveWrite). The slot it takes is the transaction's own: a read the transaction
+// joins before its first write (joinRead) waits on no writer for it. It moves nothing of the room's
+// until the transaction's first write to the document, which opens it (openWriter) as it goes to
+// the transaction's ledger, and from there ends as every live write's does: with the ledger's
 // publish, its failure or its Discard. Release gives back a slot no ledger took, once, and does
 // nothing to one a ledger took, so a caller defers it right after reserving.
 type LiveWriteReservation struct {
@@ -65,7 +69,7 @@ func (r *LiveWriteReservation) flushAndReserve(ctx context.Context, q store.Quer
 	if err := s.flushOtherRooms(ctx, q, r.artifactID); err != nil {
 		return err
 	}
-	write, err := s.reserveLiveWrite(ctx, r.artifactID)
+	write, err := s.reserveLiveWrite(ctx, r.artifactID, false)
 	if errors.Is(err, errRoomReloading) {
 		return store.ErrHoldEnds
 	}
@@ -103,8 +107,8 @@ func (r *LiveWriteReservation) Context(ctx context.Context) context.Context {
 	return context.WithValue(ctx, liveReservationKey{}, r)
 }
 
-// take hands the reserved slot to ledger, once, and answers it: nil for no reservation, and for one
-// whose hold ended before the slot, which holds none.
+// take hands the reserved slot to ledger, once, opened (Service.openWriter), and answers it: nil
+// for no reservation, and for one whose hold ended before the slot, which holds none.
 func (r *LiveWriteReservation) take(ledger *Ledger) *liveWrite {
 	if r == nil {
 		return nil
@@ -115,7 +119,22 @@ func (r *LiveWriteReservation) take(ledger *Ledger) *liveWrite {
 		return nil
 	}
 	r.adopted = true
+	r.service.openWriter(r.write)
 	ledger.addLiveWrite(r.write)
+	return r.write
+}
+
+// held is the slot the reservation holds, whichever of it and the transaction's ledger is to end
+// it, or nil for none.
+func (r *LiveWriteReservation) held() *liveWrite {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.released {
+		return nil
+	}
 	return r.write
 }
 

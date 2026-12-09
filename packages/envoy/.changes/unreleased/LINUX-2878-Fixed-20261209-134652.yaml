@@ -6,9 +6,11 @@ body: |-
   its start and waits for none of them: a comment, an ask or an issue write behind a busy issue,
   and a document edit, settlement or background write behind a busy room, no longer hold a
   transaction open for the wait. A live document write holds the owner, makes its flush, takes the
-  writer slot and then holds the room before it begins. The suggestion outcome pass takes its
-  cursor `for update skip locked` and, finding it held by another process's page, asks for another
-  pass after its gap instead of waiting. Every answer is the one the write gave before.
+  writer slot and then holds the room before it begins, and its transaction then holds the room
+  from its start. A document removal waits for the room at most 5 s, as its lock timeout did.
+  The suggestion outcome pass takes its cursor `for update skip locked` and, finding it held by
+  another process's page, asks for another pass after its gap instead of waiting, so the work that
+  page left is judged up to a minute later.
 time: 2026-12-09T13:46:52Z
 custom:
     Issue: LINUX-2878

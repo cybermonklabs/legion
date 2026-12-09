@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -58,66 +60,29 @@ type RebuildReport struct {
 // would preflight against it. That is also why the close's states go into the seed rather than
 // through a live write after it (WriteIssueAskStates): such a write's fork is refused while the
 // rebuild holds the room, and would read the old history through the pool that owns loads.
+//
+// The refusals up to the history that loads are the rebuild's preparation (PrepareRebuild), which
+// takes no lock: the route makes it before its transaction begins and waits for the document's
+// owner only after it, outside that transaction, and passes it on its context
+// (RebuildPreparation.Context); without one in ctx it is made here, in the transaction.
 func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor) (RebuildReport, VersionResult, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return RebuildReport{}, VersionResult{}, errUnjoined
 	}
-	// A room still loading is not resident yet. It reads the same history the check below reads,
-	// so it can only fail on a history that cannot load, and its successor load is refused
-	// (holdRoomForRebuild). A load that starts after this check reads the history this
-	// transaction has not yet replaced and fails on it, since it cannot load, or, once the rebuild
-	// commits, reads the rebuilt head: versions only increase, so its room holds the rebuilt update
-	// and none it would mistake for it. For the same reason a member that does not answer cannot
-	// be serving this history, so the check goes on past it.
-	cause, err := s.holdRoomForRebuild(ctx, tx, artifactID, func(room string) bool { return s.srv.GetDoc(room) != nil }, false)
-	if err != nil {
-		return RebuildReport{}, VersionResult{}, err
-	}
-	if cause != "" {
-		return RebuildReport{}, VersionResult{}, liveRebuildRefusal(ctx, tx, artifactID, cause, askAfterTwoMinutes)
-	}
-	// The head of the history the refusal below judges. RebuildTx replaces that history only
-	// while the head is still this one, and Load answers no head when it fails, which is the
-	// case this route exists for, so it is read here instead - as Load reads it, and before the
-	// load, so an append that lands between the two leaves the head behind the history judged
-	// and the rebuild refused rather than let through over a history nothing judged.
-	loadedHead, err := s.persistence.Head(ctx, artifactID)
-	if err != nil {
-		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: read the document's head before rebuild: %v", ErrServiceUnavailable, err)
-	}
-	// The pre-load is only how a history that loads, which this refuses, is told from one that
-	// does not: the rebuild's source is the latest saved version or the supplied markdown, never
-	// the stored updates. So a load that fails because the history does not load is that same
-	// answer, and the rebuild goes on, as it does for a history that loads into nothing a reader
-	// can use. That is every ErrDocumentUnloadable: a state that does not decode, and one ygo
-	// refuses from its clocks, which will not even merge, so Load itself fails rather than
-	// returning an update validateUpdate can refuse (mergedThrough). The load error is then what
-	// the report names as the history's fault. Any other load failure is the store's, not the
-	// document's, and the caller may retry past it.
-	var validationErr error
-	loaded, err := s.persistence.Load(ctx, artifactID)
-	switch {
-	case errors.Is(err, ErrDocumentUnloadable):
-		validationErr = err
-	case err != nil:
-		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: load document before rebuild: %v", ErrServiceUnavailable, err)
-	default:
-		validationErr = validateUpdate(loaded.Update, s.maxPendingItems)
-		loadedHead = loaded.Version
-	}
-	if validationErr == nil {
-		latest, err := savedVersionNumber(ctx, tx, artifactID)
-		if err != nil {
+	prepared := rebuildPreparationFor(ctx, artifactID)
+	if prepared == nil {
+		var err error
+		if prepared, err = s.PrepareRebuild(ctx, artifactID); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
-		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w (document %s, latest saved version %d)", ErrDocumentLoads, artifactID, latest)
 	}
-	// The owner's lock before the room lock the write below takes, as every writer that takes both
-	// does (lockDocumentRoom). Held, it also keeps the open asks the replacement must keep, and
-	// the approval request the version moves, from changing under this transaction. A retired
-	// document, which takes no new text, read beside that lock, is refused (retiredWriteRefusal):
-	// its history is not replaced and no version is written.
+	loadedHead, validationErr := prepared.take(ledgerFrom(ctx))
+	// The owner's lock after the load, before the room lock the write below takes, as every writer
+	// that takes both does (lockDocumentRoom). Held, it also keeps the open asks the replacement must
+	// keep, and the approval request the version moves, from changing under this transaction. A
+	// retired document, which takes no new text, read beside that lock, is refused
+	// (retiredWriteRefusal): its history is not replaced and no version is written.
 	owner, open, err := lockArtifactOwner(ctx, tx, artifactID)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
@@ -343,14 +308,30 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 // the same close, and the reload reads the rebuilt document. An edit such a room takes from that
 // process's answer until the close is not stored.
 func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID string, open func(room string) bool, every bool) (string, error) {
-	if _, loaded := s.rebuilding.LoadOrStore(artifactID, struct{}{}); loaded {
-		return "", fmt.Errorf("%w: document %s is already being rebuilt", ErrDocumentLive, artifactID)
+	if err := s.markRebuilding(artifactID); err != nil {
+		return "", err
 	}
 	ledgerFrom(ctx).holdRebuild(artifactID)
+	return s.roomOpenForRebuild(ctx, tx, artifactID, open, every)
+}
+
+// markRebuilding marks artifactID as rebuilding in this process, so every load of its room here is
+// refused until the mark goes (refuseIfRebuilding), or refuses with ErrDocumentLive a document
+// another rebuild has marked, leaving that mark in place.
+func (s *Service) markRebuilding(artifactID string) error {
+	if _, loaded := s.rebuilding.LoadOrStore(artifactID, struct{}{}); loaded {
+		return fmt.Errorf("%w: document %s is already being rebuilt", ErrDocumentLive, artifactID)
+	}
+	return nil
+}
+
+// roomOpenForRebuild is holdRoomForRebuild's answer once the document is marked, the cause that a
+// room of it may be open or "" for none, read through q.
+func (s *Service) roomOpenForRebuild(ctx context.Context, q Queryer, artifactID string, open func(room string) bool, every bool) (string, error) {
 	if open(artifactID) {
 		return roomOpenHere, nil
 	}
-	answers, members, unanswered, err := s.roomQueries.askMembers(ctx, tx, artifactID, roomQueryHolds)
+	answers, members, unanswered, err := s.roomQueries.askMembers(ctx, q, artifactID, roomQueryHolds)
 	if err != nil {
 		return "", fmt.Errorf("%w: ask the other processes whether they hold the document: %v", ErrServiceUnavailable, err)
 	}
@@ -365,7 +346,7 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	if len(unanswered) > 0 {
 		return roomUnanswered, nil
 	}
-	live, err := processes.Live(ctx, tx)
+	live, err := processes.Live(ctx, q)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
 	}
@@ -378,6 +359,138 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 		return roomUnanswered, nil
 	}
 	return "", nil
+}
+
+// RebuildPreparation is what a person's rebuild of one document reads before it locks anything
+// (PrepareRebuild): the document marked as rebuilding in this process, the refusals of a room that
+// may serve it and of a history that loads, and the head and the load error the rebuild's
+// transaction then goes on from (RebuildDocument). The mark is the transaction's ledger's to end
+// once its rebuild takes the preparation, and Release ends it where no rebuild did.
+type RebuildPreparation struct {
+	service    *Service
+	artifactID string
+	head       persistence.Version
+	validation error
+
+	mu       sync.Mutex
+	adopted  bool
+	released bool
+}
+
+// PrepareRebuild is the refusals of a person's rebuild of artifactID up to the history that loads,
+// read through ctx's transaction where it joined one and the pool otherwise, with no lock taken:
+// a document another rebuild holds, a room that may serve it in this process (resident) or in
+// another that answers (holdRoomForRebuild's checks), and a history that loads, which is never
+// rebuilt. The head is read before the load, as Load reads it, so an append that lands between the
+// two leaves the head behind the history judged and the rebuild refused (RebuildTx) rather than let
+// through over a history nothing judged. A refusal leaves nothing marked but another rebuild's mark.
+func (s *Service) PrepareRebuild(ctx context.Context, artifactID string) (*RebuildPreparation, error) {
+	if err := s.markRebuilding(artifactID); err != nil {
+		return nil, err
+	}
+	prepared := &RebuildPreparation{service: s, artifactID: artifactID}
+	if err := prepared.read(ctx); err != nil {
+		s.rebuilding.Delete(artifactID)
+		return nil, err
+	}
+	return prepared, nil
+}
+
+// read makes the preparation's checks once the document is marked.
+func (p *RebuildPreparation) read(ctx context.Context) error {
+	s, artifactID, q := p.service, p.artifactID, p.service.queryFrom(ctx)
+	// A room still loading is not resident yet. It reads the same history the check below reads,
+	// so it can only fail on a history that cannot load, and its successor load is refused
+	// (markRebuilding). A load that starts after this check reads the history the rebuild has not
+	// yet replaced and fails on it, since it cannot load, or, once the rebuild commits, reads the
+	// rebuilt head: versions only increase, so its room holds the rebuilt update and none it would
+	// mistake for it. For the same reason a member that does not answer cannot be serving this
+	// history, so the check goes on past it.
+	cause, err := s.roomOpenForRebuild(ctx, q, artifactID, func(room string) bool { return s.srv.GetDoc(room) != nil }, false)
+	if err != nil {
+		return err
+	}
+	if cause != "" {
+		return liveRebuildRefusal(ctx, q, artifactID, cause, askAfterTwoMinutes)
+	}
+	// The head of the history the refusal below judges. RebuildTx replaces that history only
+	// while the head is still this one, and Load answers no head when it fails, which is the
+	// case this route exists for, so it is read here instead.
+	head, err := s.persistence.Head(ctx, artifactID)
+	if err != nil {
+		return fmt.Errorf("%w: read the document's head before rebuild: %v", ErrServiceUnavailable, err)
+	}
+	// The pre-load is only how a history that loads, which this refuses, is told from one that
+	// does not: the rebuild's source is the latest saved version or the supplied markdown, never
+	// the stored updates. So a load that fails because the history does not load is that same
+	// answer, and the rebuild goes on, as it does for a history that loads into nothing a reader
+	// can use. That is every ErrDocumentUnloadable: a state that does not decode, and one ygo
+	// refuses from its clocks, which will not even merge, so Load itself fails rather than
+	// returning an update validateUpdate can refuse (mergedThrough). The load error is then what
+	// the report names as the history's fault. Any other load failure is the store's, not the
+	// document's, and the caller may retry past it.
+	var validation error
+	loaded, err := s.persistence.Load(ctx, artifactID)
+	switch {
+	case errors.Is(err, ErrDocumentUnloadable):
+		validation = err
+	case err != nil:
+		return fmt.Errorf("%w: load document before rebuild: %v", ErrServiceUnavailable, err)
+	default:
+		validation = validateUpdate(loaded.Update, s.maxPendingItems)
+		head = loaded.Version
+	}
+	if validation == nil {
+		latest, err := savedVersionNumber(ctx, q, artifactID)
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("%w (document %s, latest saved version %d)", ErrDocumentLoads, artifactID, latest)
+	}
+	p.head, p.validation = head, validation
+	return nil
+}
+
+// Context is ctx carrying the preparation, for the rebuild's transaction (RebuildDocument).
+func (p *RebuildPreparation) Context(ctx context.Context) context.Context {
+	return context.WithValue(ctx, rebuildPreparationKey{}, p)
+}
+
+// take hands the document's rebuilding mark to ledger, which ends it when the transaction ends
+// (Ledger.holdRebuild), and answers the head and the load error the rebuild goes on from.
+func (p *RebuildPreparation) take(ledger *Ledger) (persistence.Version, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.adopted && !p.released {
+		p.adopted = true
+		ledger.holdRebuild(p.artifactID)
+	}
+	return p.head, p.validation
+}
+
+// Release ends the document's rebuilding mark where no rebuild's transaction took it, once.
+func (p *RebuildPreparation) Release() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.adopted || p.released {
+		return
+	}
+	p.released = true
+	p.service.rebuilding.Delete(p.artifactID)
+}
+
+type rebuildPreparationKey struct{}
+
+// rebuildPreparationFor is ctx's preparation of a rebuild of artifactID, nil where it carries none.
+func rebuildPreparationFor(ctx context.Context, artifactID string) *RebuildPreparation {
+	prepared, _ := ctx.Value(rebuildPreparationKey{}).(*RebuildPreparation)
+	if prepared == nil || prepared.artifactID != artifactID {
+		return nil
+	}
+	return prepared
 }
 
 // The shared causes of person-directed and automatic rebuild refusals, and the next steps of
@@ -398,11 +511,11 @@ const (
 
 // liveRebuildRefusal is every ErrDocumentLive refusal of a rebuild that names what a rebuild would
 // discard: why Dispatch refused (cause), the latest saved version a rebuild from it would go back
-// to, read on tx, and what the caller does next (next). One builder, so no refusal keeps advice
+// to, read in q, and what the caller does next (next). One builder, so no refusal keeps advice
 // another has dropped. The one ErrDocumentLive refusal it does not build is "already being
-// rebuilt" (holdRoomForRebuild), which says only that a rebuild is running and offers no repair.
-func liveRebuildRefusal(ctx context.Context, tx pgx.Tx, artifactID, cause, next string) error {
-	latest, err := savedVersionNumber(ctx, tx, artifactID)
+// rebuilt" (markRebuilding), which says only that a rebuild is running and offers no repair.
+func liveRebuildRefusal(ctx context.Context, q Queryer, artifactID, cause, next string) error {
+	latest, err := savedVersionNumber(ctx, q, artifactID)
 	if err != nil {
 		return err
 	}

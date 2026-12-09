@@ -829,6 +829,19 @@ func (s *server) beginCommentWrite(ctx context.Context, owner owner, anchorDocum
 	if anchorDocument != "" {
 		reservation = s.deps.Docs.ReserveLiveWrite(anchorDocument)
 	}
+	var tx pgx.Tx
+	// A panic below - of a hold's check, of the owner's read - gives back the transaction and the
+	// writer slot before it goes on up, as a refusal does, so neither outlives the request the
+	// server's handler recovers.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if tx != nil {
+				_ = tx.Rollback(ctx)
+			}
+			reservation.Release()
+			panic(recovered)
+		}
+	}()
 	tx, err := s.beginHolding(ctx, append([]store.HoldStep{owner.hold()}, reservation.Steps()...)...)
 	if err != nil {
 		reservation.Release()

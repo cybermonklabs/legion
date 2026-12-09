@@ -7,11 +7,12 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // --- POST /api/v1/issues/{key}/nodes/{id}/pointers ----------------------------------------------
@@ -143,25 +144,20 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
-	// An append and a retarget of a prevented_by take their owners first (lockReasoningOwners),
-	// so they hold them before the transaction begins.
-	var hold store.HoldStep
+	// An append and a retarget assert a prevented_by at to, and take its owners first
+	// (lockReasoningOwners), held before the transaction begins; a retraction asserts nothing.
+	var tx pgx.Tx
+	var err error
 	if input.Kind == graphstore.TuplePreventedBy && input.Action != pointerRetract {
-		hold = s.reasoningHold(ctx, key, []string{input.To})
+		tx, err = s.beginReasoningWrite(ctx, key, []string{input.To})
+	} else {
+		tx, err = s.beginHolding(ctx)
 	}
-	tx, err := s.beginHolding(ctx, hold)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	// An append and a retarget assert a prevented_by at to; a retraction asserts nothing.
-	if input.Kind == graphstore.TuplePreventedBy && input.Action != pointerRetract {
-		if err := lockReasoningOwners(ctx, tx, key, []string{input.To}); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

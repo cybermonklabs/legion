@@ -47,12 +47,26 @@ const sessionLockTryBound = `select set_config('lock_timeout', $1, true)`
 // context ended inside its statement has had its connection closed by pgx already, and the
 // session's end frees whatever it held.
 func WaitForSessionLock(ctx context.Context, conn *pgxpool.Conn, lock string, args ...any) (held bool, err error) {
+	return waitForSessionLockUntil(ctx, conn, time.Time{}, lock, args...)
+}
+
+// waitForSessionLockUntil is WaitForSessionLock, ending also at deadline where one is given: the
+// last try waits no longer than what is left before it, at least a millisecond, since a
+// lock_timeout of 0 waits for ever, and a try that ends at its lock_timeout at or past the
+// deadline answers that try's own error, having taken nothing.
+func waitForSessionLockUntil(ctx context.Context, conn *pgxpool.Conn, deadline time.Time, lock string, args ...any) (held bool, err error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
+		timeout := sessionLockTryTimeout
+		if !deadline.IsZero() {
+			if left := max(time.Until(deadline), time.Millisecond); left < SessionLockTry {
+				timeout = strconv.FormatInt(left.Milliseconds(), 10)
+			}
+		}
 		try := &pgx.Batch{}
-		try.Queue(sessionLockTryBound, sessionLockTryTimeout)
+		try.Queue(sessionLockTryBound, timeout)
 		try.Queue(lock, args...)
 		err := conn.SendBatch(ctx, try).Close()
 		if err == nil {
@@ -63,6 +77,9 @@ func WaitForSessionLock(ctx context.Context, conn *pgxpool.Conn, lock string, ar
 		}
 		if !isLockNotAvailable(err) {
 			return true, err
+		}
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			return false, err
 		}
 	}
 }

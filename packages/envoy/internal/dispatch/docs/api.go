@@ -21,6 +21,10 @@ type API interface {
 	ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error)
 	IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error)
 	RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor) (RebuildReport, VersionResult, error)
+	// PrepareRebuild makes the refusals of a person's rebuild that take no lock - a document
+	// being rebuilt, a room that may serve it, a history that loads - before the rebuild's
+	// transaction begins, so the rebuild waits for the document's owner only after them.
+	PrepareRebuild(ctx context.Context, artifactID string) (*RebuildPreparation, error)
 	InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error
 	InjectUnknownElementForTest(ctx context.Context, artifactID string) error
 	InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error

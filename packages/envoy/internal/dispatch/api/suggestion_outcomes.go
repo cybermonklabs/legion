@@ -359,9 +359,20 @@ func judgeSuggestionPageInTransaction(ctx context.Context, pool *store.Pool, saf
 // RunSuggestionOutcomeSweep).
 func judgeSuggestionPage(ctx context.Context, tx pgx.Tx, safe int64, page int, settle time.Duration) (full bool, settlesIn time.Duration, err error) {
 	var cursor *int64
-	if err := tx.QueryRow(ctx, `select event_id from suggestion_outcome_cursor for update skip locked`).Scan(&cursor); errors.Is(err, pgx.ErrNoRows) {
-		return false, 0, errSuggestionCursorHeld
-	} else if err != nil {
+	err = tx.QueryRow(ctx, `select event_id from suggestion_outcome_cursor for update skip locked`).Scan(&cursor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// No row is a row another page holds, or no row at all, which a plain read, waiting on no
+		// row lock, tells apart: the row is there from migration 0154 on, and a pass that finds it
+		// missing fails as it did before the take skipped held rows, and the loop logs it.
+		var stands bool
+		if err := tx.QueryRow(ctx, `select exists (select from suggestion_outcome_cursor)`).Scan(&stands); err != nil {
+			return false, 0, fmt.Errorf("read whether the suggestion outcome cursor stands: %w", err)
+		}
+		if stands {
+			return false, 0, errSuggestionCursorHeld
+		}
+	}
+	if err != nil {
 		return false, 0, fmt.Errorf("read the suggestion outcome cursor: %w", err)
 	}
 	if cursor == nil {

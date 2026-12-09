@@ -339,19 +339,25 @@ func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
 
 // settlementHold is the locks a settlement of room takes first, held before its transaction
 // begins: the document owner's lock (artifactOwnerHold), and then the document's room
-// (lockSettlementCursor), which a settlement during Shutdown waits for only inside, at most 100 ms.
-// A document the read does not find takes no hold, and the transaction's own read stops short as
-// before.
+// (lockSettlementCursor). A settlement during Shutdown waits for the room only inside, at most
+// 100 ms, and whether Shutdown has begun is read once the owner is held, where
+// lockSettlementCursor reads it: a Shutdown that begins while the hold waits for the owner ends the
+// hold there (store.ErrHoldEnds), and the transaction takes the room under that bound. A document
+// the read does not find takes no hold, and the transaction's own read stops short as before.
 func (s *Service) settlementHold(ctx context.Context, room string) []store.HoldStep {
 	owner, ok := s.artifactOwnerHold(ctx, room)
 	if !ok {
 		return nil
 	}
-	steps := []store.HoldStep{owner}
-	if !s.shuttingDown(room) {
-		steps = append(steps, store.HoldKeys(store.RoomKey(room)))
+	return []store.HoldStep{
+		owner.Then(func(context.Context, store.Queryer) error {
+			if s.shuttingDown(room) {
+				return store.ErrHoldEnds
+			}
+			return nil
+		}),
+		store.HoldKeys(store.RoomKey(room)),
 	}
-	return steps
 }
 
 // artifactOwnerHold is the hold of the owner lock lockArtifactOwner takes for the document

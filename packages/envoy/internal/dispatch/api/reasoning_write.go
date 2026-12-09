@@ -134,7 +134,8 @@ func readCheckOwners(ctx context.Context, q queryer, documents []string, add fun
 // reasoningHold is the hold of the owners lockReasoningOwners takes for a write of issue that
 // asserts checks, read on the pool before the write's transaction begins as that lock reads them:
 // no write moves a document to another owner (project_scope.go). A read that fails holds nothing,
-// and the transaction takes the owners itself.
+// and the transaction takes the owners itself. A document created between this read and the
+// transaction's is an owner the hold misses, which beginReasoningWrite reads again.
 func (s *server) reasoningHold(ctx context.Context, issue string, checks []string) store.HoldStep {
 	owners := []store.Owner{store.IssueOwner(issue)}
 	if documents := checkDocuments(checks); len(documents) > 0 {
@@ -153,6 +154,19 @@ func (s *server) reasoningHold(ctx context.Context, issue string, checks []strin
 		}
 	}
 	return store.HoldOwners(owners...)
+}
+
+// beginReasoningWrite begins the transaction of a write of issue that asserts checks and takes its
+// first locks in it, lockReasoningOwners, held before it begins (reasoningHold). Where the
+// transaction's own read of the checks' documents finds an owner the hold's read did not, the
+// transaction rolls back and the hold is read and taken again (store.Pool.BeginHoldingAndLock), so
+// the write answers as one that took its owners inside its transaction.
+func (s *server) beginReasoningWrite(ctx context.Context, issue string, checks []string) (pgx.Tx, error) {
+	return s.beginHoldingAndLock(ctx,
+		func(ctx context.Context) []store.HoldStep {
+			return []store.HoldStep{s.reasoningHold(ctx, issue, checks)}
+		},
+		func(ctx context.Context, tx pgx.Tx) error { return lockReasoningOwners(ctx, tx, issue, checks) })
 }
 
 // writeReasoningNodes is the one write path of the lenses, the findings, the risks and the

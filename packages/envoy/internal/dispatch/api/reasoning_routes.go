@@ -661,22 +661,18 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	// A risk that asserts a prevented_by takes its owners first (lockReasoningOwners), and one
 	// that asserts none the issue's after plain reads of its lens (lockIssueOwner), so either holds
 	// them before its transaction begins.
-	hold := issueOwner(key).hold()
+	var tx pgx.Tx
+	var err error
 	if input.PreventedBy != nil {
-		hold = s.reasoningHold(ctx, key, []string{*input.PreventedBy})
+		tx, err = s.beginReasoningWrite(ctx, key, []string{*input.PreventedBy})
+	} else {
+		tx, err = s.beginHolding(ctx, issueOwner(key).hold())
 	}
-	tx, err := s.beginHolding(ctx, hold)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	if input.PreventedBy != nil {
-		if err := lockReasoningOwners(ctx, tx, key, []string{*input.PreventedBy}); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

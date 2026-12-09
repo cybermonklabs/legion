@@ -10,8 +10,10 @@ import (
 
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -233,4 +235,62 @@ func appendWaiters(service *Service, room string) int {
 	}
 	defer service.unlockState(room, state)
 	return state.appendWaiters
+}
+
+// A settlement that waits for its document's owner before its transaction begins while Shutdown
+// begins reads that Shutdown has begun once it holds the owner (settlementHold), and takes the
+// document's room inside its transaction under the shutdown's 100 ms bound, as one that held the
+// owner before Shutdown began does, rather than waiting for the room outside it: with the room
+// held elsewhere it gives up, and Shutdown returns well within the deadline it is given. The
+// settlement is a timer's (SettleNow), queued on the owner a second process's transaction holds,
+// and Shutdown begins before that transaction lets the owner go.
+func TestASettlementWaitingForItsOwnerWhenShutdownBeginsTakesTheRoomUnderTheBound(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	tracer := &statementTracer{}
+	traced := storetest.TracedStore(t, database, tracer)
+	observer := storetest.SecondProcess(t, database)
+	artifactID := createDocument(t, database, "before")
+	service := newShutdownTestServiceOn(t, traced, nil, clock.Real(), nil)
+	seedServiceText(t, service, artifactID, "before")
+	settleCurrentGeneration(t, service, artifactID)
+	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
+	waitForSettlementOwed(t, service, artifactID)
+	waitForLandedAppends(t, service, artifactID)
+
+	ctx := context.Background()
+	owner, err := observer.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the owner's holder: %v", err)
+	}
+	defer owner.Rollback(ctx)
+	if err := store.LockOwner(ctx, owner, store.IssueOwner("DOC-1")); err != nil {
+		t.Fatalf("hold the document's owner: %v", err)
+	}
+	unlock := holdDocumentLock(t, observer, artifactID)
+	since := tracer.mark()
+	service.SettleNow(artifactID)
+	storetest.WaitForLockWaiters(t, owner, 1)
+
+	stopping, cancel := context.WithTimeout(testwait.Context(t), 30*time.Second)
+	defer cancel()
+	shutdown := make(chan error, 1)
+	go func() { shutdown <- service.Shutdown(stopping) }()
+	testwait.Until(t, "Shutdown to begin on the document's room", func() (bool, bool) {
+		begun := service.shuttingDown(artifactID)
+		return begun, begun
+	})
+	if err := owner.Rollback(ctx); err != nil {
+		t.Fatalf("let the document's owner go: %v", err)
+	}
+	if err := testwait.Receive(t, "Shutdown to return while the room is held elsewhere", shutdown); err != nil {
+		t.Errorf("Shutdown with the document's room held elsewhere: %v", err)
+	}
+	unlock()
+	if !tracer.lockWaitsUnder(artifactID, "100ms", since) {
+		t.Errorf("no settlement took the document's room inside a pipeline that sets lock_timeout to 100ms first")
+	}
+	if owed, err := settlementPending(context.Background(), observer.Pool, artifactID); err != nil || !owed {
+		t.Errorf("the document owes no settlement (%v) after settlements that could not take its room, want it left to resume", err)
+	}
 }

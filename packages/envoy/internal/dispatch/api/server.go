@@ -2760,6 +2760,18 @@ func (s *server) beginHolding(ctx context.Context, steps ...store.HoldStep) (pgx
 	return tx, nil
 }
 
+// beginHoldingAndLock begins a transaction holding the steps hold reads and runs lock in it, the
+// transaction's own first lock calls, reading and taking the hold again where the owners lock reads
+// changed after the hold's read (store.Pool.BeginHoldingAndLock). lock's own errors come back as
+// they are, for the route to answer as it did.
+func (s *server) beginHoldingAndLock(ctx context.Context, hold func(context.Context) []store.HoldStep, lock func(context.Context, pgx.Tx) error) (pgx.Tx, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return nil, err
+	}
+	return pool.BeginHoldingAndLock(ctx, pgx.TxOptions{}, hold, lock)
+}
+
 // readyPool is the pool a route reads through before it opens its transaction, with the
 // refusal begin would make when there is no database.
 func (s *server) readyPool() (*store.Pool, error) {

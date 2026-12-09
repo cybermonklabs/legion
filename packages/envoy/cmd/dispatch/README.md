@@ -2697,9 +2697,14 @@ Only a test process given `DISPATCH_TEST_POOL_BUDGET`, which is refused without 
 
 **Session-lock tries and boot publishing limit transaction work.**
 Document snapshot, prune and delete writers, waiting compactions and the decisions step wait for their session-level advisory locks in tries of at most 2 seconds (`store.WaitForSessionLock`, `store.SessionLockTry`), each an implicit transaction of its own before the writer begins its work transaction.
-A request or background write whose transaction's first locks are owner locks, a document's room lock, or another advisory lock it takes first waits for them the same way before it begins (`store.Pool.BeginHolding`): on the connection that then runs the transaction, in the order the transaction takes them, which takes each again at its start and gives the session hold back, so the transaction holds what it held before and waits for none of those locks.
-A live document write holds the owner, makes the flush of the other processes' rooms, takes the writer slot and then holds the room before its transaction begins (`docs.LiveWriteReservation`).
+A request or background write whose transaction's first locks are owner locks, a document's room lock, or another advisory lock it takes first waits for them the same way before it begins (`store.Pool.BeginHolding`): on the connection that then runs the transaction, in the order the transaction takes them, which takes each again at its start and gives the session hold back, so the transaction waits for none of those locks and holds them from its start to its end.
+A live document write holds the owner, makes the flush of the other processes' rooms, takes the writer slot and then holds the room before its transaction begins (`docs.LiveWriteReservation`): its transaction holds the room from its start, where it held it from its first write's read of the document before, and the slot from before it began, and a read the transaction makes of the document before its first write waits on no writer for that slot, which is its own.
+A slot so taken moves nothing of the room's - its generation, its armed settlement - until the transaction's first write to the document, so a request refused before that write leaves the room as it stood.
+A rebuild makes its refusals that take no lock, among them the load of the document's history, before it waits for the document's owner (`docs.Service.PrepareRebuild`), as it took the owner only after that load before.
+A document removal waits for the document's room after the issue's owner for at most 5 seconds and then answers as a lock wait of 5 seconds inside its transaction does, 500 `INTERNAL`; a removal of a closed issue's document, or of one its row refuses, takes no wait for the room.
+A settlement reads whether Shutdown has begun once it holds the document's owner, and then takes the room inside its transaction under Shutdown's 100 ms bound.
 A hold reads what it needs on the pool before it waits, such as the issue of a comment or a status change's parent, and the transaction reads it again under the locks; a status change whose parent moved between the two holds again for the new parent, and one whose parent moved at both holds answers 409 `PARENT_CONTENDED` as before.
+A write whose own read then finds an owner the hold's read missed - a document or a message written between the two reads - rolls back and holds again, three times in all (`store.Pool.BeginHoldingAndLock`).
 A writer whose owners another build in the fleet still makes it take as rows waits for those rows inside its transaction as before.
 A boot's dashboard publish (`dashboard.Publish`) holds the dashboard assets' advisory lock shared on its connection's session for its whole length, and a prune (`dashboard.Prune`) holds it exclusive the same way, each taken in those tries.
 The publish reads each file with no transaction open and writes a first build's files in transactions of at most a mebibyte each, except that a larger file occupies one transaction of its own.
@@ -3017,7 +3022,8 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   A failed pass is retried a minute later.
   Like the embedding queue, it takes no lease:
   the cursor row each page holds is what serialises two processes woken by one commit, the first pass included, since the row is there from `0154` with a null `event_id`.
-  The second process's page finds the row held (`skip locked`) and waits for nothing: its pass asks for another after the loop's gap, which reads the cursor the first advanced, so it judges what the first did not rather than the same page twice.
+  The second process's page finds the row held (`skip locked`) and waits for nothing: its pass asks for another after the loop's gap, which reads the cursor the first advanced, so it judges what the first did not rather than the same page twice, and the work it left is judged at that next pass, at most the loop's gap (60 s) later.
+  A page that finds no cursor row at all fails, and the loop logs it, as it did before the page skipped a held row.
   A build before this one takes the row with a plain `for update` and waits for the page that holds it.
 
 - The delivery settings both GitHub intakes route by are one cache per process (`delivery.SettingsCache`), read at start and again when `delivery_settings` changes:

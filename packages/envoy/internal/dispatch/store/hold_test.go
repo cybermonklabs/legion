@@ -738,3 +738,130 @@ func TestHeldAndUnheldWritersOfOneOwnerSetNeverDeadlock(t *testing.T) {
 		t.Errorf("a writer failed: %v", err)
 	}
 }
+
+// settledHolds waits until s's database holds no advisory lock but those of holders and the pool's
+// acquired connections are back at acquired, and fails t where ctx still carries its hold mark.
+func settledHolds(t *testing.T, s *Store, ctx context.Context, acquired int32, holders ...uint32) {
+	t.Helper()
+	testwait.Until(t, "no advisory lock but the holders', and the pool's connections back", func() (string, bool) {
+		locks, conns := advisoryLocksBesides(t, s, holders...), s.Pool.Stat().AcquiredConns()
+		return fmt.Sprintf("%d advisory locks, %d acquired connections (want %d)", locks, conns, acquired), locks == 0 && conns == acquired
+	})
+	if HoldsPooledConnection(ctx) {
+		t.Errorf("the context still holds its hold mark")
+	}
+}
+
+// A check of a hold that panics, once the hold holds its owner, raises the panic again to the
+// caller, as the server's handler recovers it, and leaves no advisory lock, no acquired connection
+// and no hold mark behind.
+func TestAPanicInAHoldsCheckFreesItsConnectionAndItsLocks(t *testing.T) {
+	t.Parallel()
+	s, owner := heldStore(t)
+	acquired := s.Pool.Stat().AcquiredConns()
+	ctx := WithTransactionTracking(context.Background())
+	recovered := func() (recovered any) {
+		defer func() { recovered = recover() }()
+		tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldOwners(owner).Then(func(context.Context, Queryer) error {
+			panic("the check panics")
+		}))
+		if err == nil {
+			_ = tx.Rollback(ctx)
+		}
+		return nil
+	}()
+	if recovered != "the check panics" {
+		t.Fatalf("the hold answered the panic %v, want the check's own raised again", recovered)
+	}
+	settledHolds(t, s, ctx, acquired)
+}
+
+// A step held Within a budget ends once the budget is spent, over several tries, with the error a
+// statement under a lock_timeout of that budget ends with (SQLSTATE 55P03), and leaves no lock and
+// no acquired connection behind: the first try waits SessionLockTry, and the last only what is left
+// of the budget.
+func TestAHoldStepWithinABudgetEndsAsALockTimeoutDoes(t *testing.T) {
+	t.Parallel()
+	s, owner := heldStore(t)
+	acquired := s.Pool.Stat().AcquiredConns()
+	ctx := context.Background()
+	holder := connectApart(t, s)
+	held, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	defer held.Rollback(ctx)
+	if _, err := held.Exec(ctx, ownerLock, OwnerLockNamespace, owner.LockKey()); err != nil {
+		t.Fatalf("hold the owner: %v", err)
+	}
+	const budget = SessionLockTry + 200*time.Millisecond
+	waiting := WithTransactionTracking(ctx)
+	started := time.Now()
+	tx, err := s.Pool.BeginHolding(waiting, pgx.TxOptions{}, HoldOwners(owner).Within(budget))
+	waited := time.Since(started)
+	if err == nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("the hold behind a holder that never lets go began its transaction")
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+		t.Fatalf("the hold answered %v, want the lock_timeout error (55P03)", err)
+	}
+	t.Logf("waited %v of a budget of %v", waited, budget)
+	if waited < budget {
+		t.Errorf("the hold ended after %v, want at least its budget, %v", waited, budget)
+	}
+	if waited >= budget+SessionLockTry {
+		t.Errorf("the hold ended after %v, want its last try no longer than what was left of its budget %v", waited, budget)
+	}
+	settledHolds(t, s, waiting, acquired, holder.PgConn().PID())
+}
+
+// BeginHoldingAndLock reads its hold again where the transaction's own first lock call names an
+// owner the hold's read missed (ErrHoldIncomplete): the second read covers it, and the transaction
+// begins and commits. A hold no read makes whole is refused after HoldAttempts reads. Neither
+// leaves a lock, an acquired connection or a hold mark behind.
+func TestAHoldItsTransactionsLockFindsIncompleteIsReadAndTakenAgain(t *testing.T) {
+	t.Parallel()
+	s, _ := heldStore(t)
+	acquired := s.Pool.Stat().AcquiredConns()
+	a, b := IssueOwner("HLD-1"), IssueOwner("HLD-2")
+	lock := func(ctx context.Context, tx pgx.Tx) error { return LockOwners(ctx, tx, a, b) }
+
+	t.Run("an owner the first read missed", func(t *testing.T) {
+		ctx := WithTransactionTracking(context.Background())
+		reads := 0
+		tx, err := s.Pool.BeginHoldingAndLock(ctx, pgx.TxOptions{}, func(context.Context) []HoldStep {
+			reads++
+			if reads == 1 {
+				return []HoldStep{HoldOwners(a)}
+			}
+			return []HoldStep{HoldOwners(a, b)}
+		}, lock)
+		if err != nil {
+			t.Fatalf("begin holding and lock: %v", err)
+		}
+		if reads != 2 {
+			t.Errorf("the hold was read %d times, want twice", reads)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+		settledHolds(t, s, ctx, acquired)
+	})
+	t.Run("a hold no read makes whole", func(t *testing.T) {
+		ctx := WithTransactionTracking(context.Background())
+		reads := 0
+		_, err := s.Pool.BeginHoldingAndLock(ctx, pgx.TxOptions{}, func(context.Context) []HoldStep {
+			reads++
+			return []HoldStep{HoldOwners(a)}
+		}, lock)
+		if !errors.Is(err, ErrHoldIncomplete) {
+			t.Errorf("the hold no read makes whole answered %v, want ErrHoldIncomplete", err)
+		}
+		if reads != HoldAttempts {
+			t.Errorf("the hold was read %d times, want %d", reads, HoldAttempts)
+		}
+		settledHolds(t, s, ctx, acquired)
+	})
+}
