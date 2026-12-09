@@ -106,15 +106,15 @@ jobs:
       # needs: api.github.com, a host of the old route, must be refused, and registry.npmjs.org,
       # the host a frozen install of this repository still fetches every package from, must be
       # answered. A proxy that refused everything would make the installs' silence about GitHub
-      # mean nothing. Both probes run through the same proxy variables the installs use, and each
-      # prints the proxy's own log line for it. The log is emptied at the end, so the counts the
-      # report step reads are the installs' alone.
+      # mean nothing. Both probes run through the same proxy variables the installs use, with the
+      # bypass cleared as the installs clear it, and each prints the proxy's own log line for it.
+      # The step then prints the pair of statuses it measured and empties the log, so the counts
+      # the report step reads are the installs' alone.
       #
       # Neither request is a download: each reads whether the proxy is in the path, and brings
       # no tool, no toolchain and no dependency into the job. So neither retries, and each is
-      # written the way .github/scripts/download-retry-proof.sh's through_proxy writes a probe —
-      # its error silenced and its status consumed into the reading — which is the shape
-      # check-download-retry.sh reads as a probe rather than as a fetch. A retry here would
+      # written the way .github/scripts/download-retry-proof.sh's through_proxy writes a probe:
+      # its error silenced and its status consumed into the reading. A retry here would
       # prove less, not more: the first request must be refused, so five attempts would spend
       # 150 s of sleeps re-reading the refusal the first one already gave, and the second is a
       # control the two installs below put to the registry again a moment later, where the
@@ -125,10 +125,16 @@ jobs:
         # are the same key written twice and it refuses the whole workflow file, with no job run
         # and no annotation on the pull request. The lowercase pair is the one both readers here
         # honour: curl reads `http_proxy` only in lowercase, and Bun reads either spelling.
+        # Both readers also honour a bypass in either spelling, `no_proxy` or `NO_PROXY`, and a
+        # `*` in either sends every host past the proxy, where no request meets the fault or
+        # writes the log line this job reads. The same folding leaves an `env:` block room for one
+        # spelling only, so this step and the two installs unset both in their own shell before
+        # any client runs.
         env:
           http_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
           https_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
         run: |
+          unset NO_PROXY no_proxy
           log="$RUNNER_TEMP/ci-fault-proxy.log"
           # `%{http_code}` is 000 when nothing answered at all, which is what a refused tunnel
           # reads as. Measured on curl 8.14.1 against this proxy in --mode fail: the faulted
@@ -145,6 +151,7 @@ jobs:
             exit 1
           fi
           grep -F 'ci-fault-proxy: pass CONNECT registry.npmjs.org:443' "$log"
+          echo "the probe pair: https://api.github.com/meta read ${faulted:-000} (refused), https://registry.npmjs.org/ read $passed (answered)"
           : > "$log"
 
       # A runner is cold by nature: it has no Bun install cache and no node_modules, and
@@ -168,6 +175,7 @@ jobs:
           http_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
           https_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
         run: |
+          unset NO_PROXY no_proxy # the bypass, cleared as the probe step clears it and for its reason
           . .github/scripts/ci-retry.sh
           retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
 
@@ -184,6 +192,7 @@ jobs:
           http_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
           https_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
         run: |
+          unset NO_PROXY no_proxy # the bypass, cleared as the probe step clears it and for its reason
           . .github/scripts/ci-retry.sh
           retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
 
