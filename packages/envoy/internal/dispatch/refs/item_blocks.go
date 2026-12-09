@@ -815,16 +815,17 @@ func itemWindowBlocks(blocks []itemblocks.Block, ids []string) []itemblocks.Wind
 // read (20261107194001.up.sql, "Rolling deploy").
 const itemBlockState = `coalesce(s.body_sha256, '')`
 
-// clearItemWindowsOwed is the query the one write of an item's windows runs for its stamp: it
+// clearItemWindowsOwed is the state the one write of an item's windows stamps and clears: it
 // keeps the state the item's state row already holds, which is the state the blocks those
 // windows cover are indexed at, and clears windows_owed_at. It is an update rather than a read
 // so that clearing that marker and writing the windows it stands for are one statement, which
 // is the whole of the marker's rule (ItemsOwedWindows).
 func clearItemWindowsOwed(tables itemTables, itemID string) blockState {
 	return blockState{
-		query: `update ` + tables.state + ` s set windows_owed_at = null
-		        where s.` + tables.item + ` = $5::uuid returning ` + itemBlockState + ` as block_state`,
-		args: []any{itemID},
+		table: tables.state + ` s`,
+		where: `s.` + tables.item + ` = $6::uuid`,
+		value: itemBlockState,
+		args:  []any{itemID},
 	}
 }
 
@@ -1304,10 +1305,11 @@ func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string)
 }
 
 // WriteItemWindows writes the windows of comment, message or ask itemID's blocks, and nothing
-// else, in the caller's transaction: it is to an item what WriteDocumentWindows is to a
-// document. Two callers run it: the block-index tick's window arm, for an item whose text was
-// written, and the seed, which writes each item's windows with the item (cmd/dispatch-seed). It
-// takes the item's owner lock, the lock every writer of the item takes (LockItemOwner), reads
+// else, in the caller's transaction and in one unbounded statement: it is to an item what
+// WriteDocumentWindows is to a document. The seed runs it, writing each item's windows with the
+// item (cmd/dispatch-seed), where no window yet holds a vector; the server's window arm writes
+// the same windows split into bounded statements instead (docs.windowItem, WriteItemWindowSet).
+// It takes the item's owner lock, the lock every writer of the item takes (LockItemOwner), reads
 // under it the text the item's blocks were split from - its stored body and its issue's title
 // in one statement, or an ask's parts (AskParts, itemWindowText) - pairs it with the item's
 // current block rows, and sends the one statement that writes the windows under those ids,
@@ -1316,11 +1318,11 @@ func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string)
 // reference: the index of this item's blocks stands, and only its windows are missing, so
 // everything it reads is read before it holds a transaction id.
 //
-// It is the one writer of an item's windows, and the delete of a post is the one other remover
-// of them (TombstoneItem). An index of the item's blocks records the blocks and leaves the
-// windows that stand for them to this arm (ItemIndexing.Queue), so every set of windows an item
-// holds was written here: with the item for a seeded one, and one reconciliation tick behind the
-// write of its text otherwise.
+// It and the window arm are the writers of an item's windows, and the delete of a post is the
+// one other remover of them (TombstoneItem). An index of the item's blocks records the blocks
+// and leaves the windows that stand for them to that arm (ItemIndexing.Queue), so every set of
+// windows an item holds was written with the item for a seeded one, and one reconciliation tick
+// behind the write of its text otherwise.
 //
 // It reports whether it wrote them. An item gone since it was listed is no longer anyone's to
 // window. An item whose stored text no longer splits into the blocks the index holds - a parser
@@ -1329,27 +1331,113 @@ func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string)
 // hold, so it is marked owed a block index instead (markItemBlocksOwed) and the next tick's
 // owed arm indexes it whole, windows included.
 func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string) (bool, error) {
-	tables, err := kind.tables()
-	if err != nil {
-		return false, err
-	}
 	found, err := LockItemOwner(ctx, tx, kind, itemID)
 	if err != nil || !found {
 		return false, err
 	}
-	blocks, windowContext, found, err := itemWindowText(ctx, tx, kind, tables, itemID)
+	windows, found, aligned, err := ReadItemWindows(ctx, tx, kind, itemID)
 	if err != nil || !found {
 		return false, err
 	}
-	ids, aligned, err := currentItemBlockIDs(ctx, tx, kind, tables, itemID, blocks)
-	if err != nil {
-		return false, err
-	}
+	tables, _ := kind.tables()
 	if !aligned {
 		return false, markItemBlocksOwed(ctx, tx, kind, tables, itemID)
 	}
-	return true, writeWindows(ctx, tx, kind.WindowKind(), kind.WindowOwnerKey(itemID),
-		itemblocks.Windows(windowContext, itemWindowBlocks(blocks, ids)), clearItemWindowsOwed(tables, itemID))
+	return writeWindows(ctx, tx, kind.WindowKind(), kind.WindowOwnerKey(itemID), windows,
+		clearItemWindowsOwed(tables, itemID), unboundedWindowRows)
+}
+
+// ReadItemWindows prepares an item's windows without writing or taking a lock. found says the
+// item exists and aligned says its current text pairs with its indexed blocks. A split writer
+// re-checks all these inputs under the owner lock with CheckItemWindows before each write.
+func ReadItemWindows(ctx context.Context, q Queryer, kind ItemKind, itemID string) ([]itemblocks.Window, bool, bool, error) {
+	tables, err := kind.tables()
+	if err != nil {
+		return nil, false, false, err
+	}
+	blocks, windowContext, found, err := itemWindowText(ctx, q, kind, tables, itemID)
+	if err != nil || !found {
+		return nil, found, false, err
+	}
+	ids, aligned, err := currentItemBlockIDs(ctx, q, kind, tables, itemID, blocks)
+	if err != nil || !aligned {
+		return nil, true, false, err
+	}
+	return itemblocks.Windows(windowContext, itemWindowBlocks(blocks, ids)), true, true, nil
+}
+
+// ItemWindowSource is the stored input token for a split window write. The item row version
+// covers its body or ask parts, the state row version covers every block-index write, and the
+// context covers a comment's or message's issue title. It is read before the separate text and
+// block reads, so any write between their snapshots makes CheckItemWindows stop.
+type ItemWindowSource struct {
+	itemRow, blocksRow, context string
+}
+
+func ReadItemWindowSource(ctx context.Context, q Queryer, kind ItemKind, itemID string) (ItemWindowSource, bool, error) {
+	tables, err := kind.tables()
+	if err != nil {
+		return ItemWindowSource{}, false, err
+	}
+	windowContext := "coalesce(i.title, '')"
+	if kind == ItemAsk {
+		windowContext = "''::text"
+	}
+	var source ItemWindowSource
+	err = q.QueryRow(ctx, `
+		select t.xmin::text, coalesce(s.xmin::text, ''), `+windowContext+`
+		from `+tables.items+` t
+		left join `+tables.state+` s on s.`+tables.item+` = t.id
+		left join issues i on i.key = t.issue_key
+		where t.id = $1::uuid
+	`, itemID).Scan(&source.itemRow, &source.blocksRow, &source.context)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return source, false, nil
+	}
+	if err != nil {
+		return source, false, fmt.Errorf("read the window source of %s %s: %w", kind, itemID, err)
+	}
+	return source, true, nil
+}
+
+// CheckItemWindows takes the item's owner lock and re-checks the input token read before its
+// windows were prepared. A changed or removed item stops the split write, leaving it owed.
+// aligned says the preparatory text paired with its indexed blocks; if not, a still-current
+// source is marked owed a block index, as WriteItemWindows marks it. The caller commits that
+// mark even when this returns false.
+func CheckItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string, expected ItemWindowSource, aligned bool) (bool, error) {
+	found, err := LockItemOwner(ctx, tx, kind, itemID)
+	if err != nil || !found {
+		return false, err
+	}
+	source, found, err := ReadItemWindowSource(ctx, tx, kind, itemID)
+	if err != nil || !found || source != expected {
+		return false, err
+	}
+	if !aligned {
+		tables, _ := kind.tables()
+		return false, markItemBlocksOwed(ctx, tx, kind, tables, itemID)
+	}
+	return true, nil
+}
+
+// WriteItemWindowSet is the window arm's last statement for an item, with the bound
+// WriteDocumentWindowSet takes: it writes windows as the item's whole set and clears the marker
+// that listed it, or, past WindowStatementInserts HNSW inserts, writes nothing and answers false.
+// The caller holds the item's owner lock, where the item has one, and has checked that windows
+// still stand for source (CheckItemWindows). The state update also fences against source's
+// block-state row version: even an ownerless direct message can have its blocks repaired by a
+// concurrent reply. A moved state returns false without enqueuing, dropping, stamping or clearing.
+func WriteItemWindowSet(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string, windows []itemblocks.Window, source ItemWindowSource) (bool, error) {
+	tables, err := kind.tables()
+	if err != nil {
+		return false, err
+	}
+	state := clearItemWindowsOwed(tables, itemID)
+	state.where += ` and s.xmin::text = $7::text`
+	state.args = append(state.args, source.blocksRow)
+	state.required = true
+	return writeWindows(ctx, tx, kind.WindowKind(), kind.WindowOwnerKey(itemID), windows, state, boundedWindowRows(kind.WindowKind()))
 }
 
 // itemWindowText is the blocks the item's stored text splits into, in order, and the context
@@ -1377,16 +1465,16 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 // TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites); the census beside it
 // names every writer of the row and reads no lock. A new writer of the row takes that lock, or
 // the text read here can move under the windows written from it.
-func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Block, string, bool, error) {
+func itemWindowText(ctx context.Context, q Queryer, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Block, string, bool, error) {
 	if kind == ItemAsk {
-		ask, _, found, err := askForParts(ctx, tx, itemID)
+		ask, _, found, err := askForParts(ctx, q, itemID)
 		if err != nil || !found {
 			return nil, "", false, err
 		}
 		return AskParts(ask), ask.Question, true, nil
 	}
 	var body, title string
-	switch err := tx.QueryRow(ctx, `
+	switch err := q.QueryRow(ctx, `
 		select t.body, coalesce(i.title, '') from `+tables.items+` t
 		left join issues i on i.key = t.issue_key
 		where t.id = $1::uuid
@@ -1404,8 +1492,8 @@ func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTa
 // body order, one for each block, each standing at that block's identity hash. aligned is false
 // where they do not pair - another count of blocks, or a block whose hash moved - which says the
 // rows were written from another reading of the text than this one.
-func currentItemBlockIDs(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string, blocks []itemblocks.Block) ([]string, bool, error) {
-	stored, _, err := storedItemBlocks(ctx, tx, kind, tables, itemID)
+func currentItemBlockIDs(ctx context.Context, q Queryer, kind ItemKind, tables itemTables, itemID string, blocks []itemblocks.Block) ([]string, bool, error) {
+	stored, _, err := storedItemBlocks(ctx, q, kind, tables, itemID)
 	if err != nil {
 		return nil, false, err
 	}

@@ -651,6 +651,34 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 			return 0
 		})
 	}
+	var windowID, windowTitle string
+	if err := q.QueryRow(ctx, `select id from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1 limit 1`, notes).Scan(&windowID); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.QueryRow(ctx, `select name from artifacts where id = $1`, notes).Scan(&windowTitle); err != nil {
+		t.Fatal(err)
+	}
+	requireWriteKept(t, database, "a vector retained by a split window prewrite", func(tx pgx.Tx) int64 {
+		embedRowAs(t, tx, refs.DocumentWindowKind, windowID, configuredIdentity)
+		return 0
+	})
+	requireWriteKept(t, database, "a split window prewrite (refs.WriteChangedWindows)", func(tx pgx.Tx) int64 {
+		windows, err := refs.ChangedEmbeddedWindows(ctx, tx, refs.DocumentWindowKind, notes,
+			refs.DocumentWindows(windowTitle, twoSections, twoSectionsBlocks))
+		if err != nil || len(windows) != 1 {
+			t.Fatalf("changed embedded windows = %d, %v; want one", len(windows), err)
+		}
+		if err := refs.WriteChangedWindows(ctx, tx, refs.DocumentWindowKind, notes, windows); err != nil {
+			t.Fatal(err)
+		}
+		return 0
+	})
+	requireWriteKept(t, database, "the final statement of a split window write", func(tx pgx.Tx) int64 {
+		if err := refs.WriteDocumentWindows(ctx, tx, notes, twoSections, twoSectionsBlocks); err != nil {
+			t.Fatal(err)
+		}
+		return 0
+	})
 	requireWriteKept(t, database, "a window whose text becomes blank", func(tx pgx.Tx) int64 {
 		enqueueWindow(t, tx, "comment_block", "comment_block/oracle", "current", " \t ", "b1")
 		return 0

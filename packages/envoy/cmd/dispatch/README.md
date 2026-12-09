@@ -6733,9 +6733,26 @@ A local harness embeds without a model service:
 `DISPATCH_DEV_EMBEDDER=1`, which the server reads only beside `DISPATCH_DEV_SIGNIN=1`, hashes a text's words into a vector in the process (`embed/dev.go`), so two texts rank near each other by the words they share and nothing else.
 Each vector records its embedder's identity in `embeddings.model`, `us.cohere.embed-v4:0` on Bedrock and `azure:<endpoint host>/<deployment>` on Azure, and search compares a query vector only with stored vectors of its own identity.
 An issue's write enqueues its text through its table's trigger (0073, as 0140 replaced it) in the same transaction.
-Every other kind is embedded in windows of its blocks, written through `embeddings_enqueue_window`, which also deletes the owner's windows the new set does not name.
-No write writes them: a document's version write and a comment's, a message's or an ask's own write record the blocks and mark their owner owed its windows in the same transaction, and the block-index tick's window arm writes them within a tick, in a transaction of its own.
-So a write holds its owner's lock for its own rows alone, and a comment's and a document's windows, and so their meaning-search hits, appear one reconciliation tick after the write rather than within it (INFRA-988).
+Every other kind is embedded in windows of its blocks, written through `embeddings_enqueue_window`; the whole-set write also deletes the owner's windows the new set does not name.
+No serving write writes them: a document's version write and a comment's, a message's or an ask's own write record the blocks and mark their owner owed its windows in the same transaction, and the block-index tick's window arm writes them afterward.
+It computes the windows outside a transaction, then finds the changed windows that already hold a vector with the enqueue function's SQL hash expression.
+Those rows retain their stale vectors, but changing indexed queue columns makes their updates non-HOT and re-inserts the vectors into HNSW.
+The arm prewrites them in owner-locked transactions of at most four HNSW inserts: two per message or ask window, one per document or comment window.
+Every transaction has a 3.5 s whole-work deadline, including lock acquisition and commit, leaving half a second for rollback before the coming four-second server transaction timeout.
+Each transaction re-checks the document's indexed block version, latest version, their row versions and title, or the item's row version, block-state row version and context.
+A moved input or a removed owner stops the write, leaving it owed.
+A tick prewrites at most 32 chunks across all owners; a larger owner stays owed and resumes on a later tick.
+The last transaction sends one guarded statement: it locks all still-changing rows, including rows with no vector, counts their retained vectors and writes nothing past the four-insert bound.
+The same statement re-checks the prepared block-state row version when it clears the marker, and gates every enqueue, drop and stamp on that update succeeding.
+This also fences a direct message's block repair by a concurrent reply: a direct message has no owner lock, although its body cannot be edited or deleted.
+A guard refusal reports the owner unfinished and leaves it owed for the next tick.
+Only that last statement drops obsolete windows, stamps the block state and clears `windows_owed_at`; the prewritten rows are then hash-equal no-ops.
+Between chunks, each window row is exactly its before or its after row.
+Rewritten windows' `covers` and per-block embedding states may follow the new blocks while other and obsolete windows still follow the old ones.
+A prewrite leaves `embedding`, `model` and `embedded_at` untouched, so it does not itself change a retained vector's distance to the query.
+Meaning-search eligibility tests the vector and model, not `dead`, `text_snapshot` or hash equality; changed `covers` can change the block returned for a hit.
+This is not a guarantee that candidate sets remain fixed: the final drop removes obsolete windows, the embedding queue can commit or remove vectors between chunks, and an enqueue can repair a window's missing project label.
+So a serving write holds its owner's lock for its own rows alone; windows and their meaning-search hits appear on a later reconciliation tick rather than within that write.
 A window holds at most 1,200 characters of block text, a heading starts a new one, and its text is the context that gives those blocks their meaning - the document's title and the heading above, the issue's title for a comment or a message, the question for an ask's part - and then the blocks themselves, so a passage at the end of a long document carries a vector of its own.
 The block-index tick (Background loops, above) writes the windows of every owner whose blocks a write recorded since it last windowed it, gives windows to every owner that holds blocks and no window of them, and, once an owner's window carries a vector of its current text, deletes that owner's whole-text embeddings row.
 An issue's text is its title and its spec, the latest version of its primary document (its title alone while that is blank), and a new version of the spec queues the issue again through `0140`'s trigger on `artifact_versions`, so meaning search, and the related-item check below, find an issue with a terse title by what its spec says.
@@ -6797,6 +6814,11 @@ The whole recount has a five-minute deadline (`coverageRecountTimeout`), not a f
 A failed fold is logged at ERROR and runs again at the next period;
 a failed recount is logged at ERROR and runs again after the fill's backoff.
 The log names the fill's start and its end with its length (`coverage counts fill started`, `coverage counts filled`, `elapsed_ms`), and each recount's (`coverage counts recount started`, `coverage counts recounted`).
+Each window repair pass logs one `window coverage ledger repair summary` with `complete`, `parts_with_drift`, `empty_parts_with_drift` and `drift_by_class`.
+The class totals include kind, model, matched and dead, the number of drifting parts, the signed `drift_items` and separate `added_items` and `removed_items`, so opposite drifts cannot cancel out of the record.
+An incomplete pass's summary covers only its committed repairs and sets `complete=false`.
+Per-part, per-class `window coverage ledger repaired` WARNs are kept only for parts that held ledger rows before their repair.
+The first pass after the window-ledger migration fills empty parts and records all their drift in the summary instead of warning for every part.
 
 The primary-key ranges use `search_coverage_part_bounds` and the same collation-aware comparisons as the trigger's `search_coverage_part`.
 The first range has no lower bound and the last no upper bound, so non-UUID ids belong to exactly one range too.

@@ -35,6 +35,89 @@ func quietCounts(database *store.Store) CountsDeps {
 	return CountsDeps{Store: database, Logger: slog.New(&logtest.Recorder{})}
 }
 
+func TestTheFirstWindowRepairLogsOneSummaryAndNoWarningsForEmptyParts(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	for _, kind := range windowCoverageKinds {
+		var bounds []string
+		if err := database.Pool.QueryRow(ctx, `select search_coverage_part_bounds($1)`, kind).Scan(&bounds); err != nil {
+			t.Fatal(err)
+		}
+		insertPartRows(t, database.Pool, kind, append([]string{""}, bounds...)...)
+		embedRowAs(t, database.Pool, kind, bounds[1], configuredIdentity)
+		updateRow(t, database.Pool, kind, bounds[2], `dead = true`)
+	}
+	// The migration creates an empty ledger beside existing windows.
+	mustExec(t, database.Pool, `delete from search_coverage_window_parts`)
+	records := &logtest.Recorder{}
+	counts := CountsDeps{Store: database, Logger: slog.New(records)}
+	if err := counts.recount(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const summaryMessage = "dispatch embedqueue: window coverage ledger repair summary"
+	summaries := passRecords(records, slog.LevelInfo, summaryMessage)
+	if len(summaries) != 1 {
+		t.Fatalf("first pass logged %d summaries, want one", len(summaries))
+	}
+	attrs := attrsOf(summaries[0])
+	if !attrs["complete"].Bool() || attrs["parts_with_drift"].Int64() != 1024 || attrs["empty_parts_with_drift"].Int64() != 1024 {
+		t.Fatalf("first pass summary = %v, want all 1,024 empty parts filled", attrs)
+	}
+	totals := attrs["drift_by_class"].Any().([]windowDriftTotal)
+	if len(totals) != 12 {
+		t.Fatalf("summary has %d classes, want three per window kind: %+v", len(totals), totals)
+	}
+	for _, total := range totals {
+		want := int64(254)
+		if total.Matched || total.Dead {
+			want = 1
+		}
+		if total.DriftItems != want || total.AddedItems != want || total.RemovedItems != 0 || int64(total.Parts) != want {
+			t.Errorf("first pass class = %+v, want %d added items in as many parts", total, want)
+		}
+	}
+	for _, record := range records.Records() {
+		if record.Level >= slog.LevelWarn {
+			t.Errorf("first pass warned for an empty part: %s %v", record.Message, attrsOf(record))
+		}
+	}
+	requireWindowLedger(t, database)
+
+	// A later untriggered class move in a part that held ledger rows retains both per-class
+	// warnings, and the summary retains both directions, not only their cancelling net.
+	withTableTriggersOff(t, database, "embeddings", func(q querier) {
+		updateRow(t, q, "document_block", "", `dead = true`)
+	})
+	records = &logtest.Recorder{}
+	counts.Logger = slog.New(records)
+	if err := counts.recount(ctx); err != nil {
+		t.Fatal(err)
+	}
+	summaries = passRecords(records, slog.LevelInfo, summaryMessage)
+	if len(summaries) != 1 {
+		t.Fatalf("later pass logged %d summaries, want one", len(summaries))
+	}
+	attrs = attrsOf(summaries[0])
+	if attrs["parts_with_drift"].Int64() != 1 || attrs["empty_parts_with_drift"].Int64() != 0 {
+		t.Fatalf("later pass summary = %v, want one formerly filled part", attrs)
+	}
+	warnings := passRecords(records, slog.LevelWarn, "dispatch embedqueue: window coverage ledger repaired")
+	if len(warnings) != 2 {
+		t.Fatalf("later pass logged %d per-class warnings, want both sides of the move", len(warnings))
+	}
+	totals = attrs["drift_by_class"].Any().([]windowDriftTotal)
+	var added, removed int64
+	for _, total := range totals {
+		added += total.AddedItems
+		removed += total.RemovedItems
+	}
+	if added != 1 || removed != 1 {
+		t.Fatalf("later pass totals = %+v, want one added and one removed item", totals)
+	}
+	requireWindowLedger(t, database)
+}
+
 // requireWindowLedger compares each part's ledger with an independent count of its current rows.
 // Zero-sum ledger classes need no matching row. It is used only with no untriggered write pending.
 func requireWindowLedger(t *testing.T, database *store.Store) {

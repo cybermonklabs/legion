@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  The block-index window arm computes windows outside transactions and prewrites changed rows
+  retaining vectors in owner-locked transactions of at most four HNSW inserts, counting ask
+  and message windows twice. Every transaction re-checks its source and has a 3.5-second
+  whole-work deadline. A changed or removed owner stops the write; a tick caps prewrites at
+  32 chunks, leaving larger owners owed for later ticks. The last statement locks and weighs
+  changing rows, fences the block-state row version, and only then enqueues, drops obsolete
+  windows, stamps the block state and clears the owed marker. Either guard refuses without
+  changing any row, so a concurrent block repair or vector commit leaves the owner owed.
+  Between chunks each window is its complete before or after row, with stale vectors retained.
+  The coverage recount logs
+  one summary of drifting parts and per-class drift per pass; per-part warnings remain only
+  for parts that held ledger rows before repair, not the empty ledger's initial fill.
+time: 2026-12-09T04:51:05Z
+custom:
+    Issue: LINUX-2878

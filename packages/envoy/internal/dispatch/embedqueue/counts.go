@@ -378,7 +378,8 @@ func windowPartStatement(part int) string {
 	kept as (
 		insert into search_coverage_window_parts (kind, part, model, matched, dead, items)
 		select $1::text, $2::smallint, model, matched, dead, items from counted)
-	select model, matched, dead, coalesce(c.items, 0) - coalesce(m.items, 0) as drift
+	select model, matched, dead, coalesce(c.items, 0) - coalesce(m.items, 0) as drift,
+	       exists (select 1 from moved) as held_ledger
 	from counted c full join (
 		select model, matched, dead, sum(items)::bigint as items from moved group by 1, 2, 3
 	) m using (model, matched, dead)
@@ -409,10 +410,62 @@ type windowPartDrift struct {
 	model         string
 	matched, dead bool
 	items         int64
+	heldLedger    bool
+}
+
+// windowDriftTotal keeps both directions as well as the net: opposite drifts in two parts must
+// not disappear from the summary when they cancel. It is logged as one structured list per pass.
+type windowDriftTotal struct {
+	Kind         string `json:"kind"`
+	Model        string `json:"model"`
+	Matched      bool   `json:"matched"`
+	Dead         bool   `json:"dead"`
+	Parts        int    `json:"parts"`
+	DriftItems   int64  `json:"drift_items"`
+	AddedItems   int64  `json:"added_items"`
+	RemovedItems int64  `json:"removed_items"`
 }
 
 func (d CountsDeps) repairWindowParts(ctx context.Context, c clock.Clock, deadline time.Time) error {
 	var drift []windowPartDrift
+	type class struct {
+		kind, model   string
+		matched, dead bool
+	}
+	totals := map[class]*windowDriftTotal{}
+	parts, emptyParts := 0, 0
+	complete := false
+	// Include committed repairs from an incomplete pass too. Its caller logs the error;
+	// complete tells an operator these totals do not describe all 1,024 parts.
+	defer func() {
+		summary := make([]windowDriftTotal, 0, len(totals))
+		for _, total := range totals {
+			summary = append(summary, *total)
+		}
+		slices.SortFunc(summary, func(a, b windowDriftTotal) int {
+			if n := cmp.Compare(a.Kind, b.Kind); n != 0 {
+				return n
+			}
+			if n := cmp.Compare(a.Model, b.Model); n != 0 {
+				return n
+			}
+			if a.Matched != b.Matched {
+				if a.Matched {
+					return 1
+				}
+				return -1
+			}
+			if a.Dead != b.Dead {
+				if a.Dead {
+					return 1
+				}
+				return -1
+			}
+			return 0
+		})
+		d.log().Info("dispatch embedqueue: window coverage ledger repair summary",
+			"complete", complete, "parts_with_drift", parts, "empty_parts_with_drift", emptyParts, "drift_by_class", summary)
+	}()
 	for _, kind := range windowCoverageKinds {
 		for part := range 256 {
 			repair := func() error {
@@ -430,7 +483,7 @@ func (d CountsDeps) repairWindowParts(ctx context.Context, c clock.Clock, deadli
 					defer rows.Close()
 					for rows.Next() {
 						var row windowPartDrift
-						if err := rows.Scan(&row.model, &row.matched, &row.dead, &row.items); err != nil {
+						if err := rows.Scan(&row.model, &row.matched, &row.dead, &row.items, &row.heldLedger); err != nil {
 							return err
 						}
 						drift = append(drift, row)
@@ -446,15 +499,37 @@ func (d CountsDeps) repairWindowParts(ctx context.Context, c clock.Clock, deadli
 					return fmt.Errorf("repair window coverage %s part %d: %w", kind, part, retryErr)
 				}
 			}
+			if len(drift) != 0 {
+				parts++
+				if !drift[0].heldLedger {
+					emptyParts++
+				}
+			}
 			for _, row := range drift {
-				d.log().Warn("dispatch embedqueue: window coverage ledger repaired",
-					"kind", kind, "part", part, "model", row.model, "matched", row.matched, "dead", row.dead, "drift_items", row.items)
+				key := class{kind, row.model, row.matched, row.dead}
+				total := totals[key]
+				if total == nil {
+					total = &windowDriftTotal{Kind: kind, Model: row.model, Matched: row.matched, Dead: row.dead}
+					totals[key] = total
+				}
+				total.Parts++
+				total.DriftItems += row.items
+				if row.items > 0 {
+					total.AddedItems += row.items
+				} else {
+					total.RemovedItems -= row.items
+				}
+				if row.heldLedger {
+					d.log().Warn("dispatch embedqueue: window coverage ledger repaired",
+						"kind", kind, "part", part, "model", row.model, "matched", row.matched, "dead", row.dead, "drift_items", row.items)
+				}
 			}
 			if d.partRepaired != nil {
 				d.partRepaired(kind, part)
 			}
 		}
 	}
+	complete = true
 	return nil
 }
 

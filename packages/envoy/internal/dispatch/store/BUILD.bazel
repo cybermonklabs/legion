@@ -229,10 +229,10 @@ go_test(
         anchored(GROUPS[0]),
     ],  # keep
     data = glob(["testdata/search-corpus/**"]) + [
-        "//packages/envoy/internal/dispatch/longtx:testdata/cloud-logging-export.json",
         "//:.dispatch/architecture/dispatch-store.md",  # keep
         "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep
         "//packages/envoy/deploy/scripts:autodeploy_test.sh",  # keep
+        "//packages/envoy/internal/dispatch/longtx:testdata/cloud-logging-export.json",
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
     ],
     embed = [":store"],
