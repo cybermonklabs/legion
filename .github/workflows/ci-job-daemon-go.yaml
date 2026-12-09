@@ -257,10 +257,10 @@ jobs:
       # (Postgres16Image) directly and behind PoolImage; Bazel's split of the reached targets
       # decides which leg runs it, so every leg pulls it.
       - name: Pull the NATS, PgBouncer and PostgreSQL 16 test container images
-        # Its own retry arithmetic: 2 image(s) at 5 x (60 + 5) + 150 = 475 s each
-        # (.github/actions/pull-test-images) -> 16 min.
-        # Fits: other work 628 s (run 47473905769) leaves 77 min.
-        timeout-minutes: 16
+        # Its own retry arithmetic: 3 image(s) at 5 x (60 + 5) + 150 = 475 s each
+        # (.github/actions/pull-test-images) -> 24 min.
+        # Fits: other work 812 s (run 48207550988) leaves 74 min.
+        timeout-minutes: 24
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -411,7 +411,7 @@ jobs:
       - name: Download the Go modules this job builds
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
         # being cut part way by the job: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
-        # Fits: other work 758 s (run 47450933848) leaves 62 min.
+        # Fits: other work 999 s (run 48207550988) leaves 58 min.
         timeout-minutes: 18
         run: |
           . .github/scripts/ci-retry.sh
@@ -443,24 +443,37 @@ jobs:
       - name: Install tmux
         # Its own retry arithmetic: the index read's 5 x (95 + 5) + 150 = 650 s and the package download's
         # 5 x (125 + 5) + 150 = 800 s, 1450 s (.github/actions/install-tmux) -> 25 min.
-        # Fits: other work 761 s (run 47450933848) leaves 62 min.
+        # Fits: other work 999 s (run 48207550988) leaves 58 min.
         timeout-minutes: 25
         uses: ./.github/actions/install-tmux
 
       # internal/daemon's TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision
       # runs the real jj (fixturegit.CompiledJJ, which fails the test where PATH holds none), and
       # the idle rig's tests (newIdleRigPods) make their workspace with it.
+      # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
+      # of the jj release, 3416 + 475 = 3891 s (ci-budgets.md's Budgets note) -> 65 min.
       - uses: ./.github/actions/install-jj
+        # Cut to fit: other work 995 s (run 48207550988) leaves 58 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 58
 
       # internal/daemon's TestThePromptReferenceProbeOnTheRealOhMyPi runs the pinned Oh My Pi
       # (testbin.OMP), and refuses on GitHub Actions without one.
+      # install-omp's own retry arithmetic: its fetch of the release archive,
+      # 5 x (60 + 5) + 150 = 475 s -> 8 min.
       - uses: ./.github/actions/install-omp
+        # Fits: other work 995 s (run 48207550988) leaves 58 min.
+        timeout-minutes: 8
 
       # internal/daemon's NATS tests start testnats.Image, and its grant test Envoy's Image and
       # HubImage (packages/envoy/testnatsimages), pulled first for the reason the action gives.
       # SkippingImage (nats:2.10) is not pulled here: internal/intake's refusal test alone starts
       # it, and daemon-go-race-rest runs that test.
       - name: Pull the NATS test container images
+        # Its own retry arithmetic: 3 image(s) at 5 x (60 + 5) + 150 = 475 s each
+        # (.github/actions/pull-test-images) -> 24 min.
+        # Fits: other work 992 s (run 48207550988) leaves 58 min.
+        timeout-minutes: 24
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -515,6 +528,11 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Fits: other work 999 s (run 48207550988) leaves 58 min.
+        timeout-minutes: 45
+        env:
+          STEP_TIMEOUT_MINUTES: 45 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: daemon-go
@@ -650,17 +668,19 @@ jobs:
           bash packages/daemon/docker/legion-testpg check
       - if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/install-jj
-        # install-jj's own retry arithmetic, cut to fit its original step budget.
-        timeout-minutes: 62
+        # install-jj's own retry arithmetic, 3891 s -> 65 min (ci-budgets.md's Budgets note).
+        # Cut to fit: other work 836 s (run 48207550988) leaves 31 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 31
       - if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/install-omp
         # install-omp's release archive: 5 x (60 + 5) + 150 = 475 s -> 8 min.
         timeout-minutes: 8
       - name: Pull the NATS test container images
-        # Its own retry arithmetic: 4 image(s) at 5 x (60 + 5) + 150 = 475 s each
-        # (.github/actions/pull-test-images) -> 32 min.
-        # Fits: other work 804 s (run 47473905769) leaves 61 min.
-        timeout-minutes: 32
+        # Its own retry arithmetic: 3 image(s) at 5 x (60 + 5) + 150 = 475 s each
+        # (.github/actions/pull-test-images) -> 24 min.
+        # Fits: other work 834 s (run 48207550988) leaves 31 min.
+        timeout-minutes: 24
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/pull-test-images
         with:
@@ -723,10 +743,11 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Fits: other work 769 s (run 47450933848) leaves 62 min.
-        timeout-minutes: 45
+        # Cut to fit: other work 839 s (run 48207550988) leaves 31 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 31
         env:
-          STEP_TIMEOUT_MINUTES: 45 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 31 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: daemon-go

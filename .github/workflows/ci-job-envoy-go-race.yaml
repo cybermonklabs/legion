@@ -109,7 +109,7 @@ jobs:
       # only the modules that entry lacks.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
-        # Fits: other work 925 s (run 47450933848) leaves 89 min.
+        # Fits: other work 530 s (run 48207550988) leaves 41 min.
         timeout-minutes: 18
         run: |
           . .github/scripts/ci-retry.sh
@@ -158,6 +158,12 @@ jobs:
           fi
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 530 s (run 48207550988) leaves 41 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 41
+        env:
+          STEP_TIMEOUT_MINUTES: 41 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go-race
@@ -240,7 +246,7 @@ jobs:
       # only the modules that entry lacks.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
-        # Fits: other work 925 s (run 47450933848) leaves 89 min.
+        # Fits: other work 444 s (run 48207550988) leaves 37 min.
         timeout-minutes: 18
         run: |
           . .github/scripts/ci-retry.sh
@@ -286,6 +292,12 @@ jobs:
           fi
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 444 s (run 48207550988) leaves 37 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 37
+        env:
+          STEP_TIMEOUT_MINUTES: 37 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go-race
@@ -355,7 +367,7 @@ jobs:
       # only the modules that entry lacks.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
-        # Fits: other work 925 s (run 47450933848) leaves 89 min.
+        # Fits: other work 567 s (run 48207550988) leaves 35 min.
         timeout-minutes: 18
         run: |
           . .github/scripts/ci-retry.sh
@@ -400,6 +412,12 @@ jobs:
           fi
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 567 s (run 48207550988) leaves 35 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 35
+        env:
+          STEP_TIMEOUT_MINUTES: 35 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go-race
@@ -471,7 +489,7 @@ jobs:
       # only the modules that entry lacks.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
-        # Fits: other work 925 s (run 47450933848) leaves 89 min.
+        # Fits: other work 273 s (run 48210376360) leaves 40 min.
         timeout-minutes: 18
         run: |
           . .github/scripts/ci-retry.sh
@@ -491,11 +509,12 @@ jobs:
         with:
           job: envoy-go-race
           export-go-env: 'true'
-      # Fetch the hooked builds in the job that now runs the forced-order Bazel unit.
+      # Download the hooked builds before Bazel runs the forced-order targets.
       - name: Download the nats-server versions forced-order.sh hooks
-        # Three ladders: 3 x (5 x (180 + 5) + 150) = 3225 s -> 54 min.
-        # The unchanged 45-minute job limit can end a sustained outage sooner.
-        timeout-minutes: 54
+        # Its own retry arithmetic: three calls of 5 x (180 + 5) + 150 = 1075 s, 3225 s -> 54 min.
+        # Cut to fit: other work 273 s (run 48210376360) leaves 40 min; no run has measured the
+        # step, so it has no floor (.github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 40
         run: |
           . ../../.github/scripts/ci-retry.sh
           retry_fetch "the nats-server the module links, for forced-order.sh" 180 -- \
@@ -515,10 +534,11 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Fits: other work 932 s (run 47450933848) leaves 89 min.
-        timeout-minutes: 45
+        # Cut to fit: other work 273 s (run 48210376360) leaves 40 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 40
         env:
-          STEP_TIMEOUT_MINUTES: 45 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 40 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go-race

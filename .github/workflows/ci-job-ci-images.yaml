@@ -78,6 +78,10 @@ jobs:
         timeout-minutes: 23
         run: .github/scripts/mirror-ci-images.sh 3
 
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: ci-images
       # Its own retry arithmetic, which is the script's: the package mode of
       # .github/scripts/check-ci-images.sh retries each read of ghcr.io five times, with the
       # 10, 20, 40 and 80 s waits its own RETRY_WAITS holds, so the fifth attempt starts 150 s
@@ -92,12 +96,9 @@ jobs:
       # -> 173 min, and the row and platform counts are what move it.
       # Why no check prices this step, so this budget and the job's ceiling are held by hand:
       # .github/ci-budgets.md, "The ci-images job's ceiling and the tool copy".
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: ci-images
       - name: Check the package holds every row of .github/ci-images.yaml
-        # The existing package-check step budget.
+        # Cut to fit: other work 74 s (run 47242151038) leaves 23 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 23
         uses: ./.github/actions/bazel-test
         with:

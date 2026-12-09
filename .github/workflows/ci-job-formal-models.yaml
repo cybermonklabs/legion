@@ -91,6 +91,12 @@ jobs:
           printf 'models=%s\n' "$models" >> "$GITHUB_OUTPUT"
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 33 s (run 48210376360) leaves 24 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 24
+        env:
+          STEP_TIMEOUT_MINUTES: 24 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: formal-models
@@ -170,8 +176,8 @@ jobs:
         if: matrix.model.lean
         # why: .github/ci-notes/ci-job-formal-models.md#the-lean-toolchain-step-and-its-bound
         # 5 x (120 + 5) + 150 = 775 s -> 13 min.
-        # Fits: no run has measured this job, so its whole limit (25 minutes at the ci depth) is its
-        # room, and no run has measured the step, so it has no floor (floor rule:
+        # Fits: other work 224 s (run 48210376360) leaves 21 min of the ci depth's 25, and no run
+        # has measured the step, so it has no floor (floor rule:
         # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 13
         run: |
@@ -222,6 +228,13 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 224 s (run 48210376360) leaves 21 min of the ci depth's 25 (floor
+        # rule: .github/ci-budgets.md#the-budgets-note). Only a dispatch runs the deep depth, and
+        # on a dispatch the report makes no GitHub call, so the ci depth's limit serves both.
+        timeout-minutes: 21
+        env:
+          STEP_TIMEOUT_MINUTES: 21 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: formal-models

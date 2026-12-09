@@ -463,6 +463,12 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 23 s (run 48210376360) leaves 16 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 16
+        env:
+          STEP_TIMEOUT_MINUTES: 16 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: tool-fallback-arm

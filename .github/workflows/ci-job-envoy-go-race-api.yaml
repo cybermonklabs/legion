@@ -115,7 +115,7 @@ jobs:
       # cold run measured (packages/envoy/infra; packages/envoy 77 s), after the same restore.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
-        # Fits: other work 743 s (run 47450933848) leaves 77 min.
+        # Fits: other work 2587 s (run 48207550988) leaves 46 min.
         timeout-minutes: 18
         run: |
           . .github/scripts/ci-retry.sh
@@ -125,12 +125,13 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        # Fits: other work 752 s (run 47450933848) leaves 77 min; step unmeasured.
-        timeout-minutes: 57
+        # Cut to fit: other work 2583 s (run 48207550988) leaves 46 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 46
       # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
-        # Fits: other work 752 s (run 47450933848) leaves 77 min; step unmeasured.
+        # Fits: other work 2580 s (run 48207550988) leaves 47 min.
         timeout-minutes: 18
         run: |
           . .github/scripts/ci-retry.sh
@@ -250,6 +251,11 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Fits: other work 2586 s (run 48207550988) leaves 46 min.
+        timeout-minutes: 45
+        env:
+          STEP_TIMEOUT_MINUTES: 45 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go-race-api
@@ -298,10 +304,12 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Fits: other work 752 s (run 47450933848) leaves 77 min.
-        timeout-minutes: 45
+        # Cut to fit: other work 73 s (run 48208409483) leaves 3 min, which is also its floor (its
+        # longest run, 1 s in job 148028560794, plus the 151.2 s ladder of a gh read, 152.2 s -> 3
+        # min; .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 3
         env:
-          STEP_TIMEOUT_MINUTES: 45 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 3 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go-race-api
