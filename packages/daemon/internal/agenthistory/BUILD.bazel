@@ -31,6 +31,7 @@ go_test(
         "listener_contract_test.go",
         "mirror_test.go",
     ],
+    data = ["//packages/envoy/cmd/listener:testdata/legion-daemon-writes.json"],  # keep
     embed = [":agenthistory"],
     deps = [
         "//packages/daemon/internal/claim",

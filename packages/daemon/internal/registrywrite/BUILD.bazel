@@ -4,7 +4,10 @@ go_library(
     name = "registrywrite",
     srcs = ["registrywrite.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/registrywrite",
-    visibility = ["//packages/daemon:__subpackages__"],
+    visibility = [
+        "//packages/daemon:__subpackages__",
+        "//packages/envoy/listenerwire:__pkg__",  # keep
+    ],
     deps = [
         "//packages/daemon/internal/redact",
         "//packages/envoy/listenerwire",
