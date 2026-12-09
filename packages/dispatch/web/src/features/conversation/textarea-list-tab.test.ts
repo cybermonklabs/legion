@@ -4,7 +4,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
-import { itemWords, type MarkdownNode } from "../../__tests__/markdown-list-items";
+import { itemWords, type MarkdownNode, markdownItems } from "../../__tests__/markdown-list-items";
 import {
   listNewlineEdit,
   listSelectionTabEdit,
@@ -258,21 +258,10 @@ for (const [before, word, later] of [
  *  for an item in no other item. */
 type Items = readonly (readonly [string, string | null])[];
 
-/** The list items CommonMark reads in `markdown`, as `Items` names them. */
-function itemParents(markdown: string): Items {
-  const items: (readonly [string, string | null])[] = [];
-  const walk = (node: MarkdownNode, parent: string | null) => {
-    const words = node.type === "listItem" ? itemWords(node) : undefined;
-    if (words !== undefined) items.push([words, parent]);
-    for (const child of node.children ?? []) walk(child, words ?? parent);
-  };
-  walk(fromMarkdown(markdown), null);
-  return items;
-}
-
-// Shift+Tab adopts the lifted item's later siblings. An empty first adopted item needs a blank
-// line after a paragraph, or CommonMark loses it. An existing blank or a sublist already keeps
-// the item separate. Both paths keep the same words selected and map offsets after the blank.
+// Shift+Tab adopts the lifted item's later siblings. A first adopted item with nothing after its
+// marker needs a blank line after a paragraph, or CommonMark loses it. A task's box is words to
+// CommonMark, and an existing blank or a sublist already keeps the item separate. Both paths keep
+// the same words selected and map offsets after the blank.
 for (const [before, after, items] of [
   [
     "- Parent\n  - First\n  - \n  - Tail",
@@ -357,7 +346,7 @@ for (const [before, after, items] of [
       if (edit === undefined) throw new Error("The key was not taken");
       const moved = before.slice(0, edit.start) + edit.replacement + before.slice(edit.end);
       expect(moved).toBe(after);
-      expect(itemParents(moved)).toEqual(items);
+      expect(markdownItems(moved)).toEqual(items);
       expect(moved.slice(edit.map(from), edit.map(to))).toBe("First");
       expect(edit.map(from + 3)).toBe(moved.indexOf("First") + 3);
       expect(edit.map(before.indexOf("Tail"))).toBe(moved.indexOf("Tail"));
@@ -365,7 +354,7 @@ for (const [before, after, items] of [
   }
 }
 
-/** A key and what the list is after it: its items as `itemParents` reads them, or `unchanged`
+/** A key and what the list is after it: its items as `markdownItems` reads them, or `unchanged`
  *  where the selection touches items none of which can move, so the key is taken with no edit. */
 type Press = readonly [outdent: boolean, after: Items | "unchanged"];
 
@@ -784,7 +773,7 @@ for (const { text, first, last, presses } of [
       if (after === "unchanged") {
         expect([edit.start, edit.end, edit.replacement]).toEqual([from, from, ""]);
         expect(moved).toBe(before);
-      } else expect(itemParents(moved)).toEqual(after);
+      } else expect(markdownItems(moved)).toEqual(after);
       from = edit.map(from);
       to = edit.map(to);
       expect(moved.slice(from, to)).toStartWith(first);
@@ -795,7 +784,7 @@ for (const { text, first, last, presses } of [
 }
 
 /** The items One to Four after a key that moves Two alone: Tab puts it under One, and Shift+Tab
- *  lifts it out of One with Three under it. CommonMark without GFM, which `itemParents` reads,
+ *  lifts it out of One with Three under it. CommonMark without GFM, which `markdownItems` reads,
  *  takes a task's box as the first of an item's words; `box` is that box. */
 function twoAlone(outdent: boolean, box: string): Items {
   const one = `${box}One`;
@@ -891,7 +880,7 @@ for (const { after, box, outdent, stops, text } of [
       if (edit === undefined) throw new Error("The key was not taken");
       const moved = text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
       expect(moved).toBe(after);
-      expect(itemParents(moved)).toEqual(twoAlone(outdent, box));
+      expect(markdownItems(moved)).toEqual(twoAlone(outdent, box));
       expect(edit.map(from)).toBe(moved.indexOf("Two"));
       expect(moved.indexOf("Three") - edit.map(to)).toBe(text.indexOf("Three") - to);
     });
@@ -904,21 +893,21 @@ function quotedLines(prefix: string, ...rows: string[]): string {
 }
 
 // A task's box can end its line, and the task's words then start on the next line.
-for (const [prefix, box, words] of [
+for (const [prefix, boxLine, words] of [
   ["", "- [ ]", "[ ]\nThree"],
   ["> ", "- [x] ", "[x]\nThree"],
 ] as const) {
-  test(`a selection ending where a task's words start under its box moves Two alone: ${JSON.stringify(prefix + box)}`, () => {
-    const text = quotedLines(prefix, "- [ ] One", "- [ ] Two", box, "  Three", "- [ ] Four");
+  test(`a selection ending where a task's words start under its box moves Two alone: ${JSON.stringify(prefix + boxLine)}`, () => {
+    const text = quotedLines(prefix, "- [ ] One", "- [ ] Two", boxLine, "  Three", "- [ ] Four");
     const from = text.indexOf("Two");
     const to = text.indexOf("Three");
     const edit = listSelectionTabEdit(text, from, to, false);
     if (edit === undefined) throw new Error("The key was not taken");
     const moved = text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
     expect(moved).toBe(
-      quotedLines(prefix, "- [ ] One", "  - [ ] Two", box, "  Three", "- [ ] Four")
+      quotedLines(prefix, "- [ ] One", "  - [ ] Two", boxLine, "  Three", "- [ ] Four")
     );
-    expect(itemParents(moved)).toEqual([
+    expect(markdownItems(moved)).toEqual([
       ["[ ] One", null],
       ["[ ] Two", "[ ] One"],
       [words, null],
@@ -939,7 +928,7 @@ test("a selection that starts at the end of an item's words leaves that item", (
   if (edit === undefined) throw new Error("The key was not taken");
   const moved = text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
   expect(moved).toBe("- One\n- Two\n  - Three\n- Four");
-  expect(itemParents(moved)).toEqual([
+  expect(markdownItems(moved)).toEqual([
     ["One", null],
     ["Two", null],
     ["Three", "Two"],
@@ -1052,7 +1041,7 @@ for (const prefix of ["", "> "]) {
     expect(leaves.after).toBe(
       quotedLines(prefix, "- Parent", "  - Zero", "    - First", "  - ", "  - Tail")
     );
-    expect(itemParents(leaves.after)).toEqual([
+    expect(markdownItems(leaves.after)).toEqual([
       ["Parent", null],
       ["Zero", "Parent"],
       ["First", "Zero"],
@@ -1064,7 +1053,7 @@ for (const prefix of ["", "> "]) {
     expect(takes.after).toBe(
       quotedLines(prefix, "- Parent", "  - Zero", "    - First", "    - ", "  - Tail")
     );
-    expect(itemParents(takes.after)).toEqual([
+    expect(markdownItems(takes.after)).toEqual([
       ["Parent", null],
       ["Zero", "Parent"],
       ["First", "Zero"],

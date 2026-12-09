@@ -1,6 +1,7 @@
 /** @stack real
  * Dispatch stores the Markdown that the list keys leave in a document, a priority description and
  * an issue-page row, and serves that Markdown again when each editor reopens. */
+import { markdownItems } from "../web/src/__tests__/markdown-list-items";
 import {
   createIssue,
   createPriority,
@@ -13,13 +14,7 @@ import { documentEditor, openSpec, placeCaretIn } from "./editor";
 import { gotoIssue } from "./issue-page";
 import { blockNode, expectOpeningLanded, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
-import {
-  type Item,
-  listItems,
-  markdownItems,
-  openListSpec,
-  selectionInEditor,
-} from "./list-items";
+import { type Item, listItems, openListSpec, selectionInEditor } from "./list-items";
 import { expect, type Locator, test } from "./test";
 
 /** The description Dispatch stores for the priority `id`, or "" while it stores none. */

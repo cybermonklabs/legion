@@ -53,9 +53,10 @@ The same list keys work in a priority description, an issue's Conversation row, 
 In a textarea, put the caret on a bullet, numbered or task item's marker line to move that item.
 With a selection, each item the selection touches moves as it does in a document.
 A selection touches an item only when it holds part of the item's words: its marker, a task's box or the line break before it does not count.
-When `Shift+Tab` puts later items under a moved item and the first of them has nothing after its marker, Dispatch writes a blank line before it so the Markdown keeps that item.
+An item with no words counts when the selection reaches the place after its marker, or after a task's box.
 An item and its descendants move together.
 `Shift+Tab` also changes the indentation and numbers of later siblings to keep them as its children.
+When the first of those children has nothing after its marker and its line comes straight after the moved item's last paragraph, Dispatch writes a blank line before it so the Markdown keeps that item.
 Other lines stay unchanged.
 Dispatch uses the parent item's marker and following whitespace to set the Markdown indentation.
 A standard `- ` marker adds two spaces.

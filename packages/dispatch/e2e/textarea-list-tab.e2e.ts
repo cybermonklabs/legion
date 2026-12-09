@@ -1,6 +1,7 @@
 /** @stack real
  * Dispatch stores or sends the actual Markdown written in each box, while a real browser
  * preserves native insertText undo and focus. */
+import { markdownItems } from "../web/src/__tests__/markdown-list-items";
 import { getSentMessages } from "./agents";
 import { createIssue, getAsk, listComments } from "./api";
 import { pressMenuItem } from "./ask-card";
@@ -9,7 +10,7 @@ import { askCard } from "./inbox-pane";
 import { expectIssuePageDrawn } from "./issue-page-g";
 import { composer, composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
-import { type Item, listItems, markdownItems } from "./list-items";
+import { listItems } from "./list-items";
 import { refPicker } from "./ref-picker";
 import { holdPosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -843,9 +844,7 @@ for (const [kind, before, after, editorItems] of [
     await field.press("Shift+Tab");
     await expect(field).toHaveValue(after);
     // CommonMark reads the box's Markdown as the editor's items; it reads no item numbers.
-    expect(markdownItems(await field.inputValue())).toEqual(
-      movedItems.map(([words, parent]): Item => [words, parent])
-    );
+    expect(markdownItems(after)).toEqual(movedItems.map((item) => item.slice(0, 2)));
     await expect(field).toBeFocused();
     await field.press("ControlOrMeta+z");
     await expect(field).toHaveValue(before);

@@ -19,8 +19,9 @@ body: |-
   it named an empty line until a press drew the reason. In a writing box, Tab and Shift+Tab over
   a selection of list items move each item as they do in a document.
   Tab keeps an item and the box's focus unchanged when nesting it would exceed the shared limit.
-  When Shift+Tab puts later items under a moved item and the first of them has nothing after its
-  marker, Dispatch writes a blank line before it so the Markdown keeps that item.
+  When Shift+Tab puts later items under a moved item, and the first of them has nothing after its
+  marker and comes straight after the moved item's last paragraph, Dispatch writes a blank line
+  before it so the Markdown keeps that item.
 time: 2026-12-08T22:22:55Z
 custom:
   Issue: LINUX-2760

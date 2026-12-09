@@ -352,12 +352,28 @@ function endingParagraph(item: Item, original: (offset: number) => number): numb
   return original(start) < original(end) ? original(end) : undefined;
 }
 
+/** Whether the item whose marker is `head` has nothing after its marker and stands on the line
+ *  right after a paragraph that ends at `paragraphEnd`. Such an item cannot interrupt the
+ *  paragraph: CommonMark reads it as more of the paragraph's words, or under `-` as a setext
+ *  underline. A task's box alone is words to CommonMark, so its item can interrupt it. */
+function continuesParagraph(
+  text: string,
+  head: ListMarker,
+  paragraphEnd: number | undefined
+): boolean {
+  return (
+    paragraphEnd !== undefined &&
+    head.at + head.token.length + head.padding.length === head.end &&
+    text.indexOf("\n", paragraphEnd) + 1 === head.at - head.indentEnd
+  );
+}
+
 /** Shift+Tab on the items of `list` at the indexes `lifted`, in order: each moves out to the
  *  marker column of `parent`, the item the list stands in, and the items after it, up to the
  *  next one lifted, move with their subtrees to its content column, so they stay at their level
- *  as its children. Where the first of those items is empty and its line follows the paragraph
- *  the lifted item ends with, a blank line goes before it. Adds the changes to `edits` and
- *  returns where the list's last item ends. */
+ *  as its children. Where the first of those items has nothing after its marker and its line
+ *  follows the paragraph the lifted item ends with, a blank line goes before it, so CommonMark
+ *  keeps it as an item. Adds the changes to `edits` and returns where the list's last item ends. */
 function liftItems(
   text: string,
   list: List,
@@ -383,18 +399,17 @@ function liftItems(
     const indent = lifts
       ? parent.indent
       : column - head.baseColumn - (head.needsQuoteSpace ? 1 : 0);
-    const bare = head.at + head.token.length + head.padding.length === head.end;
-    if (!lifts && index === last + 1 && bare) {
-      // A marker with nothing after it cannot interrupt a paragraph: it becomes more words or a
-      // setext underline. Separate the first adopted item of that kind from the lifted item's last
-      // paragraph; an existing blank or a different last block suffices. A task's box alone is
-      // words to CommonMark, so it interrupts the paragraph as the document editor writes it.
-      const paragraphEnd = endingParagraph(list.children[last], original);
+    // The first adopted item that could not interrupt the lifted item's last paragraph gets a
+    // blank line before it, as the document editor writes it; an existing blank line or another
+    // last block already keeps them apart.
+    if (
+      !lifts &&
+      index === last + 1 &&
+      continuesParagraph(text, head, endingParagraph(list.children[last], original))
+    ) {
       const lineStart = head.at - head.indentEnd;
-      if (paragraphEnd !== undefined && text.indexOf("\n", paragraphEnd) + 1 === lineStart) {
-        const prefix = text.slice(lineStart, lineStart + head.prefixEnd).trimEnd();
-        edits.push({ end: lineStart, start: lineStart, text: `${prefix}\n` });
-      }
+      const prefix = text.slice(lineStart, lineStart + head.prefixEnd).trimEnd();
+      edits.push({ end: lineStart, start: lineStart, text: `${prefix}\n` });
     }
     const moved = moveItem(text, item, head, indent - head.indent, token, quotes, original, edits);
     if (moved === undefined) return undefined;
@@ -506,7 +521,9 @@ function touchesItem(
     if (child.type !== "paragraph" || (index === 0 && !opensWithWords)) return false;
     const childStart = child.position?.start.offset;
     const childEnd = child.position?.end.offset;
-    if (childStart === undefined || childEnd === undefined) return false;
+    if (childStart === undefined || childEnd === undefined || from >= original(childEnd)) {
+      return false;
+    }
     let words = original(childStart);
     if (index === 0) {
       // CommonMark without GFM reads a task's box as the first of its words. GFM's words start
@@ -516,7 +533,7 @@ function touchesItem(
       box.lastIndex = words;
       if (box.test(text)) words = box.lastIndex;
     }
-    return from < original(childEnd) && words < to;
+    return words < to;
   });
 }
 
@@ -628,7 +645,8 @@ export function listSelectionTabEdit(
       const sunkDepth = depth + 4;
       for (let index = 0; index < node.children.length; index++) {
         const item = node.children[index];
-        // The selection touches no item whose line starts after its end, nor any after that one.
+        // The selection touches no item whose line starts after the selection's end, nor any
+        // item after that one.
         const start = item.position?.start;
         if (start?.offset !== undefined && original(start.offset - start.column + 1) > to) break;
         const head = selectionMarker(text, item, quotes, original);
@@ -653,14 +671,9 @@ export function listSelectionTabEdit(
               by === 0 ? undefined : moveItem(text, item, head, by, token, quotes, original, edits);
             if (moved !== undefined) {
               if (joins === false) {
-                // An item with no words on its line cannot interrupt a paragraph: CommonMark
-                // reads it as more of the paragraph, which then runs to the item's end. Any other
-                // opens the list the next item joins.
-                const wordless = head.at + head.token.length + head.padding.length === head.end;
-                const lineStart = head.at - head.indentEnd;
-                const continues =
-                  paragraphEnd !== undefined && text.indexOf("\n", paragraphEnd) + 1 === lineStart;
-                if (wordless && continues) paragraphEnd = moved.end;
+                // An item that cannot interrupt the paragraph becomes more of it, which then runs
+                // to the item's end. Any other opens the list the next item joins.
+                if (continuesParagraph(text, head, paragraphEnd)) paragraphEnd = moved.end;
                 else joins = true;
               }
               continue;
