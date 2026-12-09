@@ -60,6 +60,7 @@ go_test(
         "slots_reading_way_back_doc_test.go",
         "stacked_merge_snapshots_way_back_doc_test.go",
         "status_write_ids_way_back_doc_test.go",
+        "step_commits_way_back_doc_test.go",
         "step_models_way_back_doc_test.go",
         "step_records_way_back_doc_test.go",
         "step_variant_way_back_doc_test.go",
