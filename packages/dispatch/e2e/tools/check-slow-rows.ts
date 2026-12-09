@@ -13,6 +13,10 @@
  *  template literal that begins `// SLOW(>=2s):` is that template's text and marks nothing, and
  *  a block comment between a marker and its call is another comment, as a `//` line is.
  *
+ *  A spec may give `test` a name of its own: a `const` the same file binds to `test.extend(...)`
+ *  or to `stubbed(...)` (`e2e/stub/stub-test.ts`). A call of that name is read as the same call
+ *  of `test`, so a marker above `paneTest(` marks that row as one above `test(` does.
+ *
  *  A report is a snapshot of a tree that goes on moving: a marker written above a row moves that
  *  row down by its own length, and every line added or taken above one moves it too. So a marked
  *  `test(` whose title is a plain string literal is joined to the rows of that title as well as
@@ -73,6 +77,10 @@ const describePattern = /^(?<indent>\s*)test\.describe[.(]/u;
 const testPattern = /^\s*test[.(]/u;
 /** The title of a marked `test(` call, where the call gives it as one plain string literal. */
 const titlePattern = /^\s*test(?:\.[A-Za-z]+)*\(\s*(?<title>"(?:[^"\\]|\\.)*")/u;
+/** A spec's own name for `test`: a `const` bound to `test.extend(...)` or to `stubbed(...)`. */
+const aliasPattern = /^\s*const\s+(?<name>\w+)\s*=\s*(?:test\.extend|stubbed)\s*[<(]/u;
+/** The name a line's call starts with, as `paneTest` in `paneTest(` or `paneTest.skip(`. */
+const calleePattern = /^\s*(?<name>\w+)[.(]/u;
 
 export interface Row {
   readonly project: string;
@@ -165,6 +173,13 @@ function blockEnd(code: readonly string[], start: number, indent: string): numbe
   return code.length;
 }
 
+/** `line` with a call of one of `aliases`, the file's own names for `test`, written as the same
+ *  call of `test`, so the patterns above read that call's row as they read a `test(` row. */
+function asTestCall(line: string, aliases: ReadonlySet<string>): string {
+  const name = calleePattern.exec(line)?.groups?.name;
+  return name !== undefined && aliases.has(name) ? line.replace(name, "test") : line;
+}
+
 /** Every marker of one spec file's source, each attributed to the call it sits directly above:
  *  the next line that is neither blank nor another comment. A marker above anything else is left
  *  out - it marks no row, and the caller counts markers only where they can be used. `file`'s
@@ -176,6 +191,7 @@ export function markersIn(file: string, source: string): readonly Marker[] {
   // blank or comment alone, and a line that still holds text is code, a string's or a
   // template's text included.
   const code = stripComments(source, file).split("\n");
+  const aliases = new Set(code.flatMap((line) => aliasPattern.exec(line)?.groups?.name ?? []));
   const markers: Marker[] = [];
   for (let index = 0; index < lines.length; index += 1) {
     const reason = markerPattern.exec(lines[index])?.groups?.reason;
@@ -183,7 +199,8 @@ export function markersIn(file: string, source: string): readonly Marker[] {
     let next = index + 1;
     while (next < code.length && code[next].trim() === "") next += 1;
     if (next >= code.length) continue;
-    const describe = describePattern.exec(code[next]);
+    const call = asTestCall(code[next], aliases);
+    const describe = describePattern.exec(call);
     if (describe?.groups !== undefined) {
       markers.push({
         file,
@@ -195,8 +212,8 @@ export function markersIn(file: string, source: string): readonly Marker[] {
       });
       continue;
     }
-    if (testPattern.test(code[next])) {
-      const title = titlePattern.exec(code[next])?.groups?.title;
+    if (testPattern.test(call)) {
+      const title = titlePattern.exec(call)?.groups?.title;
       markers.push({
         file,
         kind: "test",

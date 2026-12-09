@@ -43,6 +43,30 @@ for (const scheme of ["light", "dark"]) {
 }
 `;
 
+const aliasSource = `import { expect, test } from "@playwright/test";
+import { stubbed } from "./stub/stub-test";
+
+const paneTest = stubbed(async () => ({ rows: 2 }));
+const servedTest = test.extend<{ rig: string }>({ rig: "served" });
+
+// SLOW(>=2s): the reading pane draws a whole document before the first key.
+paneTest("j from the pane keeps the focus on a row", async ({ page }) => {
+  await page.goto("/");
+});
+
+paneTest("k from the pane keeps the focus on a row", async ({ page }) => {
+  await page.goto("/");
+});
+
+// SLOW(>=2s): the rig serves every address before the page reads one.
+servedTest(
+  "a served address opens its own page",
+  async ({ page }) => {
+    await page.goto("/");
+  }
+);
+`;
+
 // A5: a marker above a `test.describe(` is the block's, so every row of that block carries it -
 // including the second one, which the marker does not sit directly above.
 test("a marker above a describe marks every row of that block, and nothing after it", () => {
@@ -145,6 +169,40 @@ test("a finger drives the board", async ({ page }) => {
       title: "a finger drives the board",
     },
   ]);
+});
+
+// A spec may give `test` a name of its own, bound to `test.extend(...)` or to `stubbed(...)`, and
+// declare its rows through it. A marker above a call of that name is the row's, as one above
+// `test(` is: by the line the report reads, and by the title where the call names it outright.
+test("a marker above a call of a test alias the file defines marks that row", () => {
+  const markers = markersIn("pane.stub.e2e.ts", aliasSource);
+  const pane = row("pane.stub.e2e.ts", 8, { title: "j from the pane keeps the focus on a row" });
+  const served = row("pane.stub.e2e.ts", 17, { title: "a served address opens its own page" });
+  expect(judge([pane, served], markers, 2_000).unmarked).toEqual([]);
+  expect(markers).toMatchObject([
+    { kind: "test", line: 7, target: 8, title: "j from the pane keeps the focus on a row" },
+    { kind: "test", line: 16, target: 17, targetEnd: 17 },
+  ]);
+  // The second call names its title on the line below, so its row is found by its line alone.
+  expect(markers[1].title).toBeUndefined();
+});
+
+// Reading a test alias adds no exemption: a slow row of that alias with no marker above it fails
+// the check as a bare `test(` row does, and the marker above one call of the alias is that call's
+// alone.
+test("a slow row of a test alias with no marker above it is still a failure", () => {
+  const verdict = judge(
+    [
+      row("pane.stub.e2e.ts", 8, { title: "j from the pane keeps the focus on a row" }),
+      row("pane.stub.e2e.ts", 12, { title: "k from the pane keeps the focus on a row" }),
+      row("pane.stub.e2e.ts", 17, { title: "a served address opens its own page" }),
+    ],
+    markersIn("pane.stub.e2e.ts", aliasSource),
+    2_000
+  );
+  expect(verdict.unmarked.map((slow) => slow.line)).toEqual([12]);
+  expect(verdict.stale).toEqual([]);
+  expect(verdict.markersUsed).toBe(2);
 });
 
 // A5's first half: a row that takes the threshold or more and names no reason fails the check,

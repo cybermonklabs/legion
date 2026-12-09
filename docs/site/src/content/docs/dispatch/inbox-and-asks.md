@@ -47,10 +47,15 @@ What the right column shows follows the row:
 - A thread opens whole — every message in it, and the box to reply at the end. A thread anchored
   in a document opens inside that document, under the text it is anchored to.
 
-The Inbox selects its first row when it opens. Click a row to select it, or press `j` or `k`.
-The arrow keys do the same while the focus is in the list. The selected row is in the page's
-address as `?item=<id>`, so a link or a reload keeps your place. A question the agent withdraws,
-or that somebody answers elsewhere, leaves the list at once, and the next row is selected.
+The Inbox selects its first row when it opens.
+Click a row to select it, or press `j` or `k`.
+The arrow keys do the same while the focus is in the list.
+If the selected row is still shown in the list, stepping from that row or its reading column moves keyboard focus to the destination.
+A step from a reading column that shows a question withdrawn or answered elsewhere leaves the focus in the column.
+The page's address (`?item=<id>`) keeps the selection across links and reloads.
+
+A question the agent withdraws, or that somebody answers elsewhere, leaves the list once focus and the pointer leave its row.
+If it was selected, the Inbox selects the next row unless the column is keeping an answer you typed.
 
 Three things stay in the column until you select another row: a question you had typed an answer
 into, which is shown closed with your text to copy; a question whose answer you sent and the
