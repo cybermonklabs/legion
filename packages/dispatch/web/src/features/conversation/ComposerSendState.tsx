@@ -8,9 +8,15 @@ import type { AwayDraft } from "./unsent-drafts";
 import type { DraftHomes } from "./useDraftHomes";
 
 interface SendStateProps {
+  /** An editor's failed read of the comment after Dispatch refused a save because the comment
+   *  changed, with its Retry, which reads the comment again. */
+  readonly conflictReadRefusal: ReactElement | null;
   readonly discardLabel: string | undefined;
   readonly footId: string;
   readonly keepFocusOnPress: (event: MouseEvent<HTMLElement>) => void;
+  /** An edit an older build kept whose read failed or the reader stopped, with Check again, drawn
+   *  in place of the send's refusal (`sendRefusal`) and its Discard. */
+  readonly keptCheckRefusal: ReactElement | null;
   readonly keptReplyWords: KeptReplyWords | undefined;
   readonly keptWithLine: readonly AwayDraft[];
   readonly landedElsewhere: DraftHomes["landedElsewhere"];
@@ -93,9 +99,11 @@ function ComposerRefusalRow({
 }
 
 export function ComposerSendState({
+  conflictReadRefusal,
   discardLabel,
   footId,
   keepFocusOnPress,
+  keptCheckRefusal,
   keptReplyWords,
   keptWithLine,
   landedElsewhere,
@@ -139,6 +147,8 @@ export function ComposerSendState({
           {outlineReason}
         </p>
       )}
+      {conflictReadRefusal}
+      {keptCheckRefusal}
       <ComposerRefusalRow
         discardLabel={discardLabel}
         keepFocusOnPress={keepFocusOnPress}
