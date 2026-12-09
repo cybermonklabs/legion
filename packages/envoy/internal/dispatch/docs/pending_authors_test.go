@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // pendingAuthorRows is the document's durable pending authors (doc_pending_authors): every author
@@ -192,12 +193,14 @@ func waitForLandedAppends(t *testing.T, service *Service, artifactID string) {
 	awaitRoomAppends(t, artifactID, "become durable", service.waitForDurableAppends)
 }
 
-// awaitAppendLandedOrQueued returns once the room's latest update has either landed or is waiting
-// for the document's advisory lock (withRoomLock's pg_advisory_lock), whichever the code under test
-// makes it do.
-func awaitAppendLandedOrQueued(t *testing.T, service *Service, artifactID string) {
+// awaitAppendLandedOrQueued returns once the room's latest update has either landed or its own
+// append backend is waiting for the document's advisory lock. since is the tracer's mark just
+// before the update: an earlier append, another room or a compaction cannot supply its backend.
+// The holder belongs to the write under test, so this reads the named append's wait through the
+// pool rather than querying the holder's transaction.
+func awaitAppendLandedOrQueued(t *testing.T, service *Service, tracer *statementTracer, artifactID string, since int) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	testwait.Until(t, "the room's latest update to land or its append to wait for the document's lock", func() (string, bool) {
 		if service.hasPendingUpdates(artifactID) {
 			return "the update not yet handed to the store", false
@@ -205,8 +208,19 @@ func awaitAppendLandedOrQueued(t *testing.T, service *Service, artifactID string
 		if !service.hasDurableAppend(artifactID) {
 			return "the append landed", true
 		}
-		waiting := lockWaits(t, ctx, service.store, "%pg_advisory_lock(hashtext%")
-		return fmt.Sprintf("the append not landed, %d session(s) waiting on the document's lock", waiting), waiting > 0
+		pid, ok := tracer.findLockingBackend(artifactID, since)
+		if !ok {
+			return "the append has not sent its opening pipeline", false
+		}
+		var waiting bool
+		if err := service.store.Pool.QueryRow(ctx, `
+			select exists (select 1 from pg_stat_activity
+			where datname = current_database() and pid = $1 and `+lockwaittest.WaitingOn("advisory")+`
+			  and query like '%pg_advisory_lock(hashtext%')
+		`, pid).Scan(&waiting); err != nil {
+			t.Fatalf("read append backend %d's document lock wait: %v", pid, err)
+		}
+		return fmt.Sprintf("the append not landed, backend %d waiting on the document's lock: %t", pid, waiting), waiting
 	})
 }
 
@@ -573,7 +587,10 @@ func TestALoadNeverWaitsForTheDocumentLock(t *testing.T) {
 // not bob, and nothing owes bob.
 func TestAnUploadClearsOnlyTheEditsItsForkHeld(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	tracer := &statementTracer{}
+	service := newTestServiceOn(t, storetest.TracedStore(t, database, tracer))
 	// alice's edit goes straight into the room's document while the upload's transaction holds the
 	// document's lock (editAsConnectedPeer, editAsPeer), so ygo's idle sweep must not retire the room
 	// under it. The preceding warm does not hold the room across this direct write.
@@ -593,8 +610,9 @@ func TestAnUploadClearsOnlyTheEditsItsForkHeld(t *testing.T) {
 			return
 		}
 		edited = true
+		since := tracer.mark()
 		editAsConnectedPeer(t, service, artifactID, 2, alice, appendBlocks(t, "Alice's paragraph.\n"))
-		awaitAppendLandedOrQueued(t, service, artifactID)
+		awaitAppendLandedOrQueued(t, service, tracer, artifactID, since)
 	}
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
@@ -1104,7 +1122,10 @@ func TestAPlainUploadsSettlementAddsNothingVisible(t *testing.T) {
 // committed version.
 func TestADiscardedNamedVersionMarksNothing(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	tracer := &statementTracer{}
+	service := newTestServiceOn(t, storetest.TracedStore(t, database, tracer))
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
@@ -1116,8 +1137,9 @@ func TestADiscardedNamedVersionMarksNothing(t *testing.T) {
 			return
 		}
 		edited = true
+		since := tracer.mark()
 		editAsConnectedPeer(t, service, artifactID, 1, alice, appendBlocks(t, "Alice's paragraph.\n"))
-		awaitAppendLandedOrQueued(t, service, artifactID)
+		awaitAppendLandedOrQueued(t, service, tracer, artifactID, since)
 	}
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
@@ -1158,7 +1180,10 @@ func TestADiscardedNamedVersionMarksNothing(t *testing.T) {
 // that version alone, and nothing owes her once her append lands.
 func TestAnEvictionDuringAVersionsCommitListsItsAuthorOnce(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	tracer := &statementTracer{}
+	service := newTestServiceOn(t, storetest.TracedStore(t, database, tracer))
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
@@ -1170,8 +1195,9 @@ func TestAnEvictionDuringAVersionsCommitListsItsAuthorOnce(t *testing.T) {
 			return
 		}
 		edited = true
+		since := tracer.mark()
 		editAsConnectedPeer(t, service, artifactID, 1, alice, appendBlocks(t, "Alice's paragraph.\n"))
-		awaitAppendLandedOrQueued(t, service, artifactID)
+		awaitAppendLandedOrQueued(t, service, tracer, artifactID, since)
 	}
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)

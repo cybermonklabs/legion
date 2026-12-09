@@ -175,18 +175,24 @@ func (t *statementTracer) statements(room, text string, since int) int {
 func (t *statementTracer) lockingBackend(tb *testing.T, room string, since int) uint32 {
 	tb.Helper()
 	return testwait.Until(tb, fmt.Sprintf("the backend sending the append's session lock for %s", room), func() (uint32, bool) {
-		t.mu.Lock()
-		defer t.mu.Unlock()
-		for _, trip := range t.trips[since:] {
-			if !trip.pipeline || len(trip.statements) == 0 {
-				continue
-			}
-			if first := trip.statements[0]; strings.Contains(first.sql, "pg_advisory_lock(hashtext(") && first.names(room) {
-				return trip.conn.PgConn().PID(), true
-			}
-		}
-		return 0, false
+		return t.findLockingBackend(room, since)
 	})
+}
+
+// findLockingBackend reads the same opening pipeline without waiting, so a caller can also
+// observe that the append has already landed.
+func (t *statementTracer) findLockingBackend(room string, since int) (uint32, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, trip := range t.trips[since:] {
+		if !trip.pipeline || len(trip.statements) == 0 {
+			continue
+		}
+		if first := trip.statements[0]; strings.Contains(first.sql, "pg_advisory_lock(hashtext(") && first.names(room) {
+			return trip.conn.PgConn().PID(), true
+		}
+	}
+	return 0, false
 }
 
 // holdRoomAppendLock takes the document lock for a test that needs to inspect its waiters

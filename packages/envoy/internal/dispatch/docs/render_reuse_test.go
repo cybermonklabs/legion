@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -758,7 +759,15 @@ func sortedIDs(ids map[string]struct{}) []string {
 // must check, or stop its persistence worker while a test holds an append across a transaction.
 func newRenderReuseServiceTo(t *testing.T, logger *slog.Logger, document string) (*Service, string, *renderShadow) {
 	t.Helper()
-	service, artifactID := newTestServiceTo(t, logger)
+	return newRenderReuseServiceOn(t, storetest.Open(t), logger, document)
+}
+
+// newRenderReuseServiceOn is newRenderReuseServiceTo on database, which can trace appends for a
+// test that must identify their backends.
+func newRenderReuseServiceOn(t *testing.T, database *store.Store, logger *slog.Logger, document string) (*Service, string, *renderShadow) {
+	t.Helper()
+	artifactID := createDocument(t, database, "# First")
+	service := newTestServiceOnTo(t, database, logger)
 	service.settle = time.Hour
 	holdRoomsResident(t, service)
 	sh := watchRenders(t, service, artifactID)
@@ -770,14 +779,18 @@ func newRenderReuseServiceTo(t *testing.T, logger *slog.Logger, document string)
 // browser edit in section 0.
 func newWarmRenderReuseRoom(t *testing.T, sections ...int) (*Service, string, *renderShadow) {
 	t.Helper()
-	return newWarmRenderReuseRoomTo(t, nil, sections...)
+	return newWarmRenderReuseRoomTo(t, nil, nil, sections...)
 }
 
-// newWarmRenderReuseRoomTo is newWarmRenderReuseRoom writing its lines to logger
-// (newTestServiceTo).
-func newWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger, sections ...int) (*Service, string, *renderShadow) {
+// newWarmRenderReuseRoomTo is newWarmRenderReuseRoom writing its lines to logger. A non-nil
+// tracer records the store's statements so a wait can identify an append's own backend.
+func newWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger, tracer *statementTracer, sections ...int) (*Service, string, *renderShadow) {
 	t.Helper()
-	service, artifactID, sh := newRenderReuseServiceTo(t, logger, renderReuseSections(sections...))
+	database := storetest.Open(t)
+	if tracer != nil {
+		database = storetest.TracedStore(t, database, tracer)
+	}
+	service, artifactID, sh := newRenderReuseServiceOn(t, database, logger, renderReuseSections(sections...))
 	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "carol"}, replaceRun("Paragraph 0 opens", "Paragraph 0 first opens"))
 	waitForLandedAppends(t, service, artifactID)
 	replica := service.replicaOf(service.srv.GetDoc(artifactID))
@@ -902,7 +915,8 @@ func TestRenderReuseABrowserEditAfterTheForkReadIsRendered(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			service, artifactID, sh := newWarmRenderReuseRoom(t, test.sections...)
+			tracer := &statementTracer{}
+			service, artifactID, sh := newWarmRenderReuseRoomTo(t, nil, tracer, test.sections...)
 			edited := false
 			sh.onForkRead = func() {
 				if edited {
@@ -911,8 +925,9 @@ func TestRenderReuseABrowserEditAfterTheForkReadIsRendered(t *testing.T) {
 				edited = true
 				room := service.srv.GetDoc(artifactID)
 				clocks := room.StateVector()
+				since := tracer.mark()
 				editAsConnectedPeer(t, service, artifactID, 2, reuseBob, test.edit(t))
-				awaitAppendLandedOrQueued(t, service, artifactID)
+				awaitAppendLandedOrQueued(t, service, tracer, artifactID, since)
 				if test.deleteOnly && !maps.Equal(clocks, room.StateVector()) {
 					t.Error("the browser's delete moved the room's state vector, so it is not delete-only")
 				}
@@ -981,7 +996,8 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 	})
 	t.Run("identity repair", func(t *testing.T) {
 		t.Parallel()
-		service, artifactID, sh := newWarmRenderReuseRoom(t, 13)
+		tracer := &statementTracer{}
+		service, artifactID, sh := newWarmRenderReuseRoomTo(t, nil, tracer, 13)
 		first := liveTree(t, service, artifactID).Children[0].ID()
 		if first == "" {
 			t.Fatal("the document's first block has no id to repeat")
@@ -992,8 +1008,9 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 				return
 			}
 			read = true
+			since := tracer.mark()
 			editAsConnectedPeer(t, service, artifactID, 2, reuseBob, appendBlockWithCraftedID(t, "A paragraph repeating the first block's id.\n", first))
-			awaitAppendLandedOrQueued(t, service, artifactID)
+			awaitAppendLandedOrQueued(t, service, tracer, artifactID, since)
 		}
 		// The repair appends in its own transaction, under the document's advisory lock the write
 		// holds from its fork read until it commits, so it runs in the window after that commit and
@@ -1106,7 +1123,8 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 // fresh epoch, so the write's rendering is not taken: the publish is measured, and spliced in.
 func TestRenderReuseARecoveredReplicaRendersThePublish(t *testing.T) {
 	t.Parallel()
-	service, artifactID, sh := newWarmRenderReuseRoom(t, 14)
+	tracer := &statementTracer{}
+	service, artifactID, sh := newWarmRenderReuseRoomTo(t, nil, tracer, 14)
 	recovered := false
 	var readEpoch uint64
 	sh.onForkRead = func() {
@@ -1118,8 +1136,9 @@ func TestRenderReuseARecoveredReplicaRendersThePublish(t *testing.T) {
 		readEpoch = write.forkRead.epoch
 		replica := service.replicaOf(service.srv.GetDoc(artifactID))
 		forceRecover(replica)
+		since := tracer.mark()
 		editAsConnectedPeer(t, service, artifactID, 2, reuseBob, appendBlocks(t, "A paragraph the recovering replica could not place.\n"))
-		awaitAppendLandedOrQueued(t, service, artifactID)
+		awaitAppendLandedOrQueued(t, service, tracer, artifactID, since)
 		if replica.epoch.Load() == readEpoch {
 			t.Error("the recovered replica kept the epoch the fork read found")
 		}
@@ -1317,7 +1336,7 @@ func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 	}
 	t.Run("warm repair", func(t *testing.T) {
 		logs, logger := testLogger(slog.LevelWarn)
-		service, artifactID, sh := newWarmRenderReuseRoomTo(t, logger)
+		service, artifactID, sh := newWarmRenderReuseRoomTo(t, logger, nil)
 		mark := logs.Len()
 		writeSchemaInvalidElement(t, service, artifactID)
 		m := sh.measure()
@@ -1333,7 +1352,7 @@ func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 	})
 	t.Run("pushed outside after the fork read", func(t *testing.T) {
 		logs, logger := testLogger(slog.LevelWarn)
-		service, artifactID, sh := newWarmRenderReuseRoomTo(t, logger, 23)
+		service, artifactID, sh := newWarmRenderReuseRoomTo(t, logger, nil, 23)
 		mark := logs.Len()
 		pushed := false
 		sh.onForkRead = func() {
@@ -1357,7 +1376,7 @@ func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 	})
 	t.Run("cold repair", func(t *testing.T) {
 		logs, logger := testLogger(slog.LevelWarn)
-		service, artifactID, sh := newWarmRenderReuseRoomTo(t, logger)
+		service, artifactID, sh := newWarmRenderReuseRoomTo(t, logger, nil)
 		writeSchemaInvalidElement(t, service, artifactID)
 		closeDocumentRoom(t, service, artifactID)
 		mark := logs.Len()
