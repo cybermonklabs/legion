@@ -276,6 +276,7 @@ const JOB_RESULT_REASON =
  * table to every subcommand `dispatch.js --help` lists.
  */
 export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand>> = {
+  "accept-suggestion": SESSION_COMMAND,
   answer: SESSION_COMMAND,
   answers: SESSION_COMMAND,
   api: {
@@ -288,6 +289,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "architecture-source": SESSION_COMMAND,
   "architecture-sync": SESSION_COMMAND,
   artifact: SESSION_COMMAND,
+  "artifact-rename": SESSION_COMMAND,
   ask: SESSION_COMMAND,
   claim: SESSION_COMMAND,
   comment: SESSION_COMMAND,
@@ -337,7 +339,9 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
     signIn: null,
   },
   read: SESSION_COMMAND,
+  "reject-suggestion": SESSION_COMMAND,
   related: SESSION_COMMAND,
+  "reopen-comment": SESSION_COMMAND,
   "request-approval": SESSION_COMMAND,
   "resolve-ask": SESSION_COMMAND,
   "resolve-comment": SESSION_COMMAND,
