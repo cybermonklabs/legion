@@ -1147,14 +1147,15 @@ st_drive() {
   local load_start_us load_end_us
   load_start_us="$(bun "$st_ts" get --file "$st_out/load/summary.json" --key load_start_us)" || st_die "could not read the load's summary"
   load_end_us="$(bun "$st_ts" get --file "$st_out/load/summary.json" --key load_end_us)" || st_die "could not read the load's summary"
-  # The lock-wait phase, after the load and inside the window: each lock the head moves out of its
-  # transaction is held by a session of the recipe's own while the real edit or sweep pass that
-  # takes it waits (short-transactions.ts lock-waits). It writes lock-waits.json whatever it finds;
-  # a wait it could not drive whole fails the analysis rather than the drive, so the run's
-  # evidence is kept whole. The window and R3's span run to the tail after it.
+  # The lock-wait phase, after the load and inside the window: each lock wait the head moves out of
+  # its transaction that a request reaches (short-transactions.ts SITES) is held by a session of
+  # the recipe's own while the real request, or the sweep pass for the suggestion cursor, that takes
+  # it waits (short-transactions.ts lock-waits). It writes lock-waits.json whatever it finds; a
+  # wait it could not drive whole fails the analysis rather than the drive, so the run's evidence
+  # is kept whole. The window and R3's span run to the tail after it.
   local lock_start_us lock_end_us lock_status=0
   lock_start_us="$(st_now_us)"
-  st_log "the lock-wait phase: each moved lock held while the request or pass that takes it waits (lock-waits.json)"
+  st_log "the lock-wait phase: each moved lock held while the request or pass that takes it waits (logs/lock-waits.log)"
   ST_AGENT_TOKEN="$baseline_token" ST_LOCK_DATABASE="$st_conninfo" ST_LOCK_STATS="$stats_conninfo" \
     bun "$st_ts" lock-waits --url "$baseline_url" --token-env ST_AGENT_TOKEN \
     --database-env ST_LOCK_DATABASE --stats-env ST_LOCK_STATS --inputs "$st_out/inputs.json" \

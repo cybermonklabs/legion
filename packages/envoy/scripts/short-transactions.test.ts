@@ -17,8 +17,13 @@ const SCRIPT = join(import.meta.dir, "short-transactions.ts");
 
 let work: string;
 let runs = 0;
+/** A site of the lock-wait plan, as inputs.json names it. */
+interface PlannedSite {
+  id: string;
+  lock: string;
+}
 /** The inputs `short-transactions.ts inputs` writes, the lock-wait plan among them. */
-let inputs: Record<string, unknown> & { lock_waits: { waits: string[] } };
+let inputs: Record<string, unknown> & { lock_waits: { sites: PlannedSite[] } };
 
 beforeAll(() => {
   work = mkdtempSync(join(tmpdir(), "short-transactions-"));
@@ -121,6 +126,8 @@ interface Case {
   statements?: { calls: number; max_exec_time: number; query: string }[];
   /** The lock-wait phase's waits by id; by default each driven, at the head's form. */
   waits?: Record<string, unknown>[];
+  /** The run's inputs; by default the ones `inputs` wrote. */
+  inputs?: typeof inputs;
 }
 
 const R1_STATEMENTS = [
@@ -132,12 +139,13 @@ const R1_STATEMENTS = [
 ];
 
 /** A wait as the phase records it: reached, held 8 s, answered 200 and completed. */
-function wait(id: string, waiters: Tx[], reached = "blocked waiter") {
+function wait(site: PlannedSite, waiters: Tx[], reached = "blocked waiter") {
   return {
-    id,
-    title: id,
-    holder: { statement: "select pg_advisory_lock($1)", args: [1], vxid: "" },
-    request: { method: "POST", path: "/api/v1/artifacts/a/edits", target: "K-1", from_revision: 3 },
+    id: site.id,
+    site: site.id,
+    holder: { lock: site.lock, statement: "select pg_advisory_lock($1)", args: ["1"], vxid: "" },
+    setup: [],
+    request: { method: "POST", path: "/api/v1/artifacts/a/edits", as: "agent" },
     marks: [],
     reached: { how: reached, t_us: LOAD_END + 2 * S, mono_ms: 2000 },
     held_ms: 8000,
@@ -155,34 +163,72 @@ function wait(id: string, waiters: Tx[], reached = "blocked waiter") {
     })),
     polls: 100,
     answer: { status: 200, sent_us: LOAD_END + S, end_us: LOAD_END + 12 * S },
-    completion: { ok: true, detail: "the document holds revision 4, the edit wrote 4", t_us: 0 },
+    completion: { ok: true, detail: "found an event written after the hold", t_us: 0 },
     failures: [],
   };
 }
 
-/** The head's waiters: each try of a session lock, its own transaction of under 2 s. */
-const OWNER_TRIES: Tx[] = [0, 1, 2].map((n) => ({
-  pid: 501,
-  vxid: `5/${10 + n}`,
-  from: LOAD_END + (2 + 2 * n) * S,
-  to: LOAD_END + (3.9 + 2 * n) * S,
-  query: "select pg_advisory_lock($1, hashtext($2::text)) as owner_lock_hold",
-  waitType: "Lock",
-}));
-const ROOM_TRIES: Tx[] = [0, 1, 2].map((n) => ({
-  pid: 502,
-  vxid: `6/${10 + n}`,
-  from: LOAD_END + (12 + 2 * n) * S,
-  to: LOAD_END + (13.9 + 2 * n) * S,
-  query: "select pg_advisory_lock(hashtext($1))",
-  waitType: "Lock",
-}));
+/** Each lock's statement at the head (store.HoldKeys), the try a waiter's session sends. */
+const HEAD_STATEMENTS: Record<string, string> = {
+  owner: "select pg_advisory_lock($1, hashtext($2::text)) as owner_lock_hold",
+  room: "select pg_advisory_lock(hashtext($1))",
+  "project-dependencies":
+    "select pg_advisory_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))",
+  "deployment-dependencies":
+    "select pg_advisory_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)",
+  rank: "select pg_advisory_lock(hashtext('issue-rank:' || $1))",
+  marks: "select pg_advisory_lock($1, hashtext($2::text))",
+  "project-documents": "select pg_advisory_lock(hashtext('project-artifacts:' || $1))",
+  "agent-documents": "select pg_advisory_lock(hashtext('agent-artifacts:' || $1))",
+};
+
+/** sites is the plan's sites; the plan is read once the inputs are written. */
+function sites(): PlannedSite[] {
+  return inputs.lock_waits.sites;
+}
+
+/** site is the plan's site of id. */
+function site(id: string): PlannedSite {
+  const found = sites().find((candidate) => candidate.id === id);
+  if (found === undefined) throw new Error(`the plan holds no site ${id}`);
+  return found;
+}
+
+/**
+ * headTry is the head's waiter of the plan's nth site: one try of its session lock, its own
+ * transaction of under 2 s, or none for the cursor, whose pass skips the held row.
+ */
+function headTry(n: number): Tx | null {
+  const planned = sites()[n];
+  if (planned === undefined || planned.lock === "cursor") return null;
+  return {
+    pid: 1000 + n,
+    vxid: `5/${10 + n}`,
+    from: LOAD_END + (2 + (n % 13) * 2) * S,
+    to: LOAD_END + (3.9 + (n % 13) * 2) * S,
+    query: HEAD_STATEMENTS[planned.lock] ?? "select 1",
+    waitType: "Lock",
+  };
+}
+
+/** HEAD_TRIES is every site's head waiter, which the default run's samples see. */
+function headTries(): Tx[] {
+  return sites().flatMap((_, n) => headTry(n) ?? []);
+}
+
+/** headWaits is the phase's record of every site at the head's form. */
+function headWaits(): Record<string, unknown>[] {
+  return sites().map((planned, n) => {
+    const waiter = headTry(n);
+    return waiter === null ? wait(planned, [], "skipped attempt") : wait(planned, [waiter]);
+  });
+}
 
 /** writeRun writes a run directory for c and answers its path. */
 function writeRun(c: Case): string {
   const dir = join(work, `run-${runs++}`);
   mkdirSync(join(dir, "load"), { recursive: true });
-  const transactions = c.transactions ?? [...OWNER_TRIES, ...ROOM_TRIES];
+  const transactions = c.transactions ?? headTries();
   const columns = [
     "pid",
     "backend_type",
@@ -240,7 +286,7 @@ function writeRun(c: Case): string {
       lock_waits_end_us: LOCK_END,
       tail_s: 1,
       logs: { boot1: "logs/boot1.log", measured: "logs/measured.log", stub: "logs/stub.log" },
-      inputs,
+      inputs: c.inputs ?? inputs,
     })
   );
   writeFileSync(
@@ -274,8 +320,8 @@ function writeRun(c: Case): string {
   writeFileSync(
     join(dir, "lock-waits.json"),
     JSON.stringify({
-      version: 1,
-      plan: inputs.lock_waits,
+      version: 2,
+      plan: (c.inputs ?? inputs).lock_waits,
       database: "st_run",
       started_us: LOAD_END,
       ended_us: LOCK_END,
@@ -293,12 +339,7 @@ function writeRun(c: Case): string {
           application_name: "short-transactions-watch",
         },
       ],
-      document: { key: "K-1", artifact_id: "a" },
-      waits: c.waits ?? [
-        wait("owner-lock", OWNER_TRIES),
-        wait("room-lock", ROOM_TRIES),
-        wait("suggestion-cursor", [], "skipped attempt"),
-      ],
+      waits: c.waits ?? headWaits(),
       failures: [],
     })
   );
@@ -347,7 +388,7 @@ test("a run of the head's expectation with every target within 5 s and full cove
 test("an unrelated path's confirmed long transaction goes into the census and fails nothing", () => {
   const result = analyze(
     writeRun({
-      transactions: [...OWNER_TRIES, ...ROOM_TRIES, MEANING],
+      transactions: [...headTries(), MEANING],
       r3: { Transactions: [r3Of(MEANING, 7000)] },
     }),
     "head"
@@ -372,7 +413,7 @@ test("a long transaction of an R1 group fails the head, in the samples and in R3
   };
   const result = analyze(
     writeRun({
-      transactions: [...OWNER_TRIES, ...ROOM_TRIES, insert],
+      transactions: [...headTries(), insert],
       r3: { Transactions: [r3Of(insert, 7000)] },
     }),
     "head"
@@ -396,14 +437,13 @@ test("a waiter the holder kept past 5 s inside its transaction fails the head's 
     query: "select pg_advisory_lock($1, hashtext($2::text)) as owner_lock_hold",
     waitType: "Lock",
   };
+  const others = headTries().filter((tx) => tx.pid !== 1000);
   const result = analyze(
     writeRun({
-      transactions: [waiter, ...ROOM_TRIES],
-      waits: [
-        wait("owner-lock", [waiter]),
-        wait("room-lock", ROOM_TRIES),
-        wait("suggestion-cursor", [], "skipped attempt"),
-      ],
+      transactions: [waiter, ...others],
+      waits: headWaits().map((record, n) =>
+        n === 0 ? wait(site("edit-owner"), [waiter]) : record
+      ),
     }),
     "head"
   );
@@ -411,6 +451,24 @@ test("a waiter the holder kept past 5 s inside its transaction fails the head's 
   expect(result.failures).toEqual([
     expect.stringMatching(/^an? owner-lock transaction \(pid 501, vxid 5\/10,.*was open at least/),
   ]);
+});
+
+test("a transaction waiting past 5 s on a moved lock fails the head though the phase never saw it", () => {
+  const waiter: Tx = {
+    pid: 801,
+    vxid: "11/1",
+    from: LOAD_END + 2 * S,
+    to: LOAD_END + 8 * S,
+    query:
+      "select locked_key, legacy_fleet from public.owner_lock('exclusive', $1::text[], $2, $3)",
+    waitType: "Lock",
+  };
+  const result = analyze(writeRun({ transactions: [...headTries(), waiter] }), "head");
+  expect(result.exit).toBe(1);
+  expect(result.failures).toEqual([
+    expect.stringMatching(/^an? owner-lock transaction \(pid 801, vxid 11\/1,.*was open at least/),
+  ]);
+  expect(result.census.transactions).toEqual([]);
 });
 
 test("an R3 coverage record fails the head whatever path it names", () => {
@@ -443,12 +501,44 @@ test("an export whose coverage does not hold the run fails the head", () => {
 
 test("a target the run did not drive fails the head", () => {
   const noCursor = analyze(
-    writeRun({ waits: [wait("owner-lock", OWNER_TRIES), wait("room-lock", ROOM_TRIES)] }),
+    writeRun({ waits: headWaits().filter((record) => record.id !== "suggestion-cursor") }),
     "head"
   );
   expect(noCursor.exit).toBe(1);
   expect(noCursor.failures).toEqual([
     "moved wait suggestion-cursor was not driven: the lock-wait phase holds no record of it",
+  ]);
+  // A run whose plan leaves a site out is no run of the recipe, whatever it drove.
+  const planned = sites().filter((candidate) => candidate.id !== "inbox-read");
+  const noInboxRead = analyze(
+    writeRun({
+      inputs: { ...inputs, lock_waits: { ...inputs.lock_waits, sites: planned } },
+      waits: headWaits().filter((record) => record.id !== "inbox-read"),
+    }),
+    "head"
+  );
+  expect(noInboxRead.exit).toBe(1);
+  expect(noInboxRead.failures).toEqual([
+    "the run's inputs name another lock-wait plan than this recipe drives: it leaves out inbox-read",
+  ]);
+  // A site whose request the server refused reached its lock but drove nothing whole.
+  const refused = analyze(
+    writeRun({
+      waits: headWaits().map((record) =>
+        record.id === "ask-create"
+          ? {
+              ...record,
+              answer: { status: 403, code: "FORBIDDEN", sent_us: 0, end_us: 0 },
+              completion: { ok: false, detail: "the request was not answered 2xx", t_us: 0 },
+            }
+          : record
+      ),
+    }),
+    "head"
+  );
+  expect(refused.exit).toBe(1);
+  expect(refused.failures).toEqual([
+    "moved wait ask-create was not driven: its request answered 403 FORBIDDEN, not 2xx; its work did not complete: the request was not answered 2xx",
   ]);
   // The recount's statement never ran: the edit's 2xx alone is no evidence of its work.
   const noRecount = analyze(
@@ -463,7 +553,22 @@ test("a target the run did not drive fails the head", () => {
   ]);
 });
 
-/** The baseline's long transactions: each R1 group and each moved wait's waiter past 5 s. */
+/** Each lock's statement at 605c67fb, inside the transaction that waits on it. */
+const BASE_STATEMENTS: Record<string, string> = {
+  owner: "select locked_key, legacy_fleet from public.owner_lock('exclusive', $1::text[], $2, $3)",
+  room: "select pg_advisory_xact_lock(hashtext($1))",
+  "project-dependencies":
+    "select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))",
+  "deployment-dependencies":
+    "select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)",
+  rank: "select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))",
+  marks: "select pg_advisory_xact_lock_shared($1, hashtext($2::text))",
+  "project-documents": "select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))",
+  "agent-documents": "select pg_advisory_xact_lock(hashtext('agent-artifacts:' || $1))",
+  cursor: "select event_id from suggestion_outcome_cursor for update",
+};
+
+/** The baseline's long transactions: each R1 group and each site's waiter past 5 s. */
 function baselineTransactions(): Tx[] {
   const groups = R1_STATEMENTS.map((query, n) => ({
     pid: 700 + n,
@@ -472,12 +577,12 @@ function baselineTransactions(): Tx[] {
     to: LOAD_START + 7 * S,
     query,
   }));
-  const waiters = ["owner_lock", "room", "cursor"].map((_, n) => ({
+  const waiters = sites().map((planned, n) => ({
     pid: 710 + n,
     vxid: `9/${n}`,
-    from: LOAD_END + (1 + 9 * n) * S,
-    to: LOAD_END + (8 + 9 * n) * S,
-    query: "select 1",
+    from: LOAD_END + (1 + (n % 3) * 7) * S,
+    to: LOAD_END + (7.5 + (n % 3) * 7) * S,
+    query: BASE_STATEMENTS[planned.lock] ?? "select 1",
     waitType: "Lock",
   }));
   return [...groups, ...waiters];
@@ -489,9 +594,7 @@ function baselineRun(confirmed: (tx: Tx) => boolean): string {
   return writeRun({
     transactions,
     r3: { Transactions: transactions.filter(confirmed).map((tx) => r3Of(tx, 7000)) },
-    waits: ["owner-lock", "room-lock", "suggestion-cursor"].map((id, n) =>
-      wait(id, waiters.slice(n, n + 1))
-    ),
+    waits: sites().map((planned, n) => wait(planned, waiters.slice(n, n + 1))),
   });
 }
 
@@ -510,7 +613,7 @@ test("the base reproduces each R1 group and moved wait, seen past 5 s and confir
   expect(unconfirmed.exit).toBe(1);
   expect(unconfirmed.failures).toEqual([
     "R1 group version-insert: 1 transactions held one vxid across more than 5 s of samples, and R3 confirmed none of them long",
-    "moved wait room-lock: no transaction that waited on the holder was both seen open past 5 s in the samples and confirmed long by R3 (1 seen past 5 s, 0 confirmed by R3)",
+    "moved wait edit-room: no transaction that waited on the holder was both seen open past 5 s in the samples and confirmed long by R3 (1 seen past 5 s, 0 confirmed by R3)",
   ]);
 });
 

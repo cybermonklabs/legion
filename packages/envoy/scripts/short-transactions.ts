@@ -14,8 +14,8 @@
 //   preflight  reads the server's /healthz commit and asks each driven route once, writing nothing
 //   sample     samples pg_stat_activity of one database at a fixed interval into gzipped NDJSON
 //   load       drives the HTTP load the inputs name at its fixed rates and concurrency
-//   lock-waits holds each lock the head moves out of its transaction from a session of the
-//              recipe's own while the real request or pass waits for it
+//   lock-waits holds, from a session of the recipe's own, each lock the head moves out of its
+//              transaction that a request reaches (SITES) while the real request or pass waits
 //   analyze    reads one run directory and judges it against the baseline or the head expectation
 //
 // No subcommand reads a credential from its command line: a database connection string and the
@@ -1277,7 +1277,7 @@ async function runLoad(flags: Flags): Promise<number> {
       return withDoc(state, async () => {
         const answer = await send("edit", index, scheduledUs, {
           ...editRequest(
-            state.doc,
+            state.doc.artifact_id,
             state.revision,
             `short-transactions edit r${state.revision + 1}`,
             "short-transactions-load"
@@ -1441,70 +1441,1177 @@ function quantiles(values: number[]): Record<string, number | null> {
 // --- lock-waits -----------------------------------------------------------------------------------
 
 /**
- * WaitID is a lock wait the head moves out of its transaction, which the lock-wait phase drives
- * after the load: a session of the recipe's own holds the lock, the real request or background
- * pass that takes it is driven, and the holder keeps the lock until the watch sees that work reach
- * it, then for hold_after_reached_s more, so a wait inside a transaction there is one open past
- * 5 s.
+ * LockKind is a lock the head waits for before its transaction begins (store.BeginHolding) where
+ * the base waits for it inside the transaction. The holder takes each at session level, as the
+ * key the base's own statement takes it:
  *
- * - owner-lock: the owner lock of an editable document's issue (store.LockOwner's advisory key:
- *   OwnerLockNamespace and the hashtext of `issue:<key>`), held at session level, which an edit of
- *   the document (POST /api/v1/artifacts/{id}/edits) takes first.
- * - room-lock: the document's room lock (the hashtext of its id, docs.lockDocumentRoom), held at
- *   session level, which the same edit takes after the owner lock.
- * - suggestion-cursor: the suggestion outcome cursor's one row, held `for update` in a
- *   transaction of the holder's, which the next pass of the suggestion outcome sweep takes; an
- *   edit's event wakes the sweep.
+ * - owner: store.LockOwner's advisory key, OwnerLockNamespace and the hashtext of `<kind>:<key>`
+ *   (an issue, a project's document, or a project), which public.owner_lock takes at the base;
+ * - room: a document's room lock, the hashtext of its id (docs.lockDocumentRoom);
+ * - project-dependencies and deployment-dependencies: the issue dependency locks
+ *   (api.lockProjectIssueDependencies, api.lockDeploymentIssueDependencies);
+ * - rank: a project's rank allocation lock (api.lockProjectRankAllocation);
+ * - marks: a person's marks lock, the "MARK" namespace and the hashtext of the login
+ *   (api.lockPersonMarks);
+ * - project-documents and agent-documents: the upload locks of a project's documents and of a
+ *   conversation's (docs.LockProjectArtifacts, api.lockAgentArtifacts);
+ * - cursor: the suggestion outcome cursor's one row, held `for update` in a transaction of the
+ *   holder's.
  */
-type WaitID = "owner-lock" | "room-lock" | "suggestion-cursor";
+type LockKind =
+  | "owner"
+  | "room"
+  | "project-dependencies"
+  | "deployment-dependencies"
+  | "rank"
+  | "marks"
+  | "project-documents"
+  | "agent-documents"
+  | "cursor";
 
-const WAIT_IDS: WaitID[] = ["owner-lock", "room-lock", "suggestion-cursor"];
+/** Dispatch's owner lock namespace ("OWNR", store.OwnerLockNamespace), the same at 605c67fb. */
+const OWNER_LOCK_NAMESPACE = 0x4f574e52;
+
+/** A person's marks lock namespace ("MARK", store.PersonMarksLockNamespace), the same at 605c67fb. */
+const PERSON_MARKS_NAMESPACE = 0x4d41524b;
+
+/** The holder's statements for each advisory lock kind: take, and give back answering `freed`. */
+const HOLDS: Record<Exclude<LockKind, "cursor">, { take: string; free: string; keyed: boolean }> = {
+  owner: {
+    take: `select pg_advisory_lock(${OWNER_LOCK_NAMESPACE}, hashtext($1::text))`,
+    free: `select pg_advisory_unlock(${OWNER_LOCK_NAMESPACE}, hashtext($1::text)) as freed`,
+    keyed: true,
+  },
+  room: {
+    take: "select pg_advisory_lock(hashtext($1::text))",
+    free: "select pg_advisory_unlock(hashtext($1::text)) as freed",
+    keyed: true,
+  },
+  "project-dependencies": {
+    take: "select pg_advisory_lock(hashtext('dispatch-issue-dependencies'), hashtext($1::text))",
+    free: "select pg_advisory_unlock(hashtext('dispatch-issue-dependencies'), hashtext($1::text)) as freed",
+    keyed: true,
+  },
+  "deployment-dependencies": {
+    take: "select pg_advisory_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)",
+    free: "select pg_advisory_unlock(hashtext('dispatch-issue-dependencies-deployment'), 0) as freed",
+    keyed: false,
+  },
+  rank: {
+    take: "select pg_advisory_lock(hashtext('issue-rank:' || $1::text))",
+    free: "select pg_advisory_unlock(hashtext('issue-rank:' || $1::text)) as freed",
+    keyed: true,
+  },
+  marks: {
+    take: `select pg_advisory_lock(${PERSON_MARKS_NAMESPACE}, hashtext($1::text))`,
+    free: `select pg_advisory_unlock(${PERSON_MARKS_NAMESPACE}, hashtext($1::text)) as freed`,
+    keyed: true,
+  },
+  "project-documents": {
+    take: "select pg_advisory_lock(hashtext('project-artifacts:' || $1::text))",
+    free: "select pg_advisory_unlock(hashtext('project-artifacts:' || $1::text)) as freed",
+    keyed: true,
+  },
+  "agent-documents": {
+    take: "select pg_advisory_lock(hashtext('agent-artifacts:' || $1::text))",
+    free: "select pg_advisory_unlock(hashtext('agent-artifacts:' || $1::text)) as freed",
+    keyed: true,
+  },
+};
+
+/** The cursor's row lock, as pg_stat_statements holds the statement that takes it (an ARE). */
+const CURSOR_LOCK_STATEMENT = "from\\s+suggestion_outcome_cursor\\s+for\\s+(no\\s+key\\s+)?update";
+
+/** SiteContext is what one site's setup, request and proof read: the phase's names and what the
+ *  site's setup made (o). */
+interface SiteContext {
+  /** The session the phase's agent writes name as their actor. */
+  session: string;
+  /** The fixture's person, the actor of the phase's person writes, as Dispatch folds a login. */
+  login: string;
+  /** The fixture's project, where the setup's issues go. */
+  project: string;
+  /** Another project of the fixture, whose settings the project sites write. */
+  otherProject: string;
+  o: Record<string, string>;
+}
+
+/** SiteRequest is the real request that reaches a site: sent as the agent or as the person. */
+interface SiteRequest {
+  method: string;
+  path: string;
+  as: "agent" | "person";
+  body?: unknown;
+}
+
+/**
+ * SiteProof is how a site's completed work shows: a statement answering `ok`, true where the
+ * site's work wrote what it writes, or, where the write leaves no row to tell it by, what the
+ * answer's body says (answered).
+ */
+type SiteProof =
+  | { what: string; sql: string; params: string[] }
+  | { what: string; answered: boolean };
+
+/** The setup steps a site's request needs, each made before the holder takes the lock. */
+type SetupName =
+  | "issue"
+  | "second-issue"
+  | "comment"
+  | "resolved-comment"
+  | "person-comment"
+  | "ask"
+  | "snoozed-ask"
+  | "message"
+  | "lens"
+  | "pre-mortem"
+  | "document";
+
+/**
+ * Site is one wait the head moves out of its transaction, by the code that waits: the lock and
+ * its key (the key the base's statement waits on), the objects the request needs, made first, the
+ * real request that reaches the site, and the proof that the site wrote what it writes.
+ */
+interface Site {
+  id: string;
+  site: string;
+  lock: LockKind;
+  key: (c: SiteContext) => string;
+  setup: SetupName[];
+  request: (c: SiteContext) => SiteRequest;
+  proof: (c: SiteContext, answer: unknown) => SiteProof;
+}
+
+/** UndrivenSite is a moved wait no request of the recipe reaches, with the reason. */
+interface UndrivenSite {
+  id: string;
+  site: string;
+  lock: LockKind;
+  reason: string;
+}
+
+/** withActor is body as an agent write sends it, naming the phase's session as its actor. */
+function withActor(c: SiteContext, body: Record<string, unknown>): Record<string, unknown> {
+  return { ...body, actor: actor(c.session) };
+}
+
+/**
+ * follower is the session the follow sites make follow a thread or an ask: one of its own, which
+ * follows nothing yet, as a session may follow only itself.
+ */
+const follower = (c: SiteContext) => `${c.session}-follower`;
+
+/**
+ * The proof of most sites: an event or a graph tuple the site's write appended as its actor, the
+ * agent's session, the person, or the follower session.
+ */
+function wrote(as: "agent" | "person" | "follower"): (c: SiteContext) => SiteProof {
+  return (c) => {
+    const who = as === "agent" ? c.session : as === "person" ? c.login : follower(c);
+    return {
+      what: `an event or a graph tuple written as ${who} after the hold`,
+      sql: `select (exists (select 1 from events where id > $1::bigint and actor->>'id' = $3::text)
+              or exists (select 1 from graph_tuples where seq > $2::bigint and who->>'id' = $3::text)) as ok`,
+      params: [c.o.events ?? "0", c.o.tuples ?? "0", who],
+    };
+  };
+}
+
+/** rowProof is a proof by one statement of a table the site writes. */
+function rowProof(what: string, sql: string, params: string[]): SiteProof {
+  return { what, sql: `select exists (${sql}) as ok`, params };
+}
+
+const issueKey = (c: SiteContext) => `issue:${c.o.key}`;
+const docEdit = (c: SiteContext): SiteRequest => ({
+  ...editRequest(c.o.doc ?? "", 0, "short-transactions lock wait", c.session),
+  as: "agent",
+});
+
+/**
+ * SITES is the lock-wait phase's table: every wait the head moves out of its transaction that a
+ * request reaches, in the order the phase drives them. The keys are the base's
+ * (605c67fb), each a key its in-transaction statement waits on. An issue's sites run on an issue
+ * of their own, which the setup makes.
+ */
+const SITES: Site[] = [
+  {
+    id: "edit-owner",
+    site: "docs.lockArtifactOwner, an edit (POST /api/v1/artifacts/{id}/edits)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    request: docEdit,
+    proof: wrote("agent"),
+  },
+  {
+    id: "edit-room",
+    site: "docs.LiveWriteReservation's room lock, an edit (POST /api/v1/artifacts/{id}/edits)",
+    lock: "room",
+    key: (c) => c.o.doc ?? "",
+    setup: ["issue"],
+    request: docEdit,
+    proof: wrote("agent"),
+  },
+  {
+    id: "comment-create",
+    site: "api.beginCommentWrite (POST /api/v1/issues/{key}/comments)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/issues/${c.o.key}/comments`,
+      as: "agent",
+      body: withActor(c, { body: "A comment written behind a held owner lock." }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "comment-anchored",
+    site: "docs.LiveWriteReservation's room lock, an anchored comment (POST /api/v1/issues/{key}/comments)",
+    lock: "room",
+    key: (c) => c.o.doc ?? "",
+    setup: ["issue"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/issues/${c.o.key}/comments`,
+      as: "agent",
+      body: withActor(c, {
+        body: "A comment on the revision line, written behind a held room lock.",
+        anchor: { artifact: c.o.doc, quote: revisionToken(0) },
+      }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "ask-create",
+    site: "api.openAskPrepared (POST /api/v1/issues/{key}/asks)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/issues/${c.o.key}/asks`,
+      as: "agent",
+      body: withActor(c, { question: "Does this ask wait outside its transaction?" }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "message-create",
+    site: "api.createStoredMessage (POST /api/v1/issues/{key}/messages)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/issues/${c.o.key}/messages`,
+      as: "agent",
+      body: withActor(c, { body: "A message written behind a held owner lock." }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "issue-claim",
+    site: "api.claimWrite (POST /api/v1/issues/{key}/claim)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/issues/${c.o.key}/claim`,
+      as: "agent",
+      body: withActor(c, {}),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "handoff",
+    site: "api.recordHandoff (POST /api/v1/issues/{key}/handoffs/{phase})",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/issues/${c.o.key}/handoffs/implement`,
+      as: "agent",
+      body: withActor(c, { body: '{"round":1}' }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "design-gates",
+    site: "api.putIssueDesignGates (PUT /api/v1/issues/{key}/design-gates)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    request: (c) => ({
+      method: "PUT",
+      path: `/api/v1/issues/${c.o.key}/design-gates`,
+      as: "agent",
+      body: withActor(c, { gates: [{ step: "spec", artifact_id: c.o.doc, holds: true }] }),
+    }),
+    proof: (c) =>
+      rowProof(
+        "the issue's spec gate in design_gates",
+        "select 1 from design_gates where issue = $1 and step = 'spec'",
+        [c.o.key ?? ""]
+      ),
+  },
+  {
+    id: "status-change",
+    site: "api.planStatusChangeUnderLocks (POST /api/v1/issues/{key}/status-change)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/issues/${c.o.key}/status-change`,
+      as: "agent",
+      body: withActor(c, { status: "in_progress" }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "issue-patch",
+    site: "api.writeIssue's patchHold, the issue's owner (PATCH /api/v1/issues/{key})",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v1/issues/${c.o.key}`,
+      as: "agent",
+      body: withActor(c, { title: "Renamed behind a held owner lock" }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "issue-patch-rank",
+    site: "api.writeIssue's patchHold, the rank lock (PATCH /api/v1/issues/{key} with rank)",
+    lock: "rank",
+    key: (c) => c.project,
+    setup: ["issue", "second-issue"],
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v1/issues/${c.o.key}`,
+      as: "agent",
+      body: withActor(c, { rank: { after: c.o.key2 } }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "issue-patch-dependencies",
+    site: "api.writeIssue's patchHold, the project's dependency lock (PATCH /api/v1/issues/{key} with blocked_by)",
+    lock: "project-dependencies",
+    key: (c) => c.project,
+    setup: ["issue", "second-issue"],
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v1/issues/${c.o.key}`,
+      as: "agent",
+      body: withActor(c, { blocked_by: [c.o.key2] }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "issue-patch-deployment-dependencies",
+    site: "api.writeIssue's patchHold, the deployment's dependency lock (PATCH /api/v1/issues/{key} with blocked_by)",
+    lock: "deployment-dependencies",
+    key: () => "",
+    setup: ["issue", "second-issue"],
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v1/issues/${c.o.key}`,
+      as: "agent",
+      body: withActor(c, { blocked_by: [c.o.key2] }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "issue-create",
+    site: "api.createIssueFrom's createHold, the project's owner (POST /api/v1/issues)",
+    lock: "owner",
+    key: (c) => `project:${c.project}`,
+    setup: [],
+    request: (c) => ({
+      method: "POST",
+      path: "/api/v1/issues",
+      as: "agent",
+      body: withActor(c, {
+        project: c.project,
+        title: "Created behind a held project lock",
+        force: true,
+      }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "issue-create-dependencies",
+    site: "api.createIssueFrom's createHold, the project's dependency lock (POST /api/v1/issues with blocked_by)",
+    lock: "project-dependencies",
+    key: (c) => c.project,
+    setup: ["issue"],
+    request: (c) => ({
+      method: "POST",
+      path: "/api/v1/issues",
+      as: "agent",
+      body: withActor(c, {
+        project: c.project,
+        title: "Created blocked behind a held dependency lock",
+        blocked_by: [c.o.key],
+        force: true,
+      }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "constraint",
+    site: "api.writeConstraint (POST /api/v1/issues/{key}/constraints)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/issues/${c.o.key}/constraints`,
+      as: "agent",
+      body: withActor(c, { standard: "RFC 9110", reference: "section 9.2.2" }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "lens-invoke",
+    site: "api.invokeLens (POST /api/v1/issues/{key}/lenses)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/issues/${c.o.key}/lenses`,
+      as: "agent",
+      body: withActor(c, { on: `dispatch://${c.o.key}/spec`, kind: "trade-off" }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "lens-finding",
+    site: "api.addLensFinding (POST /api/v1/issues/{key}/nodes/{id}/findings)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "lens"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/issues/${c.o.key}/nodes/${encodeURIComponent(c.o.lens ?? "")}/findings`,
+      as: "agent",
+      body: withActor(c, { text: "A finding written behind a held owner lock." }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "risk",
+    site: "api.writeRisk (POST /api/v1/issues/{key}/risks)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "pre-mortem"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/issues/${c.o.key}/risks`,
+      as: "agent",
+      body: withActor(c, {
+        lens: c.o.premortem,
+        heading: "A held owner lock",
+        early_warning: "The write waits",
+        prevention: "It waits before its transaction",
+      }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "node-state",
+    site: "api.writeNodeStateAs (POST /api/v1/issues/{key}/nodes/{id}/state)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "lens"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/issues/${c.o.key}/nodes/${encodeURIComponent(c.o.lens ?? "")}/state`,
+      as: "agent",
+      body: withActor(c, { state: "proposed" }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "pointer",
+    site: "api.writePointer (POST /api/v1/issues/{key}/nodes/{id}/pointers)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "lens"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/issues/${c.o.key}/nodes/${encodeURIComponent(c.o.lens ?? "")}/pointers`,
+      as: "agent",
+      body: withActor(c, { kind: "has_kind", action: "retarget", from: "trade-off", to: "botec" }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "rebuild",
+    site: "api.rebuildDocument (POST /api/v1/artifacts/{id}/rebuild)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/artifacts/${c.o.doc}/rebuild`,
+      as: "person",
+      body: { markdown: `${lockWaitMarkdown("rebuild")}\nRebuilt behind a held owner lock.\n` },
+    }),
+    proof: wrote("person"),
+  },
+  {
+    id: "upload",
+    site: "api.storeArtifactIn, an issue's document (POST /api/v1/issues/{key}/artifacts)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/issues/${c.o.key}/artifacts`,
+      as: "agent",
+      body: withActor(c, {
+        name: "lock-wait-upload.md",
+        content: "# Uploaded behind a held owner lock\n",
+        summary: "short-transactions lock wait",
+      }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "named-version",
+    site: "api.nameVersionIn (POST /api/v1/artifacts/{id}/versions)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/artifacts/${c.o.doc}/versions`,
+      as: "agent",
+      body: withActor(c, { summary: "Named behind a held owner lock" }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "comment-resolve",
+    site: "api.beginCommentHolding, commentActionIn (POST /api/v1/comments/{id}/resolve)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "comment"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/comments/${c.o.comment}/resolve`,
+      as: "agent",
+      body: withActor(c, {}),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "comment-edit",
+    site: "api.beginCommentHolding, editCommentPrepared (PATCH /api/v1/comments/{id})",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "comment"],
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v1/comments/${c.o.comment}`,
+      as: "agent",
+      body: withActor(c, { body: "Edited behind a held owner lock." }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "comment-reopen",
+    site: "api.beginCommentHolding, reopenCommentPrepared (POST /api/v1/comments/{id}/reopen)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "comment", "resolved-comment"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/comments/${c.o.comment}/reopen`,
+      as: "person",
+    }),
+    proof: wrote("person"),
+  },
+  {
+    id: "comment-delete",
+    site: "api.beginCommentHolding, deleteCommentPrepared (DELETE /api/v1/comments/{id})",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "comment"],
+    request: (c) => ({
+      method: "DELETE",
+      path: `/api/v1/comments/${c.o.comment}`,
+      as: "agent",
+      body: withActor(c, {}),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "comment-follow",
+    site: "api.beginCommentHolding, changeThreadFollower (PUT /api/v1/comments/{id}/followers/{session_id})",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "comment"],
+    request: (c) => ({
+      method: "PUT",
+      path: `/api/v1/comments/${c.o.comment}/followers/${encodeURIComponent(follower(c))}`,
+      as: "agent",
+      body: { actor: actor(follower(c)) },
+    }),
+    proof: wrote("follower"),
+  },
+  {
+    id: "ask-asked-of",
+    site: "api.beginAskHolding, handAskOn (PUT /api/v1/asks/{id}/asked-of)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "ask"],
+    request: (c) => ({
+      method: "PUT",
+      path: `/api/v1/asks/${c.o.ask}/asked-of`,
+      as: "person",
+      body: { asked_of: c.login },
+    }),
+    proof: wrote("person"),
+  },
+  {
+    id: "ask-follow",
+    site: "api.beginAskHolding, writeAskFollower (PUT /api/v1/asks/{id}/followers/{session_id})",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "ask"],
+    request: (c) => ({
+      method: "PUT",
+      path: `/api/v1/asks/${c.o.ask}/followers/${encodeURIComponent(follower(c))}`,
+      as: "agent",
+      body: { actor: actor(follower(c)) },
+    }),
+    proof: wrote("follower"),
+  },
+  {
+    id: "ask-resolve",
+    site: "api.beginAskHolding, closeAskPrepared (POST /api/v1/asks/{id}/resolve)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "ask"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/asks/${c.o.ask}/resolve`,
+      as: "agent",
+      body: withActor(c, { kind: "resolved", reason: "Resolved behind a held owner lock." }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "ask-reword",
+    site: "api.beginAskHolding, rewordAskPrepared (PATCH /api/v1/asks/{id})",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "ask"],
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v1/asks/${c.o.ask}`,
+      as: "agent",
+      body: withActor(c, { question: "Does this reworded ask wait outside its transaction?" }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "message-edit",
+    site: "api.beginMessageHolding, editMessageAs (PATCH /api/v1/messages/{id})",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "message"],
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v1/messages/${c.o.message}`,
+      as: "agent",
+      body: withActor(c, { body: "Edited behind a held owner lock." }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "message-delete",
+    site: "api.beginMessageHolding, deleteMessageAs (DELETE /api/v1/messages/{id})",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "message"],
+    request: (c) => ({
+      method: "DELETE",
+      path: `/api/v1/messages/${c.o.message}`,
+      as: "agent",
+      body: withActor(c, {}),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "review",
+    site: "api.beginArtifactHolding, a document's review (POST /api/v1/artifacts/{id}/reviews)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/artifacts/${c.o.doc}/reviews`,
+      as: "person",
+      body: { state: "approved" },
+    }),
+    proof: wrote("person"),
+  },
+  {
+    id: "version-review",
+    site: "api.beginArtifactHolding, a version's review (POST /api/v1/artifacts/{id}/versions/{number}/reviews)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/artifacts/${c.o.doc}/versions/1/reviews`,
+      as: "person",
+      body: { state: "approved" },
+    }),
+    proof: wrote("person"),
+  },
+  {
+    id: "ask-snooze",
+    site: "api.askProjectHold, an ask's snooze (PUT /api/v1/me/asks/{id}/snooze)",
+    lock: "owner",
+    key: (c) => `project:${c.project}`,
+    setup: ["issue", "ask"],
+    request: (c) => ({
+      method: "PUT",
+      path: `/api/v1/me/asks/${c.o.ask}/snooze`,
+      as: "person",
+      body: { snoozed_until: new Date(Date.now() + 3_600_000).toISOString() },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the person's snooze of the ask in user_ask_snooze",
+        "select 1 from user_ask_snooze where login = $1 and ask_id = $2::uuid",
+        [c.login, c.o.ask ?? ""]
+      ),
+  },
+  {
+    id: "ask-unsnooze",
+    site: "api.askProjectHold, an ask's snooze removed (DELETE /api/v1/me/asks/{id}/snooze)",
+    lock: "owner",
+    key: (c) => `project:${c.project}`,
+    setup: ["issue", "ask", "snoozed-ask"],
+    request: (c) => ({ method: "DELETE", path: `/api/v1/me/asks/${c.o.ask}/snooze`, as: "person" }),
+    proof: (c) => ({
+      what: "no snooze of the ask left in user_ask_snooze",
+      sql: "select not exists (select 1 from user_ask_snooze where login = $1 and ask_id = $2::uuid) as ok",
+      params: [c.login, c.o.ask ?? ""],
+    }),
+  },
+  {
+    id: "issue-state",
+    site: "api.issueProjectHold, writeUserIssueState (PUT /api/v1/me/issues/{key}/state)",
+    lock: "owner",
+    key: (c) => `project:${c.project}`,
+    setup: ["issue"],
+    request: (c) => ({
+      method: "PUT",
+      path: `/api/v1/me/issues/${c.o.key}/state`,
+      as: "person",
+      body: { pinned: true },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the person's pin of the issue in user_issue_state",
+        "select 1 from user_issue_state where login = $1 and issue_key = $2 and pinned",
+        [c.login, c.o.key ?? ""]
+      ),
+  },
+  {
+    id: "thread-read",
+    site: "api.threadOwnerHold, putThreadRead (PUT /api/v1/me/threads/{id}/read)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "person-comment"],
+    request: (c) => ({
+      method: "PUT",
+      path: `/api/v1/me/threads/${c.o.thread}/read`,
+      as: "person",
+      body: { read_through: c.o.readThrough },
+    }),
+    proof: threadRead,
+  },
+  {
+    id: "inbox-read",
+    site: "api.markInboxReadThreads, the marks lock (POST /api/v1/me/inbox/read)",
+    lock: "marks",
+    key: (c) => c.login,
+    setup: ["issue", "person-comment"],
+    request: (c) => ({
+      method: "POST",
+      path: "/api/v1/me/inbox/read",
+      as: "person",
+      body: { read_through: c.o.readThrough, issue: c.o.key },
+    }),
+    proof: (_c, answer) => ({
+      what: "a thread marked read in the answer's count",
+      answered: Number(member(answer, "marked") ?? 0) >= 1,
+    }),
+  },
+  {
+    id: "inbox-dismiss",
+    site: "api.dismissInboxThreads, the marks lock (POST /api/v1/me/inbox/dismiss)",
+    lock: "marks",
+    key: (c) => c.login,
+    setup: ["issue", "person-comment"],
+    request: (c) => ({
+      method: "POST",
+      path: "/api/v1/me/inbox/dismiss",
+      as: "person",
+      body: { dismiss_through: c.o.readThrough, issue: c.o.key },
+    }),
+    proof: (_c, answer) => ({
+      what: "a thread dismissed in the answer's count",
+      answered: Number(member(answer, "dismissed") ?? 0) >= 1,
+    }),
+  },
+  {
+    id: "agent-state",
+    site: "api.writeUserAgentState, the marks lock (PUT /api/v1/me/agents/{session_id}/state)",
+    lock: "marks",
+    key: (c) => c.login,
+    setup: [],
+    request: (c) => ({
+      method: "PUT",
+      path: `/api/v1/me/agents/${encodeURIComponent(c.session)}/state`,
+      as: "person",
+      body: { cleared_before: new Date().toISOString() },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the person's state of the session in user_agent_state",
+        "select 1 from user_agent_state where login = $1 and session_id = $2",
+        [c.login, c.session]
+      ),
+  },
+  {
+    id: "document-mark",
+    site: "api.writeMarksIn, the marks lock (PATCH /api/v2/me/marks/document/{id})",
+    lock: "marks",
+    key: (c) => c.login,
+    setup: ["issue"],
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v2/me/marks/document/${c.o.doc}`,
+      as: "person",
+      body: { read_version: 1 },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the person's read of the document in user_document_reads",
+        "select 1 from user_document_reads where login = $1 and artifact_id = $2::uuid",
+        [c.login, c.o.doc ?? ""]
+      ),
+  },
+  {
+    id: "document-removal",
+    site: "api.removeArtifact's room hold (DELETE /api/v1/artifacts/{id})",
+    lock: "room",
+    key: (c) => c.o.document ?? "",
+    setup: ["issue", "document"],
+    request: (c) => ({ method: "DELETE", path: `/api/v1/artifacts/${c.o.document}`, as: "person" }),
+    proof: (c) => ({
+      what: "the removed document's row gone from artifacts",
+      sql: "select not exists (select 1 from artifacts where id = $1::uuid) as ok",
+      params: [c.o.document ?? ""],
+    }),
+  },
+  {
+    id: "project-document-upload",
+    site: "api.storeArtifactIn, a project's document (POST /api/v1/projects/{key}/artifacts)",
+    lock: "project-documents",
+    key: (c) => c.project,
+    setup: [],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/projects/${c.project}/artifacts`,
+      as: "agent",
+      body: withActor(c, {
+        name: `short-transactions-lock-wait-${Date.now()}.md`,
+        content: "# A project document uploaded behind a held upload lock\n",
+        summary: "short-transactions lock wait",
+      }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "agent-document-upload",
+    site: "api.storeArtifactIn, a conversation's file (POST /api/v1/agents/{session_id}/artifacts)",
+    lock: "agent-documents",
+    key: (c) => c.session,
+    setup: [],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/agents/${encodeURIComponent(c.session)}/artifacts`,
+      as: "agent",
+      body: withActor(c, {
+        name: `short-transactions-lock-wait-${Date.now()}.md`,
+        content: "# A file uploaded behind a held upload lock\n",
+      }),
+    }),
+    proof: (c) =>
+      rowProof(
+        "a file of the conversation in artifacts",
+        "select 1 from artifacts where session_id = $1 and name like 'short-transactions-lock-wait-%'",
+        [c.session]
+      ),
+  },
+  {
+    id: "project-proven-sessions",
+    site: "api.putProjectProvenSessions (PUT /api/v1/projects/{key}/proven-sessions)",
+    lock: "owner",
+    key: (c) => `project:${c.otherProject}`,
+    setup: [],
+    request: (c) => ({
+      method: "PUT",
+      path: `/api/v1/projects/${c.otherProject}/proven-sessions`,
+      as: "agent",
+      body: withActor(c, {}),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "project-gated-steps",
+    site: "api.putProjectGatedSteps (PUT /api/v1/projects/{key}/gated-steps)",
+    lock: "owner",
+    key: (c) => `project:${c.otherProject}`,
+    setup: [],
+    request: (c) => ({
+      method: "PUT",
+      path: `/api/v1/projects/${c.otherProject}/gated-steps`,
+      as: "agent",
+      body: withActor(c, { steps: ["spec"] }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "project-default-assignee",
+    site: "api.putProjectDefaultAssignee (PUT /api/v1/projects/{key}/default-assignee)",
+    lock: "owner",
+    key: (c) => `project:${c.otherProject}`,
+    setup: [],
+    request: (c) => ({
+      method: "PUT",
+      path: `/api/v1/projects/${c.otherProject}/default-assignee`,
+      as: "person",
+      body: { assignee: c.login },
+    }),
+    proof: wrote("person"),
+  },
+  {
+    id: "project-controller",
+    site: "api.storeProjectController, a manual clear (PUT /api/v2/projects/{key}/controller)",
+    lock: "owner",
+    key: (c) => `project:${c.otherProject}`,
+    setup: [],
+    request: (c) => ({
+      method: "PUT",
+      path: `/api/v2/projects/${c.otherProject}/controller`,
+      as: "agent",
+      body: withActor(c, { session: null }),
+    }),
+    proof: (_c, answer) => ({
+      what: "a cleared controller in the answer",
+      answered: member(answer, "session") === null,
+    }),
+  },
+  {
+    id: "suggestion-cursor",
+    site: "api.judgeSuggestionPage's cursor row (the suggestion outcome sweep, woken by an edit's event)",
+    lock: "cursor",
+    key: () => "",
+    setup: ["issue"],
+    request: docEdit,
+    proof: wrote("agent"),
+  },
+];
+
+/** threadRead proves a read mark of the person's thread: its read_through moved to the one sent. */
+function threadRead(c: SiteContext): SiteProof {
+  return rowProof(
+    "the person's read mark of the thread in user_threads",
+    "select 1 from user_threads where login = $1 and thread_id = $2::uuid and read_through >= $3::timestamptz - interval '1 second'",
+    [c.login, c.o.thread ?? "", c.o.readThrough ?? ""]
+  );
+}
+
+/**
+ * UNDRIVEN_SITES is every other wait the head moves out of its transaction: no request of the
+ * recipe reaches it, and the run lists it, with the reason, rather than failing on it.
+ */
+const UNDRIVEN_SITES: UndrivenSite[] = [
+  {
+    id: "delivery-settle",
+    site: "api.settleDeliveryAttempt, claimCommentDeliveryAttempt, answerCommentDelivery, recordPendingMessageDelivery and answerMessageDelivery",
+    lock: "owner",
+    reason:
+      "a delivery attempt is a send through the Envoy listener, which the e2e harness points at port 1 (ENVOY_URL), so no attempt is made or answered",
+  },
+  {
+    id: "unsubscribe",
+    site: "api.completeSubscriptionRemoval (DELETE /api/v1/issues/{key}/subscribers/{session_id})",
+    lock: "owner",
+    reason:
+      "it asks the Envoy listener for the session's topics before its transaction, and the e2e harness points ENVOY_URL at port 1",
+  },
+  {
+    id: "undeliverable-mention",
+    site: "api.settleUndeliverableMention (the delivery sweep)",
+    lock: "owner",
+    reason:
+      "a background sweep of the attempts the listener refused, and the e2e harness runs no listener to refuse one",
+  },
+  {
+    id: "withdrawals",
+    site: "api.recordWithdrawals, withdrawalOwnersHold (POST /api/v1/agents/{session_id}/interrupts)",
+    lock: "owner",
+    reason:
+      "it records what the Envoy listener answers it withdrew from a session's turn, and the e2e harness runs no listener",
+  },
+  {
+    id: "ask-rewrite",
+    site: "api.ask_rewrite.go's three beginAskHolding writes (POST /api/v1/asks/{id}/rewrites)",
+    lock: "owner",
+    reason: "the rewrite runs a model the e2e harness configures none of",
+  },
+  {
+    id: "check-result",
+    site: "api.recordResultUnderOwnerLocks and retractCheckResultAs (POST /api/v1/issues/{key}/results, POST /api/v1/results/{id}/retract)",
+    lock: "owner",
+    reason:
+      "a result needs a check of the issue's Verification document recorded by a session holding the issue's role, and only the project's Legion daemon publishes role holders",
+  },
+  {
+    id: "role-holders",
+    site: "api.putIssueRoleHoldersFrom (PUT /api/v1/issues/{key}/role-holders)",
+    lock: "owner",
+    reason: "only the project's Legion daemon, over its own proven credential, writes role holders",
+  },
+  {
+    id: "project-default-repository",
+    site: "api.putProjectDefaultRepository (PUT /api/v1/projects/{key}/default-repository)",
+    lock: "owner",
+    reason: "the repository a project names is a GitHub repository the e2e harness reaches none of",
+  },
+  {
+    id: "plan-and-steps",
+    site: "api.putIssuePlanFrom, writeIssueStep and the plan review (PUT /api/v1/issues/{key}/plans/{id}, PUT .../steps/{id}, POST /api/v1/artifacts/{id}/plan-reviews)",
+    lock: "owner",
+    reason:
+      "each needs a plan document of the plan grammar, which the fixture's issues hold none of",
+  },
+  {
+    id: "decision-keep",
+    site: "api.writeDecisionKeep (POST /api/v1/artifacts/{id}/blocks/{block_id}/keep)",
+    lock: "owner",
+    reason:
+      "it keeps a decision block of a decisions document, which the fixture's issues hold none of",
+  },
+  {
+    id: "premortem-convert",
+    site: "api.convertPremortemRoute (POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert)",
+    lock: "owner",
+    reason: "it converts a pre-mortem document's blocks, which the fixture's issues hold none of",
+  },
+  {
+    id: "closed-issue-asks",
+    site: "api.sweepClosedIssueAsksPrepared",
+    lock: "owner",
+    reason:
+      "it runs inside the close of an issue, after the close's own owner-locked write, so a holder of that owner stops the close first (status-change) and no request reaches the sweep alone",
+  },
+  {
+    id: "issue-ask-repair",
+    site: "api.repairIssueAsksPrepared",
+    lock: "owner",
+    reason: "a background repair pass on a timer of its own, which no request triggers",
+  },
+  {
+    id: "parent-status-fix",
+    site: "api.planParentStatusFixUnderLocks",
+    lock: "owner",
+    reason: "the boot runs it once, before the window's load, and no request runs it",
+  },
+  {
+    id: "block-index",
+    site: "docs.indexOwedDocument (the block index's documents)",
+    lock: "owner",
+    reason:
+      "the block index indexes only a document no block-aware write indexed, a version another build wrote, and every write the recipe sends indexes its own document",
+  },
+  {
+    id: "settlement",
+    site: "docs.settlement.inTransaction",
+    lock: "room",
+    reason:
+      "a settlement follows a live room's browser updates, and the recipe opens no document room",
+  },
+  {
+    id: "room-writers",
+    site: "docs' persistLastActor, forgetCompactionCandidate, historyReplacedUnderLock, backfillBlockIDs, the compaction sweep, the room catch-up and the pending authors' writer",
+    lock: "room",
+    reason:
+      "each writes a live room's history or its compaction, which only a room's browser updates make, and the recipe opens no document room",
+  },
+];
 
 /** LockPlan is the lock-wait phase every run of a comparison runs, which inputs.json holds. */
 interface LockPlan {
-  /** The waits, in the order the phase drives them. */
-  waits: WaitID[];
+  /** The driven sites, each with the lock its holder takes, in the order the phase drives them. */
+  sites: { id: string; lock: LockKind }[];
+  /** The sites no request reaches, each with its reason (UNDRIVEN_SITES). */
+  not_driven: { id: string; reason: string }[];
   /** How long the holder keeps the lock after the watch saw the work reach it. */
   hold_after_reached_s: number;
-  /** The longest the holder waits for the work to reach the lock before it gives up. */
+  /** The longest the holder waits for a request to reach the lock before it gives up. */
   reach_limit_s: number;
-  /** The longest the phase waits, after the release, for the work to complete. */
+  /** The same for the cursor, whose sweep passes start at least a minute apart. */
+  pass_reach_limit_s: number;
+  /** The longest the phase waits, after the release, for the cursor's work to complete. */
   complete_limit_s: number;
   /** The interval of the watch's reads of what waits on the holder. */
   poll_ms: number;
 }
 
 /**
- * The plan. The sweep's passes start at least a minute apart (api's suggestionOutcomeSchedule),
- * so a pass can take a minute to reach the cursor, and it judges an event no sooner than a minute
- * after it was written, so its cursor can take two minutes past the release to pass the event that
- * woke it. Eight seconds past the reach keeps a waiter inside a transaction open past R2's 5 s and
- * R3's first read of it.
+ * The plan. A request reaches its lock within a round trip, so 20 s is ample; the sweep's passes
+ * start at least a minute apart (api's suggestionOutcomeSchedule), so a pass can take a minute to
+ * reach the cursor, and it judges an event no sooner than a minute after it was written, so its
+ * cursor can take two minutes past the release to pass the event that woke it. Eight seconds past
+ * the reach keeps a waiter inside a transaction open past R2's 5 s and R3's first read of it.
  */
 const LOCK_PLAN: LockPlan = {
-  waits: WAIT_IDS,
+  sites: SITES.map(({ id, lock }) => ({ id, lock })),
+  not_driven: UNDRIVEN_SITES.map(({ id, reason }) => ({ id, reason })),
   hold_after_reached_s: 8,
-  reach_limit_s: 150,
+  reach_limit_s: 20,
+  pass_reach_limit_s: 150,
   complete_limit_s: 240,
   poll_ms: 100,
 };
 
-const WAIT_TITLES: Record<WaitID, string> = {
-  "owner-lock": "owner lock (store.LockOwner) an edit waits for",
-  "room-lock": "document room lock (docs.lockDocumentRoom) an edit waits for",
-  "suggestion-cursor":
-    "suggestion outcome cursor (suggestion_outcome_cursor) the sweep's pass waits for",
-};
-
-/** Dispatch's owner lock namespace ("OWNR", store.OwnerLockNamespace), the same at 605c67fb. */
-const OWNER_LOCK_NAMESPACE = 0x4f574e52;
-
-/** The cursor's row lock, as pg_stat_statements holds the statement that takes it (an ARE). */
-const CURSOR_LOCK_STATEMENT = "from\\s+suggestion_outcome_cursor\\s+for\\s+(no\\s+key\\s+)?update";
-
 /** The application names of the lock-wait phase's own sessions. */
 const HOLDER_APPLICATION = "short-transactions-holder";
 const WATCH_APPLICATION = "short-transactions-watch";
+
+/** The session the phase's agent writes name as their actor. */
+const LOCK_WAIT_SESSION = "short-transactions-lock-waits";
 
 /** RecipeSession is a backend of the recipe's own, whose transactions are none of the server's. */
 interface RecipeSession {
@@ -1537,15 +2644,17 @@ interface Waiter {
   sightings: number;
 }
 
-/** WaitRecord is what lock-waits.json keeps of one wait. */
+/** WaitRecord is what lock-waits.json keeps of one driven site. */
 interface WaitRecord {
-  id: WaitID;
-  title: string;
-  /** The holder's statement and its arguments, and the transaction it holds a row lock in. */
-  holder: { statement: string; args: (string | number)[]; vxid: string };
-  /** The real request the wait sends, and the document revision it replaces. */
-  request: { method: string; path: string; target: string; from_revision: number | null };
-  /** held, sent, answered, reached, released and completed, in the order they happened. */
+  id: string;
+  site: string;
+  /** The holder's lock and statement and its arguments, and the transaction it holds a row in. */
+  holder: { lock: LockKind; statement: string; args: string[]; vxid: string };
+  /** Each setup request, made before the hold, and what it answered. */
+  setup: { name: SetupName; status: number; detail: string }[];
+  /** The real request that reaches the site. */
+  request: { method: string; path: string; as: "agent" | "person" };
+  /** setup, held, sent, answered, reached, released and completed, as they happened. */
   marks: Mark[];
   /**
    * How the watch saw the work reach the lock: a transaction queued behind the holder, or (the
@@ -1559,8 +2668,16 @@ interface WaitRecord {
   cursor_calls: { at_hold: number; at_release: number } | null;
   waiters: Waiter[];
   polls: number;
-  answer: { status: number; code?: string; error?: string; sent_us: number; end_us: number } | null;
-  /** Whether the work finished as it does today, read once the lock was released. */
+  /** The request's answer; for one not 2xx, its code and the first 500 characters of its body. */
+  answer: {
+    status: number;
+    code?: string;
+    error?: string;
+    body?: string;
+    sent_us: number;
+    end_us: number;
+  } | null;
+  /** Whether the work finished as it does today: its proof, read once the lock was released. */
   completion: { ok: boolean; detail: string; t_us: number } | null;
   /** What went wrong that the fields above do not show. */
   failures: string[];
@@ -1573,12 +2690,11 @@ interface LockWaitsFile {
   started_us: number;
   ended_us: number;
   sessions: RecipeSession[];
-  document: { key: string; artifact_id: string };
   waits: WaitRecord[];
   failures: string[];
 }
 
-const LOCK_WAITS_VERSION = 1;
+const LOCK_WAITS_VERSION = 2;
 
 /** connect opens a pool of one connection on conninfo, so every statement runs on one backend. */
 function connect(conninfo: Conninfo): SQL {
@@ -1620,14 +2736,14 @@ async function sessionOf(sql: SQL): Promise<Omit<RecipeSession, "role">> {
 
 /** editRequest is the edit the load and the lock waits send: one revision line to the next. */
 function editRequest(
-  doc: FixtureDoc,
+  artifactID: string,
   revision: number,
   summary: string,
   session: string
 ): { method: string; path: string; body: unknown } {
   return {
     method: "POST",
-    path: `/api/v1/artifacts/${doc.artifact_id}/edits`,
+    path: `/api/v1/artifacts/${artifactID}/edits`,
     body: {
       ops: [{ op: "replace", find: revisionToken(revision), with: revisionToken(revision + 1) }],
       summary,
@@ -1636,16 +2752,14 @@ function editRequest(
   };
 }
 
-/** documentRevision is the revision a document's text holds now, or null where it cannot say. */
-async function documentRevision(
-  url: string,
-  credential: Credential,
-  doc: FixtureDoc
-): Promise<number | null> {
-  const answer = await call(url, "GET", `/api/v1/artifacts/${doc.artifact_id}/text`, credential);
-  if (answer.status !== 200) return null;
-  const match = REVISION_PATTERN.exec(stringMember(parseJSON(answer.text), "markdown") ?? "");
-  return match === null ? null : Number(match[1]);
+/** lockWaitMarkdown is the spec of a setup's issue: a title and the revision line an edit moves. */
+function lockWaitMarkdown(id: string): string {
+  return `# Lock wait ${id}\n\n${revisionToken(0)}\n`;
+}
+
+/** reachLimitS is how long the phase gives a site's work to reach its held lock. */
+function reachLimitS(plan: LockPlan, lock: LockKind): number {
+  return lock === "cursor" ? plan.pass_reach_limit_s : plan.reach_limit_s;
 }
 
 /**
@@ -1656,7 +2770,9 @@ async function documentRevision(
 function waitProblems(record: WaitRecord, plan: LockPlan): string[] {
   const problems = [...record.failures];
   if (record.reached === null) {
-    problems.push(`no work reached the lock within ${plan.reach_limit_s} s of its hold`);
+    problems.push(
+      `no work reached the lock within ${reachLimitS(plan, record.holder.lock)} s of its hold`
+    );
   }
   if (record.held_ms === null || record.held_ms <= LONG_US / 1000) {
     problems.push(
@@ -1679,22 +2795,24 @@ function waitProblems(record: WaitRecord, plan: LockPlan): string[] {
 interface Phase {
   url: string;
   bearer: Credential;
-  doc: FixtureDoc;
+  person: Credential;
   plan: LockPlan;
   holder: SQL;
   watch: SQL;
   stats: SQL;
   sessions: RecipeSession[];
   database: string;
+  context: Omit<SiteContext, "o">;
 }
 
 /**
- * runLockWaits drives each wait of the inputs' plan in turn (driveWait) on one editable document
- * of the fixture, an ordinary one, from two sessions of its own on the run's database: the holder,
- * which takes each lock, and the watch, which reads what waits on the holder. The statement
- * statistics come from --stats-env's database, where pg_stat_statements is installed. It writes
- * lock-waits.json whole once every wait has ended, and exits 0 only when every wait was driven
- * whole (waitProblems).
+ * runLockWaits drives each site of the inputs' plan in turn (driveSite), from two sessions of its
+ * own on the run's database: the holder, which takes each lock, and the watch, which reads what
+ * waits on the holder. The agent's writes name LOCK_WAIT_SESSION as their actor; the person's are
+ * the fixture's person, signed in at the dev sign-in route. The statement statistics come from
+ * --stats-env's database, where pg_stat_statements is installed. It writes lock-waits.json whole
+ * once every site has ended, and exits 0 only when every driven site was driven whole
+ * (waitProblems); the plan's sites no request reaches are listed there and fail nothing.
  */
 async function runLockWaits(flags: Flags): Promise<number> {
   refuseUnknown(flags, [
@@ -1716,9 +2834,16 @@ async function runLockWaits(flags: Flags): Promise<number> {
   if (fixture.fingerprint !== inputs.fixture_fingerprint) {
     throw new InputError("the inputs name another fixture than --fixture holds");
   }
-  const doc = fixture.docs.find((candidate) => candidate.band === "ordinary") ?? fixture.docs[0];
-  if (doc === undefined) throw new InputError("the fixture holds no editable document");
   const plan = inputs.lock_waits;
+  const unknown = plan.sites
+    .filter(({ id, lock }) => !SITES.some((site) => site.id === id && site.lock === lock))
+    .map(({ id }) => id);
+  if (unknown.length > 0) {
+    throw new InputError(
+      `the inputs' plan names sites this recipe has none of: ${unknown.join(", ")}`
+    );
+  }
+  const person = { cookie: await signIn(url, fixture.person) };
   const holder = connect(database);
   const watch = connect(database);
   const stats = connect(statistics);
@@ -1735,29 +2860,36 @@ async function runLockWaits(flags: Flags): Promise<number> {
       started_us: nowMicros(),
       ended_us: 0,
       sessions,
-      document: { key: doc.key, artifact_id: doc.artifact_id },
       waits: [],
       failures: [],
     };
     const phase: Phase = {
       url,
       bearer,
-      doc,
+      person,
       plan,
       holder,
       watch,
       stats,
       sessions,
       database: file.database,
+      context: {
+        session: LOCK_WAIT_SESSION,
+        login: fixture.person.trim().toLowerCase(),
+        project: fixture.project,
+        otherProject: fixture.projects.find((key) => key !== fixture.project) ?? fixture.project,
+      },
     };
-    for (const id of plan.waits) {
-      const record = await driveWait(phase, id);
+    for (const { id } of plan.sites) {
+      const site = SITES.find((candidate) => candidate.id === id) as Site;
+      const record = await driveSite(phase, site);
       file.waits.push(record);
       const problems = waitProblems(record, plan);
       console.log(
         `${problems.length === 0 ? "ok  " : "FAIL"} ${id}: reached ${record.reached?.how ?? "never"}, held ${Math.round(record.held_ms ?? 0)} ms, ${record.waiters.length} waiting transactions, answered ${record.answer?.status ?? "nothing"}${problems.length === 0 ? "" : `: ${problems.join("; ")}`}`
       );
     }
+    for (const { id, reason } of plan.not_driven) console.log(`not driven ${id}: ${reason}`);
     // The analysis leaves these backends' transactions out of the server's, so they must still be
     // the backends they were named as.
     for (const [index, sql] of [holder, watch].entries()) {
@@ -1782,28 +2914,162 @@ async function runLockWaits(flags: Flags): Promise<number> {
 }
 
 /**
- * driveWait drives one wait: it reads the document's revision, takes the lock on the holder,
- * sends the edit, and for the cursor reads the newest event once the edit is answered, the event
- * that wakes the sweep. The watch then reads every poll_ms which transactions of the run's
- * database wait on the holder (pg_blocking_pids), and for the cursor how many calls of its lock
- * statement pg_stat_statements counts, until the work reached the lock or reach_limit_s passed;
- * the holder keeps the lock hold_after_reached_s more, still watched, and releases it. The wait
- * completes when the edit is answered and the document holds its next revision, or for the cursor
- * when the cursor passes the event that woke the sweep, within complete_limit_s. No sleep stands
- * for the reach: the watch reads it.
+ * setupSite makes, through the API, what site's request needs, each step in turn (SetupName), and
+ * fills c.o with what it made. A step answered anything but 2xx throws, naming it.
  */
-async function driveWait(phase: Phase, id: WaitID): Promise<WaitRecord> {
-  const { url, bearer, doc, plan, holder, watch } = phase;
+async function setupSite(
+  phase: Phase,
+  site: Site,
+  c: SiteContext,
+  record: WaitRecord
+): Promise<void> {
+  const send = async (
+    name: SetupName,
+    method: string,
+    path: string,
+    as: "agent" | "person",
+    body?: unknown
+  ): Promise<unknown> => {
+    const answer = await call(
+      phase.url,
+      method,
+      path,
+      as === "agent" ? phase.bearer : phase.person,
+      body
+    );
+    const ok = answer.status >= 200 && answer.status < 300;
+    record.setup.push({
+      name,
+      status: answer.status,
+      detail: ok ? "" : (answer.error ?? answer.text.slice(0, 500)),
+    });
+    if (!ok) throw new Error(`its setup step ${name} answered ${answer.status}`);
+    return parseJSON(answer.text);
+  };
+  const id = (value: unknown, name: string): string => {
+    const found = typeof value === "string" ? value : "";
+    if (found === "") throw new Error(`its setup step ${name} answered no id`);
+    return found;
+  };
+  for (const name of site.setup) {
+    if (name === "issue" || name === "second-issue") {
+      const created = await send(
+        name,
+        "POST",
+        "/api/v1/issues",
+        "agent",
+        withActor(c, {
+          project: c.project,
+          title: `Lock wait ${site.id}${name === "second-issue" ? " (second)" : ""}`,
+          spec: lockWaitMarkdown(site.id),
+          force: true,
+        })
+      );
+      const suffix = name === "second-issue" ? "2" : "";
+      c.o[`key${suffix}`] = id(stringMember(created, "key"), name);
+      c.o[`doc${suffix}`] = id(stringMember(created, "primary_artifact_id"), name);
+    } else if (name === "comment") {
+      const written = await send(
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/comments`,
+        "agent",
+        withActor(c, { body: "A comment the lock wait acts on." })
+      );
+      c.o.comment = id(stringMember(written, "id"), name);
+    } else if (name === "resolved-comment") {
+      await send(
+        name,
+        "POST",
+        `/api/v1/comments/${c.o.comment}/resolve`,
+        "agent",
+        withActor(c, {})
+      );
+    } else if (name === "person-comment") {
+      // The person's thread, and a reply to it by the agent, which puts the thread in the person's
+      // Inbox unread; the marks are sent through a second after the reply was answered.
+      const written = await send(name, "POST", `/api/v1/issues/${c.o.key}/comments`, "person", {
+        body: "A comment of the person's, whose thread the lock wait marks.",
+      });
+      c.o.thread = id(stringMember(written, "id"), name);
+      await send(
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/comments`,
+        "agent",
+        withActor(c, { body: "A reply to the person's thread.", reply_to: c.o.thread })
+      );
+      c.o.readThrough = new Date(Date.now() + 1000).toISOString();
+    } else if (name === "ask") {
+      const written = await send(
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/asks`,
+        "agent",
+        withActor(c, { question: "Which lock does this ask wait for?" })
+      );
+      c.o.ask = id(stringMember(written, "id"), name);
+    } else if (name === "snoozed-ask") {
+      await send(name, "PUT", `/api/v1/me/asks/${c.o.ask}/snooze`, "person", {
+        snoozed_until: new Date(Date.now() + 3_600_000).toISOString(),
+      });
+    } else if (name === "message") {
+      const written = await send(
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/messages`,
+        "agent",
+        withActor(c, { body: "A message the lock wait acts on." })
+      );
+      c.o.message = id(stringMember(written, "id"), name);
+    } else if (name === "lens" || name === "pre-mortem") {
+      const written = await send(
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/lenses`,
+        "agent",
+        withActor(c, {
+          on: `dispatch://${c.o.key}/spec`,
+          kind: name === "lens" ? "trade-off" : "pre-mortem",
+        })
+      );
+      c.o[name === "lens" ? "lens" : "premortem"] = id(stringMember(written, "address"), name);
+    } else {
+      const uploaded = await send(
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/artifacts`,
+        "agent",
+        withActor(c, {
+          name: "lock-wait-removable.md",
+          content: "# A document no write has touched since its upload\n",
+        })
+      );
+      c.o.document = id(stringMember(member(uploaded, "artifact"), "id"), name);
+    }
+  }
+}
+
+/**
+ * driveSite drives one site: its setup, then the holder takes the site's lock, the real request
+ * is sent, and for the cursor the newest event is read once that edit is answered, the event that
+ * wakes the sweep. The watch then reads every poll_ms which transactions of the run's database
+ * wait on the holder (pg_blocking_pids), and for the cursor how many calls of its lock statement
+ * pg_stat_statements counts, until the work reached the lock or its reach limit passed; the
+ * holder keeps the lock hold_after_reached_s more, still watched, and releases it. The site
+ * completes when its request is answered 2xx and its proof holds, or for the cursor when the
+ * cursor passes the event that woke the sweep, within complete_limit_s. No sleep stands for the
+ * reach: the watch reads it.
+ */
+async function driveSite(phase: Phase, site: Site): Promise<WaitRecord> {
+  const { url, plan, holder, watch } = phase;
+  const c: SiteContext = { ...phase.context, o: {} };
   const record: WaitRecord = {
-    id,
-    title: WAIT_TITLES[id],
-    holder: { statement: "", args: [], vxid: "" },
-    request: {
-      method: "POST",
-      path: `/api/v1/artifacts/${doc.artifact_id}/edits`,
-      target: doc.key,
-      from_revision: null,
-    },
+    id: site.id,
+    site: site.site,
+    holder: { lock: site.lock, statement: "", args: [], vxid: "" },
+    setup: [],
+    request: { method: "", path: "", as: "agent" },
     marks: [],
     reached: null,
     held_ms: null,
@@ -1861,27 +3127,32 @@ async function driveWait(phase: Phase, id: WaitID): Promise<WaitRecord> {
   };
   let release: (() => Promise<boolean>) | null = null;
   let pending: Promise<Answer> | null = null;
+  let answerText = "";
   const answered = async (): Promise<void> => {
     if (pending === null || record.answer !== null) return;
     const answer = await pending;
     const ok = answer.status >= 200 && answer.status < 300;
+    answerText = answer.text;
     record.answer = {
       status: answer.status,
       code: ok ? undefined : stringMember(parseJSON(answer.text), "code"),
       error: answer.error,
+      body: ok ? undefined : answer.text.slice(0, 500),
       sent_us: answer.startUs,
       end_us: answer.endUs,
     };
     mark("answered");
   };
   try {
-    const revision = await documentRevision(url, bearer, doc);
-    if (revision === null) {
-      record.failures.push(`the document ${doc.key} could not be read before the wait`);
-      return record;
-    }
-    record.request.from_revision = revision;
-    if (id === "suggestion-cursor") {
+    await setupSite(phase, site, c, record);
+    mark("set up");
+    // The proof's watermarks: what the event log and the graph held before the hold.
+    const marked: { events: number; tuples: number }[] = await watch`
+      select coalesce((select max(id) from events), 0)::float8 as events,
+             coalesce((select max(seq) from graph_tuples), 0)::float8 as tuples`;
+    c.o.events = String(marked[0]?.events ?? 0);
+    c.o.tuples = String(marked[0]?.tuples ?? 0);
+    if (site.lock === "cursor") {
       record.holder.statement = "begin; select event_id from suggestion_outcome_cursor for update";
       await holder.unsafe("begin");
       release = async () => {
@@ -1895,43 +3166,36 @@ async function driveWait(phase: Phase, id: WaitID): Promise<WaitRecord> {
         select coalesce((select virtualxid from pg_locks where pid = pg_backend_pid()
                           and locktype = 'virtualxid' and mode = 'ExclusiveLock' limit 1), '') as vxid`;
       record.holder.vxid = own[0]?.vxid ?? "";
-    } else if (id === "owner-lock") {
-      const key = `issue:${doc.key}`;
-      record.holder.statement = "select pg_advisory_lock($1, hashtext($2::text))";
-      record.holder.args = [OWNER_LOCK_NAMESPACE, key];
-      await holder`select pg_advisory_lock(${OWNER_LOCK_NAMESPACE}::int, hashtext(${key}::text))`;
-      release = async () => {
-        const rows: { freed: boolean }[] = await holder`
-          select pg_advisory_unlock(${OWNER_LOCK_NAMESPACE}::int, hashtext(${key}::text)) as freed`;
-        return rows[0]?.freed === true;
-      };
     } else {
-      record.holder.statement = "select pg_advisory_lock(hashtext($1))";
-      record.holder.args = [doc.artifact_id];
-      await holder`select pg_advisory_lock(hashtext(${doc.artifact_id}::text))`;
+      const hold = HOLDS[site.lock];
+      const args = hold.keyed ? [site.key(c)] : [];
+      record.holder.statement = hold.take;
+      record.holder.args = args;
+      await holder.unsafe(hold.take, args);
       release = async () => {
-        const rows: { freed: boolean }[] = await holder`
-          select pg_advisory_unlock(hashtext(${doc.artifact_id}::text)) as freed`;
+        const rows: { freed: boolean }[] = await holder.unsafe(hold.free, args);
         return rows[0]?.freed === true;
       };
     }
     const held = mark("held");
-    const callsAtHold = id === "suggestion-cursor" ? await cursorCalls() : null;
-    const edit = editRequest(
-      doc,
-      revision,
-      `short-transactions lock wait ${id} r${revision + 1}`,
-      "short-transactions-lock-waits"
+    const callsAtHold = site.lock === "cursor" ? await cursorCalls() : null;
+    const request = site.request(c);
+    record.request = { method: request.method, path: request.path, as: request.as };
+    pending = call(
+      url,
+      request.method,
+      request.path,
+      request.as === "agent" ? phase.bearer : phase.person,
+      request.body
     );
-    pending = call(url, edit.method, edit.path, bearer, edit.body);
     mark("sent");
     let wakingEvent: number | null = null;
-    if (id === "suggestion-cursor") {
+    if (site.lock === "cursor") {
       await answered();
       const rows: { id: number | null }[] = await watch`select max(id)::float8 as id from events`;
       wakingEvent = rows[0]?.id ?? null;
     }
-    const reachBy = held.mono_ms + plan.reach_limit_s * 1000;
+    const reachBy = held.mono_ms + reachLimitS(plan, site.lock) * 1000;
     while (record.reached === null && performance.now() < reachBy) {
       if (await poll()) {
         record.reached = { how: "blocked waiter", ...mark("reached") };
@@ -1959,8 +3223,12 @@ async function driveWait(phase: Phase, id: WaitID): Promise<WaitRecord> {
     await answered();
     const status = record.answer?.status ?? 0;
     if (status < 200 || status >= 300) {
-      record.completion = { ok: false, detail: "the edit was not answered 2xx", t_us: nowMicros() };
-    } else if (id === "suggestion-cursor") {
+      record.completion = {
+        ok: false,
+        detail: "the request was not answered 2xx",
+        t_us: nowMicros(),
+      };
+    } else if (site.lock === "cursor") {
       const completeBy = released.mono_ms + plan.complete_limit_s * 1000;
       let cursor: number | null = null;
       while (performance.now() < completeBy) {
@@ -1976,10 +3244,17 @@ async function driveWait(phase: Phase, id: WaitID): Promise<WaitRecord> {
         t_us: nowMicros(),
       };
     } else {
-      const after = await documentRevision(url, bearer, doc);
+      const proof = site.proof(c, parseJSON(answerText));
+      let ok: boolean;
+      if ("answered" in proof) {
+        ok = proof.answered;
+      } else {
+        const rows: { ok: boolean }[] = await watch.unsafe(proof.sql, proof.params);
+        ok = rows[0]?.ok === true;
+      }
       record.completion = {
-        ok: after === revision + 1,
-        detail: `the document holds revision ${after ?? "unreadable"}, the edit wrote ${revision + 1}`,
+        ok,
+        detail: `${ok ? "found" : "found no"} ${proof.what}`,
         t_us: nowMicros(),
       };
     }
@@ -1997,7 +3272,7 @@ async function driveWait(phase: Phase, id: WaitID): Promise<WaitRecord> {
     try {
       await answered();
     } catch (error) {
-      record.failures.push(`the edit failed: ${messageOf(error)}`);
+      record.failures.push(`the request failed: ${messageOf(error)}`);
     }
   }
   record.waiters = [...waiters.values()];
@@ -2029,20 +3304,23 @@ type Role = "r1" | "moved-wait" | "census";
  * reads of search_coverage_*.
  *
  * A moved lock wait names a transaction by a sighting of it waiting on a heavyweight lock
- * (wait_event_type Lock) in a statement that takes that lock: the owner lock (public.owner_lock
- * at 605c67fb, owner_lock and owner_lock_hold at the head), the room lock
- * (pg_advisory_xact_lock(hashtext($1)), and the session form a head takes before its
- * transaction) and the cursor's row lock. It takes a transaction that no R1 statement names, and
- * a transaction the lock-wait phase saw wait on its holder takes its wait's path whatever its
- * statements. A transaction of none of these is "other", a census path.
+ * (wait_event_type Lock) in a statement that takes that lock (LockKind), in its form at 605c67fb
+ * and in the head's (store.HoldKeys, store/hold_keys.go): the owner lock (public.owner_lock at
+ * 605c67fb, a statement answering owner_lock or owner_lock_hold at the head), the room lock
+ * (pg_advisory_xact_lock(hashtext($1)), and its session form, which the head takes before its
+ * transaction, as 605c67fb's dashboard build lock is spelled too, though no recipe run builds a
+ * dashboard), the dependency, rank, marks and upload locks by their keys, and the cursor's row
+ * lock. It takes a transaction that no R1 statement names, and a transaction the lock-wait phase
+ * saw wait on its holder takes the path of the lock it held whatever its statements. A
+ * transaction of none of these is "other", a census path.
  */
 interface PathDef {
   id: string;
   title: string;
   role: Role;
   patterns: RegExp[];
-  /** The lock-wait phase's wait of a moved-wait path. */
-  wait?: WaitID;
+  /** The lock of a moved-wait path, which the lock-wait phase's holder takes. */
+  wait?: LockKind;
   /** The load's kinds whose answered requests reach the path, which the report counts. */
   kinds: Kind[];
 }
@@ -2089,27 +3367,78 @@ const PATHS: PathDef[] = [
   },
   {
     id: "owner-lock",
-    title: WAIT_TITLES["owner-lock"],
+    title: "owner lock (store.LockOwner: public.owner_lock, the head's store.BeginHolding)",
     role: "moved-wait",
-    wait: "owner-lock",
+    wait: "owner",
     patterns: [/\bowner_lock(?:_hold)?\b/i],
     kinds: [],
   },
   {
     id: "room-lock",
-    title: WAIT_TITLES["room-lock"],
+    title: "document room lock (docs.lockDocumentRoom, the head's store.RoomKey)",
     role: "moved-wait",
-    wait: "room-lock",
+    wait: "room",
     patterns: [
       /\bpg_(?:try_)?advisory_(?:xact_)?lock\s*\(\s*hashtext\s*\(\s*\$1(?:::text)?\s*\)\s*\)/i,
     ],
     kinds: [],
   },
   {
-    id: "suggestion-cursor",
-    title: WAIT_TITLES["suggestion-cursor"],
+    id: "project-dependencies-lock",
+    title: "a project's issue dependency lock (api.lockProjectIssueDependencies)",
     role: "moved-wait",
-    wait: "suggestion-cursor",
+    wait: "project-dependencies",
+    patterns: [/hashtext\s*\(\s*'dispatch-issue-dependencies'\s*\)/i],
+    kinds: [],
+  },
+  {
+    id: "deployment-dependencies-lock",
+    title: "the deployment's issue dependency lock (api.lockDeploymentIssueDependencies)",
+    role: "moved-wait",
+    wait: "deployment-dependencies",
+    patterns: [/hashtext\s*\(\s*'dispatch-issue-dependencies-deployment'\s*\)/i],
+    kinds: [],
+  },
+  {
+    id: "rank-lock",
+    title: "a project's rank allocation lock (api.lockProjectRankAllocation)",
+    role: "moved-wait",
+    wait: "rank",
+    patterns: [/hashtext\s*\(\s*'issue-rank:'/i],
+    kinds: [],
+  },
+  {
+    id: "marks-lock",
+    title: "a person's marks lock (api.lockPersonMarks, the head's store.PersonMarksKey)",
+    role: "moved-wait",
+    wait: "marks",
+    patterns: [
+      /\bpg_advisory_(?:xact_)?lock(?:_shared)?\s*\(\s*\$1\s*,\s*hashtext\s*\(\s*\$2::text\s*\)\s*\)(?!\s*as\s+owner_lock)/i,
+    ],
+    kinds: [],
+  },
+  {
+    id: "project-documents-lock",
+    title: "a project's document upload lock (docs.LockProjectArtifacts)",
+    role: "moved-wait",
+    wait: "project-documents",
+    patterns: [/hashtext\s*\(\s*'project-artifacts:'/i],
+    kinds: [],
+  },
+  {
+    id: "agent-documents-lock",
+    title: "a conversation's file upload lock (api.lockAgentArtifacts)",
+    role: "moved-wait",
+    wait: "agent-documents",
+    patterns: [/hashtext\s*\(\s*'agent-artifacts:'/i],
+    kinds: [],
+  },
+  {
+    id: "suggestion-cursor",
+    title:
+      "suggestion outcome cursor (suggestion_outcome_cursor), which the sweep's pass waits for",
+    role: "moved-wait",
+    wait: "cursor",
     patterns: [/\bfrom\s+suggestion_outcome_cursor\s+for\s+(?:no\s+key\s+)?update\b/i],
     kinds: [],
   },
@@ -2426,9 +3755,11 @@ interface PathReport {
 
 /** WaitReport is one moved wait as the lock-wait phase drove it and the samples and R3 saw it. */
 interface WaitReport {
-  id: WaitID;
+  /** The site (SITES), its lock, the moved-wait path of that lock, and the code that waits. */
+  id: string;
+  lock: LockKind | null;
   path: string;
-  title: string;
+  site: string;
   /** Whether the phase drove it whole (waitProblems) and a sample saw the waiter it reached. */
   driven: boolean;
   problems: string[];
@@ -2484,11 +3815,20 @@ function parseHistoricalFixes(text: string | undefined): Map<string, string> {
 
 /**
  * readLockWaits reads a run's lock-waits.json, adding to failures what makes it no evidence of
- * the run's lock-wait phase: no file, another version, another plan than the run's inputs, its
- * sessions not named as the phase names them, or a failure the phase recorded of its own. It
- * answers the file, or null where there is none to read.
+ * the run's lock-wait phase: a plan in the run's inputs other than the one this recipe drives (so
+ * a run that leaves a site out fails, naming it), no file, another version, another plan than the
+ * run's inputs, its sessions not named as the phase names them, or a failure the phase recorded
+ * of its own. It answers the file, or null where there is none to read.
  */
 function readLockWaits(dir: string, plan: LockPlan, failures: string[]): LockWaitsFile | null {
+  if (canonical(plan) !== canonical(LOCK_PLAN)) {
+    const missing = LOCK_PLAN.sites
+      .filter(({ id }) => !plan.sites.some((planned) => planned.id === id))
+      .map(({ id }) => id);
+    failures.push(
+      `the run's inputs name another lock-wait plan than this recipe drives${missing.length === 0 ? "" : `: it leaves out ${missing.join(", ")}`}`
+    );
+  }
   const path = `${dir}/lock-waits.json`;
   if (!existsSync(path)) {
     failures.push("lock-waits.json is missing: the run holds no lock-wait phase");
@@ -2550,7 +3890,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const recipeSessions = lockWaits?.sessions ?? [];
   const waiterPaths = new Map<string, number>();
   for (const record of lockWaits?.waits ?? []) {
-    const index = PATHS.findIndex((path) => path.wait === record.id);
+    const index = PATHS.findIndex((path) => path.wait === record.holder?.lock);
     for (const waiter of record.waiters) {
       if (waiter.vxid === "" || index < 0) continue;
       waiterPaths.set(`${waiter.pid}:${waiter.backend_start_us}:${waiter.vxid}`, index);
@@ -3192,14 +4532,19 @@ async function runAnalyze(flags: Flags): Promise<number> {
     .filter((judgement) => judgement.verdict === "indeterminate")
     .sort((a, b) => b.lowerUs - a.lowerUs);
 
-  // Each moved wait as the lock-wait phase drove it, with every transaction the phase saw wait on
-  // its holder as the samples and R3 saw it.
-  const waits: WaitReport[] = WAIT_IDS.map((id) => {
+  // Each driven site of the plan as the lock-wait phase drove it, with every transaction the phase
+  // saw wait on its holder as the samples and R3 saw it.
+  const waits: WaitReport[] = run.inputs.lock_waits.sites.map(({ id, lock }) => {
     const record = lockWaits?.waits.find((candidate) => candidate.id === id) ?? null;
+    const site = SITES.find((candidate) => candidate.id === id);
     const problems =
       record === null
         ? [`the lock-wait phase holds no record of it${lockWaits === null ? " (no phase)" : ""}`]
         : waitProblems(record, run.inputs.lock_waits);
+    if (site?.lock !== lock) problems.push(`this recipe drives no such site on the ${lock} lock`);
+    if (record !== null && record.holder.lock !== lock) {
+      problems.push(`the phase held the ${record.holder.lock} lock, not the plan's ${lock}`);
+    }
     const waiting = (record?.waiters ?? []).map((waiter) => {
       const key = `${waiter.pid}:${waiter.backend_start_us}:${waiter.vxid}`;
       return { waiter, judgement: judgedByKey.get(key), r3: r3ByKey.get(key) };
@@ -3218,8 +4563,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
     const over = waiting.filter(({ judgement }) => judgement?.verdict === "over 5 s");
     return {
       id,
-      path: id,
-      title: WAIT_TITLES[id],
+      lock,
+      path: PATHS.find((path) => path.wait === lock)?.id ?? "other",
+      site: site?.site ?? record?.site ?? "",
       driven: problems.length === 0,
       problems,
       phase: record,
@@ -3513,6 +4859,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     })),
     paths,
     lock_waits: waits,
+    lock_waits_not_driven: run.inputs.lock_waits.not_driven,
     census: { paths: censusPaths, transactions: census },
     r3: {
       reader_status: r3Status === "" ? null : Number(r3Status),
@@ -3530,7 +4877,13 @@ async function runAnalyze(flags: Flags): Promise<number> {
     load: load.kinds,
   };
   writeFileSync(`${dir}/analysis.json`, canonical(analysis));
-  const markdown = analysisMarkdown(analysis, paths, waits, censusPaths);
+  const markdown = analysisMarkdown(
+    analysis,
+    paths,
+    waits,
+    run.inputs.lock_waits.not_driven,
+    censusPaths
+  );
   writeFileSync(`${dir}/analysis.md`, markdown);
   process.stdout.write(markdown);
   if (expect === "none") return evidenceFailures.length === 0 ? 0 : 1;
@@ -3550,6 +4903,7 @@ function analysisMarkdown(
   },
   paths: PathReport[],
   waits: WaitReport[],
+  notDriven: LockPlan["not_driven"],
   censusPaths: CensusPath[]
 ): string {
   const roles: Record<Role, string> = { r1: "R1", "moved-wait": "moved wait", census: "census" };
@@ -3584,13 +4938,13 @@ function analysisMarkdown(
   }
   lines.push(
     "",
-    "| moved wait | driven | reached | held (ms) | answered | completed | waiting transactions | seen past 5 s | confirmed by R3 | longest waiting, at least (ms) |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    "| moved wait | lock | driven | reached | held (ms) | answered | completed | waiting transactions | seen past 5 s | confirmed by R3 | longest waiting, at least (ms) |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
   );
   for (const wait of waits) {
     const held = wait.phase?.held_ms;
     lines.push(
-      `| ${wait.id} | ${wait.driven ? "yes" : "no"} | ${wait.phase?.reached?.how ?? "never"} | ${
+      `| ${wait.id} | ${wait.lock ?? "-"} | ${wait.driven ? "yes" : "no"} | ${wait.phase?.reached?.how ?? "never"} | ${
         held === null || held === undefined ? "-" : Math.round(held)
       } | ${wait.phase?.answer?.status ?? "-"} | ${wait.phase?.completion?.ok ? "yes" : "no"} | ${
         wait.waiting_transactions.length
@@ -3598,6 +4952,10 @@ function analysisMarkdown(
         wait.longest === null ? "not seen" : wait.longest.open_at_least_ms
       } |`
     );
+  }
+  if (notDriven.length > 0) {
+    lines.push("", "Moved waits no request of the recipe reaches (fail nothing):", "");
+    for (const { id, reason } of notDriven) lines.push(`- ${id}: ${reason}`);
   }
   lines.push(
     "",

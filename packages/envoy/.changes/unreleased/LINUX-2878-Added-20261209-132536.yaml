@@ -1,22 +1,27 @@
 kind: Added
 body: |-
   The transaction recipe's `drive` follows its load with a lock-wait phase
-  (`short-transactions.ts lock-waits`, recorded in `lock-waits.json`): a session of the recipe's
-  own holds an editable document's owner lock, then its room lock, each at session level, then the
-  suggestion outcome cursor's row in a transaction, while a real edit, or the sweep pass an edit's
-  event wakes, takes that lock. A second session reads `pg_blocking_pids`, and for the cursor
-  `pg_stat_statements`, until the work reaches the lock, which no sleep stands for; the holder then
-  keeps it 8 s more, and the wait completes once the edit is answered 2xx and the document holds its
-  next revision, or the cursor passes the waking event. Both sessions are left out of the server's
-  transactions by backend and name. `analyze` names each transaction an R1 group, a moved lock wait
-  or a census path, and matches each R3 long-transaction record to the sampled transaction of the
-  same backend and vxid. The baseline expectation needs each R1 group and moved wait seen past 5 s
-  and confirmed long by R3, and `--historical-fixes GROUP=COMMIT,...` names a group accepted through
-  the commit that removed its cause, which must then not reproduce. The head expectation fails a
-  target past 5 s or not judged against it, any R3 coverage record or gap, an R3 span short of the
-  load and the phase, a long record no sample saw, an R1 group with no sampled transaction,
-  statement call or log line of its own, and a moved wait not driven whole. Every other path's
-  long transaction goes into `census` with its path, identity and age and fails nothing.
+  (`short-transactions.ts lock-waits`, recorded in `lock-waits.json`) over every lock wait the
+  head moves out of its transaction that a request reaches: 54 sites, on the owner, room,
+  dependency, rank, marks and upload locks and the suggestion outcome cursor. For each, the
+  phase makes what the request needs through the API, a session of the recipe's own takes the
+  lock with the key the base's statement waits on, at session level (the cursor's row in a
+  transaction), and the real request, or the sweep pass an edit's event wakes, is sent. A second
+  session reads `pg_blocking_pids`, and for the cursor `pg_stat_statements`, until the work
+  reaches the lock, which no sleep stands for; the holder then keeps it 8 s more, and the site
+  completes once its request is answered 2xx and its proof holds (an event, a row or the answer's
+  count), or the cursor passes the waking event. The 17 moved waits no request reaches are listed
+  in the plan with the reason and fail nothing. Both sessions are left out of the server's
+  transactions by backend and name. `analyze` names each transaction an R1 group, a moved lock
+  wait (one path per lock) or a census path, and matches each R3 long-transaction record to the
+  sampled transaction of the same backend and vxid. The baseline expectation needs each R1 group
+  and each site's waiter seen past 5 s and confirmed long by R3, and
+  `--historical-fixes GROUP=COMMIT,...` names a group accepted through the commit that removed
+  its cause, which must then not reproduce. The head expectation fails a target past 5 s or not
+  judged against it, any R3 coverage record or gap, an R3 span short of the load and the phase, a
+  long record no sample saw, an R1 group with no sampled transaction, statement call or log line
+  of its own, a site not driven whole, and a plan that leaves a site out. Every other path's long
+  transaction goes into `census` with its path, identity and age and fails nothing.
   Inputs record R3's reader by sha256, so `--match-run` holds compared runs to one reader, and a
   search the stub answered from no query vector is a note rather than a failure.
 time: 2026-12-09T13:25:36Z
