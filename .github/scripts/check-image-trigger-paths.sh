@@ -90,7 +90,7 @@
 #     A DISPATCH-ONLY POLICY output also needs no image target. Its whole expression is optional
 #     widening disjuncts, then `!steps.<id>.outputs.<flag> && ... && 'true'`, with an optional
 #     `|| 'false'` fallback. It must read no selector step. Every step reference must name the
-#     exact scope policy pinned by DISPATCH_SCOPE_RUN below, inline or in the literal helper
+#     exact scope policy pinned by DISPATCH_SCOPE_RUN below in the literal helper
 #     whose complete body is checked: the policy may negate only its two_builds_alone and
 #     formal_models_deep outputs, set to true only on workflow_dispatch and empty on path events.
 #     Widening disjuncts may also read its every_job output, and must end in 'true'.
@@ -1314,7 +1314,7 @@ def widening(disjunct: str) -> bool:
     return unwrap(split_top(disjunct, "&&")[-1]) == "'true'"
 
 
-# Pin the complete executable policy, whether inline or in the literal scope helper: another
+# Pin the complete executable policy in the literal scope helper: another
 # assignment or output write could make a policy flag truthy on a path event. Only the helper's
 # standard shebang, comments, strict mode and blank preamble are outside the pinned body.
 DISPATCH_SCOPE_RUN = """
@@ -1342,8 +1342,6 @@ fi
 def dispatch_scope_run(step: dict) -> bool:
     """Read the literal helper's whole policy, never trust its path alone."""
     run = str(step.get("run", "")).strip()
-    if run == DISPATCH_SCOPE_RUN:
-        return True
     if run != ".github/scripts/ci-run-scope.sh":
         return False
     try:
@@ -1405,16 +1403,15 @@ def dispatch_only_output(document: dict, needed: str, output: str) -> bool:
         step = steps[0]
         if "uses" in step or step.get("shell", "bash") != "bash":
             return False
-        helper = str(step.get("run", "")).strip() == ".github/scripts/ci-run-scope.sh"
-        if helper and "working-directory" in step:
+        if "working-directory" in step:
             return False
         for owner in (document, upstream, step):
-            if any(name in (owner.get("env") or {}) for name in ("GITHUB_EVENT_NAME", "GITHUB_OUTPUT", "BASH_ENV", "ENV")) or helper and "PATH" in (owner.get("env") or {}):
+            if any(name in (owner.get("env") or {}) for name in ("GITHUB_EVENT_NAME", "GITHUB_OUTPUT", "BASH_ENV", "ENV", "PATH")):
                 return False
             defaults = (owner.get("defaults") or {}).get("run") or {}
             if defaults.get("shell", "bash") != "bash":
                 return False
-            if helper and "working-directory" in defaults:
+            if "working-directory" in defaults:
                 return False
     return True
 
