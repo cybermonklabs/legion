@@ -955,25 +955,62 @@ const recordNotFound = "RECORD_NOT_FOUND"
 //
 // It builds the project's state exactly as the state route does (projectState) and answers
 // `state.Issues[key]` out of it, rather than asking the store a cheaper question of one issue,
-// because the record must equal the record of that issue inside the whole-project body field for
-// field: `waitingLine` and `slot` come from the project's admission, `check` from its open
+// because an unclaimed record must equal that issue's record inside the whole-project body:
+// `waitingLine` and `slot` come from the project's admission, `check` from its open
 // production checks, `gatedSteps` from the tree's steps (record.TreeSteps: the deployment's, and a
 // criteria row its root registered beside them) and the three memory fields from the tree's draw.
 // None of the six is a fact of the issue's own row. Building the answer from the same value the
 // whole-project body is built from makes that equality hold by construction, and a test holds a
 // later change to it.
 //
+// A request naming a stored claim of this issue in the daemon's project (`?claim=<token>`) receives
+// completion metadata (selectCompletion). completionPhase describes the stored role's completion
+// at its task standing. completionRetroReport says whether servedRetroRun identifies a no-phase
+// retro, including a rated replay after its report while the claim keeps its ServingRetro marker.
+// False is explicit for a valid claim serving none. Neither field authorizes completion. The
+// claim, issue, phase rows, plan and newest after-close retro (completionStanding) share the
+// state's snapshot (projectState's inSnapshot). Unknown, foreign and no-issue claims add neither
+// field. An unclaimed record still equals the issue in the whole-project body.
+//
 // An issue the daemon holds no record for is a 404 carrying recordNotFound and the sentence the
 // plugin's own `read_record` answers for an unknown issue today
 // (`packages/pi-shared/src/legion-phase-ops.ts`), so a role reads the same words whichever side
 // found the record missing.
 func (s *server) issueRecordRoute(w http.ResponseWriter, r *http.Request) {
-	state, claims, ok := s.projectState(w, r)
+	key := r.PathValue("key")
+	var issue Issue
+	var recorded bool
+	_, claims, ok := s.projectState(w, r, func(ctx context.Context, tx pgx.Tx, state State, claims []supervise.Claim) error {
+		issue, recorded = state.Issues[key]
+		token := claim.Token(r.URL.Query().Get("claim"))
+		if !recorded || token == "" {
+			return nil
+		}
+		for _, c := range claims {
+			if c.Token != token || c.Project != s.project || c.Issue != key || !claim.IsRole(c.Role) {
+				continue
+			}
+			stored, err := s.records.Issue(ctx, tx, key)
+			if err != nil || stored == nil {
+				return err
+			}
+			position, err := s.completionStanding(ctx, tx, stored, c.Token)
+			if err != nil {
+				return err
+			}
+			of, run := selectCompletion(c.Role, position.issue.Phase, &c, c.Token, position.retro)
+			retroReport := run > 0
+			issue.CompletionRetroReport = &retroReport
+			if !position.noStep {
+				issue.CompletionPhase = of
+			}
+			return nil
+		}
+		return nil
+	})
 	if !ok {
 		return
 	}
-	key := r.PathValue("key")
-	issue, recorded := state.Issues[key]
 	if !recorded {
 		s.writeFailure(w, r, http.StatusNotFound, recordNotFound, "The daemon has no record for "+key)
 		return

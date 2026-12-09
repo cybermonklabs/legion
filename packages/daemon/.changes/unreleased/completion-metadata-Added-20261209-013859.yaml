@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Claim-qualified issue records can describe the legacy completion phase and whether the stored claim serves a no-phase retro.
+  Both values come from one snapshot; the retro descriptor does not replace the phase or expose its run number.
+  Entry `20261207105549_completion-phase` admits all fourteen stored phase values and removes both metadata fields for older readers.
+  No pane's completion behavior changes.
+time: 2026-12-09T01:38:59Z
+custom:
+    Issue: completion-metadata
