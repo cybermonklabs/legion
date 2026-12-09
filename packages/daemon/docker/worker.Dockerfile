@@ -1866,15 +1866,15 @@ COPY packages/daemon/docker/codegraph/package.json /in/codegraph/package.json
 # the stage comment above describes (a source change, not a pin bump, reuses it, so it rebuilds
 # rarely), and running unauthenticated GitHub raw-content requests in parallel risks tripping its
 # secondary rate limit for a build-time saving that doesn't matter on a layer this cold.
-# Every one of the twenty-four is a curl through the file's inline retry(), each fetch and each
-# HEAD check a call of its own: curl -f makes one request an attempt, with no --retry of its own,
-# and an HTTP error fails that attempt. 5 attempts, with waits of 10, 20, 40 and 80 s between them,
-# each bounded by `timeout` at 70 s: curl's own 60-second --max-time, for a LICENSE file of a few
-# kilobytes or a HEAD check's set of headers, and 10 s more. A 401, 403, 404 or 410 ends the
-# attempts at once, an answer no retry changes (root R1,
-# dispatch://INFRA-1310/spec#b-6bdd4a97-9689-4377-a29a-a0e889a60c1b); every other failure, a 5xx,
-# a 408, a 429, a drop or a timeout, is tried again. curl -f writes no error body, and a fetch
-# whose attempts fail removes what curl wrote, so no error body reaches a notices file.
+# Each fetch() and head_check() call uses curl through the file's inline retry().
+# For those calls, curl -f makes one request per attempt, without curl's own --retry.
+# Five attempts use waits of 10, 20, 40 and 80 s; each is bounded by timeout at 70 s:
+# curl's 60-second --max-time for a small LICENSE file or HEAD response, plus 10 s.
+# A 401, 403, 404 or 410 ends that ladder immediately. Other failures, including 5xx,
+# 408, 429, a dropped connection or a timeout, are retried. curl -f writes no error
+# body, and a failed fetch removes its partial file, so none reaches a notices file.
+# The three direct Bazel HEAD checks below use curl's own short retry instead;
+# they are outside this inline retry contract.
 RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
