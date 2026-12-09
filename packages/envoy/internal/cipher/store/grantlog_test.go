@@ -11,14 +11,18 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // The period the seeded rows below fall in, and the two moments outside it: an access review
@@ -336,6 +340,208 @@ func TestGrantLogAnswersThePeriodWhateverPageTheCallerNames(t *testing.T) {
 			}
 		}
 	}
+}
+
+// legacyHighIDs are the audit ids TestLegacyPagingKeepsExactOrderAboveTwoToThe53 writes: the
+// carry from the low 32 bits into the high ones at 2^32, the last id float8 holds exactly,
+// 2^53 - 1, with the two past it, and the three largest bigints. Each group is written largest
+// first, so it stands first on the index's one leaf page, and of two ids a GiST distance scan
+// ties, that scan queues and answers the one it met first.
+var legacyHighIDs = []int64{
+	4294967297, 4294967296, 4294967295,
+	9007199254740993, 9007199254740992, 9007199254740991,
+	math.MaxInt64, math.MaxInt64 - 1, math.MaxInt64 - 2,
+}
+
+// legacyHighCursors are the cursors that test pages from: the period's start, the largest id
+// below 2^32, the last id float8 holds exactly and the largest bigint but two.
+var legacyHighCursors = []int64{0, 4294967295, 9007199254740991, math.MaxInt64 - 2}
+
+// statementTrace is a pgx.QueryTracer that keeps each statement a store's connections start,
+// with its arguments, so a test explains the statement ReadGrantLog sent, with the values it sent,
+// rather than a copy of its SQL.
+type statementTrace struct {
+	mu   sync.Mutex
+	sent []pgx.TraceQueryStartData
+}
+
+func (s *statementTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sent = append(s.sent, data)
+	return ctx
+}
+
+func (*statementTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// take answers the statements started since the last take, and forgets them.
+func (s *statementTrace) take() []pgx.TraceQueryStartData {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sent := s.sent
+	s.sent = nil
+	return sent
+}
+
+// explainLegacyPage is the plan of sql with args on pool, where the page it explains runs.
+func explainLegacyPage(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) json.RawMessage {
+	t.Helper()
+	var raw []byte
+	if err := pool.QueryRow(context.Background(), "explain (format json) "+sql, args...).Scan(&raw); err != nil {
+		t.Fatalf("explain the page: %v", err)
+	}
+	return explaintest.OnePlan(t, raw)
+}
+
+// legacyGiSTScan is the one scan of audit in plan, which must be a GiST distance scan of
+// audit_legacy_id_gist: the scan whose order chooses a page's rows. A plan that reads audit any
+// other way fails t, since the test would then hold the page to an order no GiST scan made.
+func legacyGiSTScan(t *testing.T, subject string, plan json.RawMessage) explaintest.Node {
+	t.Helper()
+	var scans []explaintest.Node
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Relation == "audit" {
+			scans = append(scans, node)
+		}
+	}
+	if len(scans) != 1 || (scans[0].Type != "Index Scan" && scans[0].Type != "Index Only Scan") ||
+		scans[0].Index != "audit_legacy_id_gist" || scans[0].OrderBy == "" {
+		t.Fatalf("%s reads audit by %v, want one scan of audit_legacy_id_gist in its distance order:\n%s",
+			subject, scans, explaintest.Outline(t, plan))
+	}
+	return scans[0]
+}
+
+// pageLegacyHighIDs pages from the cursor from with page, which reads the page after a cursor,
+// moving the cursor to each page's last id, until a page comes back empty, and answers every id
+// the pages read in the order they read them.
+func pageLegacyHighIDs(t *testing.T, from int64, page func(after int64) []int64) []int64 {
+	t.Helper()
+	var read []int64
+	after := from
+	for pages := 0; ; pages++ {
+		if pages > len(legacyHighIDs) {
+			t.Fatalf("paging from after=%d did not end after %d pages", from, pages)
+		}
+		ids := page(after)
+		read = append(read, ids...)
+		if len(ids) == 0 {
+			return read
+		}
+		after = ids[len(ids)-1]
+	}
+}
+
+// requireLegacyPages fails tb, through Errorf alone, unless read holds every legacy high id past
+// the cursor from once, in ascending order.
+func requireLegacyPages(tb testing.TB, subject string, from int64, read []int64) {
+	tb.Helper()
+	var want []int64
+	for _, id := range legacyHighIDs {
+		if id > from {
+			want = append(want, id)
+		}
+	}
+	slices.Sort(want)
+	if !slices.Equal(read, want) {
+		tb.Errorf("%s from after=%d paged %v, want each id past the cursor once, in ascending order: %v", subject, from, read, want)
+	}
+}
+
+// TestLegacyPagingKeepsExactOrderAboveTwoToThe53 pages the legacy grant log one row at a time
+// through ReadGrantLog from each of legacyHighCursors, over ids at 2^32, around 2^53 and at the
+// top of bigint, and requires every id past the cursor once, in ascending order.
+//
+// btree_gist's float8 distance can lose that order only inside a GiST distance scan: a
+// sequential scan and a sort compare the exact bigint <->. So the test's store sorts nothing it
+// can read another way (enable_sort off) and plans each statement for its own values
+// (plan_cache_mode force_custom_plan), and each page's statement, explained with the values
+// ReadGrantLog sent, must read audit by a scan of audit_legacy_id_gist alone. The control is
+// that statement with the plain `id <-> after` order, run on the same rows by the same scan: it
+// must skip or misorder a row, or the rows here could not tell the two orders apart.
+func TestLegacyPagingKeepsExactOrderAboveTwoToThe53(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	trace := &statementTrace{}
+	st, err := store.Open(ctx, storetest.URL(t, "enable_sort=off", "plan_cache_mode=force_custom_plan"),
+		func(config *pgxpool.Config) { config.ConnConfig.Tracer = trace })
+	if err != nil {
+		t.Fatalf("open a store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	work, err := st.WorkPool(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range legacyHighIDs {
+		grantLogExec(t, st, `insert into audit (id, at, kind, actor, detail, facts) values ($1, $2, $3, 'broker', '{"host":"devbox"}', '{}')`,
+			id, grantLogSince, string(audit.KindCredentialTokenLogin))
+	}
+
+	var pageSQL string
+	for _, from := range legacyHighCursors {
+		read := pageLegacyHighIDs(t, from, func(after int64) []int64 {
+			trace.take()
+			events := readGrantLog(t, st, store.GrantLogQuery{After: after, Limit: 1})
+			sent := trace.take()
+			if len(sent) != 1 {
+				t.Fatalf("ReadGrantLog after %d sent %d statements, want its one page", after, len(sent))
+			}
+			pageSQL = sent[0].SQL
+			plan := explainLegacyPage(t, work, pageSQL, sent[0].Args...)
+			scan := legacyGiSTScan(t, fmt.Sprintf("ReadGrantLog's page after %d", after), plan)
+			if after == 0 {
+				t.Logf("ReadGrantLog's page after 0 reads:\n%s\nIndex Cond: %s\nOrder By: %s", explaintest.Outline(t, plan), scan.IndexCond, scan.OrderBy)
+			}
+			ids := make([]int64, len(events))
+			for i, ev := range events {
+				ids[i] = ev.ID
+			}
+			return ids
+		})
+		requireLegacyPages(t, "ReadGrantLog", from, read)
+	}
+
+	t.Run("control: the plain id <-> after order skips or misorders a row", func(t *testing.T) {
+		control := explaintest.Spliced(t, pageSQL, explaintest.Part{
+			Name: "the plain id <-> after order", Opens: "order by (id >> 32)", Closes: "\n\t\tlimit $4",
+			Text: "order by id <-> $3::bigint",
+		})
+		read := map[int64][]int64{}
+		var plan json.RawMessage
+		for _, from := range legacyHighCursors {
+			read[from] = pageLegacyHighIDs(t, from, func(after int64) []int64 {
+				args := []any{grantLogSince, grantLogUntil, after, 1}
+				plan = explainLegacyPage(t, work, control, args...)
+				scan := legacyGiSTScan(t, fmt.Sprintf("the control's page after %d", after), plan)
+				if after == 0 {
+					t.Logf("the control's page after 0 reads:\n%s\nIndex Cond: %s\nOrder By: %s", explaintest.Outline(t, plan), scan.IndexCond, scan.OrderBy)
+				}
+				rows, err := work.Query(ctx, control, args...)
+				if err != nil {
+					t.Fatalf("the control's page after %d: %v", after, err)
+				}
+				ids, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (int64, error) {
+					values, err := row.Values()
+					if err != nil {
+						return 0, err
+					}
+					return values[0].(int64), nil
+				})
+				if err != nil {
+					t.Fatalf("the control's page after %d: %v", after, err)
+				}
+				return ids
+			})
+		}
+		explaintest.RequireControlFails(t, "the plain id <-> after order's pages", "the control",
+			"an order that keeps ids above 2^53 apart from one that ties them", plan,
+			func(tb testing.TB) {
+				for _, from := range legacyHighCursors {
+					requireLegacyPages(tb, "the plain id <-> after order", from, read[from])
+				}
+			})
+	})
 }
 
 // appendInlineGrantLog uses the real writer, with only audit.at's default moved into the

@@ -182,6 +182,14 @@ Its three indexes, (`at`, `id`), (`source_generation`, `xact_id`, `id`) and the 
 (`source_generation`, `id`) of rows with no `xact_id`, are concurrent builds that `migrate`
 applies.
 
+`20261209133738_btree_gist` is transactional: it creates the trusted extension `btree_gist` where it is missing, as the login that applies it, which needs CREATE on the database and no superuser.
+It creates nothing else and grants nothing; its objects go to the migration's current schema, and an installation found in another schema must be on the serving `search_path`.
+The marked `20261209133739_audit_legacy_id_gist` then builds one GiST index on audit, (`at`, `id`, `(id >> 32)`, `(id & 4294967295::bigint)`), with the same concurrent runner, so `migrate` applies it.
+The legacy grant-log page (`GET /v1/grant-log`, `store.ReadGrantLog`) keeps its numeric `after` and `next_after`, its id order, its limit, its empty-page cursor and its short-page end.
+Its materialized page subquery applies both period bounds and `id > after`, orders by `(id >> 32) <-> (after >> 32)` and then `(id & 4294967295) <-> 0`, and takes the limit before it joins backfilled facts, and the page's rows are answered in id order.
+btree_gist computes a GiST distance in float8, so the plain `id <-> after` ties some ids above 2^53, and a page could end on the larger and skip the smaller; each 32-bit half's distance is exact.
+The page's `<->` is the extension's operator, so this release reads the grant log only of a database that holds `btree_gist`.
+
 `store.AppendAudit(ctx, tx, positions, events...)` is the one audit writer and uses only the caller's transaction.
 A nil `positions` keeps the non-capturing path: no `RETURNING` and no discarded position decoding.
 A nonnil output receives the actual `(at, id)` returned by that INSERT, sorted by insertion id to associate each position with its input event.

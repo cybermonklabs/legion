@@ -616,14 +616,13 @@ const grantLogPage = 1000
 // quarterly read is not viable, that is a measurement to take to the architect, not a migration
 // to add quietly.
 //
-// The plans it records are of a table of a few thousand rows, where Postgres reads the whole of
-// audit and sorts it rather than walking audit_pkey, because at that size the scan is the cheaper
-// plan. That is not what a deployment's table does, and the test says nothing about which plan is
-// right: measured before the expansion's (at, id) index, at 2,000,000 audit rows with a 256,413-row
-// quarter (PostgreSQL 18.6), the planner read audit_pkey forward and sorted nothing, which is what
-// store.readGrantLog's own comment describes — 725 ms for the first page, which walks the rows
-// older than since, 55 ms for a page inside the period and 484 ms for the last, which walks to
-// the end of the table, so the whole quarter is 257 pages and about 15 s.
+// The plans it records are of a table of a few thousand rows, where the planner's choice need not
+// be a deployment's, and the test says nothing about which plan is right. The 2,000,000-row
+// measurement of this read (PostgreSQL 18.6, a 256,413-row quarter: 725 ms for the first page,
+// which walks the rows older than since, 55 ms for a page inside the period and 484 ms for the
+// last, about 15 s for the quarter's 257 pages) read audit_pkey forward, before the legacy page
+// read through its btree_gist index (store.readGrantLog); the cost of that index's plan at
+// deployment size is the scale check's to measure.
 //
 // It reads through store.ReadGrantLog rather than over HTTP because the plan is of that one
 // statement, and tracing it needs a pool of the test's own; the route's own answer over HTTP,

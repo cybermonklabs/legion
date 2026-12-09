@@ -17,11 +17,18 @@ import (
 // The grant-log page's frozen-facts read (store.readGrantLog), as the relay records it, and
 // AppendAudit's live facts read (store.projectFactsQuery), cut to the parts that distinguish it.
 const (
-	pageReadSQL = `select a.id, a.at, a.kind, a.actor,
+	pageReadSQL = `with page as materialized (
+		select id, at, kind, actor, enrollment_id, request_id, grant_id, source_generation, facts, detail
+		from audit
+		where at >= $1 and at < $2 and id > $3::bigint
+		order by (id >> 32) <-> ($3::bigint >> 32), (id & 4294967295::bigint) <-> 0::bigint
+		limit $4
+	)
+	select a.id, a.at, a.kind, a.actor,
 		coalesce(a.enrollment_id::text, ''), coalesce(a.request_id::text, ''), coalesce(a.grant_id::text, ''),
 		a.source_generation::text, coalesce(a.facts, b.facts), b.frozen_at,
 		a.facts is null and b.audit_id is null, a.detail
-	from audit a
+	from page a
 	left join lateral (
 		select b.facts, b.frozen_at, b.audit_id
 		from audit_facts_backfill b
@@ -29,9 +36,7 @@ const (
 			and (b.source_generation, b.audit_id, b.at) = (a.source_generation, a.id, a.at)
 		offset 0
 	) b on true
-	where a.at >= $1 and a.at < $2 and a.id > $3
-	order by a.id
-	limit $4`
+	order by a.id`
 	factsReadSQL = "select coalesce(e.kind, ''), coalesce(e.session_id, ''),\n\t\ts.secrets,\n\t\ta.enrollment_id is null or e.id is not null, a.request_id is null or r.id is not null\n\tfrom (select k.enrollment_id::uuid as enrollment_id, k.request_id::uuid as request_id, k.n\n\t\tfrom unnest($1::text[], $2::text[]) with ordinality as k(enrollment_id, request_id, n)) a\n\tleft join enrollments e on e.id = a.enrollment_id\n\tleft join requests r on r.id = a.request_id\n\torder by a.n"
 )
 

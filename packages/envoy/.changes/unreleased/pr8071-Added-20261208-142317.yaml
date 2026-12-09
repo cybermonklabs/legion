@@ -24,6 +24,10 @@ body: |
   value or grant. A lost commit answer stays an unknown outcome: one exact-row read under the
   request's own deadline, no retry, and a found row does not change that answer. A release's new
   airlock placeholders and `proxy` delivery commit only with its `grant.used` row.
+  The legacy grant-log page keeps its numeric cursor, id order, limit and completion, and orders
+  its materialized page by the distances of the id's high and low 32 bits through one btree_gist
+  GiST index on (at, id, id >> 32, id & 4294967295), which two new migrations create: inside
+  btree_gist the plain id distance is float8 and misorders ids above 2^53.
 time: 2026-12-08T14:23:17Z
 custom:
   Issue: pr8071

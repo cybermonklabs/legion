@@ -210,17 +210,19 @@ func (b *auditBurst) answersReceived() ([]pageAnswer, error) {
 func (b *auditBurst) StopLoad() { b.Release(); b.cancel(); b.workers.Wait() }
 
 // grantLogPageSQLPrefix is how the one read behind GET /v1/grant-log, store.readGrantLog, begins,
-// in the text the server and pg_stat_activity hold. The prefix stays the same when the reader
-// takes frozen facts from audit or audit_facts_backfill rather than joining live identity rows.
-const grantLogPageSQLPrefix = "select a.id, a.at, a.kind, a.actor,"
+// in the text the server and pg_stat_activity hold: its materialized page, which no other
+// statement of the broker opens with.
+const grantLogPageSQLPrefix = "with page as materialized ("
 
 // resourceLogSQL reports whether a statement the relay recorded is a grant-log page's read: it
-// begins as store.readGrantLog does, joins SQL NULL facts to the one backfill row with the same
-// generation, id and at, and ends in that read's id order and page limit. AppendAudit's
+// begins as store.readGrantLog does, selects its page of audit in the period, past the numeric
+// cursor, in the two-component GiST distance order and under the page limit, joins SQL NULL facts
+// to the one backfill row with the same generation, id and at, and ends in id order. AppendAudit's
 // projectFactsQuery still joins live identity rows over its keys and is never a page read.
 func resourceLogSQL(sql string) bool {
 	q := sourceSQL(sql)
 	return strings.HasPrefix(q, grantLogPageSQLPrefix) &&
-		strings.Contains(q, " from audit a left join lateral ( select b.facts, b.frozen_at, b.audit_id from audit_facts_backfill b where a.facts is null and (b.source_generation, b.audit_id, b.at) = (a.source_generation, a.id, a.at) offset 0 ) b on true ") &&
-		strings.HasSuffix(q, " order by a.id limit $4")
+		strings.Contains(q, " from audit where at >= $1 and at < $2 and id > $3::bigint order by (id >> 32) <-> ($3::bigint >> 32), (id & 4294967295::bigint) <-> 0::bigint limit $4 ) ") &&
+		strings.Contains(q, " from page a left join lateral ( select b.facts, b.frozen_at, b.audit_id from audit_facts_backfill b where a.facts is null and (b.source_generation, b.audit_id, b.at) = (a.source_generation, a.id, a.at) offset 0 ) b on true ") &&
+		strings.HasSuffix(q, " order by a.id")
 }

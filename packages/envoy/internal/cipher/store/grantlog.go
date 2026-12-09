@@ -166,24 +166,42 @@ var ErrAuditFactsMissing = errors.New("store: an audit row has no frozen facts")
 // this one reads its rows through append, which is the cheaper of the two mistakes.
 const MaxGrantLogPage = 1000
 
-// readGrantLog is the one SQL read behind the grant log. It is ordered by id and filtered on at,
-// and it keeps that numeric cursor although the expansion indexes (at, id): this reader's page
-// and cursor are the route's contract. Ordered by id with `id > after` paging, Postgres reads
-// the primary-key index forward from the cursor and stops at the page's limit, so reading a
-// closed period costs one forward pass over the table in total
-// rather than one per page: only the first page walks the rows older than Since, and only the
-// last page walks past Until to the end. Audit ids come from a bigserial when a row is inserted,
-// so id order is the order the rows took their ids, which is neither the order their transactions
-// committed in nor, between transactions, the order of their at.
+// readGrantLog is the one SQL read behind the grant log, a legacy page: the period's rows past a
+// numeric id cursor, at most the limit of them, answered in id order. Its materialized page
+// subquery applies both bounds of the period and `id > after`, orders, and takes the limit, all
+// before the backfill join, so the join reads the page's own rows and no others.
+//
+// The page's order is that of the one btree_gist index audit_legacy_id_gist, on (at, id,
+// (id >> 32), (id & 4294967295::bigint)): the distance of the id's high 32 bits from the
+// cursor's, then the distance of its low 32 bits from zero. A GiST scan of that index answers it
+// with no sort, held by its index conditions to the period and to the ids past the cursor. For
+// every id past the cursor the high half is at least the cursor's, so the first distance grows
+// with the high half and, where it is equal, the low half decides: the order is the ids' own.
+// The plain `id <-> after` would ask the same of one key, but btree_gist computes a GiST distance
+// in float8, whose 53 bits cannot tell some ids above 2^53 apart: the scan ties them and may
+// answer the larger first, so a page could end on the larger id and the next page's cursor pass
+// over the smaller. Each half is below 2^32, so each of the two distances is exact. The page's
+// rows are then answered in id order whatever plan read them.
+//
+// Audit ids come from a bigserial when a row is inserted, so id order is the order the rows took
+// their ids, which is neither the order their transactions committed in nor, between
+// transactions, the order of their at.
 //
 // Each row supplies its own facts, including an explicit empty object or JSON null. Only SQL
 // NULL facts read the one-time backfill, joined by generation, id and at so the same read works
 // on the partitioned source. No live identity or state table participates in this read.
-const readGrantLog = `select a.id, a.at, a.kind, a.actor,
+const readGrantLog = `with page as materialized (
+		select id, at, kind, actor, enrollment_id, request_id, grant_id, source_generation, facts, detail
+		from audit
+		where at >= $1 and at < $2 and id > $3::bigint
+		order by (id >> 32) <-> ($3::bigint >> 32), (id & 4294967295::bigint) <-> 0::bigint
+		limit $4
+	)
+	select a.id, a.at, a.kind, a.actor,
 		coalesce(a.enrollment_id::text, ''), coalesce(a.request_id::text, ''), coalesce(a.grant_id::text, ''),
 		a.source_generation::text, coalesce(a.facts, b.facts), b.frozen_at,
 		a.facts is null and b.audit_id is null, a.detail
-	from audit a
+	from page a
 	left join lateral (
 		select b.facts, b.frozen_at, b.audit_id
 		from audit_facts_backfill b
@@ -191,15 +209,13 @@ const readGrantLog = `select a.id, a.at, a.kind, a.actor,
 			and (b.source_generation, b.audit_id, b.at) = (a.source_generation, a.id, a.at)
 		offset 0
 	) b on true
-	where a.at >= $1 and a.at < $2 and a.id > $3
-	order by a.id
-	limit $4`
+	order by a.id`
 
 // ReadGrantLog answers the audit rows of q's period in id order with their frozen facts, from
 // each row's own facts column or its one-time legacy backfill. It reads no live identity or state
 // table. A selected row with missing facts fails the whole page with ErrAuditFactsMissing, naming
 // only its generation and id. It is the one read behind the grant-log route; readGrantLog says
-// why it is ordered by id and filtered on at. Each event is answered as a record projection holds
+// how it selects and orders a page, and why. Each event is answered as a record projection holds
 // it (projected): a row's detail that is no JSON fails the read, naming the row, rather than being
 // answered unredacted.
 //

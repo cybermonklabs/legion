@@ -1,0 +1,11 @@
+-- pgmigrate:non-transactional
+-- 20261209133739_audit_legacy_id_gist.up.sql: audit rows by (at, id) and by the id's high and low
+-- 32 bits, the one GiST index the legacy grant-log page reads (store.readGrantLog), with the
+-- operator classes of 20261209133738_btree_gist. The page orders by (id >> 32) <-> (after >> 32)
+-- and then (id & 4294967295) <-> 0: btree_gist computes a GiST distance in float8, whose 53 bits
+-- cannot tell some ids above 2^53 apart, so the plain id <-> after ties them, while each half is
+-- below 2^32 and its distance exact. A concurrent build runs only a non-unique CREATE INDEX
+-- CONCURRENTLY IF NOT EXISTS (pgmigrate/nontransactional.go, concurrentIndex). A failed build
+-- leaves an INVALID index of this name, which the runner drops and builds again on its next
+-- attempt.
+create index concurrently if not exists audit_legacy_id_gist on audit using gist (at, id, (id >> 32), (id & 4294967295::bigint));
