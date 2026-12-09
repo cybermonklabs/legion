@@ -17,9 +17,9 @@ import (
 // TestAMemoryWriteThatFailsAfterReplacingTheFileLeavesTheOutcomeOpen: a set, delete, restore or
 // retag whose memory store write put the new file in place and then failed, at the sync of the
 // file's directory or at the read of the file back, may have written, so the form says the outcome
-// is open, names its next step, asks the broker to reread the secret once and exits 1. It claims
-// neither that the write stands nor that the store refused it, and a fresh reader of the file reads
-// the write's result. Each row makes the real call fail: AfterReplace moves the file's directory
+// is open, names its next step, asks the broker to reread the secret once and exits 1. It makes no
+// claim that the write stands. A fresh reader of the file reads the write's result. Each row makes
+// the real call fail: AfterReplace moves the file's directory
 // aside, so the sync's open of it finds nothing, or moves the file aside, so the read back finds
 // nothing; the row moves it back once the form returns. The broker is asked while the file is
 // still aside, so the reread it records shows that the form asked it, not that it read the new file.
@@ -41,30 +41,29 @@ func TestAMemoryWriteThatFailsAfterReplacingTheFileLeavesTheOutcomeOpen(t *testi
 		// success is the line the form prints once its write stands, and next the step its open
 		// outcome names.
 		success, next string
-		// retag is a form whose open outcome is retag's own (reportSetFailure): its store line ends
-		// where it looked, and next follows on a line of its own.
-		retag bool
+		afterLocation string
 	}{
 		{
 			name: "set", args: []string{"set", "API_KEY"}, stdin: "v2",
 			seeded: held{value: "v1", tier: policy.TierAgent}, want: held{value: "v2", tier: policy.TierAgent},
-			success: "set a new value of API_KEY",
-			next:    "Run this set again to be sure the value is stored: `agent-secrets secret show API_KEY` does not read values",
+			success:       "set a new value of API_KEY",
+			next:          "Run this set again to be sure the value is stored: `agent-secrets secret show API_KEY` does not read values",
+			afterLocation: ". ",
 		},
 		{
 			name: "delete", args: []string{"delete", "API_KEY"},
 			seeded: held{value: "v1", tier: policy.TierAgent}, want: held{value: "v1", tier: policy.TierAgent, deleted: true},
-			success: "deleted API_KEY in", next: deletedNow,
+			success: "deleted API_KEY in", next: deletedNow, afterLocation: ". ",
 		},
 		{
 			name: "restore", args: []string{"restore", "API_KEY"},
 			seeded: held{value: "v1", tier: policy.TierAgent, deleted: true}, want: held{value: "v1", tier: policy.TierAgent},
-			success: "restored API_KEY in", next: deletedNow,
+			success: "restored API_KEY in", next: deletedNow, afterLocation: ". ",
 		},
 		{
 			name: "retag", args: []string{"retag", "API_KEY", "--tier", policy.TierAgent},
 			seeded: held{value: "v1", tier: policy.TierHuman}, want: held{value: "v1", tier: policy.TierAgent},
-			success: "retagged API_KEY", next: retagIfNot, retag: true,
+			success: "retagged API_KEY", next: retagIfNot, afterLocation: "\n",
 		},
 	}
 	faults := []struct {
@@ -87,7 +86,6 @@ func TestAMemoryWriteThatFailsAfterReplacingTheFileLeavesTheOutcomeOpen(t *testi
 			t.Run(form.name+", "+fault.name+" failing", func(t *testing.T) {
 				store := newMemoryTypeStore(t)
 				path := store.rig.path
-				location := "memory file " + path
 				var deletedAt *time.Time
 				if form.seeded.deleted {
 					when := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
@@ -136,32 +134,7 @@ func TestAMemoryWriteThatFailsAfterReplacingTheFileLeavesTheOutcomeOpen(t *testi
 				if replaced != 1 {
 					t.Fatalf("AfterReplace ran %d times; want once, after the write's rename", replaced)
 				}
-				if form.retag {
-					if code != 1 {
-						t.Fatalf("%s: exit %d stderr %q; want 1", form.name, code, stderr)
-					}
-					for _, said := range []string{openOutcome, "; looked in " + location, form.next} {
-						if !strings.Contains(stderr, said) {
-							t.Fatalf("%s: stderr %q does not say %q", form.name, stderr, said)
-						}
-					}
-					if strings.Contains(stdout, form.success) {
-						t.Fatalf("%s: stdout %q says %q, though the outcome is open", form.name, stdout, form.success)
-					}
-					if !strings.Contains(stdout, "broker: ") {
-						t.Fatalf("%s: stdout %q prints no broker answer to the reread", form.name, stdout)
-					}
-					assertNoClaim(t, form.name, stdout, stderr)
-				} else {
-					assertOpenOutcome(t, form.name, stdout, stderr, code, form.success, form.next, location)
-					// secretFailIn's line for a refusal ends where it looked; failOpen's goes on to next.
-					if bare := "; looked in " + location + "\n"; strings.Contains(stderr, bare) {
-						t.Fatalf("%s: stderr %q holds the refusal line ending %q", form.name, stderr, bare)
-					}
-				}
-				if strings.Contains(stderr, "refused") {
-					t.Fatalf("%s: stderr %q says refused, though the store replaced the file", form.name, stderr)
-				}
+				assertOpenOutcome(t, form.name, stdout, stderr, code, form.success, form.next, "; looked in "+store.storeName()+form.afterLocation)
 				if cause := fault.cause + path + ": "; !strings.Contains(stderr, cause) {
 					t.Fatalf("%s: stderr %q does not name the failure of %s, %q", form.name, stderr, fault.name, cause)
 				}

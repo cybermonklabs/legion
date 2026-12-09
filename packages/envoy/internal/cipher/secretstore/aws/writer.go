@@ -343,7 +343,6 @@ func (b *writer) untag(ctx context.Context, id string, keys []string) error {
 	return awsOutcome(err, &attempts)
 }
 
-// Every write outside create, which says its own outcome, goes through awsOutcome.
 func awsOutcome(err error, attempts *awsAttempts) error {
 	if err == nil || attempts.definiteRefusal(err) {
 		return err

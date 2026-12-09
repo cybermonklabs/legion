@@ -54,7 +54,7 @@ func TestAStoreWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown(t *testing.T) {
 				useStdin(t, c.stdin)
 			}
 			stdout, stderr, code := runSecretOn(t, stores, c.form, "API_KEY")
-			assertOpenOutcome(t, c.form, stdout, stderr, code, c.success, c.next, "AWS Secrets Manager account "+testAccount+" in us-east-1")
+			assertOpenOutcome(t, c.form, stdout, stderr, code, c.success, c.next, "; looked in AWS Secrets Manager account "+testAccount+" in us-east-1. ")
 			out := describe(t, local, "API_KEY")
 			got := stored{deleted: out.DeletedDate != nil, value: c.want.value}
 			if !got.deleted {
@@ -89,7 +89,7 @@ func TestAStoreWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown(t *testing.T) {
 				useStdin(t, c.stdin)
 			}
 			stdout, stderr, code := runSecretOn(t, stores, c.form, "API_KEY")
-			assertOpenOutcome(t, c.form, stdout, stderr, code, c.success, c.next, "GCP Secret Manager project "+testGCPProject)
+			assertOpenOutcome(t, c.form, stdout, stderr, code, c.success, c.next, "; looked in GCP Secret Manager project "+testGCPProject+". ")
 			fake.Mu.Lock()
 			entry := fake.Secrets[id]
 			got := stored{value: string(entry.Value()), deleted: entry.Secret.GetExpireTime() != nil}
@@ -104,23 +104,23 @@ func TestAStoreWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown(t *testing.T) {
 	}
 }
 
-// assertOpenOutcome requires exit 1, an open outcome, the store location it looked in, the form's
-// next step and the broker's answer, with no success line and no judgement of what the store holds.
-func assertOpenOutcome(t *testing.T, form, stdout, stderr string, code int, success, next, location string) {
+// assertOpenOutcome requires exit 1, an open outcome, the exact text after the store's error, the
+// form's next step and the broker's answer, with no success line or judgement of what the store holds.
+func assertOpenOutcome(t *testing.T, form, stdout, stderr string, code int, success, next, after string) {
 	t.Helper()
 	if code != 1 {
-		t.Fatalf("%s whose answer was lost: exit %d stderr %q; want 1", form, code, stderr)
+		t.Fatalf("%s whose outcome is open: exit %d stderr %q; want 1", form, code, stderr)
 	}
-	for _, said := range []string{openOutcome, "; looked in " + location + ". ", next} {
+	for _, said := range []string{openOutcome, after, next} {
 		if !strings.Contains(stderr, said) {
-			t.Fatalf("%s whose answer was lost: stderr %q does not say %q", form, stderr, said)
+			t.Fatalf("%s whose outcome is open: stderr %q does not say %q", form, stderr, said)
 		}
 	}
 	if strings.Contains(stdout, success) {
-		t.Fatalf("%s whose answer was lost: stdout %q says %q, though the outcome is unknown", form, stdout, success)
+		t.Fatalf("%s whose outcome is open: stdout %q says %q, though the outcome is unknown", form, stdout, success)
 	}
 	if !strings.Contains(stdout, "broker: ") {
-		t.Fatalf("%s whose answer was lost: stdout %q prints no broker answer to the reread", form, stdout)
+		t.Fatalf("%s whose outcome is open: stdout %q prints no broker answer to the reread", form, stdout)
 	}
 	assertNoClaim(t, form, stdout, stderr)
 }
@@ -131,7 +131,7 @@ func assertNoClaim(t *testing.T, form, stdout, stderr string) {
 	t.Helper()
 	for _, claim := range []string{" stands", "refuses API_KEY after the write", "still serves API_KEY after", "restorable until"} {
 		if strings.Contains(stdout, claim) || strings.Contains(stderr, claim) {
-			t.Fatalf("%s whose answer was lost: its output claims %q: stdout %q stderr %q", form, claim, stdout, stderr)
+			t.Fatalf("%s whose outcome is open: its output claims %q: stdout %q stderr %q", form, claim, stdout, stderr)
 		}
 	}
 }
