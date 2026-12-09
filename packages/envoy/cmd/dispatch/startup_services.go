@@ -122,13 +122,13 @@ func (startup *startupState) configureRuntime() {
 	rewriteDefine, err := newRewriteDefine(boot.Writing, pacer)
 	if err != nil {
 		slog.Error("dispatch: build Rewrite and Define", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	// The models a test request may name (DISPATCH_TEST_MODELS, under the test hooks alone).
 	testModels, err := newTestModels(boot.Writing, pacer)
 	if err != nil {
 		slog.Error("dispatch: build the test models", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	// The process's one count of its own calls to GitHub, by installation, counter and caller
 	// kind, which the three GitHub clients of the process that call with an installation token
