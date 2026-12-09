@@ -11,13 +11,28 @@ interface LocatedBox {
 }
 
 export interface IssueBoxEntry extends LocatedBox {
-  /** Index of the nearest drawn ancestor, or -1 for a child of the page's own box. */
+  /** Index of the nearest drawn ancestor, or -1 for B or an external subtree root. */
   readonly parent: number;
+  /** Raw B-relative box above is retained for diagnostics; only these bases may differ. */
+  readonly anchor?: {
+    readonly selector: string;
+    readonly kind: "sticky" | "fixed";
+    readonly edge: "top" | "bottom";
+    readonly atEdge: boolean;
+    readonly y: number;
+  };
+  readonly contentsHeight?: number;
+  readonly paneY?: number;
+  readonly referencesRoot?: boolean;
+  readonly referenceOffset?: { readonly x: number; readonly y: number };
+  readonly heightWithoutReferences?: number;
 }
 
 export interface IssueSnapshot {
   readonly viewport: number;
   readonly frameWidth: number;
+  readonly frame?: IssueBox;
+  readonly problems?: readonly string[];
   readonly elements: readonly IssueBoxEntry[];
 }
 
@@ -40,11 +55,14 @@ export interface IssueGeometry {
 export function measureIssueGeometry({
   controls = false,
   snapshot = false,
-  pinnedFoot = false,
+  originalInsets = true,
+  comparisonViewport,
 }: {
   readonly controls?: boolean;
   readonly snapshot?: boolean;
-  readonly pinnedFoot?: boolean;
+  readonly originalInsets?: boolean;
+  /** The other load's declared viewport; only a crossing pair needs a contribution probe. */
+  readonly comparisonViewport?: number;
 }): IssueGeometry {
   const page = document.querySelector("[data-issue-page]");
   const rootSelector = "[data-body-frame]";
@@ -74,6 +92,7 @@ export function measureIssueGeometry({
       "data-node-id",
       "data-control",
       "data-issue-action",
+      "data-issue-references",
       "aria-label",
       "href",
       "role",
@@ -219,41 +238,241 @@ export function measureIssueGeometry({
     if (sidebar?.querySelector('[aria-label="Resize margin"], [role="separator"]') != null)
       problems.push("the property sidebar has a resize handle");
   }
-  if (!snapshot) return { missing, overlaps, problems };
   const rootBox = drawn(root);
-  if (root === null || rootBox === undefined)
-    return { missing: [...missing, rootSelector], overlaps, problems };
-  const footSelector = "[data-foot-box]";
-  const foot = pinnedFoot ? root.querySelector(footSelector)?.parentElement : undefined;
-  if (pinnedFoot && (foot == null || drawn(foot) === undefined)) missing.push(footSelector);
+  const referencesSelector = "[data-issue-references]";
+  const referenceBoxes = page?.querySelectorAll<HTMLElement>(referencesSelector);
+  const references = referenceBoxes?.[0];
+  const referencesBox = drawn(references ?? null);
+  if (
+    referenceBoxes?.length !== 1 ||
+    referencesBox === undefined ||
+    referencesBox.width <= 0 ||
+    referencesBox.height <= 0
+  )
+    missing.push(`${referencesSelector} (exactly one drawn Referenced by)`);
+  const column = page?.querySelector('[data-testid="issue-column"]') ?? null;
+  const pane = root?.querySelector('[data-testid="issue-contents"]') ?? null;
+  const paneBox = drawn(pane);
+  const pageFrame = drawn(document.querySelector("[data-page-frame]"));
+  const rail = drawn(document.querySelector('[data-testid="icon-rail"]'))?.width ?? 0;
+  if (root === null || rootBox === undefined) {
+    if (snapshot || controls) missing.push(rootSelector);
+    return { missing, overlaps, problems };
+  }
+  if (references !== undefined && referencesBox !== undefined) {
+    if (window.innerWidth > 760) {
+      const foot = [...(column?.children ?? [])].find((el) => {
+        const style = getComputedStyle(el);
+        return style.position === "sticky" && style.bottom !== "auto";
+      });
+      if (
+        column === null ||
+        !root.contains(references) ||
+        !column.contains(references) ||
+        (foot !== undefined &&
+          (!(references.compareDocumentPosition(foot) & Node.DOCUMENT_POSITION_FOLLOWING) ||
+            Number(getComputedStyle(references).order) > Number(getComputedStyle(foot).order)))
+      )
+        problems.push("Referenced by must stand inside issue-column above the composer from 761 px");
+    } else {
+      const sidebar = page?.querySelector("[data-issue-sidebar-slot]") ?? null;
+      const sidebarBox = drawn(sidebar);
+      if (
+        root.contains(references) ||
+        sidebar === null ||
+        references.closest("[data-issue-body-row]") === null ||
+        referencesBox.top < rootBox.bottom - 1 ||
+        !(sidebar.compareDocumentPosition(references) & Node.DOCUMENT_POSITION_FOLLOWING) ||
+        (sidebarBox !== undefined && referencesBox.top < sidebarBox.bottom - 1)
+      )
+        problems.push("Referenced by must stand after the sidebar and outside B through 760 px");
+    }
+    if (originalInsets) {
+      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+      if (pageFrame === undefined || !Number.isFinite(rem) || rem <= 0) {
+        problems.push("Referenced by inset measurement requires valid original P and root font");
+      } else {
+        const inset = rem * (pageFrame.width >= 48 * rem ? 1.5 : 0.875);
+        const left =
+          (window.innerWidth <= 760 ? pageFrame.left : rootBox.left) +
+          rail +
+          (window.innerWidth <= 760 ? 0 : (paneBox?.width ?? 0)) +
+          inset;
+        const right = (window.innerWidth <= 760 ? pageFrame.right : rootBox.right) - inset;
+        if (
+          ![left, right, referencesBox.left, referencesBox.right].every(Number.isFinite) ||
+          Math.abs(referencesBox.left - left) > 1 ||
+          Math.abs(referencesBox.right - right) > 1
+        )
+          problems.push(
+            `Referenced by inset edges ${referencesBox.left}..${referencesBox.right} px, expected ${left}..${right} px from original P/B/rail/Contents`
+          );
+      }
+    }
+  }
+  if (!snapshot) return { missing, overlaps, problems };
+  // One synchronous sample of the caller's settled page, before the reversible contribution probe.
+  const rectangles = new Map<Element, DOMRect>([[root, rootBox]]);
+  const bodyElements = [...root.querySelectorAll("*")].filter((el) => !references?.contains(el));
+  const referenceElements =
+    references === undefined ? [] : [references, ...references.querySelectorAll("*")];
+  for (const el of [...bodyElements, ...referenceElements]) {
+    const rect = drawn(el);
+    if (rect !== undefined) rectangles.set(el, rect);
+  }
+  const hiddenHeights = new Map<Element, number>();
+  // Only declared crossing pairs can use a contribution, and only a subtree inside B has one.
+  if (
+    comparisonViewport !== undefined &&
+    (window.innerWidth <= 760) !== (comparisonViewport <= 760) &&
+    references !== undefined &&
+    referencesBox !== undefined &&
+    root.contains(references)
+  ) {
+    const ancestors: Element[] = [];
+    for (let at = references.parentElement; at !== null; at = at.parentElement) {
+      ancestors.push(at);
+      if (at === root) break;
+    }
+    const style = getComputedStyle(references);
+    const marginHeight =
+      referencesBox.height +
+      Number.parseFloat(style.marginTop) +
+      Number.parseFloat(style.marginBottom);
+    const inline = references.getAttribute("style");
+    const scrollX = window.scrollX;
+    const scrollY = window.scrollY;
+    try {
+      references.style.setProperty("display", "none", "important");
+      for (const ancestor of ancestors) {
+        const height = ancestor.getBoundingClientRect().height;
+        const raw = rectangles.get(ancestor)?.height;
+        const contribution = raw === undefined ? Number.NaN : raw - height;
+        if (
+          ![height, marginHeight, contribution].every(Number.isFinite) ||
+          height < 0 ||
+          contribution < 0 ||
+          contribution > marginHeight + 1
+        )
+          problems.push(
+            `${locatorOf(ancestor)} has invalid Referenced by contribution: raw=${raw}, hidden=${height}, margin-box=${marginHeight} px`
+          );
+        hiddenHeights.set(ancestor, height);
+      }
+    } finally {
+      if (inline === null) references.removeAttribute("style");
+      else references.setAttribute("style", inline);
+    }
+    for (const el of [...ancestors, references]) {
+      const before = rectangles.get(el);
+      const after = el.getBoundingClientRect();
+      if (
+        before === undefined ||
+        (["x", "y", "width", "height"] as const).some(
+          (edge) => !Number.isFinite(after[edge]) || after[edge] !== before[edge]
+        )
+      )
+        problems.push(`${locatorOf(el)} drifted while restoring the Referenced by probe`);
+    }
+    if (window.scrollX !== scrollX || window.scrollY !== scrollY)
+      problems.push(
+        `Referenced by probe moved scroll from ${scrollX},${scrollY} to ${window.scrollX},${window.scrollY}`
+      );
+  }
   const elements: IssueBoxEntry[] = [];
   const indices = new Map<Element, number>();
-  for (const el of root.querySelectorAll("*")) {
-    const rect = drawn(el);
-    if (rect === undefined) continue;
+  for (const [el, rect] of rectangles) {
     let parent = -1;
-    for (let at = el.parentElement; at !== null && at !== root; at = at.parentElement) {
+    for (let at = el.parentElement; at !== null && el !== root; at = at.parentElement) {
       const index = indices.get(at);
       if (index === undefined) continue;
       parent = index;
       break;
     }
+    let anchor: IssueBoxEntry["anchor"];
+    const style = getComputedStyle(el);
+    if (el !== root && (style.position === "sticky" || style.position === "fixed")) {
+      const top = Number.parseFloat(style.top);
+      const bottom = Number.parseFloat(style.bottom);
+      const atTop = Number.isFinite(top) && Math.abs(rect.top - top) <= 1;
+      const atBottom =
+        Number.isFinite(bottom) && Math.abs(rect.bottom - (window.innerHeight - bottom)) <= 1;
+      const edge = atBottom || !Number.isFinite(top) ? "bottom" : "top";
+      anchor = {
+        selector: selectorOf(el),
+        kind: style.position,
+        edge,
+        atEdge: atTop || atBottom,
+        y: rect.top - (edge === "bottom" ? window.innerHeight - bottom : top),
+      };
+    } else {
+      const ancestor = elements[parent];
+      if (ancestor?.anchor !== undefined)
+        anchor = {
+          ...ancestor.anchor,
+          y: ancestor.anchor.y + rect.top - rootBox.top - ancestor.box.y,
+        };
+    }
+    let contentsHeight: number | undefined;
+    if (el === pane) {
+      // The identity source publishes pixels; do not infer its value from the pane's own box.
+      const published = style.getPropertyValue("--issue-identity-height").trim();
+      const identityHeight = /^-?(?:\d+(?:\.\d+)?|\.\d+)px$/.test(published)
+        ? Number.parseFloat(published)
+        : Number.NaN;
+      contentsHeight = window.innerHeight - identityHeight;
+      if (
+        !Number.isFinite(contentsHeight) ||
+        contentsHeight < 0 ||
+        identityHeight < 0 ||
+        style.position !== "sticky" ||
+        !Number.isFinite(Number.parseFloat(style.top)) ||
+        Math.abs(Number.parseFloat(style.top) - identityHeight) > 1 ||
+        Math.abs(rect.height - contentsHeight) > 1
+      )
+        problems.push(
+          `Contents height ${rect.height} px, expected viewport ${window.innerHeight} minus resolved --issue-identity-height ${identityHeight} px`
+        );
+    }
+    const inReferences = references?.contains(el) === true;
     indices.set(el, elements.length);
     elements.push({
-      box: boxOf(rect, rootBox.left, foot?.contains(el) ? window.innerHeight : rootBox.top),
+      box: boxOf(rect, rootBox.left, rootBox.top),
       parent,
-      selector: selectorOf(el),
+      selector: el === root ? rootSelector : selectorOf(el),
+      anchor,
+      contentsHeight,
+      paneY: el !== pane && pane?.contains(el) ? rect.top - (paneBox?.top ?? Number.NaN) : undefined,
+      referencesRoot: el === references ? true : undefined,
+      referenceOffset:
+        inReferences && referencesBox !== undefined
+          ? { x: rect.left - referencesBox.left, y: rect.top - referencesBox.top }
+          : undefined,
+      heightWithoutReferences: hiddenHeights.get(el),
     });
   }
   return {
     missing,
     overlaps,
     problems,
-    snapshot: { elements, frameWidth: rootBox.width, viewport: window.innerWidth },
+    snapshot: {
+      elements,
+      frame: boxOf(rootBox),
+      frameWidth: rootBox.width,
+      viewport: window.innerWidth,
+      problems: [...missing, ...problems],
+    },
   };
 }
 
 export type IssueBoxDifference =
+  | {
+      readonly kind: "invalid";
+      readonly reason: string;
+      readonly index: number;
+      readonly open?: IssueBoxEntry;
+      readonly reference?: IssueBoxEntry;
+    }
   | {
       readonly kind: "list";
       readonly index: number;
@@ -272,6 +491,28 @@ export function compareIssueBoxes(
   open: IssueSnapshot,
   reference: IssueSnapshot
 ): IssueBoxDifference | undefined {
+  const invalid = [...(open.problems ?? []), ...(reference.problems ?? [])][0];
+  if (invalid !== undefined)
+    return {
+      index: 0,
+      kind: "invalid",
+      reason: invalid,
+      open: open.elements[0],
+      reference: reference.elements[0],
+    };
+  if (
+    ![open.viewport, reference.viewport, open.frameWidth, reference.frameWidth].every(
+      (value) => Number.isFinite(value) && value > 0
+    )
+  )
+    return {
+      index: 0,
+      kind: "invalid",
+      reason: "invalid viewport or B",
+      open: open.elements[0],
+      reference: reference.elements[0],
+    };
+  const crossing = (open.viewport <= 760) !== (reference.viewport <= 760);
   for (
     let index = 0;
     index < Math.max(open.elements.length, reference.elements.length);
@@ -279,12 +520,82 @@ export function compareIssueBoxes(
   ) {
     const a = open.elements[index];
     const b = reference.elements[index];
-    if (a === undefined || b === undefined || a.selector !== b.selector || a.parent !== b.parent) {
-      return { index, kind: "list", open: a, reference: b };
-    }
     if (
+      a === undefined ||
+      b === undefined ||
+      a.selector !== b.selector ||
+      a.referencesRoot !== b.referencesRoot ||
+      (a.referenceOffset === undefined) !== (b.referenceOffset === undefined) ||
+      (a.contentsHeight === undefined) !== (b.contentsHeight === undefined) ||
+      (a.parent !== b.parent && !(crossing && a.referencesRoot))
+    )
+      return { index, kind: "list", open: a, reference: b };
+    if (
+      [a, b].some(
+        (entry) =>
+          !Object.values(entry.box).every(Number.isFinite) ||
+          entry.box.width < 0 ||
+          entry.box.height < 0 ||
+          (entry.contentsHeight !== undefined &&
+            (!Number.isFinite(entry.contentsHeight) ||
+              entry.contentsHeight < 0 ||
+              Math.abs(entry.box.height - entry.contentsHeight) > 1)) ||
+          (entry.heightWithoutReferences !== undefined &&
+            (!Number.isFinite(entry.heightWithoutReferences) ||
+              entry.heightWithoutReferences < 0 ||
+              entry.heightWithoutReferences > entry.box.height))
+      )
+    )
+      return {
+        index,
+        kind: "invalid",
+        reason: "invalid box or Contents height",
+        open: a,
+        reference: b,
+      };
+    if (
+      a.anchor?.kind !== b.anchor?.kind ||
+      a.anchor?.selector !== b.anchor?.selector ||
+      a.anchor?.edge !== b.anchor?.edge ||
+      a.anchor?.atEdge !== b.anchor?.atEdge
+    )
+      return {
+        index,
+        kind: "invalid",
+        reason: "sticky/fixed anchor differs (at rest vs at edge)",
+        open: a,
+        reference: b,
+      };
+    const basis = (entry: IssueBoxEntry): IssueBox => {
+      const offset = crossing ? entry.referenceOffset : undefined;
+      const y =
+        offset !== undefined
+          ? offset.y
+          : (entry.paneY ?? (entry.anchor?.atEdge ? entry.anchor.y : entry.box.y));
+      const removeContribution =
+        crossing &&
+        (a.heightWithoutReferences === undefined) !== (b.heightWithoutReferences === undefined);
+      return {
+        x: offset !== undefined && !entry.referencesRoot ? offset.x : entry.box.x,
+        y: crossing && entry.referencesRoot ? 0 : y,
+        width: entry.box.width,
+        height:
+          entry.contentsHeight !== undefined &&
+          a.contentsHeight !== undefined &&
+          b.contentsHeight !== undefined
+            ? 0
+            : removeContribution
+              ? (entry.heightWithoutReferences ?? entry.box.height)
+              : entry.box.height,
+      };
+    };
+    const first = basis(a);
+    const second = basis(b);
+    if (
+      ![...Object.values(first), ...Object.values(second)].every(Number.isFinite) ||
+      Math.abs(first.x + first.width - (second.x + second.width)) > 1 ||
       (["x", "y", "width", "height"] as const).some(
-        (edge) => Math.abs(a.box[edge] - b.box[edge]) > 1
+        (edge) => Math.abs(first[edge] - second[edge]) > 1
       )
     ) {
       return { index, kind: "box", open: a, reference: b };

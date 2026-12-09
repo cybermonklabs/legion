@@ -78,9 +78,10 @@ export async function installBodyProof(page: Page): Promise<void> {
         const style = document.createElement("style");
         style.id = "layout-body-proof-input";
         style.textContent = `
-          [data-issue-body-row] { flex-direction: row !important; align-items: flex-start !important; }
+          [data-issue-body-row] { flex-direction: row !important; flex-wrap: wrap !important; align-items: flex-start !important; }
           [data-issue-body-row] > [data-body-frame] { flex: 0 0 var(--layout-proof-b) !important; }
           [data-issue-body-row] > [data-issue-sidebar-slot] { display: none !important; }
+          [data-issue-body-row] > :not([data-body-frame]):not([data-layout-proof-allocation]):not([data-issue-sidebar-slot]) { flex-basis: 100% !important; }
         `;
         root.append(style);
       }
@@ -153,6 +154,7 @@ export async function readBodyInput(
   viewport: number,
   body?: number
 ): Promise<WidthReading> {
+  // The caller settled both the real frame and its fixture allocation before this input sample.
   const input = await page.evaluate(() => ({
     clientWidth: document.documentElement.clientWidth,
     viewport: window.innerWidth,
@@ -162,6 +164,7 @@ export async function readBodyInput(
     input.clientWidth,
     "equal-B loads require clientWidth === innerWidth before measurement"
   ).toBe(input.viewport);
+  // The settled input is sampled once; sideways overflow is a failure, not a reason to retry.
   const scroll = await page.locator("[data-body-frame]").evaluate((el) => ({
     client: el.clientWidth,
     content: el.scrollWidth,
@@ -170,11 +173,13 @@ export async function readBodyInput(
     scroll.content,
     "the allocated body itself must not overflow sideways"
   ).toBeLessThanOrEqual(scroll.client + 1);
+  // The caller settled the page; this synchronous reading rejects invalid allocation inputs.
   const layout = await page.evaluate(measureLayout);
   expect(
     layout.breaches.filter(({ kind }) => kind === "box-scroll"),
     "equal-B input has an unapproved internal sideways scroll box"
   ).toEqual([]);
+  // The caller settled the page; these original P/B/font/rail/inset inputs precede normalization.
   const reading = await page.evaluate(measureWidths, { expectColumn: true });
   const frames = reading.frames;
   expect(frames, "the real P and B hosts must exist before measuring a baseline").toBeDefined();
@@ -186,14 +191,21 @@ export async function readBodyInput(
   expect(frames.comment, "body-only pairs must close the external comment drawer").toBe(0);
   if (body !== undefined) {
     expect(frames.body.right - frames.body.left, `declared B=${body}`).toBe(body);
+    // The controlled host is settled; read actual sibling placement, not only its declared basis.
     const host = await page.evaluate(() => {
       const row = document.querySelector("[data-issue-body-row]");
       const proof = (window as ProofWindow).__layoutProof;
+      const allocation = document
+        .querySelector("[data-layout-proof-allocation]")
+        ?.getBoundingClientRect();
+      const body = document.querySelector("[data-body-frame]")?.getBoundingClientRect();
       return {
         direction: row === null ? undefined : getComputedStyle(row).flexDirection,
-        allocation: document
-          .querySelector("[data-layout-proof-allocation]")
-          ?.getBoundingClientRect().width,
+        allocation:
+          allocation === undefined
+            ? undefined
+            : { width: allocation.width, left: allocation.left, top: allocation.top },
+        body: body === undefined ? undefined : { right: body.right, top: body.top },
         error: proof?.error,
       };
     });
@@ -201,8 +213,14 @@ export async function readBodyInput(
     expect(host.direction, "the tuple row must stay horizontal at both declared viewports").toBe(
       "row"
     );
-    expect(host.allocation, "one real in-flow sibling allocates clientWidth - targetB").toBe(
+    expect(host.allocation?.width, "one real in-flow sibling allocates clientWidth - targetB").toBe(
       viewport - body
+    );
+    expect(host.allocation?.left, "the allocation starts exactly at B's right edge").toBe(
+      host.body?.right
+    );
+    expect(host.allocation?.top, "the allocation stays on B's flex line, even when overfull").toBe(
+      host.body?.top
     );
     expect(frames.sidebar, "the controlled host must not deduct another property sidebar").toBe(0);
   }

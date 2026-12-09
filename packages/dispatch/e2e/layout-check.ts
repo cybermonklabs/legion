@@ -456,13 +456,15 @@ export function judgeIssuePair(
   const how =
     difference.kind === "list"
       ? `drawn element ${difference.index + 1} differs (${open.elements.length} vs ${reference.elements.length} elements)`
-      : `drawn element ${difference.index + 1} moved or changed size`;
+      : difference.kind === "invalid"
+        ? `drawn element ${difference.index + 1} has invalid measurement: ${difference.reason}`
+        : `drawn element ${difference.index + 1} moved or changed size`;
   return [
     {
       message:
         `${placeText(place, String(place.state))}: ${how}: ` +
-        `${a === undefined ? "no element" : `${a.selector} ${boxText(a.box)}`} at viewport ${open.viewport} px / B=${roundHundredths(open.frameWidth)} px, ` +
-        `${b === undefined ? "no element" : `${b.selector} ${boxText(b.box)}`} at viewport ${referenceWidth} px / B=${roundHundredths(reference.frameWidth)} px`,
+        `${a === undefined ? "no element" : `${a.selector} ${boxText(a.box)}`} at viewport ${open.viewport} px / B=${roundHundredths(open.frameWidth)} px${open.frame === undefined ? "" : ` frame ${boxText(open.frame)}`}, ` +
+        `${b === undefined ? "no element" : `${b.selector} ${boxText(b.box)}`} at viewport ${reference.viewport} px (declared ${referenceWidth}) / B=${roundHundredths(reference.frameWidth)} px${reference.frame === undefined ? "" : ` frame ${boxText(reference.frame)}`}`,
       place,
       type: "issue-geometry",
     },
@@ -845,6 +847,16 @@ export async function checkLayout(
       ).toEqual([]);
       const frames = candidate.frames;
       if (frames === undefined) throw new Error("The candidate has no measured P/B inputs");
+      const body = frames.body.right - frames.body.left;
+      // The original candidate is settled; validate Referenced by before any shell normalization.
+      const originalCandidate = await page.evaluate(measureIssueGeometry, {
+        snapshot: true,
+        comparisonViewport: read.kind === "pair" ? body : undefined,
+      });
+      expect(
+        judgeIssueGeometry(place, originalCandidate).map(({ message }) => message),
+        "unmodified candidate geometry and Referenced by placement/inset edges"
+      ).toEqual([]);
       if (read.kind === "inset") {
         expect(frames.page.right - frames.page.left, "declared P").toBe(896);
         expect(frames.body.right - frames.body.left, "declared B").toBe(544);
@@ -869,12 +881,7 @@ export async function checkLayout(
       }
       if (route.issueView === "conversation" && read.body !== undefined && !state?.pinnedFoot)
         await expectContentsFit(page, true);
-      const open = await page.evaluate(measureIssueGeometry, {
-        snapshot: true,
-        pinnedFoot: state?.pinnedFoot,
-      });
-      expect(open.missing, "candidate real body snapshot").toEqual([]);
-      const body = frames.body.right - frames.body.left;
+      const open = originalCandidate;
       expect(Number.isInteger(body), "the live measured B must be an exact viewport input").toBe(
         true
       );
@@ -893,17 +900,31 @@ export async function checkLayout(
           : reference.frames.body.right - reference.frames.body.left,
         "measured reference B equals candidate B"
       ).toBe(body);
+      // The original reference is settled; its independent edges must pass before normalization.
+      const originalReference = await page.evaluate(measureIssueGeometry, {
+        snapshot: true,
+        comparisonViewport: read.width,
+      });
+      expect(
+        judgeIssueGeometry({ ...place, width: body }, originalReference).map(({ message }) => message),
+        "unmodified reference geometry and Referenced by placement/inset edges"
+      ).toEqual([]);
       await page.addStyleTag({ content: bodyReferenceStyle(frames, body) });
       await settleForComparison(page, inFlight);
       expect(
         await page.locator("[data-body-frame]").evaluate((el) => el.getBoundingClientRect().width),
         "shell normalization must not change B"
       ).toBe(body);
+      // The normalized reference is settled; retain its actual B without reapplying original insets.
       const closed = await page.evaluate(measureIssueGeometry, {
         snapshot: true,
-        pinnedFoot: state?.pinnedFoot,
+        originalInsets: false,
+        comparisonViewport: read.width,
       });
-      expect(closed.missing, "reference real body snapshot").toEqual([]);
+      expect(
+        judgeIssueGeometry({ ...place, width: body }, closed).map(({ message }) => message),
+        "normalized reference geometry and restored measurement probe"
+      ).toEqual([]);
       if (open.snapshot === undefined || closed.snapshot === undefined)
         throw new Error("A real body snapshot is missing");
       failures.push(...judgeIssuePair(place, body, open.snapshot, closed.snapshot));

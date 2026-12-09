@@ -280,6 +280,10 @@ It stands beside the body only from a B of 64rem and while the body keeps 600 px
 `useContentsPaneFit` in `web/src/features/issue-page/page-frame.tsx` supplies that one decision to the pane, its row, the Outline sheet fallback and the conversation's one-node-at-a-time reading.
 Node text is drawn whole in Conversation, Decisions and Verification, without a height cut, fade or expansion control.
 Reader-controlled branch folds, Keep open and history/list reveals remain independent of that rule.
+When an address names no target, `ViewStage` gives the view's first row focus without moving the page, and keeps that opening placement until the reader acts.
+Explicit target landings retain their placement.
+On the new issue page, a reported visible editor bridge selects the current issue's document for anchored comments when the address selects none.
+Hidden or foreign bridges do not replace the spec fallback, and an explicit document route remains authoritative.
 Real-stack column checks use `issueColumnAllocation` in `e2e/issue-page.ts` to measure client width, rail, beside-body sidebar, comment drawer and Contents, and select the inset from P without copying the judged column.
 The instrument checks the actual column, boxed header children, view-row root, fold band and sidebar edges, never the `display: contents` header's box.
 It deducts each occupied horizontal region once and does not deduct today's internal sidebar again.
@@ -291,8 +295,19 @@ Every candidate and reference asserts `clientWidth === innerWidth` before measur
 Live pairs derive B from the sidebar's actual allocation at 1280, 1440 and 1631 px.
 Ten in-flow fixtures cover 768/384 through 3840/3456 viewport/B inputs and set the reference viewport to the measured B.
 The fixture sets only its host's flex basis before the real components' first layout and inserts a real complementary flex sibling before paint.
+The allocation sibling must start at B's right edge and on its top edge; wrapping cannot hide an overfull allocation line.
+The phone's after-body footer takes its own flex line and keeps normal shrinking, so the same shared rail input reduces its width without a footer-only rule.
 Both unmodified loads validate P, B, root font, rail and inset before reference-only shell inset, navigation/rail and existing touch-floor normalization.
-Every drawn body/Contents descendant stays in the comparison, including the Plan chart, Verification rows and Conversation foot, with a 1 px threshold.
+Every drawn body/Contents descendant stays in the comparison, including the Plan chart, Verification rows, empty sticky foot wrapper and Conversation foot, with a 1 CSS px threshold on left, right, width, height and vertical placement.
+Sticky/fixed boxes and their descendants keep their horizontal and height readings against B.
+Their vertical readings use a sticky edge only when both drawings stand within 1 px of that edge; two at-rest drawings use B, and an at-rest/at-edge pair fails.
+Contents keeps its horizontal reading against B, checks its actual height against its own viewport minus its resolved `--issue-identity-height`, and anchors descendants at its own top without copying that identity height.
+Referenced by is checked independently inside the body's column above the composer from 761 px and after the sidebar through 760 px, including both original inset edges on every unmodified reading and pair load.
+Only pairs whose declared viewport widths cross that boundary omit its vertical position, outer top margin and measured height contribution to ancestors that contain it on only one side, including B, its inner row and issue-column.
+Its own height and B-relative horizontal edges still match, and every descendant matches relative to its own top-left even outside B.
+A synchronous inline hide-and-restore probe measures each containing ancestor's actual hidden height, including zero contribution absorbed by the foot's auto margin; it restores the exact style attribute without inserting nodes.
+Invalid contributions or restoration drift in ancestor boxes, Referenced by or scroll position fail the reading.
+The normalized reference keeps its actual B and does not repeat original-inset expectations after permitted shell normalization; same-band pairs compare Referenced by normally.
 Contents readings cover proportional width, clamps, remaining body room, first paint, Outline switching and focus.
 Whole-text readings require painted last-word Range rectangles inside every clipping ancestor before and after B changes, with no MoreWords control.
 From 1280 px, `measureWidths` also reads capped blocks and compares exempt box widths at 1440 and 3840 px.

@@ -12,7 +12,7 @@ import {
   requiredGroupsOf,
   waitForQuietRequests,
 } from "../layout-check";
-import type { IssueBoxEntry } from "../layout-issue-measure";
+import type { IssueBoxEntry, IssueSnapshot } from "../layout-issue-measure";
 import type { WidthReading } from "../layout-measure";
 import { BODY_FRAME_TUPLES, type LayoutCase, layoutCases, layoutRoutes } from "../layout-routes";
 
@@ -458,5 +458,232 @@ describe("the issue geometry readings' failures", () => {
       )
     ).toEqual([]);
     expect(judgeIssuePair(place, 1088, candidate, { ...reference, elements: [] })).toHaveLength(1);
+  });
+
+  const snapshot = (elements: readonly IssueBoxEntry[], viewport = 1024): IssueSnapshot => ({
+    elements,
+    viewport,
+    frameWidth: 640,
+  });
+  const entry: IssueBoxEntry = { ...a, parent: -1 };
+  const bottom = {
+    selector: "#sticky-foot",
+    kind: "sticky",
+    edge: "bottom",
+    atEdge: true,
+    y: -20,
+  } as const;
+
+  test("compares right edges as well as left and width, and rejects invalid samples", () => {
+    expect(
+      judgeIssuePair(
+        place,
+        640,
+        snapshot([entry]),
+        snapshot([{ ...entry, box: { ...entry.box, x: 20.75, width: 30.75 } }], 640)
+      )
+    ).toHaveLength(1);
+    for (const box of [
+      { ...entry.box, x: Number.NaN },
+      { ...entry.box, height: Number.POSITIVE_INFINITY },
+      { ...entry.box, width: -1 },
+    ]) {
+      const failures = judgeIssuePair(
+        place,
+        640,
+        snapshot([entry]),
+        snapshot([{ ...entry, box }], 640)
+      );
+      expect(failures).toHaveLength(1);
+      expect(failures[0]?.message).toContain("invalid");
+    }
+    const broken = { ...snapshot([entry]), problems: ["Referenced by probe moved scroll"] };
+    expect(judgeIssuePair(place, 640, broken, snapshot([entry], 640))[0]?.message).toContain(
+      "Referenced by probe moved scroll"
+    );
+  });
+
+  test("anchors sticky/fixed boxes and descendants only when both loads meet their edge", () => {
+    for (const kind of ["sticky", "fixed"] as const) {
+      const foot = { ...entry, anchor: { ...bottom, kind } };
+      const child = { ...foot, selector: "#foot-child", parent: 0 };
+      const moved = [foot, child].map((el) => ({ ...el, box: { ...el.box, y: 400 } }));
+      expect(judgeIssuePair(place, 640, snapshot([foot, child]), snapshot(moved, 640))).toEqual([]);
+      expect(
+        judgeIssuePair(
+          place,
+          640,
+          snapshot([foot, child]),
+          snapshot(
+            [
+              { ...foot, box: { ...foot.box, y: 400 } },
+              { ...child, anchor: { ...bottom, kind, y: -18 } },
+            ],
+            640
+          )
+        )[0]?.message
+      ).toContain("#foot-child");
+      const rest = { ...foot, anchor: { ...bottom, kind, atEdge: false } };
+      expect(judgeIssuePair(place, 640, snapshot([rest]), snapshot([rest], 640))).toEqual([]);
+      expect(
+        judgeIssuePair(place, 640, snapshot([rest]), snapshot([foot], 640))[0]?.message
+      ).toContain("at rest vs at edge");
+      expect(
+        judgeIssuePair(
+          place,
+          640,
+          snapshot([rest]),
+          snapshot([{ ...rest, box: { ...rest.box, y: rest.box.y + 2 } }], 640)
+        )
+      ).toHaveLength(1);
+      expect(
+        judgeIssuePair(
+          place,
+          640,
+          snapshot([foot]),
+          snapshot([{ ...foot, box: { ...foot.box, width: foot.box.width + 2 } }], 640)
+        )
+      ).toHaveLength(1);
+    }
+  });
+
+  test("checks Contents against its own resolved height and reads descendants from its top", () => {
+    const pane: IssueBoxEntry = {
+      ...entry,
+      selector: "#contents",
+      box: { ...entry.box, height: 800 },
+      contentsHeight: 800,
+      anchor: { ...bottom, selector: "#contents", edge: "top", y: 0 },
+    };
+    const child = {
+      ...entry,
+      selector: "#contents-child",
+      parent: 0,
+      paneY: 12,
+      anchor: pane.anchor,
+    };
+    const referencePane = {
+      ...pane,
+      box: { ...pane.box, y: 50, height: 850 },
+      contentsHeight: 850,
+    };
+    const referenceChild = { ...child, box: { ...child.box, y: 62 } };
+    const open = snapshot([pane, child], 1440);
+    const reference = snapshot([referencePane, referenceChild], 1088);
+    expect(judgeIssuePair(place, 1088, open, reference)).toEqual([]);
+    expect(
+      judgeIssuePair(place, 1088, open, {
+        ...reference,
+        elements: [{ ...referencePane, box: { ...referencePane.box, height: 848 } }, referenceChild],
+      })[0]?.message
+    ).toContain("Contents height");
+    expect(
+      judgeIssuePair(place, 1088, open, {
+        ...reference,
+        elements: [referencePane, { ...referenceChild, paneY: 14 }],
+      })[0]?.message
+    ).toContain("#contents-child");
+    expect(
+      judgeIssuePair(place, 1088, open, { ...reference, elements: [referencePane] })
+    ).toHaveLength(1);
+    expect(
+      judgeIssuePair(place, 1088, open, {
+        ...reference,
+        elements: [
+          {
+            ...referencePane,
+            anchor: { ...bottom, selector: "#contents", edge: "top", y: 0, atEdge: false },
+          },
+          referenceChild,
+        ],
+      })
+    ).toHaveLength(1);
+  });
+
+  test("relocates Referenced by only across declared bands with measured ancestor height", () => {
+    for (const contribution of [0, 48]) {
+      const ancestors = ["[data-body-frame]", "#inner-row", "#issue-column"].map(
+        (selector, index): IssueBoxEntry => ({
+          ...entry,
+          selector,
+          parent: index - 1,
+          box: { x: 0, y: 0, width: 640, height: 900 + contribution },
+          heightWithoutReferences: 900,
+        })
+      );
+      const references: IssueBoxEntry = {
+        ...entry,
+        selector: "#references",
+        parent: 2,
+        referencesRoot: true,
+        referenceOffset: { x: 0, y: 0 },
+      };
+      const child: IssueBoxEntry = {
+        ...entry,
+        selector: "#reference-child",
+        parent: 3,
+        referenceOffset: { x: 2, y: 4 },
+      };
+      const open = snapshot([...ancestors, references, child], 1024);
+      const reference = snapshot(
+        [
+          ...ancestors.map((el) => ({
+            ...el,
+            heightWithoutReferences: undefined,
+            box: { ...el.box, height: 900 },
+          })),
+          { ...references, parent: -1, box: { ...references.box, y: 1000 } },
+          { ...child, box: { ...child.box, y: 1004 } },
+        ],
+        640
+      );
+      expect(judgeIssuePair(place, 640, open, reference)).toEqual([]);
+      for (const index of [0, 1, 2, 3, 4]) {
+        const elements = reference.elements.map((el, at) =>
+          at === index
+            ? {
+                ...el,
+                box: { ...el.box, height: el.box.height + 2 },
+              }
+            : el
+        );
+        expect(judgeIssuePair(place, 640, open, { ...reference, elements })).toHaveLength(1);
+      }
+      expect(
+        judgeIssuePair(place, 640, open, {
+          ...reference,
+          elements: reference.elements.map((el) =>
+            el === reference.elements[4] ? { ...el, referenceOffset: { x: 4, y: 4 } } : el
+          ),
+        })[0]?.message
+      ).toContain("#reference-child");
+      expect(
+        judgeIssuePair(place, 640, open, { ...reference, elements: reference.elements.slice(0, -1) })
+      ).toHaveLength(1);
+      // The same rendered locations do not license a relocation on two declared wide viewports.
+      expect(judgeIssuePair(place, 900, open, { ...reference, viewport: 900 })).toHaveLength(1);
+      expect(
+        judgeIssuePair(
+          place,
+          900,
+          snapshot([references, child], 1024),
+          snapshot(
+            [
+              { ...references, box: { ...references.box, y: references.box.y + 12 } },
+              child,
+            ],
+            900
+          )
+        )
+      ).toHaveLength(1);
+      expect(
+        judgeIssuePair(
+          place,
+          640,
+          snapshot([references], 760),
+          snapshot([{ ...references, box: { ...references.box, y: 1000 } }], 640)
+        )
+      ).toHaveLength(1);
+    }
   });
 });

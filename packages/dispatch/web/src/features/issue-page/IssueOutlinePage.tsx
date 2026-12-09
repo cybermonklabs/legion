@@ -245,7 +245,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
           {/* The page's own foot below 761 px: under the sidebar, 24 px under it, the room the
               body's column gives it above 760 px (row 46). */}
           {issue.data === undefined || !afterTheBody ? null : (
-            <div className={`order-last ${framePageInset}`}>
+            <div className={`order-last ${frameRailOffset} ${framePageInset}`}>
               <IssueReferencedBy issue={issue.data} room="mt-6" />
             </div>
           )}
