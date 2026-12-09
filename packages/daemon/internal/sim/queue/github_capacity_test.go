@@ -153,3 +153,98 @@ func TestABaseMoveRechecksABuildingGroup(t *testing.T) {
 		})
 	}
 }
+
+// Under a build limit of one, another project's entry #99 stands in the queue from 10:00 to 10:52
+// with two recorded merge groups, [10:00,10:20) and [10:30,10:50). In a simulated_historical
+// capacity run, a playback stay of #99 keeps both recorded build spans and frees the build slot at
+// 10:20 and 10:50: a full capacity copy of another project's pull request #98 (which has its own
+// recorded group, proving a capacity copy is not treated as an OtherProject playback bypass) enters
+// at 10:01 and builds from 10:20:10 until its own jobs pass at 10:25, freeing the build slot while
+// still queued behind #99; a second copy enters at 10:35 while #99's second recorded span holds the
+// slot and builds at 10:50:10 once that span ends. In a native run with a supplied Queue.Run model
+// (seven minutes, checks pass), #99 holds the build slot for one model group from entry
+// ([10:00,10:07)), not the held-out record's two spans, so #1 builds at 10:07:10 and #2 builds at
+// 10:35:10 without waiting for 10:50 and both merge together once #99 leaves at 10:52.
+func TestACapacityPlaybackStayKeepsItsRecordedBuilds(t *testing.T) {
+	t.Parallel()
+	otherRecord := func() *window.Repository {
+		return &window.Repository{
+			BaseBranch: "main",
+			MergeGroups: []window.MergeGroup{
+				{PullRequest: 99, Base: "main", Start: at(t, "10:00"), End: at(t, "10:20"), Conclusion: "success"},
+				{PullRequest: 99, Base: "main", Start: at(t, "10:30"), End: at(t, "10:50"), Conclusion: "success"},
+			},
+			PullRequests: []window.PullRequest{
+				{Number: 99, Base: "main", OtherProject: true},
+			},
+		}
+	}
+
+	t.Run("capacity playback keeps both recorded build spans", func(t *testing.T) {
+		t.Parallel()
+		const firstCopy, secondCopy = "acme/repo-1#98/1", "acme/repo-1#10/1"
+		repo := otherRecord()
+		repo.MergeGroups = append(repo.MergeGroups, window.MergeGroup{
+			PullRequest: 98, Base: "main", Start: at(t, "10:02"), End: at(t, "10:12"), Conclusion: "success",
+		})
+		repo.PullRequests = append(repo.PullRequests, window.PullRequest{Number: 98, Base: "main", OtherProject: true})
+		settings := []window.QueueSettings{
+			inForce(t, "00:00", window.QueueParams{MaxEntriesToBuild: 1, MaxEntriesToMerge: 1, MinEntriesToMerge: 1}),
+		}
+		d := newDriver(t, "github-queue", repo, settings, nil)
+		d.arrivals = []arrival{
+			{at: at(t, "10:00"), entry: sim.QueueEntry{
+				PullRequest: 99, OtherProject: true, Playback: true,
+				RecordedEntered: at(t, "10:00"), RecordedExited: at(t, "10:52"),
+				RecordedMerged: true, RecordedCause: "merged",
+			}},
+			copyArrival(t, -1, firstCopy, 98, "10:01"),
+			copyArrival(t, -2, secondCopy, 10, "10:35"),
+		}
+		oracle := &copyOracle{}
+		resolutions := []resolutionAt{
+			{at: at(t, "10:25"), group: firstCopy + "/s1/g1", passed: true},
+			{at: at(t, "10:57"), group: secondCopy + "/s1/g1", passed: true},
+		}
+		runCapacity(d, oracle, resolutions, at(t, "12:00"))
+		requireLeaving(t, d.leaving(), map[int]string{
+			99: "10:52:00 merged",
+			-1: "10:52:13.5 merged",
+			-2: "10:57:13.5 merged",
+		})
+		wantGroups := []string{
+			"#-1 on [99] 10:20:10 to 10:25:00",
+			"#-2 on [99 -1] 10:50:10 to 10:57:00",
+		}
+		if got := d.groups(); !slices.Equal(got, wantGroups) {
+			t.Errorf("the queue built the groups\n%q\nwant\n%q", got, wantGroups)
+		}
+	})
+
+	t.Run("native run with models holds one model group from entry", func(t *testing.T) {
+		t.Parallel()
+		settings := []window.QueueSettings{
+			inForce(t, "00:00", window.QueueParams{MaxEntriesToBuild: 1, MaxEntriesToMerge: 2, MinEntriesToMerge: 1}),
+		}
+		stays := []stay{
+			{pull: 99, other: true, asks: "10:00", entered: "10:00", exited: "10:52", merged: true, cause: "merged"},
+			{pull: 1, asks: "10:01"},
+			{pull: 2, asks: "10:35"},
+		}
+		d := newDriver(t, "github-queue", otherRecord(), settings, stays)
+		d.models = func() (time.Duration, bool) { return 7 * time.Minute, false }
+		d.run(at(t, "12:00"))
+		requireLeaving(t, d.leaving(), map[int]string{
+			99: "10:52:00 merged",
+			1:  "10:52:13.5 merged",
+			2:  "10:52:13.5 merged",
+		})
+		wantGroups := []string{
+			"#1 on [99] 10:07:10 to 10:14:10",
+			"#2 on [99 1] 10:35:10 to 10:42:10",
+		}
+		if got := d.groups(); !slices.Equal(got, wantGroups) {
+			t.Errorf("the queue built the groups\n%q\nwant\n%q", got, wantGroups)
+		}
+	})
+}

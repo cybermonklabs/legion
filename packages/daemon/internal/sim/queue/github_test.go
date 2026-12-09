@@ -138,6 +138,9 @@ type driver struct {
 	// capacity is what the queue's rule reads under capacity mode at the next step, nil for a
 	// queue of any other run (sim.Queue.Capacity).
 	capacity *sim.QueueCapacity
+	// models is the run of a group the models of R5 give (sim.Queue.Run), nil for a run that
+	// keeps the record's own lengths and outcomes.
+	models func() (time.Duration, bool)
 
 	arrivals []arrival
 	waiting  []sim.QueueEntry
@@ -254,6 +257,7 @@ func (d *driver) ask() sim.Queue {
 		Record:    d.record,
 		Pulls:     d.pulls,
 		Conflicts: d.conflicts,
+		Run:       d.models,
 		Draw:      d.draw,
 		Capacity:  d.capacity,
 	}

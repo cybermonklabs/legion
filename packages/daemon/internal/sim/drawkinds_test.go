@@ -1,11 +1,27 @@
 package sim
 
+//ci:reads packages/daemon/internal/sim/testdata/draw-streams.json TestNewDrawKindsKeepExistingStreams checks each required stream's first seed-7 Uint64 against independent PCG vectors
+
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"hash/fnv"
+	"io"
+	"maps"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
+)
+
+const (
+	drawStreamsFile = "testdata/draw-streams.json"
+	// killDrawKind is the native Poisson kill stream ("kill"), referenced by value so this test
+	// compiles before the forward merge adds its DrawKill declaration.
+	killDrawKind DrawKind = "kill"
 )
 
 // newDrawKinds are the kinds the flake and held-out models and the capacity job model's choice of a
@@ -13,9 +29,9 @@ import (
 var newDrawKinds = []DrawKind{DrawFlakeIntroduction, DrawFlakePlacement, DrawFlakeLifetime, DrawFlakeFailure,
 	DrawHeldoutDuration, DrawHeldoutOutcome, DrawJobTemplate, DrawCancelDelay}
 
-// oldDrawKinds are the kinds a run drew before the new ones were registered.
+// oldDrawKinds are the native kinds a run draws, independent of the capacity and flake streams.
 var oldDrawKinds = []DrawKind{DrawAdmission, DrawMerge, DrawConflict, DrawScenario, DrawLoop, DrawSegment,
-	DrawSendBack, DrawStay, DrawAnswer}
+	DrawSendBack, DrawStay, DrawAnswer, killDrawKind}
 
 // fnvQuestion is the source of a question whose identity is parts, as keyedDraw's comment gives it:
 // the PCG of seed on the FNV-1a hash of the parts, each followed by a zero byte, hashed here by
@@ -29,28 +45,103 @@ func fnvQuestion(seed uint64, parts ...string) *rand.Rand {
 	return rand.New(rand.NewPCG(seed, h.Sum64()))
 }
 
-// At one seed, a run's conflict and stay draws (a stay and a re-entry wait read the stay stream)
-// and a capacity run's keyed re-entry, conflict and job draws, read in one order, give the same
-// values whether or not draws of each new kind, from its stream and keyed by a question of its own,
-// are read before each of them; and each keyed one is still the draw of the identity it had, its
-// re-entry, conflict or job word and its parts. The new kinds' streams give the same values
-// whether or not the old draws are read between them. Every kind has a stream no other kind reads,
-// a keyed question of a new kind draws the same value however often and in whatever order it is
-// asked, and it never draws as the same identity of another kind does, as the identity unnamed
-// does, or as a re-entry, conflict or job question of the same parts does. A kind with no stream
-// draws nothing.
+// readDrawStreamVectors reads the independent PCG first-draw vectors for seed from drawStreamsFile
+// without lossy JSON number decoding.
+func readDrawStreamVectors(t *testing.T, wantSeed uint64) map[DrawKind]uint64 {
+	t.Helper()
+	raw, err := os.ReadFile(drawStreamsFile)
+	if err != nil {
+		t.Fatalf("read %s: %v", drawStreamsFile, err)
+	}
+	var file struct {
+		Seed    string `json:"seed"`
+		Vectors []struct {
+			Kind        string `json:"kind"`
+			Stream      string `json:"stream"`
+			FirstUint64 string `json:"first_uint64"`
+		} `json:"vectors"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&file); err != nil {
+		t.Fatalf("decode %s: %v", drawStreamsFile, err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		t.Fatalf("decode %s: unexpected trailing content (%v)", drawStreamsFile, err)
+	}
+	seed, err := strconv.ParseUint(file.Seed, 10, 64)
+	if err != nil {
+		t.Fatalf("%s: parse seed %q: %v", drawStreamsFile, file.Seed, err)
+	}
+	if seed != wantSeed {
+		t.Fatalf("%s: seed is %d, want %d", drawStreamsFile, seed, wantSeed)
+	}
+	out := make(map[DrawKind]uint64, len(file.Vectors))
+	seenStreams := make(map[uint64]DrawKind, len(file.Vectors))
+	for _, row := range file.Vectors {
+		if row.Kind == "" {
+			t.Fatalf("%s: vector with empty kind", drawStreamsFile)
+		}
+		kind := DrawKind(row.Kind)
+		if _, dup := out[kind]; dup {
+			t.Fatalf("%s: duplicate vector for kind %s", drawStreamsFile, kind)
+		}
+		hexStream, ok := strings.CutPrefix(row.Stream, "0x")
+		if !ok || hexStream == "" {
+			t.Fatalf("%s: kind %s stream %q lacks 0x hex prefix", drawStreamsFile, kind, row.Stream)
+		}
+		stream, err := strconv.ParseUint(hexStream, 16, 64)
+		if err != nil {
+			t.Fatalf("%s: kind %s parse stream %q: %v", drawStreamsFile, kind, row.Stream, err)
+		}
+		if other, dup := seenStreams[stream]; dup {
+			t.Fatalf("%s: kinds %s and %s share stream 0x%x", drawStreamsFile, kind, other, stream)
+		}
+		seenStreams[stream] = kind
+		first, err := strconv.ParseUint(row.FirstUint64, 10, 64)
+		if err != nil {
+			t.Fatalf("%s: kind %s parse first_uint64 %q: %v", drawStreamsFile, kind, row.FirstUint64, err)
+		}
+		out[kind] = first
+	}
+	return out
+}
+
+// At one seed, a run's conflict, stay and kill draws (a stay and a re-entry wait read the stay
+// stream) and a capacity run's keyed re-entry, conflict and job draws, read in one order, give the
+// same values whether or not draws of each new kind, from its stream and keyed by a question of its
+// own, are read before each of them; and each keyed one is still the draw of the identity it had,
+// its re-entry, conflict or job word and its parts. The new kinds' streams give the same values
+// whether or not the old draws are read between them. Every required native and capacity kind
+// begins at its independent seed-7 PCG first draw from drawStreamsFile, every runtime kind is
+// listed there, every kind has a stream no other kind reads, a keyed question of a new kind draws
+// the same value however often and in whatever order it is asked, and it never draws as the same
+// identity of another kind does, as the identity unnamed does, or as a re-entry, conflict or job
+// question of the same parts does. A kind with no stream draws nothing.
 func TestNewDrawKindsKeepExistingStreams(t *testing.T) {
 	t.Parallel()
 	const seed = 7
 	const copyID, group, workflow, job = "cybermonklabs/legion#6201/2", "group-3", "ci.yaml", "go-test"
 	const question = "cybermonklabs/legion:6201@6201620162016201620162016201620162016201:6202@6202620262026202620262026202620262026202"
-	// The old draws of one step, by the step's ordinal: a draw of a run's stream has no identity,
-	// and a keyed draw's identity is drawn again by fnvQuestion.
-	old := []struct {
+	vectors := readDrawStreamVectors(t, seed)
+	required := append(slices.Clone(oldDrawKinds), newDrawKinds...)
+	if len(vectors) != len(required) {
+		t.Fatalf("%s holds %d vectors; want %d required kinds", drawStreamsFile, len(vectors), len(required))
+	}
+	for _, kind := range required {
+		if _, ok := vectors[kind]; !ok {
+			t.Fatalf("%s has no vector for required kind %s", drawStreamsFile, kind)
+		}
+	}
+	type oldDraw struct {
 		name     string
 		draw     func(d draws, ordinal string) float64
 		identity func(ordinal string) float64
-	}{
+	}
+	// The old draws of one step, by the step's ordinal: a draw of a run's stream has no identity,
+	// and a keyed draw's identity is drawn again by fnvQuestion.
+	old := []oldDraw{
 		{"conflict stream", func(d draws, _ string) float64 { return d.of(DrawConflict).Float64() }, nil},
 		{"stay stream", func(d draws, _ string) float64 { return float64(d.of(DrawStay).IntN(1 << 20)) }, nil},
 		{"re-entry wait on the stay stream", func(d draws, _ string) float64 { return float64(d.of(DrawStay).IntN(97)) }, nil},
@@ -69,6 +160,12 @@ func TestNewDrawKindsKeepExistingStreams(t *testing.T) {
 			func(ordinal string) float64 {
 				return fnvQuestion(seed, "job", copyID, group, workflow, job, ordinal).Float64()
 			}},
+	}
+	if newDraws(seed).of(killDrawKind) != nil {
+		old = append(old, oldDraw{
+			name: "kill stream",
+			draw: func(d draws, _ string) float64 { return d.of(killDrawKind).Float64() },
+		})
 	}
 	// run reads 40 steps of old draws, and where interleave is set, before each one, each new
 	// kind's stream once more than the kind before it and a keyed question of each new kind. It
@@ -122,12 +219,26 @@ func TestNewDrawKindsKeepExistingStreams(t *testing.T) {
 		}
 	}
 
-	// Each kind's stream, and each kind's keyed question of one identity, is its own.
+	// Each required kind's stream begins at its independent seed-7 PCG vector, every runtime
+	// kind is listed, and each kind's stream and keyed question of one identity is its own.
 	d := newDraws(seed)
+	for _, kind := range slices.Sorted(maps.Keys(d)) {
+		if _, ok := vectors[kind]; !ok {
+			t.Errorf("runtime draw kind %s is not listed in %s", kind, drawStreamsFile)
+		}
+	}
 	firsts := map[uint64]DrawKind{}
 	keyed := map[uint64]DrawKind{}
-	for _, kind := range append(slices.Clone(oldDrawKinds), newDrawKinds...) {
-		first := d.of(kind).Uint64()
+	for _, kind := range required {
+		src := d.of(kind)
+		if src == nil {
+			t.Errorf("the required kind %s has no source in a run's draws", kind)
+			continue
+		}
+		first := src.Uint64()
+		if want := vectors[kind]; first != want {
+			t.Errorf("the %s stream begins %d; want %d (independent seed-%d PCG vector)", kind, first, want, seed)
+		}
 		if other, held := firsts[first]; held {
 			t.Errorf("the %s and %s streams both begin %d", kind, other, first)
 		}

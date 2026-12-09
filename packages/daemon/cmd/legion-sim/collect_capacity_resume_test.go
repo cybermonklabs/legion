@@ -27,10 +27,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 )
 
-// A resume of a native collection whose marker names a nonempty legacy capacity field is
-// refused as another window, naming that field, before any request or raw-directory change.
-// The marker comes from the built CLI, and an unchanged resume first proves that the same
-// arguments pass its marker check. Each refusal then has only one added marker member.
+// A resume of a native collection whose marker names any legacy capacity field — nonempty,
+// empty or explicit null — is refused as another window, naming that field, before any request
+// or raw-directory change. The marker comes from the built CLI, and an unchanged resume first
+// proves that the same arguments pass its marker check. Each refusal then has only one added
+// marker member.
 func TestLegionSimCollectResumeRefusesCapacityMarkers(t *testing.T) {
 	t.Parallel()
 	const dispatchToken, githubToken = "dispatch-token-of-the-test", "github-token-of-the-test"
@@ -76,14 +77,21 @@ func TestLegionSimCollectResumeRefusesCapacityMarkers(t *testing.T) {
 	}
 
 	for _, row := range []struct {
-		field string
-		value any
+		field   string
+		variant string
+		value   any
 	}{
-		{"censusRepository", "acme/repo-1"},
-		{"occupancyRepositories", []string{"acme/repo-2"}},
-		{"traceManifests", []string{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+		{"censusRepository", "nonempty", "acme/repo-1"},
+		{"censusRepository", "empty", ""},
+		{"censusRepository", "null", nil},
+		{"occupancyRepositories", "nonempty", []string{"acme/repo-2"}},
+		{"occupancyRepositories", "empty", []string{}},
+		{"occupancyRepositories", "null", nil},
+		{"traceManifests", "nonempty", []string{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+		{"traceManifests", "empty", []string{}},
+		{"traceManifests", "null", nil},
 	} {
-		t.Run(row.field, func(t *testing.T) {
+		t.Run(row.field+" "+row.variant, func(t *testing.T) {
 			dir := t.TempDir()
 			token := filepath.Join(dir, "dispatch-token")
 			if err := os.WriteFile(token, []byte(dispatchToken+"\n"), 0o600); err != nil {
@@ -189,16 +197,16 @@ func TestLegionSimCollectResumeRefusesCapacityMarkers(t *testing.T) {
 			// Match the named difference, not the field text in the subtest's temporary path.
 			detail := strings.ReplaceAll(output, out, "<raw>")
 			if code == 0 || !strings.Contains(detail, "another window") || !strings.Contains(detail, row.field+" (") {
-				t.Errorf("resume with %s exited %d saying\n%s\nwant refusal naming another window and %s",
-					row.field, code, output, row.field)
+				t.Errorf("resume with %s=%s exited %d saying\n%s\nwant refusal naming another window and %s",
+					row.field, value, code, output, row.field)
 			}
 			githubAfter, dispatchAfter, proxiedAfter := githubRequests.Load(), dispatchRequests.Load(), recorder.Requests()
 			if githubAfter != githubBefore || dispatchAfter != dispatchBefore || !slices.Equal(proxiedBefore, proxiedAfter) {
-				t.Errorf("resume with %s added %d Dispatch requests, %d GitHub requests and %d proxy requests; want none",
-					row.field, dispatchAfter-dispatchBefore, githubAfter-githubBefore, len(proxiedAfter)-len(proxiedBefore))
+				t.Errorf("resume with %s=%s added %d Dispatch requests, %d GitHub requests and %d proxy requests; want none",
+					row.field, value, dispatchAfter-dispatchBefore, githubAfter-githubBefore, len(proxiedAfter)-len(proxiedBefore))
 			}
 			if after := snapshot(t, out); !maps.Equal(before, after) {
-				t.Errorf("resume with %s changed raw-directory entries or bytes\nbefore: %v\nafter: %v", row.field, before, after)
+				t.Errorf("resume with %s=%s changed raw-directory entries or bytes\nbefore: %v\nafter: %v", row.field, value, before, after)
 			}
 		})
 	}
