@@ -153,7 +153,13 @@ func newFixture(t testing.TB) (m *Machine, enrollmentID string, requesterKey *ec
 // no apps the deployment has no profiles file.
 func newAppFixture(t testing.TB, apps ...string) (m *Machine, enrollmentID string, requesterKey *ecdsa.PrivateKey, approver string) {
 	t.Helper()
-	st := storetest.Open(t)
+	return newAppFixtureOn(t, storetest.Open(t), apps...)
+}
+
+// newAppFixtureOn is newAppFixture on st, a store on a fresh schema the test opened itself, such as
+// one on a server of the test's own (storetest.OpenOn).
+func newAppFixtureOn(t testing.TB, st *store.Store, apps ...string) (m *Machine, enrollmentID string, requesterKey *ecdsa.PrivateKey, approver string) {
+	t.Helper()
 	local := memory.New(fixtureSecrets()...)
 	enrollmentID, requesterKey = newEnrollment(t, st, "session", "box-a-"+t.Name(), new(fixtureOperator), nil)
 

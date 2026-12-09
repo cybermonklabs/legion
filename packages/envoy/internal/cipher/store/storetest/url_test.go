@@ -40,7 +40,7 @@ func TestATemplateServerURLThatDoesNotParseIsNeverPrinted(t *testing.T) {
 // the other's build while it migrated. A lock taken where the URL points fails both rows: the first
 // sees the builder return while the holder holds, the second sees it wait.
 //
-// The test runs on a Postgres server of its own (ownServer) and reads neither serverURL nor
+// The test runs on a Postgres server of its own (OwnServer) and reads neither serverURL nor
 // DatabaseURLEnv. The lock its first row holds is the one every broker test binary on a shared
 // server takes to build its template, so on the DatabaseURLEnv server that row would hold up every
 // other binary's build while it held the lock, and another binary's build would hold up this
@@ -51,7 +51,7 @@ func TestATemplateServerURLThatDoesNotParseIsNeverPrinted(t *testing.T) {
 func TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	server := ownServer(t)
+	server := OwnServer(t)
 	builder := func(t *testing.T) (string, string) {
 		t.Helper()
 		login := newLogin(t, server, "broker_lock_test")

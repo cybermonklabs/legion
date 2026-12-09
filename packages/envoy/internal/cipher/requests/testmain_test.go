@@ -5,6 +5,8 @@ import (
 	"os"
 	"strconv"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 // requestsTestParallelism is how many of this package's tests run at once when the command line
@@ -17,9 +19,13 @@ import (
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const requestsTestParallelism = 4
 
+// TestMain sets the package's default -parallel and runs the tests under
+// storetest.RunWithOwnServers, which makes the untouched data directory storetest.OwnServer copies
+// once for the binary: TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase measures
+// on a Postgres server of its own.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(requestsTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(m.Run())
+	os.Exit(storetest.RunWithOwnServers(m))
 }

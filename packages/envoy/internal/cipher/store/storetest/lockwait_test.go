@@ -28,7 +28,7 @@ const lockWaitChildGuard = 2 * time.Minute
 // its test fails by name (INFRA-3149 spec v9, R2: "When a wait ends, its failure names the fact it
 // waited for"), where a wait with no end would run into go test's alarm.
 //
-// The test runs on a Postgres server of its own (ownServer), holds the template lock there on the
+// The test runs on a Postgres server of its own (OwnServer), holds the template lock there on the
 // server's postgres database, and runs its own test binary again as a child (testwait.RunChild)
 // that builds a template as a login of its own, which has no template on that server. The child
 // connects once on the wall clock, its setup, and then takes the give-up as a step of its own
@@ -54,7 +54,7 @@ func TestABuilderBehindAHeldTemplateLockGivesUpNamingIt(t *testing.T) {
 		t.Fatal("the child built a template while another process held the template lock")
 	}
 	ctx := context.Background()
-	server := ownServer(t)
+	server := OwnServer(t)
 	login := newLogin(t, server, "broker_lock_wait_test")
 	builder := login.databaseOn(t, "", "broker_lock_wait_test")
 	holder := holdTemplateLock(t, testdb.DatabaseURL(server, lockDatabase))
