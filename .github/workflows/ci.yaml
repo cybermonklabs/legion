@@ -57,9 +57,15 @@ on:
         default: default
       # why: .github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run
       download-retry:
-        description: Run the four fault-lane jobs (no other run starts them).
+        description: Enable the selected fault-lane jobs (manual only).
         type: boolean
         default: false
+      download-retry-scope:
+        description: Fault lanes to run (requires download-retry).
+        type: choice
+        required: false
+        default: all
+        options: [all, images-main]
   workflow_call:
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   schedule:
@@ -99,7 +105,6 @@ jobs:
     outputs:
       # why: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
       typecheck: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.typecheck }}
-      # Native fallback admission: event and lane policy only, never the graph's answer.
       test: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:test')) && 'true' || 'false' }}
       # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
       tooling_checks: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.tooling_checks }}
@@ -116,7 +121,6 @@ jobs:
       # why: .github/ci-notes/ci.md#why-the-docs-output-is-selected-like-any-other
       docs: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.docs }}
       worker_image: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.worker_image }}
-      # Native image admission excludes specialized alone dispatches, not unreached targets.
       browser_image: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
       pgvector_textsearch_image: ${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
       # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
@@ -168,10 +172,10 @@ jobs:
       go_notices: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.go_notices }}
       ci_filters: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.ci_filters }}
       ci_images: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.ci_images }}
-      # Manual policy only: graph reach and every-job cannot admit the fault lanes.
       download_retry: ${{ steps.scope.outputs.every_job && inputs.download-retry && 'true' || inputs.download-retry && 'true' || 'false' }}
-      download_retry_sites: ${{ steps.scope.outputs.every_job && inputs.download-retry && 'true' || inputs.download-retry && 'true' || 'false' }}
+      download_retry_sites: ${{ steps.scope.outputs.every_job && inputs.download-retry && inputs.download-retry-scope != 'images-main' && 'true' || inputs.download-retry && inputs.download-retry-scope != 'images-main' && 'true' || 'false' }}
       download_retry_images: ${{ steps.scope.outputs.every_job && inputs.download-retry && 'true' || inputs.download-retry && 'true' || 'false' }}
+      download_retry_scope: ${{ inputs.download-retry-scope == 'images-main' && 'images-main' || 'all' }}
       # why: .github/ci-notes/ci.md#why-the-tool-fallback-proof-carries-no-label-term
       tool_fallback: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.tool_fallback }}
       proof_sdk_offline: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.proof_sdk_offline }}
@@ -339,7 +343,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
-      JOB_TIMEOUT_MINUTES: 10 # job limit
+      JOB_TIMEOUT_MINUTES: 10
     # why: .github/ci-notes/ci.md#what-the-priority-conflicts-jobs-scopes-are-for
     permissions:
       contents: read
@@ -359,14 +363,14 @@ jobs:
         timeout-minutes: 9
         env:
           GH_TOKEN: ${{ github.token }}
-          STEP_TIMEOUT_MINUTES: 9 # step limit
+          STEP_TIMEOUT_MINUTES: 9
         run: .github/scripts/priority-conflicts.sh
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Cut to fit: other 8 s (run 46694859222) leaves 9 min; floor rule: .github/ci-budgets.md#the-budgets-note
         timeout-minutes: 9
         env:
-          STEP_TIMEOUT_MINUTES: 9 # step limit
+          STEP_TIMEOUT_MINUTES: 9
         uses: ./.github/actions/ci-ok-report
         with:
           changes: ${{ toJSON(needs.changes) }}
@@ -966,6 +970,7 @@ jobs:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       download_retry_sites: ${{ needs.changes.outputs.download_retry_sites }}
       download_retry_images: ${{ needs.changes.outputs.download_retry_images }}
+      download_retry_scope: ${{ needs.changes.outputs.download_retry_scope }}
 
   # why: .github/ci-notes/ci.md#what-the-proof-editors-offline-proof-shows
   proof-sdk-offline:
@@ -1047,7 +1052,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
-      JOB_TIMEOUT_MINUTES: 10 # job limit
+      JOB_TIMEOUT_MINUTES: 10
     # why: .github/ci-notes/ci.md#what-the-pr-title-jobs-scopes-are-for
     permissions:
       contents: read
@@ -1079,7 +1084,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
-          STEP_TIMEOUT_MINUTES: 9 # step limit
+          STEP_TIMEOUT_MINUTES: 9
         run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
   # why: .github/ci-notes/ci.md#the-private-names-job-on-a-merge-group
@@ -1130,7 +1135,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
-      JOB_TIMEOUT_MINUTES: 10 # job limit
+      JOB_TIMEOUT_MINUTES: 10
     permissions:
       actions: write
     steps:
@@ -1144,9 +1149,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD_BRANCH: ${{ github.ref_name }}
           RUN_ID: ${{ github.run_id }}
-          STEP_TIMEOUT_MINUTES: 10 # step limit
+          STEP_TIMEOUT_MINUTES: 10
         # why: .github/ci-notes/ci.md#the-cancel-started-jobs-budget
-        # Unmeasured job: room is the job's limit, under arithmetic.
+        # Unmeasured; room is the job limit.
         timeout-minutes: 10
         run: .github/scripts/cancel-started-act.sh
 
@@ -1214,7 +1219,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 189 # 10 min verdict + 175 min hold + 4 min other steps; reconcile replaces hold.
     env:
-      JOB_TIMEOUT_MINUTES: 189 # job limit
+      JOB_TIMEOUT_MINUTES: 189
     permissions:
       actions: read
       checks: write
@@ -1253,7 +1258,7 @@ jobs:
         # Fits: other work 9 s (run 47242151038) leaves 188 min.
         timeout-minutes: 14
         env:
-          STEP_TIMEOUT_MINUTES: 14 # step limit
+          STEP_TIMEOUT_MINUTES: 14
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ needs.changes.outputs.pull_request == 'true' && 'pull_request' || github.event_name }}
           SELECTED_BY: ${{ steps.classes.outputs.selected_by }}
@@ -1270,7 +1275,7 @@ jobs:
         # Fits: other work 10 s (run 47242151038) leaves 188 min; step unmeasured.
         timeout-minutes: 176
         env:
-          STEP_TIMEOUT_MINUTES: 176 # step limit
+          STEP_TIMEOUT_MINUTES: 176
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.merge_group.base_sha }}
           BASE_REF: ${{ github.event.merge_group.base_ref }}
@@ -1286,7 +1291,7 @@ jobs:
         # Fits: other work 10 s (run 47242151038) leaves 188 min.
         timeout-minutes: 22
         env:
-          STEP_TIMEOUT_MINUTES: 22 # step limit
+          STEP_TIMEOUT_MINUTES: 22
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           CHECK_RUN_ID: ${{ job.check_run_id }}

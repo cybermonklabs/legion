@@ -40,8 +40,8 @@ wrong=""
 # repository, as the jj binary's is in the arm64 job. `bazel --version` is the Bazel binary's own
 # answer, which bazelisk gives from the binary setup-bazel seeded its cache with.
 ci_tools_verify bazelisk "$(command -v bazel)" "the bazelisk on this runner's PATH" || wrong="$wrong bazelisk"
-"$proof" version-answers bazel "$(bazel --version)" || wrong="$wrong bazel"
-"$proof" version-answers bazel-diff "$(bazel-diff --version)" || wrong="$wrong bazel-diff"
+.github/scripts/ci-tools-proof.sh version-answers bazel "$(bazel --version)" || wrong="$wrong bazel"
+.github/scripts/ci-tools-proof.sh version-answers bazel-diff "$(bazel-diff --version)" || wrong="$wrong bazel-diff"
 # The docker provider plugin prints no version of its own: nothing is installed, and
 # what the action hands back is the tarball the live tests are given. Its reading is
 # therefore the row's own digest, read by the one digest reader of this repository.

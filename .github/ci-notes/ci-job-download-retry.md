@@ -6,13 +6,29 @@ jobs' rigs are and how they work is in `.github/ci-budgets.md`, "The download-re
 "The download-retry-images job's rig"; the second rig serves the download-retry-images,
 download-retry-images-apk and download-retry-images-worker jobs.
 
-The four jobs run only in a run of `.github/workflows/ci.yaml` started by hand with its
-`download-retry` input,
-`gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true`, which
-uses the workflow files at that ref and reports its ci-ok as `ci-ok (dispatch)` off main; no
-filter, label, merge group, scheduled run or other dispatch starts them. A hand-started run at a
-pull request's head drives that head's checks #0946ed09, #23856666 and #55bc6685
-(dispatch://INFRA-1545, T7;
+The proof lanes run only in a run of `.github/workflows/ci.yaml` started by hand with
+`download-retry=true`:
+
+```sh
+gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true
+```
+
+The optional `download-retry-scope` choice defaults to `all`, which runs all four child jobs:
+download-retry, download-retry-images, download-retry-images-apk and download-retry-images-worker.
+Use `images-main` to run only download-retry-images, with its existing setup, Envoy, held-port,
+`browser` and `browser-apt` builds:
+
+```sh
+gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true -f download-retry-scope=images-main
+```
+
+Scope alone starts no proof lane, even beside `every-job=true`.
+Both commands still run the jobs ordinary dispatch selection admits for that ref; neither limits
+the entire workflow to the proof jobs.
+They use the workflow files at that ref and report ci-ok as `ci-ok (dispatch)` off main; no
+filter, label, merge group, scheduled run or dispatch without the enabling flag starts the proof.
+A hand-started run at a pull request's head drives that head's checks #0946ed09, #23856666 and
+#55bc6685 (dispatch://INFRA-1545, T7;
 `.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run`).
 
 <a id="each-image-builds-budget-the-gates-price-for-that-build"></a>
@@ -279,10 +295,11 @@ what each arm faults, not a price: the budgets count retried calls.
   gocloud.dev, gonum.org and www.gonum.org, gopkg.in, gotest.tools, honnef.co, lukechampine.com,
   modernc.org, mvdan.cc, pgregory.net and rsc.io. contrib.go.opencensus.io's go-get page is one its
   `go mod download` asked for after a proxy error in job 138409597173, first at 87.7 s.
-- The browser image, 5 hosts: www.postgresql.org and apt.postgresql.org;
-  azure.archive.ubuntu.com and security.ubuntu.com; deb.nodesource.com. Run 1 lists all five
-  (`postgresql.org,ubuntu.com,nodesource.com`) and run 2 the four apt hosts without
-  www.postgresql.org (`apt.postgresql.org,ubuntu.com,nodesource.com`).
+- The browser image: `browser` lists `github.com` alone for the pinned pg_textsearch git fetch
+  in textsearch-build.
+  `browser-apt` keeps `apt.postgresql.org,ubuntu.com,nodesource.com`, covering the apt repository
+  and the base's azure.archive.ubuntu.com, security.ubuntu.com and deb.nodesource.com sources.
+  Neither arm separately faults the signing-key curls to www.postgresql.org.
 
 Why each arm lists them. The Envoy and held-port images list the module hosts a go command falls
 through `|direct` to after a proxy error: the go-get page of each module path's host that the
@@ -297,12 +314,13 @@ download-retry-images-apk. The Envoy image's notices
 RUN's go-licenses report reads the same pages unretried, and a page it cannot read leaves only
 that module's license URL unknown, which the notices do not print. proxy.golang.org serves its
 module zips from storage.googleapis.com (googleapis.com), which images job 138228770096 showed
-these builds' Go fetches reaching unfaulted (round 62). The browser image lists Ubuntu's apt mirror,
-which its base's sources name (azure.archive.ubuntu.com and security.ubuntu.com), PostgreSQL's
-signing key and apt repository, each behind one of the Dockerfile's inline retries, and
-NodeSource's apt repository, deb.nodesource.com (nodesource.com), whose index the same retried
-`apt-get update` reads: the base's own build wrote /etc/apt/sources.list.d/nodesource.list for its
-Node 26 and left it there (round 61).
+these builds' Go fetches reaching unfaulted (round 62).
+The browser image's first arm faults github.com for the textsearch-build stage's pinned
+pg_textsearch git fetch.
+Its second arm lists Ubuntu's apt mirrors (azure.archive.ubuntu.com and security.ubuntu.com),
+PostgreSQL's apt repository, and NodeSource's apt repository, deb.nodesource.com (nodesource.com).
+The base's own build wrote /etc/apt/sources.list.d/nodesource.list for its Node 26 and left it
+there (round 61), so the same retried `apt-get update` reads that index.
 
 The worker image's hosts are apt, the npm registry, the Go module proxy and the release hosts of
 mise, uv, Node, the AWS CLI, Go, kubectl, yq and Chromium, each behind one of the Dockerfile's
@@ -360,12 +378,17 @@ nothing.
 
 THE BROWSER'S RUNS. The final stage makes three retried calls: the signing key's download
 from www.postgresql.org, `apt-get update` and `apt-get install`.
-The textsearch-build stage also retries those three fetches and its pinned git fetch.
-In the measured build of job 138409597173, the signing key's host was the first listed host
-reached, at 5.4 s, so it opened outage 1, which ended at 65.4 s.
-The apt hosts were first reached at 76.4 s, about 11 s after that, inside G, so they passed.
-Run 2, the `browser-apt` arm, lists the apt hosts alone so the first apt index read opens its outage.
-The corrected build's report must establish which RUNs meet those faults.
+The textsearch-build stage also retries those three fetches and its pinned pg_textsearch git fetch.
+Run 1, the `browser` arm, faults github.com alone so the textsearch-build git fetch opens the outage.
+It no longer faults the signing-key curls separately.
+Run 2, the `browser-apt` arm, retains `--hosts apt.postgresql.org,ubuntu.com,nodesource.com` so
+the first apt index request opens its outage.
+The browser-apt report from job 148052058809 observed both apt RUNs (#7 and #8) recovering on
+attempt 4 (log lines 11064-11069).
+That is per-RUN coverage: each apt RUN meets a fault, not every key, index and package call
+inside it.
+The retargeted browser arm's build report must establish the git-fetch RUN's recovery; selecting
+github.com is not itself an observation.
 
 THE WORKER RUNS. The worker image is built once for each run of the matrix of
 download-retry-images-worker, each run a job of its own. A stage runs its RUN lines in order, and

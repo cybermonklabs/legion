@@ -704,8 +704,9 @@ def container_restores(workflows: dict) -> dict:
     restores = defaultdict(list)
     for path, job_id, job in cache_jobs(workflows):
         if job.get("container") is not None:
-            for family, given in job_cache_steps(job, "restore"):
-                restores[family].append((f"job {job_id} of {path}", given))
+            for step in job_cache_steps(job, "restore"):
+                given = step.get("with") or {}
+                restores[cache_family(str(given.get("key", "")))].append((f"job {job_id} of {path}", given))
     for family, calls in action_restores(workflows).items():
         for path, job_id, action, given in calls:
             if ((workflows[path].get("jobs") or {}).get(job_id) or {}).get("container") is not None:

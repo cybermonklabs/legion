@@ -16,12 +16,11 @@
 # unlabelled pull request, the tool answering yes for every one. Copies of ci.yaml, each with one
 # label literal broken, show that a broken term fails its case rather than leaving the set.
 #
-# The three outputs that select the four fault-lane jobs, download_retry, download_retry_sites and
-# download_retry_images, read no label and no selector output: each is true on a dispatch given
-# `download-retry=true`, of a branch, of main and beside every-job, and false on every other run,
-# whatever the tool or the labels say: a pull request labelled lane:download_retry, an approval's
-# run, a merge group, a push, a scheduled run, and a dispatch without that input, every-job alone
-# among them
+# The manual outputs read no label and no selector output. Only a dispatch given
+# download-retry=true turns on download_retry and download_retry_images; download_retry_sites
+# also requires a scope other than images-main. The default scope, all, runs all four child
+# jobs; images-main runs only download-retry-images. Scope alone admits no proof lane, even
+# beside every-job, and non-dispatch events ignore both inputs
 # (.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 # Copies of ci.yaml with one of them written another way show that each case fails without it.
 #
@@ -571,9 +570,9 @@ check "names envoy_smoke and the read" \
 
 ci="$repo/.github/workflows/ci.yaml"
 # selecting <outputs>: the outputs that select a job or gate a step, as `name=value`, one per line:
-# every output but bazel_units and selector_failed, the select step's own machinery, ref_is_main,
-# and pull_request and base, which say how the run selects and against what.
-selecting() { grep -E '^[a-z0-9_]+=' <<<"$1" | grep -Ev '^(bazel_units|selector_failed|ref_is_main|pull_request|base)=' || true; }
+# every output but the selector's bazel_units and selector_failed, ref_is_main, pull_request,
+# base, and the mode string download_retry_scope.
+selecting() { grep -E '^[a-z0-9_]+=' <<<"$1" | grep -Ev '^(bazel_units|selector_failed|ref_is_main|pull_request|base|download_retry_scope)=' || true; }
 # on_of / off_of <outputs>: the selecting outputs that are 'true' / not 'true', space-separated.
 on_of() { selecting "$1" | sed -n 's/=true$//p' | tr '\n' ' '; }
 off_of() { selecting "$1" | grep -v '=true$' | cut -d= -f1 | tr '\n' ' ' || true; }
@@ -587,8 +586,8 @@ for expression in outputs.values():
         if name not in seen and name not in ("bazel_units", "selector_failed"):
             seen.append(name)
 print("\n".join(seen))' "$ci")
-# The three outputs only a dispatch given download-retry=true turns on, whatever the tool answers:
-# the download-retry job and its two lanes
+# The three manual outputs: download-retry=true enables the caller and images lane;
+# the sites lane also requires a scope other than images-main.
 # (.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 # hand_run is them as one pattern, and hand_run_off as off_of names them.
 hand_run='download_retry|download_retry_sites|download_retry_images'
@@ -673,15 +672,24 @@ check "another tag: every one of them is true but the three hand-run outputs" "$
 
 # hand_run_of <outputs>: the three hand-run outputs' values, download_retry's first.
 hand_run_of() { echo "$(value "$1" download_retry):$(value "$1" download_retry_sites):$(value "$1" download_retry_images)"; }
-echo "case: the three hand-run outputs are true on a dispatch given download-retry=true, whatever each filter says"
-for start in "--ref refs/heads/feature" "--ref refs/heads/main" "--ref refs/heads/feature --input every-job=true"; do
-  for verdicts in true false; do
-    # shellcheck disable=SC2086 # $start is the argument list, split on purpose
-    got=$(outputs --event workflow_dispatch $start --input download-retry=true --verdicts "$verdicts")
-    check "$start, filters $verdicts: all three true" "$(is "$(hand_run_of "$got")" "true:true:true")"
-    # shellcheck disable=SC2086 # as above
-    check "$start, filters $verdicts: and every other output as the same dispatch without the input has it" \
-      "$(others_equal "$got" "$(outputs --event workflow_dispatch $start --verdicts "$verdicts")" download_retry download_retry_sites download_retry_images)"
+echo "case: download-retry=true admits only the proof lanes its scope permits, whatever the tool answers"
+for scope in omitted all images-main; do
+  scope_args=()
+  want_scope=all
+  want_hand_run=true:true:true
+  if [ "$scope" != omitted ]; then scope_args=(--input "download-retry-scope=$scope"); fi
+  if [ "$scope" = images-main ]; then want_scope=images-main; want_hand_run=true:false:true; fi
+  for start in "--ref refs/heads/feature" "--ref refs/heads/main" "--ref refs/heads/feature --input every-job=true"; do
+    for verdicts in true false; do
+      # shellcheck disable=SC2086 # $start is the argument list, split on purpose
+      got=$(outputs --event workflow_dispatch $start --input download-retry=true "${scope_args[@]}" --verdicts "$verdicts")
+      check "$start, scope $scope, filters $verdicts: the expected manual outputs" \
+        "$(is "$(hand_run_of "$got")" "$want_hand_run")"
+      check "  and the resolved scope" "$(is "$(value "$got" download_retry_scope)" "$want_scope")"
+      # shellcheck disable=SC2086 # as above
+      check "  with every unrelated output unchanged" \
+        "$(others_equal "$got" "$(outputs --event workflow_dispatch $start --verdicts "$verdicts")" download_retry download_retry_sites download_retry_images download_retry_scope)"
+    done
   done
 done
 
@@ -692,7 +700,28 @@ for run in "--event pull_request" "--event pull_request --label lane:download_re
   "--event workflow_dispatch --ref refs/heads/feature --input every-job=true" "--event workflow_dispatch --ref refs/heads/main" \
   "--event workflow_dispatch --ref refs/tags/v1"; do
   # shellcheck disable=SC2086 # $run is the argument list, split on purpose
-  check "$run, every filter yes: all three false" "$(is "$(hand_run_of "$(outputs $run --verdicts true)")" "false:false:false")"
+  got=$(outputs $run --verdicts true)
+  check "$run, every filter yes: all three false" "$(is "$(hand_run_of "$got")" "false:false:false")"
+  check "  and the default scope is all" "$(is "$(value "$got" download_retry_scope)" all)"
+done
+
+echo "case: images-main alone starts no proof lane, even beside every-job"
+for enabled in omitted false; do
+  for every in false true; do
+    args=(--event workflow_dispatch --ref refs/heads/feature --input download-retry-scope=images-main --input "every-job=$every")
+    if [ "$enabled" != omitted ]; then args+=(--input "download-retry=$enabled"); fi
+    got=$(outputs "${args[@]}")
+    check "download-retry $enabled, every-job $every: all three false" \
+      "$(is "$(hand_run_of "$got")" "false:false:false")"
+    check "  while the mode remains images-main" "$(is "$(value "$got" download_retry_scope)" images-main)"
+  done
+done
+
+echo "case: non-dispatch events ignore both proof inputs"
+for event in pull_request merge_group schedule; do
+  got=$(outputs --event "$event" --input download-retry=true --input download-retry-scope=images-main)
+  check "$event: all three false" "$(is "$(hand_run_of "$got")" "false:false:false")"
+  check "  and the scope falls back to all" "$(is "$(value "$got" download_retry_scope)" all)"
 done
 
 # step_runs <workflow> <step name> <argument>...: `runs` when that step of the changes job runs on
@@ -953,6 +982,13 @@ set -e
 check "the input misspelt: a dispatch given download-retry=true is refused, never read as false" "$(is "$status" 2)"
 check "  naming the output and the read" \
   "$(contains "$err" 'output download_retry: context inputs.download_retry is outside the modelled contexts')"
+
+echo "case: a sites output without its scope checks fails the images-main case"
+sites_text="download_retry_sites: \${{ steps.scope.outputs.every_job && inputs.download-retry && inputs.download-retry-scope != 'images-main' && 'true' || inputs.download-retry && inputs.download-retry-scope != 'images-main' && 'true' || 'false' }}"
+broken=$(copy_with "$work/hand-run-no-sites-scope" ci.yaml "$sites_text" "${sites_text// && inputs.download-retry-scope != \'images-main\'/}")
+got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature \
+  --input download-retry=true --input download-retry-scope=images-main)
+check "it wrongly turns the sites lane on" "$(is "$(hand_run_of "$got")" "true:true:true")"
 
 echo "case: a scope step that reads no branch test fails the tag case"
 broken=$(copy_with "$work/scope-no-branch" ci.yaml ' || [[ $GITHUB_REF != refs/heads/* ]]' '')
@@ -1252,6 +1288,28 @@ jobs_of() {
 }
 # sub_jobs <jobs text>: its job lines, without the matrices.
 sub_jobs() { grep -v '\.matrix\.' <<<"$1" || true; }
+
+echo "case: the caller passes the scope to all four child job gates"
+for scope in omitted all images-main; do
+  want=$'download-retry=true\ndownload-retry-images=true\ndownload-retry-images-apk=true\ndownload-retry-images-worker=true'
+  args=(--event workflow_dispatch --ref refs/heads/feature --input download-retry=true)
+  if [ "$scope" != omitted ]; then args+=(--input "download-retry-scope=$scope"); fi
+  if [ "$scope" = images-main ]; then
+    want=$'download-retry=false\ndownload-retry-images=true\ndownload-retry-images-apk=false\ndownload-retry-images-worker=false'
+  fi
+  for verdicts in true false; do
+    check "scope $scope, filters $verdicts: exactly the expected child jobs run" \
+      "$(is "$(jobs_of "$ci" download-retry "${args[@]}" --verdicts "$verdicts")" "$want")"
+  done
+done
+for enabled in omitted false; do
+  for every in false true; do
+    args=(--event workflow_dispatch --ref refs/heads/feature --input download-retry-scope=images-main --input "every-job=$every")
+    if [ "$enabled" != omitted ]; then args+=(--input "download-retry=$enabled"); fi
+    check "scope alone, download-retry $enabled, every-job $every: every child skips" \
+      "$(is "$(jobs_of "$ci" download-retry "${args[@]}")" $'download-retry=false\ndownload-retry-images=false\ndownload-retry-images-apk=false\ndownload-retry-images-worker=false')"
+  done
+done
 # unit_legs <file> <sub-job>: the legs that sub-job's BAZEL_UNIT names, as a matrix lists them.
 unit_legs() {
   python3 - "$repo/.github/workflows/$1" "$2" <<'PY'

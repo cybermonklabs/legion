@@ -7,14 +7,14 @@ name: CI job download-retry
 # matrix, the Envoy and held-port images' `apk add` lines in the second's legs, and the Envoy,
 # held-port and browser runs in the first). ci.yaml's job of the same id calls this file
 # and keeps `needs: changes` and the `if:` on `download_retry`.
-# Each lane runs behind an input of its own (download_retry_sites, download_retry_images); the three
-# images jobs are one lane and read the one input. The two lanes share one ci.yaml job because
-# ci.yaml stays under `.github/scripts/check-workflow-files.sh#CALL_LIMIT`.
+# The lane inputs (download_retry_sites, download_retry_images) require download-retry=true.
+# With download_retry_scope=all (the default), all four jobs run; images-main runs only
+# download-retry-images, including its setup, Envoy, held-port, browser and browser-apt builds.
+# The two lanes share one ci.yaml job to stay under check-workflow-files.sh's CALL_LIMIT.
 #
-# All four run only in a run of ci.yaml started by hand with its `download-retry` input, which
-# turns on download_retry and both lane inputs
-# (`gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true`); no
-# filter, label, merge group, scheduled run or other dispatch starts them
+# Enable the proof with `gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch>
+# -f download-retry=true`; add `-f download-retry-scope=images-main` for the bounded image job.
+# Scope alone, graph reach, labels and non-dispatch events start no proof lane
 # (.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 on:
   workflow_call:
@@ -33,11 +33,15 @@ on:
         required: true
       download_retry_images:
         description: >-
-          ci.yaml passes `needs.changes.outputs.download_retry_images`: the download-retry-images,
-          download-retry-images-apk and download-retry-images-worker jobs below run when it is
-          'true', in a run started by hand with download-retry=true.
+          ci.yaml passes `needs.changes.outputs.download_retry_images`: permits the image jobs
+          below in a run started by hand with download-retry=true, narrowed by download_retry_scope.
         type: string
         required: true
+      download_retry_scope:
+        description: all runs both lanes; images-main runs only download-retry-images.
+        type: string
+        required: false
+        default: all
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -54,7 +58,7 @@ jobs:
   # Hand-run proof lane; keeps its 280-minute limit to hold its injected recover and stall arms
   # (.github/ci-budgets.md#the-budgets-note).
   download-retry:
-    if: inputs.download_retry_sites == 'true'
+    if: inputs.download_retry_sites == 'true' && inputs.download_retry_scope != 'images-main'
     runs-on: ubuntu-24.04
     timeout-minutes: 280
     steps:
@@ -773,14 +777,14 @@ jobs:
             --what "the held-port image (packages/envoy/infra/host/heldportwrapper/Dockerfile)" \
             --outcome ${{ steps.heldport-build.outcome }} --attempts 5 --floor 0 --budget 3514
 
-      # Browser image, run 1: signing key and apt hosts; G = 380 s.
+      # Browser image, run 1: github.com alone for textsearch-build's pg_textsearch git fetch; G = 380 s.
       # why: .github/ci-notes/ci-job-download-retry.md#the-image-arms-outages-and-their-coverage
       - name: Start the recovering fault for the browser image build
         id: browser-proxy
         run: |
           .github/scripts/download-retry-proof.sh start browser --mode recover --recover-after 60 \
             --coalesce-outage-gap 380 --bind docker-bridge \
-            --hosts postgresql.org,ubuntu.com,nodesource.com
+            --hosts github.com
           .github/scripts/download-retry-proof.sh probe browser
       - name: Build the browser image under the recovering fault
         id: browser-build
@@ -864,7 +868,7 @@ jobs:
   # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
   # Hand-run proof lane; keeps its 135-minute limit (.github/ci-budgets.md#the-budgets-note).
   download-retry-images-apk:
-    if: inputs.download_retry_images == 'true'
+    if: inputs.download_retry_images == 'true' && inputs.download_retry_scope != 'images-main'
     name: download-retry-images-${{ matrix.run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 135
@@ -964,7 +968,7 @@ jobs:
   # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
   # Hand-run proof lane; keeps its 356-minute limit (.github/ci-budgets.md#the-budgets-note).
   download-retry-images-worker:
-    if: inputs.download_retry_images == 'true'
+    if: inputs.download_retry_images == 'true' && inputs.download_retry_scope != 'images-main'
     name: download-retry-images-${{ matrix.run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 356
