@@ -1293,6 +1293,36 @@ describe("separatePod's literal shell inputs", () => {
       `time -p -- (( 1 << 2 ))\ncat <<'EOF'\n${probe}\nEOF`,
       true,
     ],
+    [
+      "a pod start before a case pattern in an arithmetic expansion",
+      `echo $((${probe}; $(case x in x) echo 1;; esac) ))\nlater`,
+      false,
+    ],
+    [
+      "a pod start before a here-document line in an arithmetic expansion",
+      `echo $((${probe}; $(cat <<'X'\n)\nX\n) ))\nlater`,
+      false,
+    ],
+    [
+      "a data here-document after an arithmetic expansion with a substitution",
+      `echo $(( $(echo 1) ))\ncat <<'EOF'\n${probe}\nEOF`,
+      true,
+    ],
+    [
+      "a data here-document after an arithmetic expansion with a case pattern",
+      `echo $(( $(case x in x) echo 1;; esac) ))\ncat <<'EOF'\n${probe}\nEOF`,
+      true,
+    ],
+    [
+      "a pod start after twelve nested arithmetic expansions around a substitution",
+      `echo ${"$(( ".repeat(12)}$(echo 1)${" ))".repeat(12)}\n${probe}`,
+      false,
+    ],
+    [
+      "a pod start after forty nested arithmetic expansions around a substitution",
+      `echo ${"$(( ".repeat(40)}$(echo 1)${" ))".repeat(40)}\n${probe}`,
+      false,
+    ],
     ["an EOF-terminated quoted data here-document", `cat <<'EOF'\n${start}`, true],
     ["an EOF-terminated data request here-document", `cat <<EOF\n${request}`, true],
     ["a closed data here-document", `cat >notes.md <<'EOF'\n${start}\nEOF`, true],
@@ -1331,6 +1361,12 @@ describe("separatePod's literal shell inputs", () => {
 
   test("finds credential invocations after arithmetic despite a later matching operand", () => {
     const verdicts = [...scanCredentialInvocations("(( 1 << 2 ))\nagent-secrets whoami\n2")];
+    expect(verdicts.map(({ description }) => description)).toEqual(["agent-secrets whoami"]);
+  });
+
+  test("finds a credential invocation that an arithmetic expansion runs as a command substitution", () => {
+    const command = "echo $((agent-secrets whoami; $(case x in x) echo 1;; esac) ))\nlater";
+    const verdicts = [...scanCredentialInvocations(command)];
     expect(verdicts.map(({ description }) => description)).toEqual(["agent-secrets whoami"]);
   });
 

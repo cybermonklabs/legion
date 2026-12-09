@@ -273,9 +273,16 @@ function reservedPrefix(words: readonly ShellWord[]): boolean {
 class Scanner {
   #at = 0;
   #spellingSpans?: SpellingSpan[];
-  // Each arithmetic read that failed, by where it started and its closing backtick. It is not
-  // tried again, so a failed read inside another failed read costs no repeated reads.
+  // Each arithmetic read that failed, by where it started and its closing backtick. A failed read
+  // inside another failed read is not read again.
   #notArithmetic = new Set<string>();
+  // Each `$((` start read again as a command substitution (#commandReading), by the same key, and
+  // the order of those reads. A rollback forgets the reads made after its mark, whose scripts left
+  // the scan with it, so a start whose reading is in the scan is not read so again.
+  #commandReads = new Set<string>();
+  #commandReadOrder: string[] = [];
+  // Whether the last read() ended at its close, not at the end of the source.
+  #readClosed = false;
   constructor(
     private readonly source: string,
     private readonly expandedSpellings?: ReadonlyMap<number, ShellExpansion>
@@ -310,6 +317,21 @@ class Scanner {
   #operator(regex: RegExp): string | undefined {
     regex.lastIndex = this.#at;
     return regex.exec(this.source)?.[0];
+  }
+
+  // What a speculative read changes and its rollback restores: the position, the spelling spans,
+  // the opaque text of `script` and the command readings made since.
+  #mark(script: ShellScript): () => void {
+    const at = this.#at;
+    const spans = this.#spellingSpans?.length ?? 0;
+    const opaque = script.opaque.length;
+    const reads = this.#commandReadOrder.length;
+    return () => {
+      this.#at = at;
+      if (this.#spellingSpans !== undefined) this.#spellingSpans.length = spans;
+      script.opaque.length = opaque;
+      for (const key of this.#commandReadOrder.splice(reads)) this.#commandReads.delete(key);
+    };
   }
 
   #readDocs(docs: HereDoc[]): void {
@@ -385,15 +407,11 @@ class Scanner {
   // back to the subshell or command-substitution path.
   #arithmetic(script: ShellScript, depth: number, close?: "`"): ShellExpansion[] | undefined {
     const { source } = this;
-    const start = this.#at;
-    const key = `${start}:${close ?? ""}`;
+    const key = `${this.#at}:${close ?? ""}`;
     if (depth >= MAX_NESTING || this.#notArithmetic.has(key)) return undefined;
-    const spanStart = this.#spellingSpans?.length ?? 0;
-    const opaqueStart = script.opaque.length;
+    const rollback = this.#mark(script);
     const fail = (): undefined => {
-      this.#at = start;
-      if (this.#spellingSpans !== undefined) this.#spellingSpans.length = spanStart;
-      script.opaque.length = opaqueStart;
+      rollback();
       this.#notArithmetic.add(key);
       return undefined;
     };
@@ -430,6 +448,34 @@ class Scanner {
       if (this.#at === before) this.#at++;
     }
     return fail();
+  }
+
+  // Bash takes `$((` text as arithmetic only where a count of its parentheses that skips quotes,
+  // but knows no `case` pattern or here-document line, balances; otherwise it runs the text as a
+  // command substitution. So a `$((` body that holds a command substitution is read again as
+  // one, from `open`, its second `(`. That reading is kept where it closes at the arithmetic
+  // reading's end, the position this leaves, and is rolled back otherwise. Its spellings go in a
+  // list of their own, since they cover text the arithmetic reading already spelled.
+  #commandReading(
+    script: ShellScript,
+    open: number,
+    depth: number,
+    close?: "`"
+  ): ShellScript | undefined {
+    const key = `${open}:${close ?? ""}`;
+    if (this.#commandReads.has(key)) return undefined;
+    const rollback = this.#mark(script);
+    const end = this.#at;
+    const spans = this.#spellingSpans;
+    this.#spellingSpans = undefined;
+    this.#at = open;
+    const commands = this.read(depth + 1, ")");
+    const closes = this.#readClosed && this.#at === end;
+    this.#spellingSpans = spans;
+    if (!closes) rollback();
+    this.#commandReads.add(key);
+    this.#commandReadOrder.push(key);
+    return closes ? commands : undefined;
   }
 
   #word(
@@ -575,13 +621,28 @@ class Scanner {
         this.#at++;
         if (char === "$" && source.charAt(this.#at) === "(") {
           const from = this.#spellingSpans?.length ?? 0;
+          const open = this.#at;
+          const close = end === "`" ? end : undefined;
           this.#at++;
-          const nested = this.#arithmetic(script, depth + 1, end === "`" ? end : undefined);
+          const nested = this.#arithmetic(script, depth + 1, close);
           if (nested !== undefined) {
+            const spelling = this.#spelling(expansionStart, this.#at, from);
+            const commands = holdsSubstitution({ expansions: nested })
+              ? this.#commandReading(script, open, depth, close)
+              : undefined;
             expansions ??= [];
+            // The command-substitution reading stands beside the arithmetic one, at the same
+            // unknown character, so every command of either reading is scanned.
+            if (commands !== undefined) {
+              expansions.push({
+                at: value.length,
+                spelling,
+                substitution: { script: commands, start: expansionStart, end: this.#at },
+              });
+            }
             expansions.push({
               at: value.length,
-              spelling: this.#spelling(expansionStart, this.#at, from),
+              spelling,
               ...(nested.length > 0 && {
                 alternatives: [{ word: { value: "", raw: "", expansions: nested } }],
               }),
@@ -672,6 +733,7 @@ class Scanner {
     if (depth > MAX_NESTING) {
       script.opaque.push(source.slice(this.#at));
       this.#at = source.length;
+      this.#readClosed = false;
       return script;
     }
     const blocks: CompoundFrame[] = [];
@@ -734,12 +796,14 @@ class Scanner {
       compoundPrefix = block.outerPrefix;
       waitingForCommand = false;
     };
+    let closed = false;
     while (this.#at < source.length) {
       const char = source.charAt(this.#at);
       const next = source.charAt(this.#at + 1);
       // A conditional or compound can contain `)`, but not a closing backtick.
       if (char === close && (close === "`" || (!conditionalTest && blocks.length === 0))) {
         this.#at++;
+        closed = true;
         break;
       }
       if (char === " " || char === "\t" || char === "\r") {
@@ -927,6 +991,8 @@ class Scanner {
       if (block !== undefined) finishGroup(block);
     }
     finishPipeline();
+    // Set last, after every nested read this one made.
+    this.#readClosed = closed;
     return script;
   }
 
@@ -983,6 +1049,16 @@ function detachedExpansions(word: Pick<ShellWord, "expansions">, into: ShellScri
     if (substitution !== undefined) into.push(substitution.script);
     for (const { word: arm } of alternatives ?? []) detachedExpansions(arm, into);
   }
+}
+
+// Whether a reading holds a command substitution, also in the arms of its parameter expansions and
+// of its nested arithmetic.
+function holdsSubstitution(word: Pick<ShellWord, "expansions">): boolean {
+  for (const { substitution, alternatives } of activeShellExpansions(word)) {
+    if (substitution !== undefined) return true;
+    if (alternatives?.some(({ word: arm }) => holdsSubstitution(arm)) === true) return true;
+  }
+  return false;
 }
 
 export function* activeShellExpansions({
