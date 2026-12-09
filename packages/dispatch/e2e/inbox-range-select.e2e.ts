@@ -669,7 +669,10 @@ test("the anchor of a range is the row marked last without the shift key", async
     await expectCount(page, 3);
     expect(await markedIds(page)).toEqual(filtered.slice(1, 4));
     await expect(alerts, "no alert after changing the range with the anchor hidden").toHaveCount(0);
-    await page.getByRole("button", { name: "Clear filters" }).click();
+    const filter = await openFilterPanel(page);
+    await filter.getByRole("button", { exact: true, name: "Clear filters" }).click();
+    await page.keyboard.press("Escape");
+    await expect(filter).toHaveCount(0);
     await expect(rows(page)).toHaveCount(drawn.length);
     await clear();
 

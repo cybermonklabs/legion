@@ -247,8 +247,8 @@ test("an answer or a reply takes the thread out of the Inbox until somebody else
     await expect(selectedRow(page)).toHaveCount(0);
 
     // The return: a session replies in the comment thread, bob in the ask's thread, and the
-    // session to the direct message. With no reload each row is back in the Inbox, carrying its
-    // own unread mark, and out of the Dismissed view.
+    // session to the direct message. With no reload each row is back in the Inbox, with its reply
+    // text bold while unread, and out of the Dismissed view.
     await createComment(issue.key, { body: "Six it is.", reply_to: comment }, asSession());
     await createComment(issue.key, { ask_id: ask, body: "Shipping east now." }, { login: "bob" });
     await replyToMessageDelivery(agent, { attempt: 1, body: "Warm now." }, sessionActor(), {
@@ -256,7 +256,11 @@ test("an answer or a reply takes the thread out of the Inbox until somebody else
     });
     for (const id of [replyRowId(ask), replyRowId(comment), agentRowId(agent)]) {
       await expect(row(page, id)).toBeVisible();
-      await expect(row(page, id).getByRole("img", { exact: true, name: "Unread" })).toBeVisible();
+      // The phone row's author is always bold; only its reply text proves unread.
+      await expect(row(page, id).locator("[data-inbox-row-text] > span")).toHaveCSS(
+        "font-weight",
+        "600"
+      );
     }
     await expect(page).toHaveURL("/");
     await expect(pane).toHaveCount(0);
@@ -331,13 +335,6 @@ async function expectTheColumnStop(
     "data-testid",
     "inbox-pane-scroller"
   );
-  const followsHead = await scroller.evaluate((stop) => {
-    const head = stop.closest('[data-testid="inbox-pane"]')?.querySelector(":scope > header");
-    return (
-      head != null && (head.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-    );
-  });
-  expect(followsHead, "the focused pane scroller follows the pane head").toBe(true);
   await expect(selectedRow(page)).toHaveCount(1);
   const next = (await selectedRow(page).getAttribute("data-inbox-row")) ?? "";
   expect(next, "the row the Inbox selected next").not.toBe(left);

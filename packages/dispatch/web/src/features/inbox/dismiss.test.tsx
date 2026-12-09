@@ -120,9 +120,9 @@ function seeded(rows: readonly MyReplyRow[], asks: readonly InboxRow[] = []): Qu
   return client;
 }
 
-/** Seeds Done's two reads (the panels design, 6.3): `rows` as the dismissed threads' one page,
- *  and an answers read that holds nothing, so Done draws the dismissed threads alone. */
-function seedDone(client: QueryClient, rows: readonly MyReplyRow[]): void {
+/** Seeds the Dismissed view's thread page and an empty answers read, so only dismissed threads
+ *  are drawn beside the column. */
+function seedDismissed(client: QueryClient, rows: readonly MyReplyRow[]): void {
   client.setQueryData(dismissedThreadsQuery().queryKey, {
     pageParams: [undefined],
     pages: [threadsRead(rows)],
@@ -235,8 +235,8 @@ test("the open thread's Dismiss sends the row's own id and drawn version and tak
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
 });
 
-/** A row's own Move to Inbox in Done, by the row's id: the view of handled items keeps it on
- *  its rows (spec R15). */
+/** A row's own Move to Inbox in the Dismissed view, by the row's id: handled items keep it on
+ *  their rows (spec R15). */
 function dismissOf(id: string): HTMLElement {
   const control = document.querySelector<HTMLElement>(
     `[data-inbox-row="${id}"] [data-inbox-dismiss="${id}"]`
@@ -245,11 +245,29 @@ function dismissOf(id: string): HTMLElement {
   return control;
 }
 
-/** Done's rows `rows`, the dismissed threads, drawn beside the column. */
-function renderDone(rows: readonly MyReplyRow[]): void {
+/** The Dismissed rows `rows`, drawn beside the column. */
+function renderDismissed(rows: readonly MyReplyRow[]): QueryClient {
   const client = seeded([]);
-  seedDone(client, rows);
+  seedDismissed(client, rows);
+  // happy-dom has no layout: give the virtualized Dismissed list's scroller a viewport before
+  // it mounts, leaving every other element's height alone.
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.getAttribute("data-testid") === "inbox-list"
+        ? 600
+        : (descriptor?.get?.call(this) ?? 0);
+    },
+  });
+  restores.push({
+    mockRestore: () => {
+      if (descriptor) Object.defineProperty(HTMLElement.prototype, "clientHeight", descriptor);
+      else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+    },
+  });
   renderInbox(client, "/?show=dismissed");
+  return client;
 }
 
 /** The `detail` of each click the document hears, in order, until `stop`: which click of a
@@ -263,8 +281,8 @@ function clickDetails(): { details: number[]; stop: () => void } {
   return { details, stop: () => document.removeEventListener("click", hear, true) };
 }
 
-// A row's Move to Inbox in Done takes its row out of the list at once, so the row below moves up
-// under the pointer, and the second click of a double click lands on that row's Move to Inbox.
+// A row's Move to Inbox in Dismissed takes its row out at once, so the row below moves up under
+// the pointer, and the second click of a double click lands on that row's Move to Inbox.
 // The control acts on the first click of a pointer's run alone, so the gesture sends one move, of
 // the row pressed, and leaves the row that moved up listed. Every move is one write in turn
 // (`inbox:dismiss`), so a second would be sent once the first has landed.
@@ -275,7 +293,7 @@ test("a double click on a row's Move to Inbox sends one move, though its second 
   dismissed.mockReturnValue(landing.promise);
   const clicks = clickDetails();
   try {
-    renderDone([replyRow("c1"), replyRow("c9")]);
+    renderDismissed([replyRow("c1"), replyRow("c9")]);
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
     // One run of the pointer: the second click is the double click's (`detail` 2).
     await user.pointer([
@@ -310,7 +328,7 @@ test("a Move to Inbox clicked after the pointer moved, and one pressed with Ente
   dismissed.mockReturnValue(landing.promise);
   const clicks = clickDetails();
   try {
-    renderDone([replyRow("c1"), replyRow("c5"), replyRow("c9")]);
+    renderDismissed([replyRow("c1"), replyRow("c5"), replyRow("c9")]);
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c5", "reply:c9"]));
     await user.click(dismissOf("reply:c1"));
     await waitFor(() => expect(rowIds()).toEqual(["reply:c5", "reply:c9"]));
@@ -822,9 +840,7 @@ test("Select all in the paged Dismissed view sends the narrowing with that list'
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
   dismissed.mockResolvedValue({ dismissed: 2 });
-  const client = seeded([]);
-  seedDone(client, [replyRow("c1"), replyRow("c9")]);
-  renderInbox(client, "/?show=dismissed");
+  renderDismissed([replyRow("c1"), replyRow("c9")]);
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
@@ -930,9 +946,7 @@ test("a move back to the Inbox the reader stopped says it may have been made", a
   dismissed.mockRejectedValue(
     new NetworkError("/api/v1/me/inbox/dismiss", new TypeError("Failed to fetch"))
   );
-  const client = seeded([]);
-  seedDone(client, [replyRow("c1"), replyRow("c9")]);
-  renderInbox(client, "/?show=dismissed");
+  const client = renderDismissed([replyRow("c1"), replyRow("c9")]);
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
     await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
