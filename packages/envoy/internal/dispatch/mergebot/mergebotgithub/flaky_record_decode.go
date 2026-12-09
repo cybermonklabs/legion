@@ -1,12 +1,10 @@
 package mergebotgithub
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -97,11 +95,16 @@ func (r MainRecord) validate(repo string) error {
 	return nil
 }
 func lowerHex(value string, size int) bool {
-	if len(value) != size || strings.ToLower(value) != value {
+	if len(value) != size {
 		return false
 	}
-	_, err := hex.DecodeString(value)
-	return err == nil
+	for i := range len(value) {
+		c := value[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // Confirmed admits only a whole target at its exact input key, established by the

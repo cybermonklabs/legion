@@ -43,9 +43,6 @@ func changedRecord(t *testing.T, change func(map[string]any)) []byte {
 	}
 	return b
 }
-func fixtureRow(m map[string]any) map[string]any {
-	return m["confirmed_flaky"].([]any)[0].(map[string]any)
-}
 func selectedRecord(t *testing.T, data []byte) mergebotgithub.MainRecord {
 	t.Helper()
 	r, err := mergebotgithub.SelectMainRecord(context.Background(), repo, []mergebotgithub.RecordPublication{{ID: 10, CreatedAt: recordTime("2026-12-09T02:00:00Z"), Workflow: mergebotgithub.MainRecordWorkflow, Branch: "main", HeadRepository: repo, Conclusion: "success"}}, time.Time{}, func(context.Context, mergebotgithub.RecordPublication) ([]byte, error) { return data, nil })

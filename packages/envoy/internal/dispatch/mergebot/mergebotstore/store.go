@@ -28,6 +28,7 @@ type memberRow struct {
 	Number int     `json:"number"`
 	Head   string  `json:"head"`
 	Rank   rankRow `json:"rank"`
+	Lower  int     `json:"lower,omitempty"`
 }
 
 // rankRow is a pull request's mergewindow.DeliveryRank as merge_bot_groups.members and left_out
@@ -142,7 +143,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	}
 	members := make([]memberRow, len(g.Members))
 	for k, m := range g.Members {
-		members[k] = memberRow{Number: m.Number, Head: m.Head, Rank: rankRowOf(m.Rank)}
+		members[k] = memberRow{Number: m.Number, Head: m.Head, Rank: rankRowOf(m.Rank), Lower: m.Lower}
 	}
 	leftOut := make([]leftOutRow, len(g.LeftOut))
 	for k, l := range g.LeftOut {
@@ -176,7 +177,7 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	g.PassAt = g.PassAt.UTC()
 	g.Members = make([]mergebot.Member, len(members))
 	for k, m := range members {
-		g.Members[k] = mergebot.Member{Number: m.Number, Head: m.Head, Rank: m.Rank.rank()}
+		g.Members[k] = mergebot.Member{Number: m.Number, Head: m.Head, Rank: m.Rank.rank(), Lower: m.Lower}
 	}
 	g.LeftOut = make([]mergebot.LeftOut, len(leftOut))
 	for k, l := range leftOut {

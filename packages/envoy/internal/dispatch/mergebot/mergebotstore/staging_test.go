@@ -196,3 +196,15 @@ func TestStagingRefsKeepUsesDatabaseTime(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 }
+
+func TestGroupRoundTripKeepsTheLowerLayer(t *testing.T) {
+	t.Parallel()
+	s, p := openStore(t)
+	g := group(t, p, "acme/widgets", day)
+	g.Members[1].Lower = g.Members[0].Number
+	record(t, s, g)
+	got, ok, err := s.LastGroup(t.Context(), g.Repo)
+	if err != nil || !ok || got.Members[1].Lower != 7 {
+		t.Fatalf("lower layer lost: %+v %v %v", got, ok, err)
+	}
+}

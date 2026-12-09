@@ -165,6 +165,8 @@ type Bot struct {
 	Flaky      FlakyRecord
 	Writes     LandWrites
 
+	stagingLogs stagingLogState
+
 	once sync.Once
 	wake chan struct{}
 	mu   sync.Mutex
@@ -463,7 +465,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, seen evaluated
 // decision times. A rank does not matter beside the member's resulting place.
 func SameGroup(a, b Group) bool {
 	return a.Mode == b.Mode && a.BaseSHA == b.BaseSHA && a.Size == b.Size &&
-		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool { return x.Number == y.Number && x.Head == y.Head }) &&
+		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool { return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower }) &&
 		slices.EqualFunc(a.LeftOut, b.LeftOut, func(x, y LeftOut) bool {
 			return x.Number == y.Number && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind && x.Fact == y.Fact
 		})
