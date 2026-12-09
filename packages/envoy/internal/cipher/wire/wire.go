@@ -81,25 +81,54 @@ const OAuthDeadline = 8 * time.Second
 // Actionable is true only for an unresolved, person-controlled key. ScopeDigest
 // binds the scope printed by the broker; neither field authorizes a relayed decision.
 type KeyDecisionResp struct {
-	Name            string     `json:"name"`
-	Approver        string     `json:"approver"`
-	Controller      string     `json:"controller,omitempty"`
-	Result          string     `json:"result,omitempty"`
-	Actor           string     `json:"actor,omitempty"`
-	RecordID        string     `json:"record_id,omitempty"`
-	LifetimeSeconds *int       `json:"lifetime_seconds,omitempty"`
-	Purpose         string     `json:"purpose,omitempty"`
-	Model           string     `json:"model,omitempty"`
-	Verdict         string     `json:"verdict,omitempty"`
-	Reason          string     `json:"reason,omitempty"`
-	Error           string     `json:"error,omitempty"`
-	DecidedAt       *time.Time `json:"decided_at,omitempty"`
-	HandedOverAt    *time.Time `json:"handed_over_at,omitempty"`
-	HandoverReason  string     `json:"handover_reason,omitempty"`
-	RevokedAt       *time.Time `json:"revoked_at,omitempty"`
-	RevokedBy       string     `json:"revoked_by,omitempty"`
-	Actionable      bool       `json:"actionable"`
-	ScopeDigest     string     `json:"scope_digest,omitempty"`
+	// The key's secret name.
+	Name string `json:"name"`
+	// Who may decide this key: an email, group:<address> for a member of that group, or anyone
+	// for any person signed in to the broker.
+	Approver string `json:"approver"`
+	// Who decides it now: judge while the model judge holds the key, person once it is a person's
+	// to decide. Absent on an answer from a broker that recorded no controller.
+	Controller string `json:"controller,omitempty"`
+	// The key's own result: pending, granted or denied.
+	Result string `json:"result,omitempty"`
+	// Who decided the key: human:<email> for a person, judge:<model> for the model judge, or
+	// broker:policy for a check of the policy that denied it. Absent while it is undecided.
+	Actor string `json:"actor,omitempty"`
+	// The id of the key's own decision record, which an approval or a denial of the key alone
+	// appends. Absent while it is undecided.
+	RecordID string `json:"record_id,omitempty"`
+	// The lifetime, in seconds, of a grant of the key: the lifetime the request asked for. Absent
+	// for a grant that lasts until its session ends.
+	LifetimeSeconds *int `json:"lifetime_seconds,omitempty"`
+	// The purpose the judge gave for the key: ordinary, seed-approval or root-pr-approval. Only an
+	// ordinary purpose lets the judge decide the key; a reserved one goes to its person.
+	Purpose string `json:"purpose,omitempty"`
+	// The model that judged the key. Absent where no model was asked.
+	Model string `json:"model,omitempty"`
+	// The verdict of the key's model call: grant, deny, or none for a call that gave no valid
+	// verdict.
+	Verdict string `json:"verdict,omitempty"`
+	// The model's reason for its verdict on this key.
+	Reason string `json:"reason,omitempty"`
+	// Why the key's judge run gave no result: its failed model call or the check that stopped it.
+	// A failure is no deny.
+	Error string `json:"error,omitempty"`
+	// When the key was decided.
+	DecidedAt *time.Time `json:"decided_at,omitempty"`
+	// When the judge handed the key to its person.
+	HandedOverAt *time.Time `json:"handed_over_at,omitempty"`
+	// Why the judge handed the key to its person.
+	HandoverReason string `json:"handover_reason,omitempty"`
+	// When the key's approver revoked what was granted on the key.
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	// Who revoked what was granted on the key.
+	RevokedBy string `json:"revoked_by,omitempty"`
+	// True only for an unresolved key a person controls, which the page offers to decide. It is
+	// no authority to decide the key elsewhere.
+	Actionable bool `json:"actionable"`
+	// The digest of the key's scope as the broker printed it, which an approval page's form signs;
+	// present only on an actionable key.
+	ScopeDigest string `json:"scope_digest,omitempty"`
 }
 
 // PendingEntry is one undecided record in GET /v1/pending's answer: one a decision may still
@@ -140,9 +169,12 @@ type PendingEntry struct {
 	// The reason the record's request object signed, verbatim: what the session or tool that asks
 	// says it is for. "" when it signed none. A broker from before this field sends none.
 	Reason string `json:"reason"`
-	// Native per-key facts, restricted to the named viewer's unresolved keys.
-	DecisionMode string            `json:"decision_mode,omitempty"`
-	Keys         []KeyDecisionResp `json:"keys,omitempty"`
+	// "per-key" for a request the broker decides key by key, one the model judge was chosen for;
+	// absent for a record decided whole.
+	DecisionMode string `json:"decision_mode,omitempty"`
+	// The named person's unresolved keys of a per-key request, each with its own decision; absent
+	// for a record decided whole.
+	Keys []KeyDecisionResp `json:"keys,omitempty"`
 }
 
 // PendingResponse is GET /v1/pending's answer.
@@ -198,11 +230,14 @@ type ApproverGrantResp struct {
 	ExpiresAt *time.Time `json:"expires_at"`
 	// When it was granted.
 	CreatedAt time.Time `json:"created_at"`
-	// Native facts contain only keys this viewer may see. RevokeNames is the
-	// server-computed owner subset; revoke requests still contain only approver.
-	DecisionMode string            `json:"decision_mode,omitempty"`
-	Keys         []KeyDecisionResp `json:"keys,omitempty"`
-	RevokeNames  []string          `json:"revoke_names,omitempty"`
+	// "per-key" for a grant of a request the broker decided key by key; absent for every other.
+	DecisionMode string `json:"decision_mode,omitempty"`
+	// The keys of a per-key grant this caller may see, each with its own approver, actor, result
+	// and controller; a key another owner decides is left out.
+	Keys []KeyDecisionResp `json:"keys,omitempty"`
+	// The granted keys of a per-key grant this caller may revoke as each key's approver. A revoke
+	// still names only the approver; the broker computes the keys it ends.
+	RevokeNames []string `json:"revoke_names,omitempty"`
 	// True only for the operator's existing whole-grant revoke.
 	RevokeWhole bool `json:"revoke_whole,omitempty"`
 }
@@ -463,9 +498,13 @@ type RecordResponse struct {
 	// How it was decided; null while nobody has decided it: while it is pending, and while it is
 	// expired before the expiry sweep records its expiry. A box-approve request has a decision
 	// only if it was approved or denied, never for expiry or revocation.
-	Decided      *RecordDecisionResp `json:"decided"`
-	DecisionMode string              `json:"decision_mode,omitempty"`
-	Keys         []KeyDecisionResp   `json:"keys,omitempty"`
+	Decided *RecordDecisionResp `json:"decided"`
+	// "per-key" for a request the broker decides key by key, one the model judge was chosen for;
+	// absent for a record decided whole.
+	DecisionMode string `json:"decision_mode,omitempty"`
+	// The keys of a per-key request the caller may see, each with its own decision; absent for a
+	// record decided whole.
+	Keys []KeyDecisionResp `json:"keys,omitempty"`
 }
 
 // DecisionResponse is what a machine login's approval answers.

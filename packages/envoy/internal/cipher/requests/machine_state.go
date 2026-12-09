@@ -271,8 +271,9 @@ type SecretDecision struct {
 	// (record.AuthorizationDetail.Target), the zero record.Target for none. The request records
 	// it in request_secrets.target_account and target_repositories, which the release mints for.
 	Target record.Target `json:"-"`
-	// approver is deterministic policy's own approver, before route selection.
-	approver string
+	// approver is deterministic policy's own approver, before route selection. It is no part of
+	// the answer, and its tag says so to the reference generator, which reads every field.
+	approver string `json:"-"`
 }
 
 // Request is one agent_secret request as Create and Get answer it. Approver is the approver its

@@ -1343,7 +1343,9 @@ func cmdSecretShow(opts secretstore.WriterOptions, args []string, stdout, stderr
 			view.JudgedProfiles = append(view.JudgedProfiles, judgedProfileView{Name: profileName, JudgeKey: entry})
 		}
 	}
-	slices.SortFunc(view.JudgedProfiles, func(a, b judgedProfileView) int { return cmp.Compare(a.Name, b.Name) })
+	// A bool less, as the list's sort.Slice above takes, for the same reason: broker-refgen reads an
+	// int-returning comparator here as an exit code.
+	sort.Slice(view.JudgedProfiles, func(i, j int) bool { return view.JudgedProfiles[i].Name < view.JudgedProfiles[j].Name })
 	view.Decides = whoDecides(view, s.settings)
 
 	if *asJSON {

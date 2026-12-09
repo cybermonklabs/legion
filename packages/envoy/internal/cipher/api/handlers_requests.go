@@ -189,9 +189,14 @@ type createRequestResponse struct {
 	// True while the model judge holds the request: its keys are ones the judge decides, and no
 	// person is asked unless the judge cannot decide it, when the request comes back with its
 	// approve_url. Absent for every other request.
-	JudgeDeciding bool                   `json:"judge_deciding,omitempty"`
-	DecisionMode  string                 `json:"decision_mode,omitempty"`
-	Keys          []wire.KeyDecisionResp `json:"keys,omitempty"`
+	JudgeDeciding bool `json:"judge_deciding,omitempty"`
+	// "per-key" for a request the broker decides key by key, one the model judge was chosen for,
+	// where each key keeps its own decision; absent for every other request, which is decided
+	// whole.
+	DecisionMode string `json:"decision_mode,omitempty"`
+	// Each key of the request, with its own decision: the session made the request, so it sees
+	// every key. Absent for a request decided whole.
+	Keys []wire.KeyDecisionResp `json:"keys,omitempty"`
 }
 
 // createRequest requests secrets for the proof-verified caller, never for an enrollment named in
@@ -343,9 +348,13 @@ type requestStatusResponse struct {
 	ApproveURL string `json:"approve_url,omitempty"`
 	// True while the model judge holds the request, as POST /v1/requests answers it; absent for
 	// every other request.
-	JudgeDeciding bool                   `json:"judge_deciding,omitempty"`
-	DecisionMode  string                 `json:"decision_mode,omitempty"`
-	Keys          []wire.KeyDecisionResp `json:"keys,omitempty"`
+	JudgeDeciding bool `json:"judge_deciding,omitempty"`
+	// "per-key" for a request the broker decides key by key, as POST /v1/requests answers it;
+	// absent for every other request.
+	DecisionMode string `json:"decision_mode,omitempty"`
+	// Each key of the request, with its own decision, as POST /v1/requests answers it. Absent for
+	// a request decided whole, and for a per-key request whose record no longer verifies.
+	Keys []wire.KeyDecisionResp `json:"keys,omitempty"`
 }
 
 // grantValuesBody is POST /v1/grants/{id}/values's optional body: no body at all releases every
