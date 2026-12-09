@@ -78,7 +78,9 @@ func TestAWriteMayNotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 func TestDocumentBoundMeasuresExistingFormulaSourceAsMath(t *testing.T) {
 	// Not parallel: seedRebuildableMath uses pmdoc.CreateStagedForTest to seed existing math.
 	service, artifactID, _, _, _ := seedRebuildableMath(t, "$$\nx\n$$\n")
-	source := strings.Repeat(")_", 40_000)
+	// A `)_` pair weighs about 1.5 elements in the base read, so one pair per element of the bound
+	// puts the source past it there, while the math read keeps the whole source as one formula.
+	source := strings.Repeat(")_", pmdoc.MaxDocumentElements)
 	markdown := "$$\n" + source + "\n$$\n"
 	if size := pmdoc.MeasureDocument(markdown, false); !size.TooHeavy() {
 		t.Fatalf("the wrong grammar measures %+v, want source past the document's element bound", size)

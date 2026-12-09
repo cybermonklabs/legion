@@ -452,6 +452,17 @@ func TestRefusedFindAcrossAFormulaSpanNamesItsRenderedFind(t *testing.T) {
 		t.Run(prefix, func(t *testing.T) {
 			markdown := prefix + "**left $x$** right.\n"
 			service, artifactID, _, _, _ := seedRebuildableMath(t, markdown)
+			// The seed writes only the live tree. Store it as a version, so the stored and live
+			// documents both show what the refused edit leaves.
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				saved, err := service.SnapshotVersion(ctx, artifactID, model.Actor{Kind: "user", ID: "alice"})
+				if err == nil && !saved.Wrote {
+					err = fmt.Errorf("the snapshot wrote no version")
+				}
+				return err
+			}); err != nil {
+				t.Fatalf("store the seeded formula span: %v", err)
+			}
 			_, err := joinedApplyOps(service, artifactID, []model.EditOp{{
 				Op: "replace", Find: prefix + "left x right", With: "changed",
 			}}, model.Actor{Kind: "user", ID: "alice"}, nil)
