@@ -10,8 +10,6 @@
 -- It is the row lock the later search-vector update needs, compatible with foreign-key readers,
 -- and it reads the title after an issue writer it waited for has committed.
 -- Taking an issue lock only inside the coverage refresh would leave the embeddings-to-issue edge.
--- The latest-visible-version guard and the text helpers are unchanged.
--- A non-primary or project document still selects no issue and enqueues none.
 --
 -- This replaces one function body and executes none of it during migration, so it locks no data
 -- table and rewrites no stored row.

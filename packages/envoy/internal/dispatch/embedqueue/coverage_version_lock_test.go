@@ -79,8 +79,6 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 		t.Fatal("B's version insert finished without waiting on A's issue row")
 	}
 
-	// Before the lock-order correction B holds embedding/coverage state and waits for this row.
-	// This real title update then closes the cycle; after the correction B holds neither state row.
 	_, err = a.Exec(ctx, `update issues set title = $2 where key = $1`, key, title)
 	requireWrite("A's title update while B is queued", err)
 	requireWrite("commit A", a.Commit(ctx))
