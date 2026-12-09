@@ -456,18 +456,18 @@ func TestAnUnsubscribeKeepsATopicAnotherWriterAddedToTheRow(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	reg, _, delayed := rebuiltRegistry(t, conn)
-	reg.watcher.Start()
+	reg := openRegistry(t, conn)
 	waitFor(t, reg.watcher.Following)
+	bucket := reg.watcher.KV().Legacy()
 
 	const sessionID = "ses_unsub"
 	const kept, dropped, added = "notifications.kept", "notifications.dropped", "notifications.added"
-	putInterest(t, delayed.KeyValue, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{kept, dropped}}, reg.now)
+	putInterest(t, bucket, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{kept, dropped}}, reg.now)
 	waitFor(t, func() bool { _, ok := reg.Cached(sessionID); return ok })
 	// From here the copy is delivered nothing: it holds the row the unsubscribe reads, and the
 	// bucket holds the row another listener's registration stored after it.
 	reg.StopWatch()
-	putInterest(t, delayed.KeyValue, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{added, dropped, kept}}, reg.now)
+	putInterest(t, bucket, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{added, dropped, kept}}, reg.now)
 
 	if _, err := reg.Remove(context.Background(), sessionID, []string{dropped}, releasedByItsProcess); err != nil {
 		t.Fatalf("unsubscribe from %s: %v", dropped, err)
