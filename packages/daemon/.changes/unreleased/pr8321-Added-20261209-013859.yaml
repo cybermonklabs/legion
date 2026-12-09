@@ -6,4 +6,4 @@ body: |-
   No pane's completion behavior changes.
 time: 2026-12-09T01:38:59Z
 custom:
-    Issue: completion-metadata
+    Issue: pr8321
