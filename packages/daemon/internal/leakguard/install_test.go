@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -705,7 +706,7 @@ func TestInstalledAnswersTheCheckOfThePinAlone(t *testing.T) {
 			if err := os.Chmod(path, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(path, []byte(body), mode); err != nil {
+			if err := testexec.WriteFile(path, []byte(body), mode); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -766,12 +767,12 @@ func TestInstalledAnswersTheCheckOfThePinAlone(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if err := os.WriteFile(filepath.Join(copies, name), body, 0o755); err != nil {
+					if err := testexec.WriteFile(filepath.Join(copies, name), body, 0o755); err != nil {
 						t.Fatal(err)
 					}
 				}
 				pass := filepath.Join(copies, "pass.sh")
-				if err := os.WriteFile(pass, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+				if err := testexec.WriteFile(pass, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 					t.Fatal(err)
 				}
 				remove(t, filepath.Join(dir, checkName))
