@@ -2,16 +2,14 @@
 // decides - a pool's size, a bound, a margin - is usually written again in a guide or an
 // architecture document, and nothing holds the two together: the constant is raised, every test
 // stays green because no test reads a sentence, and the number a person reads is left behind.
-// dispatch://INFRA-558 met that four times in one night, in three shapes (digits in two files and
-// a word in a third), each found by a person reading rather than by a row.
 //
 // A caller registers its own constants and documents and gets one row that fails when a sentence
 // disagrees with the constant it states:
 //
-//	func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
-//		docnumbers.Check(t, filepath.Join("..", "..", ".."), []docnumbers.Stated{
-//			{File: "docs/site/.../running-dispatch.md", Pattern: `up to ` + docnumbers.Number + ` for the work`,
-//				Number: LeasePoolSize, Says: "the connections one server opens for the work it runs once"},
+//	func TestTheDocumentsStateTheLockBoundThisPackageHolds(t *testing.T) {
+//		docnumbers.Check(t, filepath.Join("..", "..", "..", ".."), []docnumbers.Stated{
+//			{File: "docs/site/.../running-dispatch.md", Pattern: `Each migration waits at most ` + docnumbers.Number + ` seconds`,
+//				Number: int(LockTimeout / time.Second), Says: "how long a migration waits for its lock"},
 //		})
 //	}
 //
