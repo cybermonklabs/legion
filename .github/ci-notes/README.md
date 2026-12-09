@@ -17,3 +17,15 @@ Run what CI runs before you push a workflow change, from the root of a git check
 The shared YAML loader used by the filter checks separately refuses scalar keys with repeated raw text (excluding merge-tagged keys) and key-position aliases of merge-tagged scalars, including in action metadata and program-check specs read through that loader.
 It does not refuse every alias key.
 The alias-key refusal in `.github/scripts/check-workflow-files.sh` applies to workflows, not action metadata.
+
+## The workflow boundary harnesses
+
+`ci.yaml`'s test job runs `.github/scripts/check-workflow-files.test.sh` for GitHub's 500,000-byte cap, invalid YAML, repeated and aliased keys, reusable-workflow permission grants, workflow-command escaping and the runner's action-metadata expression contexts.
+It also keeps the `private-names` check's conditions and permitted posting jobs tested, so another job cannot substitute a passing check for the private-name guard.
+The harness symlinks the real checker into miniature repositories and uses `.github/scripts/test-lib.sh`, as the other shell harnesses do.
+It does not test the local 64,000-byte or 46-call margins, timeout bookkeeping, Postgres test settings or ordinary CI check-name conventions.
+
+The same job runs `.github/scripts/workflow_paths.test.sh` only for the YAML loader's duplicate-key and aliased-merge-key refusals and its valid alias/merge controls, not for the CI path model.
+YAML requires unique mapping keys and treats an alias as another occurrence of its node ([YAML 1.2.2, representation graph](https://yaml.org/spec/1.2.2/#321-representation-graph)); a written key may override a merged key ([YAML merge type](https://yaml.org/type/merge.html)); GitHub's workflow parser refuses a mapping key written as an alias, a merge key's alias among them ([`@actions/workflow-parser` 0.3.61](https://registry.npmjs.org/@actions/workflow-parser/0.3.61)).
+The loader's acceptance of two written merge keys, which only dorny/paths-filter's js-yaml shared, is not a subject of that harness.
+Each harness retains its direct gate in `.github/ci-gates` and runs through `.github/scripts/harness-pool.sh` in `.github/workflows/ci-job-test.yaml`.
