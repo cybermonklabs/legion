@@ -4775,8 +4775,9 @@ type Store interface {
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, retry OutboxRetry) error
 	OutboxSendState(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (OutboxSendState, error)
-	// EndNotice records a pre-send/refused logical end while row's lease still holds. Successful
-	// publication uses FinishOutbox alone and does not suppress its legitimate later rehold.
+	// EndNotice records a pre-send/refused logical end while row's lease still holds, and answers
+	// ErrOutboxLeaseLost when the row is gone or another lease holds it. Successful publication
+	// uses FinishOutbox alone and does not suppress its legitimate later rehold.
 	EndNotice(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) error
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest

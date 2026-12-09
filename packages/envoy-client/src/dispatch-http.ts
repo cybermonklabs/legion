@@ -147,7 +147,12 @@ import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/cont
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import type { ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
-import { type ApproveRoute, BROKER_TOKEN_NOT_ACTIVE, credentialDeadline, type RequestCredential } from "./bearer";
+import {
+  type ApproveRoute,
+  BROKER_TOKEN_NOT_ACTIVE,
+  credentialDeadline,
+  type RequestCredential,
+} from "./bearer";
 import { rowStores, WRITE_ROWS } from "./dispatch-write-rows";
 import { LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
@@ -1504,7 +1509,6 @@ function bodyInterruption(
     failure: new Error(`${request} lost the body of its ${status} answer (${errorClass(error)})`),
   };
 }
-
 
 /**
  * Whether `response` is Dispatch's `401 BROKER_TOKEN_NOT_ACTIVE`, read by its JSON's code alone,

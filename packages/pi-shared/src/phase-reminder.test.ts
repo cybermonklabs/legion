@@ -1498,19 +1498,23 @@ test("a notice the listener failed is published again by the run's next reminder
     if (row.secondWait === "kept") {
       run.reply(second).resolve({ kept: true, keptUntil: base + 3_600_000 });
     } else {
-      run.reply(second).reject(
-        row.secondWait === undefined
-          ? row.name === "429-then-late-503"
-            ? listenerAnswered(503, { error: "the listener restarted" })
-            : new TypeError("connection lost")
-          : reminderRateLimit(row.secondWait)
-      );
+      run
+        .reply(second)
+        .reject(
+          row.secondWait === undefined
+            ? row.name === "429-then-late-503"
+              ? listenerAnswered(503, { error: "the listener restarted" })
+              : new TypeError("connection lost")
+            : reminderRateLimit(row.secondWait)
+        );
     }
     await (second === 0 ? older : newer);
     const key = run.published[0]?.idempotencyKey;
     expect(run.published[1]?.idempotencyKey, row.name).toBe(key);
     expect(run.entries.at(-1), row.name).toMatchObject({
-      reported: false, reportKey: key, reportNotBefore: base + 60_000,
+      reported: false,
+      reportKey: key,
+      reportNotBefore: base + 60_000,
     });
     const reminded = run.sent.length;
     run.setTime(base + 59_999);

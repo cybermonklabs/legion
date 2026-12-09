@@ -152,7 +152,6 @@ const CALL_ENDED = "legion: the stall notice is not sent again, because its tool
 const STOP_SUPERSEDES =
   "legion: the stall notice is not sent again, because the ladder's stop notice supersedes it";
 
-
 /**
  * The wait a refusal for this session's send rate asks for, or undefined for any other failure.
  * That refusal is the 429 `sender_rate_limited` (`refuseSenderRateLimited` in

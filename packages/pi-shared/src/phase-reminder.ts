@@ -254,7 +254,6 @@ function finalRefusal(
   return { status, code: error.code ?? error.reason };
 }
 
-
 /** What `claim` owes, asked through `readOwed` with the claim's own credential and bounded by
  * `ms` (`withBound` in `src/daemon-client.ts`, which also bounds the turn-end activity report).
  * The phase reminder's owed check and the stall watch's notice

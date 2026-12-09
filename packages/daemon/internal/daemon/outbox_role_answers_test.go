@@ -128,6 +128,18 @@ func TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer(t *testin
 		t.Parallel()
 		runSurvivingKeptClaimsSibling(t)
 	})
+	t.Run("stale_lease_ended_notice_changes_nothing", func(t *testing.T) {
+		t.Parallel()
+		runStaleLeaseEndedNoticeChangesNothing(t)
+	})
+	t.Run("stale_lease_notice_settlements_change_nothing", func(t *testing.T) {
+		t.Parallel()
+		runStaleLeaseNoticeSettlements(t)
+	})
+	t.Run("stale_lease_receipt_timeout_rehold_changes_nothing", func(t *testing.T) {
+		t.Parallel()
+		runStaleLeaseReceiptTimeoutRehold(t)
+	})
 }
 
 // conflictConfirmPublishesNothing is why the second read of a conflicting head is no role

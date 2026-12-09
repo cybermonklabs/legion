@@ -14,8 +14,8 @@ import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import {
   createPhaseReminder,
   type EnvoyPublish,
-  type PhaseReminderLog,
   type PhaseReminderDeps,
+  type PhaseReminderLog,
 } from "@legion/pi-shared/phase-reminder"
 import { type PhaseStallEntry, phaseStallEntryFrom } from "@legion/pi-shared/phase-stall"
 import {

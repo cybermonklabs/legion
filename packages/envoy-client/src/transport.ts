@@ -998,12 +998,14 @@ export class EnvoyApiError extends Error {
    * complete sender-rate body's compatible wait. Other statuses add no server wait. */
   retryAfterMs(at: number): number {
     if (this.details.status !== 429) return 0;
-    const header = this.retryAfterHeader === undefined
-      ? 0
-      : retryAfterMs(new Headers({ "Retry-After": this.retryAfterHeader }), at);
-    const body = !this.bodyReadFailed && this.reason === "sender_rate_limited"
-      ? Math.max(0, this.retryAfterSeconds ?? 0) * 1_000
-      : 0;
+    const header =
+      this.retryAfterHeader === undefined
+        ? 0
+        : retryAfterMs(new Headers({ "Retry-After": this.retryAfterHeader }), at);
+    const body =
+      !this.bodyReadFailed && this.reason === "sender_rate_limited"
+        ? Math.max(0, this.retryAfterSeconds ?? 0) * 1_000
+        : 0;
     return Math.max(header, body);
   }
 }

@@ -74,8 +74,8 @@ func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 				runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
 				row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", decision, time.Now()))
 				for attempt := range 2 {
-					if err := runner.notice(ctx, row, decision); err != nil {
-						t.Fatalf("attempt %d: %v", attempt, err)
+					if err := runner.notice(ctx, row, decision); !endsLocally(err) {
+						t.Fatalf("attempt %d = %v, want the notice ended locally (noticeEndedLocally)", attempt, err)
 					}
 				}
 				if _, delivered := publisher.snapshot(); len(delivered) != 0 {
@@ -116,8 +116,8 @@ func TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision(t *testing.T) {
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
 	notice := record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: "LEGION-2 is backlog"}
 	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, time.Now()))
-	if err := runner.notice(ctx, row, notice); err != nil {
-		t.Fatalf("notice: %v", err)
+	if err := runner.notice(ctx, row, notice); !endsLocally(err) {
+		t.Fatalf("notice = %v, want it ended locally (noticeEndedLocally)", err)
 	}
 	if got := parkedDecisions(t, pool); len(got) != 0 {
 		t.Fatalf("parked decisions %#v, want none for the machinery's notice", got)
@@ -155,8 +155,8 @@ func TestASpecDecisionThatNamesNoPersonIsNotRelayed(t *testing.T) {
 			publisher := &holderPublisher{}
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", tc.notice, time.Now()))
-			if err := runner.notice(ctx, row, tc.notice); err != nil {
-				t.Fatalf("notice: %v", err)
+			if err := runner.notice(ctx, row, tc.notice); !endsLocally(err) {
+				t.Fatalf("notice = %v, want it ended locally (noticeEndedLocally)", err)
 			}
 			if got := parkedDecisions(t, pool); len(got) != 0 {
 				t.Fatalf("parked decisions %#v, want none: no person made the decision", got)
@@ -214,8 +214,8 @@ func TestAChangesRequestAnApprovalWithNoSequenceFollowedIsNotRelayed(t *testing.
 			notice := record.Notice{Kind: "design-changes-requested", Version: 3, Reason: "name the rollback path", Actor: "user:alice",
 				Ref: "dispatch://LEGION-1/spec", Review: tc.review}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", notice, time.Now()))
-			if err := runner.notice(ctx, row, notice); err != nil {
-				t.Fatalf("notice: %v", err)
+			if err := runner.notice(ctx, row, notice); !endsLocally(err) {
+				t.Fatalf("notice = %v, want it ended locally (noticeEndedLocally)", err)
 			}
 			told, kept := parkedDecisions(t, pool), keptDecisions(t, pool, records, "LEGION-1")
 			if relayed := len(told) == 1 && len(kept) == 1; relayed != tc.relayed || !relayed && (len(told) != 0 || len(kept) != 0) {
@@ -244,8 +244,8 @@ func TestGatedStepsKeepADecisionForEachDocumentAPersonReviewed(t *testing.T) {
 	spec := record.Notice{Kind: "design-approved", Version: 4, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec"}
 	for _, decision := range []record.Notice{criteria, spec} {
 		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", decision, time.Now()))
-		if err := runner.notice(ctx, row, decision); err != nil {
-			t.Fatalf("relay the approval of %s: %v", decision.Ref, err)
+		if err := runner.notice(ctx, row, decision); !endsLocally(err) {
+			t.Fatalf("relay the approval of %s = %v, want the notice ended locally (noticeEndedLocally)", decision.Ref, err)
 		}
 	}
 	kept := keptDecisions(t, pool, records, "LEGION-1")
@@ -293,8 +293,8 @@ func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 	relay := func(notice record.Notice) {
 		t.Helper()
 		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", notice, time.Now()))
-		if err := runner.notice(ctx, row, notice); err != nil {
-			t.Fatalf("relay the changes request at version %d: %v", notice.Version, err)
+		if err := runner.notice(ctx, row, notice); !endsLocally(err) {
+			t.Fatalf("relay the changes request at version %d = %v, want the notice ended locally (noticeEndedLocally)", notice.Version, err)
 		}
 	}
 	const ref = "dispatch://LEGION-1/spec"
@@ -721,9 +721,11 @@ func TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed(t *testing.T) {
 		state     supervise.ClaimState
 		absent    bool
 		stillKept int
+		// ends is whether the run ends the notice locally (noticeEndedLocally) for settle to finish.
+		ends bool
 	}{
-		{"published to its architect", supervise.StateWorking, false, 0},
-		{"finished undelivered: its architect will not hold its role again", supervise.StateFailed, true, 1},
+		{"published to its architect", supervise.StateWorking, false, 0, false},
+		{"finished undelivered: its architect will not hold its role again", supervise.StateFailed, true, 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -747,8 +749,8 @@ func TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed(t *testing.T) {
 				Generation: 1, Launch: 1, Decided: "a person decided on the tree",
 				Kept: &record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: spec, At: at}}}}}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", catchUp, time.Now()))
-			if err := runner.notice(ctx, row, catchUp); err != nil {
-				t.Fatalf("run the catch-up: %v", err)
+			if err := runner.notice(ctx, row, catchUp); endsLocally(err) != tc.ends || !tc.ends && err != nil {
+				t.Fatalf("run the catch-up = %v, want it ended locally %v (noticeEndedLocally)", err, tc.ends)
 			}
 			if left := keptDecisions(t, pool, records, "LEGION-1"); len(left) != tc.stillKept {
 				t.Fatalf("kept after the catch-up %s = %#v, want %d", tc.name, left, tc.stillKept)

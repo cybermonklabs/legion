@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -544,4 +546,474 @@ func runSurvivingKeptClaimsSibling(t *testing.T) {
 			t.Fatalf("ended key %s was published after floor: %v", record.OutboxKey(sourceID), keys)
 		}
 	}
+}
+
+// keptSettlementState is every kept decision with its claim, every outbox row but its lease, and
+// every processed-event mark, one line each: what an ended notice's finish may change.
+func keptSettlementState(t *testing.T, pool *store.Pool) string {
+	t.Helper()
+	var state string
+	if err := pool.QueryRow(t.Context(), `select concat_ws(E'\n',
+		(select string_agg(concat_ws(' ', issue, ref, coalesce(claimed_by, 0)), E'\n' order by issue, ref) from parked_decisions),
+		(select string_agg(concat_ws(' ', id, kind, attempts, next_at, retry_after_at, last_error, payload), E'\n' order by id) from outbox),
+		(select string_agg(concat_ws(' ', source, event_id), E'\n' order by source, event_id) from processed_events))`).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+// A stale lease changes no decision, claim, marker or row: while a surviving kept continuation's
+// ended-notice finish waits for the decisions its row claims, another run takes the row's lease.
+// The finish that then resumes under the old lease neither forgets a told decision (settleTold)
+// nor hands an untold one over to a fresh catch-up (supersededKept), and publishes nothing.
+func runStaleLeaseEndedNoticeChangesNothing(t *testing.T) {
+	for _, told := range []bool{false, true} {
+		t.Run(fmt.Sprintf("told-%t", told), func(t *testing.T) {
+			t.Parallel()
+			base := time.Now().UTC().Truncate(time.Microsecond)
+			floor := base.Add(time.Hour)
+			var mu sync.Mutex
+			var keys []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req listenerwire.PublishRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					http.Error(w, err.Error(), 400)
+					return
+				}
+				mu.Lock()
+				keys = append(keys, req.DedupeKey)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"holder":"ses_arch","holder_state":"live"}`)
+			}))
+			t.Cleanup(server.Close)
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			steps := config.DesignGateRootIssues.Steps()
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, Clock: func() time.Time { return base }}, quietLogger())
+			noticeTree(t, pool, records, false)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_arch")
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, engine: engine, gatedSteps: steps,
+				notices: notify.NewWithTransport(server.URL, server.Client().Transport), supervisor: sup, project: "legion",
+				now: func() time.Time { return base.Add(time.Minute) }}
+			ref := "dispatch://LEGION-1/ask/ask-stale-lease"
+			kept := record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: ref, At: base, Issue: "LEGION-1"}}}
+			var sourceID, sibID int64
+			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: record.DecisionAskAnswered, Actor: "user:alice", At: base}); err != nil {
+					return err
+				}
+				source, err := record.NewOutboxRow("LEGION-1", record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "tree",
+					CatchUp: &record.CatchUp{Generation: 1, Launch: 1, Decided: ref, Kept: &kept}}, base)
+				if err != nil {
+					return err
+				}
+				source.RetryAfterAt = &floor
+				if sourceID, err = records.EnqueueID(ctx, tx, source); err != nil {
+					return err
+				}
+				sib, err := record.NewOutboxRow("LEGION-1", record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "tree",
+					ResendOf: sourceID, Resends: 1, CatchUp: &record.CatchUp{Generation: 1, Launch: 1, Decided: ref, Kept: &kept}}, floor)
+				if err != nil {
+					return err
+				}
+				sib.RetryAfterAt = &floor
+				if sibID, err = records.EnqueueID(ctx, tx, sib); err != nil {
+					return err
+				}
+				if told {
+					if _, err := records.MarkProcessed(ctx, tx, record.KeptToldSource, record.OutboxKey(sourceID)); err != nil {
+						return err
+					}
+				}
+				return records.ClaimKeptDecisions(ctx, tx, "LEGION-1", kept, sibID)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// The source's drop ends the logical telling; the sibling survives on its kept claim and
+			// is due for its own nonpublishing terminal evaluation (F9).
+			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				return records.DropOutboxRows(ctx, tx, []int64{sourceID})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			before := keptSettlementState(t, pool)
+			hold, err := pool.BeginTx(t.Context(), pgx.TxOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = hold.Rollback(context.Background()) }()
+			if _, err := hold.Exec(t.Context(), `select 1 from parked_decisions where claimed_by = $1 for update`, sibID); err != nil {
+				t.Fatal(err)
+			}
+			ran, runCtx := make(chan error, 1), testwait.Context(t)
+			go func() { ran <- runner.RunOnce(runCtx) }()
+			testwait.Eventually(t, "the ended notice's finish to wait for the decisions its row claims", func() bool {
+				var waiting int
+				err := pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity
+					where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
+				return err == nil && waiting > 0
+			})
+			replaced, err := hold.Exec(t.Context(), `update outbox set lease_token = 'replaced', lease_until = now() + interval '1 hour'
+				where id = $1 and lease_token <> ''`, sibID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if replaced.RowsAffected() != 1 {
+				t.Fatalf("replaced %d leases of row %d, want the one the waiting run holds", replaced.RowsAffected(), sibID)
+			}
+			if err := hold.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the run that resumes under the replaced lease", ran); err != nil {
+				t.Fatal(err)
+			}
+			if after := keptSettlementState(t, pool); after != before {
+				t.Fatalf("the finish under a replaced lease changed the kept settlement:\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+			var token string
+			if err := pool.QueryRow(t.Context(), `select lease_token from outbox where id = $1`, sibID).Scan(&token); err != nil {
+				t.Fatal(err)
+			}
+			if token != "replaced" {
+				t.Fatalf("row %d lease = %q after the stale finish, want the replacing run's", sibID, token)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(keys) != 0 {
+				t.Fatalf("the stale run published %v, want nothing", keys)
+			}
+		})
+	}
+}
+
+// endsLocally is whether err is a Notice's local terminal end (noticeEndedLocally): the run's own
+// pre-end action committed, and settle records the logical end and finishes the row under its
+// lease (finishEndedNotice).
+func endsLocally(err error) bool {
+	var local noticeEndedLocally
+	return errors.As(err, &local)
+}
+
+// runUnderReplacedLease drains runner while hold, a database barrier taken in a transaction of
+// the test's own, keeps the run's settlement of row rowID waiting. Once the run waits, another
+// run's lease replaces the row's, then the barrier is rolled back. It answers the kept
+// settlement as it stood while the run waited and as the run left it, and the row's lease after
+// the run ("" for a row gone), which its callers check after the settlement.
+func runUnderReplacedLease(t *testing.T, pool *store.Pool, runner *outbox, rowID int64,
+	hold func(context.Context, pgx.Tx) error) (atBarrier, after, lease string) {
+	t.Helper()
+	barrier, err := pool.BeginTx(t.Context(), pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = barrier.Rollback(context.Background()) }()
+	if err := hold(t.Context(), barrier); err != nil {
+		t.Fatal(err)
+	}
+	ran, runCtx := make(chan error, 1), testwait.Context(t)
+	go func() { ran <- runner.RunOnce(runCtx) }()
+	testwait.Eventually(t, "the run's settlement to wait on the barrier", func() bool {
+		var waiting int
+		err := pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity
+			where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
+		return err == nil && waiting > 0
+	})
+	atBarrier = keptSettlementState(t, pool)
+	replaced, err := pool.Exec(t.Context(), `update outbox set lease_token = 'replaced', lease_until = now() + interval '1 hour'
+		where id = $1 and lease_token <> ''`, rowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replaced.RowsAffected() != 1 {
+		t.Fatalf("replaced %d leases of row %d, want the one the waiting run holds", replaced.RowsAffected(), rowID)
+	}
+	if err := barrier.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the run that resumes under the replaced lease", ran); err != nil {
+		t.Fatal(err)
+	}
+	after = keptSettlementState(t, pool)
+	if err := pool.QueryRow(t.Context(), `select coalesce((select lease_token from outbox where id = $1), '')`, rowID).Scan(&lease); err != nil {
+		t.Fatal(err)
+	}
+	return atBarrier, after, lease
+}
+
+// checkUnchangedUnderReplacedLease is the first two assertions of every stale-lease settlement
+// case: the kept settlement is as it stood while the run waited, and the replacing lease holds the
+// row.
+func checkUnchangedUnderReplacedLease(t *testing.T, rowID int64, atBarrier, after, lease string) {
+	t.Helper()
+	if after != atBarrier {
+		t.Fatalf("the run under a replaced lease changed the kept settlement:\nat the barrier:\n%s\nafter:\n%s", atBarrier, after)
+	}
+	if lease != "replaced" {
+		t.Fatalf("row %d lease = %q after the stale run, want the replacing run's", rowID, lease)
+	}
+}
+
+// enqueueNoticeRow enqueues notice on issue at at, unleased, for the runner's drain to claim.
+func enqueueNoticeRow(t *testing.T, pool *store.Pool, records record.Store, issue string, notice record.Notice, at time.Time) int64 {
+	t.Helper()
+	var id int64
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		id, err = records.EnqueueID(ctx, tx, mustOutboxRow(t, issue, notice, at))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// A notice run writes on its leased row's behalf only under that lease: each settlement a run
+// writes before the row's end — the hand-over of a superseded catch-up's decisions, the
+// controller's copy of a disk notice nobody will hear, the parked decision of a stopped tree, and
+// the telling of a published catch-up — commits only in a transaction that holds the row for
+// update under the lease that ran it. Here another run takes the row's lease while the
+// settlement waits on a barrier; the settlement that resumes under the old lease changes no
+// decision, claim, mark or row.
+func runStaleLeaseNoticeSettlements(t *testing.T) {
+	t.Run("superseded_catch_up_hand_over", func(t *testing.T) {
+		t.Parallel()
+		base := time.Now().UTC().Truncate(time.Microsecond)
+		pool := isolatedOutboxPool(t)
+		records := record.NewStore()
+		steps := config.DesignGateRootIssues.Steps()
+		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, Clock: func() time.Time { return base }}, quietLogger())
+		noticeTree(t, pool, records, false)
+		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		if _, _, err := sup.Create(context.Background(), supervise.Claim{
+			Token: mustClaimToken(t, "LEGION-1", claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect,
+			State: supervise.StateReady, Session: "ses_arch", Generation: 3,
+		}, ""); err != nil {
+			t.Fatalf("create the architect claim: %v", err)
+		}
+		publisher := &holderPublisher{}
+		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, engine: engine, gatedSteps: steps,
+			notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return base }}
+		ref := "dispatch://LEGION-1/ask/ask-superseded"
+		kept := record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: ref, At: base, Issue: "LEGION-1"}}}
+		// Launch 2's catch-up, which the architect's ready launch 3 supersedes (catchUpSuperseded):
+		// it never published, so the run hands the decision it claims over to a fresh catch-up.
+		var rowID int64
+		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: ref, Decision: record.DecisionAskAnswered, Actor: "user:alice", At: base}); err != nil {
+				return err
+			}
+			row, err := record.NewOutboxRow("LEGION-1", record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "launch 2",
+				CatchUp: &record.CatchUp{Generation: 1, Launch: 2, Decided: ref, Kept: &kept}}, base)
+			if err != nil {
+				return err
+			}
+			if rowID, err = records.EnqueueID(ctx, tx, row); err != nil {
+				return err
+			}
+			return records.ClaimKeptDecisions(ctx, tx, "LEGION-1", kept, rowID)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		atBarrier, after, lease := runUnderReplacedLease(t, pool, runner, rowID, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `select 1 from parked_decisions where claimed_by = $1 for update`, rowID)
+			return err
+		})
+		checkUnchangedUnderReplacedLease(t, rowID, atBarrier, after, lease)
+		if _, delivered := publisher.snapshot(); len(delivered) != 0 {
+			t.Fatalf("the superseded catch-up published %+v, want nothing", delivered)
+		}
+	})
+	t.Run("architect_ended_controller_copy", func(t *testing.T) {
+		t.Parallel()
+		pool := isolatedOutboxPool(t)
+		records := record.NewStore()
+		noticeTree(t, pool, records, false)
+		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		architectClaim(t, sup, "LEGION-1", supervise.StateFailed)
+		publisher := &holderPublisher{}
+		publisher.setAbsent(architectTopic(t, "LEGION-1"))
+		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
+			supervisor: sup, project: "legion", now: time.Now}
+		kept := record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect,
+			Reason: "The daemon did not delete the pod of LEGION-1 (pod pod-a)."}
+		rowID := enqueueNoticeRow(t, pool, records, "LEGION-1", kept, time.Now())
+		// The barrier holds the notice's logical key and an uncommitted mark of its controller
+		// copy, so the run waits before it writes the copy, whichever lock it reaches first.
+		atBarrier, after, lease := runUnderReplacedLease(t, pool, runner, rowID, func(ctx context.Context, tx pgx.Tx) error {
+			if err := record.LockNoticeSend(ctx, tx, rowID); err != nil {
+				return err
+			}
+			_, err := records.MarkProcessed(ctx, tx, keptPodControllerSource, record.OutboxKey(rowID))
+			return err
+		})
+		checkUnchangedUnderReplacedLease(t, rowID, atBarrier, after, lease)
+	})
+	t.Run("stopped_tree_parked_decision", func(t *testing.T) {
+		t.Parallel()
+		pool := isolatedOutboxPool(t)
+		records := record.NewStore()
+		noticeTree(t, pool, records, true)
+		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
+		publisher := &holderPublisher{}
+		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
+			supervisor: sup, project: "legion", now: time.Now}
+		decision := record.Notice{Kind: "design-approved", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec"}
+		rowID := enqueueNoticeRow(t, pool, records, "LEGION-1", decision, time.Now())
+		atBarrier, after, lease := runUnderReplacedLease(t, pool, runner, rowID, func(ctx context.Context, tx pgx.Tx) error {
+			if err := record.LockNoticeSend(ctx, tx, rowID); err != nil {
+				return err
+			}
+			_, err := records.MarkProcessed(ctx, tx, parkedDecisionSource, record.OutboxKey(rowID))
+			return err
+		})
+		checkUnchangedUnderReplacedLease(t, rowID, atBarrier, after, lease)
+		if _, delivered := publisher.snapshot(); len(delivered) != 0 {
+			t.Fatalf("the stopped tree's notice published %+v, want nothing", delivered)
+		}
+	})
+	t.Run("published_catch_up_told", func(t *testing.T) {
+		t.Parallel()
+		spec, at := "dispatch://LEGION-1/spec", time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
+		pool := isolatedOutboxPool(t)
+		records := record.NewStore()
+		noticeTree(t, pool, records, false)
+		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: spec,
+				Decision: record.DecisionDesignApproved, Actor: "user:alice", At: at})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
+		publisher := &holderPublisher{}
+		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
+			supervisor: sup, project: "legion", now: time.Now}
+		catchUp := record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of LEGION-1", CatchUp: &record.CatchUp{
+			Generation: 1, Launch: 1, Decided: "a person decided on the tree",
+			Kept: &record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: spec, At: at}}}}}
+		rowID := enqueueNoticeRow(t, pool, records, "LEGION-1", catchUp, time.Now())
+		// The catch-up publishes and marks its key told before the barrier; the telling's forget of
+		// the decision it named waits on the decision's lock.
+		atBarrier, after, lease := runUnderReplacedLease(t, pool, runner, rowID, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `select 1 from parked_decisions where issue = 'LEGION-1' and ref = $1 for update`, spec)
+			return err
+		})
+		checkUnchangedUnderReplacedLease(t, rowID, atBarrier, after, lease)
+		if _, delivered := publisher.snapshot(); len(delivered) != 1 {
+			t.Fatalf("the catch-up published %d times, want the one publish before the barrier", len(delivered))
+		}
+	})
+}
+
+// The 504 receipt_timeout answer of a listener older than this release re-holds the notice from
+// the run that sent it (noticeAnswered, reholdNotice): the copy and the claims it takes over, the
+// logical end and hand-over of a superseded or spent catch-up, and a stopped tree's parked
+// decision all commit only under the lease that ran the row. Here another run takes the row's
+// lease while the re-hold waits on a barrier; the re-hold that resumes under the old lease
+// changes no decision, claim, mark or row.
+func runStaleLeaseReceiptTimeoutRehold(t *testing.T) {
+	receiptTimeout := fmt.Errorf("publish notice: listener returned 504 Gateway Timeout: %w",
+		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses-architect"})
+	// keptCatchUpRun queues the catch-up a ready writes for LEGION-1, which claims the one kept
+	// decision, and answers the pool, a runner publishing through publisher, the catch-up's row and
+	// a barrier that holds that decision.
+	keptCatchUpRun := func(t *testing.T, publisher *hookPublisher) (*store.Pool, *outbox, int64, func(context.Context, pgx.Tx) error) {
+		t.Helper()
+		pool := isolatedOutboxPool(t)
+		records := record.NewStore()
+		noticeTree(t, pool, records, false)
+		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
+		ask := "dispatch://LEGION-1/ask/ask-receipt"
+		now := time.Now()
+		keepDecision(t, pool, records, "LEGION-1", ask, time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC))
+		keptCatchUp(t, pool, records, "LEGION-1", 1, now)
+		rows := catchUpRows(t, pool, "LEGION-1")
+		if len(rows) != 1 {
+			t.Fatalf("%d catch-ups of LEGION-1, want the one the ready wrote", len(rows))
+		}
+		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
+			supervisor: sup, project: "legion", now: func() time.Time { return now }, engine: wakeEngine(records, nil, func() time.Time { return now })}
+		hold := func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `select 1 from parked_decisions where issue = 'LEGION-1' and ref = $1 for update`, ask)
+			return err
+		}
+		return pool, runner, rows[0].ID, hold
+	}
+	t.Run("copy", func(t *testing.T) {
+		t.Parallel()
+		publisher := &hookPublisher{answer: receiptTimeout}
+		pool, runner, rowID, hold := keptCatchUpRun(t, publisher)
+		atBarrier, after, lease := runUnderReplacedLease(t, pool, runner, rowID, hold)
+		checkUnchangedUnderReplacedLease(t, rowID, atBarrier, after, lease)
+	})
+	t.Run("superseded", func(t *testing.T) {
+		t.Parallel()
+		publisher := &hookPublisher{answer: receiptTimeout}
+		pool, runner, rowID, hold := keptCatchUpRun(t, publisher)
+		records := runner.records
+		// The root is re-admitted while the catch-up publishes, so the re-hold finds it superseded.
+		publisher.hook = func() error {
+			return store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				stored, err := records.Issue(ctx, tx, "LEGION-1")
+				if err != nil {
+					return err
+				}
+				stored.Generation = 2
+				return records.PutIssue(ctx, tx, *stored)
+			})
+		}
+		atBarrier, after, lease := runUnderReplacedLease(t, pool, runner, rowID, hold)
+		checkUnchangedUnderReplacedLease(t, rowID, atBarrier, after, lease)
+		publisher.ranHook(t)
+	})
+	t.Run("spent", func(t *testing.T) {
+		t.Parallel()
+		publisher := &hookPublisher{answer: receiptTimeout}
+		pool, runner, rowID, hold := keptCatchUpRun(t, publisher)
+		// The catch-up is the last copy the re-hold queues, so its claims are handed over instead.
+		if _, err := pool.Exec(t.Context(), `update outbox set payload = jsonb_set(payload, '{resends}', to_jsonb($1::int))
+			where id = $2`, len(noticeReholdDelays), rowID); err != nil {
+			t.Fatal(err)
+		}
+		atBarrier, after, lease := runUnderReplacedLease(t, pool, runner, rowID, hold)
+		checkUnchangedUnderReplacedLease(t, rowID, atBarrier, after, lease)
+	})
+	t.Run("stopped_tree", func(t *testing.T) {
+		t.Parallel()
+		pool := isolatedOutboxPool(t)
+		records := record.NewStore()
+		noticeTree(t, pool, records, false)
+		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		architectClaim(t, sup, "LEGION-1", supervise.StateFailed)
+		// The tree starts to linger while the notice publishes, so the re-hold finds its architect
+		// stopped with it and relays the person's decision instead.
+		publisher := &hookPublisher{answer: receiptTimeout, hook: func() error {
+			return store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				stored, err := records.Issue(ctx, tx, "LEGION-1")
+				if err != nil {
+					return err
+				}
+				until := time.Now().Add(time.Hour)
+				stored.Phase, stored.Status, stored.LingerUntil = phase.Done, "done", &until
+				return records.PutIssue(ctx, tx, *stored)
+			})
+		}}
+		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
+			supervisor: sup, project: "legion", now: time.Now}
+		decision := record.Notice{Kind: "design-approved", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec"}
+		rowID := enqueueNoticeRow(t, pool, records, "LEGION-1", decision, time.Now())
+		atBarrier, after, lease := runUnderReplacedLease(t, pool, runner, rowID, func(ctx context.Context, tx pgx.Tx) error {
+			if err := record.LockNoticeSend(ctx, tx, rowID); err != nil {
+				return err
+			}
+			_, err := records.MarkProcessed(ctx, tx, parkedDecisionSource, record.OutboxKey(rowID))
+			return err
+		})
+		checkUnchangedUnderReplacedLease(t, rowID, atBarrier, after, lease)
+		publisher.ranHook(t)
+	})
 }

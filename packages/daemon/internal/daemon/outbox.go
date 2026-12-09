@@ -2568,11 +2568,14 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			// A row that published before told what it named and settles after this run
 			// (settleTold); one that never published hands the decisions it names to a fresh
 			// catch-up, since the newer catch-up was composed from what nobody claimed and left
-			// them out. A catch-up that names none hands nothing over.
+			// them out. A catch-up that names none hands nothing over. The hand-over commits only
+			// under the lease that ran the row (leasedSettle).
 			if payload.CatchUp.Kept != nil {
 				_, told := payload.Published(row.ID)
-				if err := r.supersededKept(ctx, tree.root.Key, row.ID, told); err != nil {
-					return err
+				if err := r.leasedSettle(ctx, row, settleLocks{kept: true, handOver: true}, func(ctx context.Context, tx pgx.Tx) error {
+					return r.supersededKeptIn(ctx, tx, row.ID, told)
+				}); err != nil {
+					return fmt.Errorf("settle the decisions outbox row %d named to %s: %w", row.ID, tree.root.Key, err)
 				}
 			}
 			r.log.Info("outbox catch-up finished without publishing: a newer catch-up supersedes it", "row", row.ID, "issue", row.Issue,
@@ -2635,10 +2638,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	notice, key := payload.Published(row.ID)
 	if held := r.supervisedClaim(architect); stoppedWithTree(tree.root.Lingers(), held) {
-		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
-			return err
-		}
-		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
+		if err := r.endUndelivered(ctx, row, tree.root.Key, payload, notice, key, architect, "it stopped with its finished tree"); err != nil {
 			return err
 		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",

@@ -118,16 +118,34 @@ func endLogicalNotice(ctx context.Context, tx pgx.Tx, id, keepID int64, now time
 	return err
 }
 
-func (s *Postgres) EndNotice(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) error {
+// LockLeasedNotice holds Notice row for the rest of tx under the lease that ran it: the decisions
+// it claims, its logical key and the row itself for update, in that order (lockNoticeRow), while
+// row.LeaseToken still holds it. It answers the logical id, or ErrOutboxLeaseLost when the row is
+// gone or another lease holds it, so a settlement its caller writes on the row's behalf beside it
+// commits only under that lease and rolls back with it otherwise.
+func LockLeasedNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
 	logical, err := lockNoticeRow(ctx, tx, row.ID, true)
-	if err != nil || logical == 0 {
-		return err
+	if err != nil {
+		return 0, err
+	}
+	if logical == 0 {
+		return 0, ErrOutboxLeaseLost
 	}
 	var held bool
 	err = tx.QueryRow(ctx, `select true from outbox where id=$1 and `+heldUnder("$2")+` for update`, row.ID, row.LeaseToken).Scan(&held)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrOutboxLeaseLost
+		return 0, ErrOutboxLeaseLost
 	}
+	if err != nil {
+		return 0, err
+	}
+	return logical, nil
+}
+
+// EndNotice records a logical end under row's lease (LockLeasedNotice), and answers
+// ErrOutboxLeaseLost, changing nothing, when the row is gone or another lease holds it.
+func (s *Postgres) EndNotice(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) error {
+	logical, err := LockLeasedNotice(ctx, tx, row)
 	if err != nil {
 		return err
 	}

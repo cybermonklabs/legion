@@ -72,7 +72,6 @@ import {
 import { answersNever } from "@legion/pi-shared/test/daemon-state";
 import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
-import { competingReminderEntry } from "../../pi-shared/test/phase-reminder-replies";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -88,6 +87,7 @@ import { logger } from "@oh-my-pi/pi-utils";
 import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
+import { competingReminderEntry } from "../../pi-shared/test/phase-reminder-replies";
 import pkg from "../package.json";
 import {
   type CapabilityHost,
@@ -3897,40 +3897,41 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const futureBranch = [{ type: "custom", customType: PHASE_STALL_ENTRY, data: produced }];
       const clock = spyOn(Date, "now").mockReturnValue(floor - 1);
       try {
-      const resumedDeferred = await bootStalling({
-        branch: futureBranch,
-        architectAfter: 2,
-        extraRoutes: (url, body) => {
-          if (url.pathname === "/v1/messages/publish") {
-            futurePublishes.push(body);
-            return Response.json({
-              event_id: "evt-1",
-              source: "agent",
-              source_event_id: "agent.ses_stall.evt-1",
-              source_session: "ses_stall",
-              topic: "notifications.role.legion-omp-repo-42-architect",
-              dedupe_key: `publish.${typeof body === "object" && body !== null && "idempotency_key" in body ? body.idempotency_key : ""}`,
-              issued_at: 1,
-              payload_summary: "stalled",
-              trace_id: "t-1",
-              holder: "ses_arch",
-            });
-          }
-          return undefined;
-        },
-      });
-      expect(await resumedDeferred.settles("Still pushing.")).toBeUndefined();
-      await fires(resumedDeferred);
-      expect(steered(resumedDeferred)).toEqual([steeredReminder(STALL_REMINDER)]);
-      expect(futurePublishes).toEqual([]);
-      clock.mockReturnValue(floor);
-      expect(await resumedDeferred.settles("Still pushing.")).toBeUndefined();
-      await fires(resumedDeferred);
-      expect(futurePublishes).toHaveLength(1);
-      expect(futurePublishes[0]).toMatchObject({ idempotency_key: produced.reportKey });
-      expect(restorePhaseStallEntry(resumedDeferred.entries)).toMatchObject({
-        reported: true, reportKey: produced.reportKey,
-      });
+        const resumedDeferred = await bootStalling({
+          branch: futureBranch,
+          architectAfter: 2,
+          extraRoutes: (url, body) => {
+            if (url.pathname === "/v1/messages/publish") {
+              futurePublishes.push(body);
+              return Response.json({
+                event_id: "evt-1",
+                source: "agent",
+                source_event_id: "agent.ses_stall.evt-1",
+                source_session: "ses_stall",
+                topic: "notifications.role.legion-omp-repo-42-architect",
+                dedupe_key: `publish.${typeof body === "object" && body !== null && "idempotency_key" in body ? body.idempotency_key : ""}`,
+                issued_at: 1,
+                payload_summary: "stalled",
+                trace_id: "t-1",
+                holder: "ses_arch",
+              });
+            }
+            return undefined;
+          },
+        });
+        expect(await resumedDeferred.settles("Still pushing.")).toBeUndefined();
+        await fires(resumedDeferred);
+        expect(steered(resumedDeferred)).toEqual([steeredReminder(STALL_REMINDER)]);
+        expect(futurePublishes).toEqual([]);
+        clock.mockReturnValue(floor);
+        expect(await resumedDeferred.settles("Still pushing.")).toBeUndefined();
+        await fires(resumedDeferred);
+        expect(futurePublishes).toHaveLength(1);
+        expect(futurePublishes[0]).toMatchObject({ idempotency_key: produced.reportKey });
+        expect(restorePhaseStallEntry(resumedDeferred.entries)).toMatchObject({
+          reported: true,
+          reportKey: produced.reportKey,
+        });
       } finally {
         clock.mockRestore();
       }

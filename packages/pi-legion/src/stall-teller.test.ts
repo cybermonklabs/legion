@@ -1236,8 +1236,7 @@ test("a notice with any HTTP 429 is sent again after its named wait and then sto
     },
     {
       name: "cut 429 body with usable Retry-After header",
-      response: () =>
-        unreadableResponse(429, { "Retry-After": "7" }),
+      response: () => unreadableResponse(429, { "Retry-After": "7" }),
       wantWaitMs: 7 * SECOND,
     },
   ]) {

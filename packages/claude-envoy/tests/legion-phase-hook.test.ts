@@ -20,8 +20,8 @@ import {
   createPhaseHookEndpoint,
   PHASE_HOOK_REFUSAL,
   PHASE_HOOK_TOOL_NAME,
-  type PhaseHookEndpoint,
   type PhaseHookDeps,
+  type PhaseHookEndpoint,
   paneReminderLog,
   phaseHookToolDefinition,
   phaseStallFile,
@@ -1382,11 +1382,15 @@ test("the architect notice a resumed worker's reminder earns names what the work
   const timers: (() => void | Promise<void>)[] = []
   const scheduler = {
     now: () => clock,
-    armTimer: (callback: () => void | Promise<void>) => { timers.push(callback) },
+    armTimer: (callback: () => void | Promise<void>) => {
+      timers.push(callback)
+    },
   }
   const deferred = await harness({
-    record: JSON.stringify(produced), claim: implementer,
-    env: { LEGION_STALL_ARCHITECT_AFTER: "3" }, scheduler,
+    record: JSON.stringify(produced),
+    claim: implementer,
+    env: { LEGION_STALL_ARCHITECT_AFTER: "3" },
+    scheduler,
   })
   let persisted: string
   try {
@@ -1397,7 +1401,9 @@ test("the architect notice a resumed worker's reminder earns names what the work
     expect(deferred.published).toEqual([])
     const saved = await deferred.record()
     expect(saved).toMatchObject({
-      reported: false, reportKey: produced.reportKey, reportNotBefore: floor,
+      reported: false,
+      reportKey: produced.reportKey,
+      reportNotBefore: floor,
     })
     persisted = JSON.stringify(saved)
   } finally {
@@ -1406,8 +1412,10 @@ test("the architect notice a resumed worker's reminder earns names what the work
   clock = floor
   timers.length = 0
   const ready = await harness({
-    record: persisted, claim: implementer,
-    env: { LEGION_STALL_ARCHITECT_AFTER: "3" }, scheduler,
+    record: persisted,
+    claim: implementer,
+    env: { LEGION_STALL_ARCHITECT_AFTER: "3" },
+    scheduler,
   })
   try {
     ready.boot()

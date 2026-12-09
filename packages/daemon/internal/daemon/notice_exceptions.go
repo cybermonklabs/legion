@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -232,7 +231,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		// the copy publishes and no "supervise: wake ran" is written at all, so the operator's
 		// own check neither counts that wake nor builds its window (scripts/wake-windows.py).
 		notice = notice.WithPacingOf(payload)
-		reported := reportedNotice{issue: row.Issue, notice: notice, row: source, architect: architect, claims: row.ID}
+		reported := reportedNotice{issue: row.Issue, notice: notice, row: source, architect: architect, leased: row}
 		if err := r.reholdNotice(ctx, reported, notDelivered.Reason, notDelivered.Holder); err != nil {
 			return fmt.Errorf("re-hold the notice for %s that its architect %s did not take: %w", row.Issue, architect, err)
 		}
@@ -272,10 +271,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			return routineWaiting{err: fmt.Errorf("%w: the architect %s of %s is coming, a start that brings it work queued or its claim made since, so the notice waits: %w",
 				errNoticeWaits, architect, row.Issue, published)}
 		}
-		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
-			return err
-		}
-		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, ended); err != nil {
+		if err := r.endUndelivered(ctx, row, tree.root.Key, payload, notice, key, architect, ended); err != nil {
 			return err
 		}
 		r.log.Info("outbox notice finished undelivered: its architect will not hold its role again",
@@ -345,38 +341,79 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, ar
 // again when it runs the row. An owner-step that is not queued again writes no end of its notice
 // here: the row the executor runs ends it as it finishes (finishOwnerStep), and an earlier
 // listener reports a failed forward only after that finish.
+//
+// The re-hold a run makes from its own answer (reported.leased) writes on that row's behalf only
+// under the lease that ran it: the stopped tree's relay and end, a spent catch-up's hand-over and
+// end, and the copy, the claims it takes over and a superseded catch-up's end and hand-over each
+// commit in one transaction that holds the row for update under that lease, in the settlement's
+// lock order (leasedSettle, lockSettlement), so a run whose lease lapsed writes none of them and
+// answers record.ErrOutboxLeaseLost. A listener's report holds no row: no run leases it, its
+// writes claim no decision (no copy takes claims over, and a spent report's catch-up names only
+// what nothing claims), and each serializes with the executor on the logical key the executor's
+// own retry, end and settlement take (record.LockNoticeSend).
 func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reason, recipient string) error {
 	key := record.OutboxKey(reported.row)
 	issue, notice := reported.issue, reported.notice
 	topic := notify.RoleTopicPrefix + string(reported.architect)
 	held := r.supervisedClaim(reported.architect)
+	claims := reported.leased.ID
+	kept := notice.CatchUp != nil && notice.CatchUp.Kept != nil
 	if !holdsRole(held) {
 		root, lingers, err := r.issueTree(ctx, issue)
 		if err != nil {
 			return err
 		}
 		if stoppedWithTree(lingers, held) {
+			stopped := func() {
+				r.log.Info("outbox notice not re-held: its architect stopped with its finished tree",
+					"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State, "stopping", held.Stopping)
+			}
+			if claims != 0 {
+				return r.leasedSettle(ctx, reported.leased, settleLocks{kept: kept}, func(ctx context.Context, tx pgx.Tx) error {
+					if err := r.parkDecisionIn(ctx, tx, issue, root, notice, key, reported.row); err != nil {
+						return fmt.Errorf("send the controller the decision %s carried on %s: %w", key, issue, err)
+					}
+					if err := r.tellControllerOfKeptPodIn(ctx, tx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
+						return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, issue, err)
+					}
+					store.OnCommit(ctx, stopped)
+					return r.endReportedNoticeIn(ctx, tx, reported)
+				})
+			}
 			if err := r.parkDecision(ctx, issue, root, notice, key, reported.row); err != nil {
 				return err
 			}
 			if err := r.tellControllerOfKeptPod(ctx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
 				return err
 			}
-			r.log.Info("outbox notice not re-held: its architect stopped with its finished tree",
-				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State, "stopping", held.Stopping)
+			stopped()
 			return r.endReportedNotice(ctx, reported)
 		}
 	}
 	if notice.Resends >= len(noticeReholdDelays) {
-		r.log.Warn("outbox notice not re-held again: it was queued again the most times a notice is",
-			"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
+		spent := func() {
+			r.log.Warn("outbox notice not re-held again: it was queued again the most times a notice is",
+				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
+		}
 		// No copy carries a catch-up's claims on now, so what it named is handed over rather than
 		// left to the row's deletion (spentKept): while the root has an architect to hear it, a
 		// fresh catch-up of that architect's launch claims and names it; while it has none
 		// (lingering, out of the workflow, waiting for its slot), nothing is written and the
 		// decisions wait KEPT for the root's next start or ready to name (CatchUpTheTreesOwed).
-		if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
-			if err := r.spentKept(ctx, issue, reported.claims, key); err != nil {
+		if claims != 0 {
+			return r.leasedSettle(ctx, reported.leased, settleLocks{kept: kept, handOver: kept}, func(ctx context.Context, tx pgx.Tx) error {
+				if kept {
+					if err := r.spentKeptIn(ctx, tx, issue, claims, key); err != nil {
+						return fmt.Errorf("settle the decisions outbox row %d named to %s: %w", claims, issue, err)
+					}
+				}
+				store.OnCommit(ctx, spent)
+				return r.endReportedNoticeIn(ctx, tx, reported)
+			})
+		}
+		spent()
+		if kept {
+			if err := r.spentKept(ctx, issue, 0, key); err != nil {
 				return err
 			}
 		}
@@ -399,11 +436,13 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	// (projectRecords, store.OnCommit), as ApplyFact does for a fact's rows, and the hook that
 	// logs the copy it queued.
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if notice.CatchUp != nil && notice.CatchUp.Kept != nil && reported.claims != 0 {
-			if err := intake.SerializeFacts(ctx, tx); err != nil {
+		// A run's own re-hold holds its row under its lease before it writes anything on the row's
+		// behalf (lockSettlement, then record.LockLeasedNotice, which takes the logical key too).
+		if claims != 0 {
+			if err := r.lockSettlement(ctx, tx, reported.leased, settleLocks{kept: kept, handOver: kept}); err != nil {
 				return err
 			}
-			if err := record.LockKeptClaims(ctx, tx, reported.claims); err != nil {
+			if _, err := record.LockLeasedNotice(ctx, tx, reported.leased); err != nil {
 				return err
 			}
 		}
@@ -429,6 +468,19 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 					return err
 				}
 				store.OnCommit(ctx, func() { r.wake(issue, record.OutboxKindNotice) })
+				// The copy this re-hold would have queued is the only thing that would have taken
+				// the row's claims on (MoveKeptClaims), so what the row named is handed over here,
+				// in this transaction, exactly as a superseded catch-up's own ending hands it over
+				// (supersededKeptIn): unclaimed, and named at once by a fresh catch-up while the root
+				// has an architect to tell. Only a root's catch-up names kept decisions, and it is
+				// enqueued on the root whose tree it states (workflow.QueueCatchUp), so the row's
+				// issue is that root. A receipt timeout marks no telling, so the told check
+				// supersededKeptIn makes answers no here unless an earlier run of this row published.
+				if kept && claims != 0 {
+					if err := r.supersededKeptIn(ctx, tx, claims, key); err != nil {
+						return fmt.Errorf("settle the decisions outbox row %d named to %s: %w", claims, issue, err)
+					}
+				}
 				return nil
 			}
 		}
@@ -443,37 +495,24 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		// A copy of a catch-up whose row still claims decisions (the confirmed route's answer, in the
 		// row's own run) takes those claims over before the row finishes and its deletion releases
 		// them, so no other start or catch-up names what the copy will.
-		if notice.CatchUp != nil && notice.CatchUp.Kept != nil && reported.claims != 0 {
+		if kept && claims != 0 {
 			id, err := r.records.EnqueueID(ctx, tx, row)
 			if err != nil {
 				return err
 			}
-			return r.records.MoveKeptClaims(ctx, tx, reported.claims, id)
+			return r.records.MoveKeptClaims(ctx, tx, claims, id)
 		}
 		return r.records.Enqueue(ctx, tx, row)
 	}); err != nil {
 		return err
 	}
 	if ended {
-		if reported.claims != 0 {
+		if claims != 0 {
 			return record.ErrNoticeEnded
 		}
 		return nil
 	}
 	if superseded {
-		// The copy this re-hold would have queued is the only thing that would have taken the row's
-		// claims on (MoveKeptClaims), so what the row named is handed over here exactly as a
-		// superseded catch-up's own ending hands it over (supersededKept): unclaimed, and named at
-		// once by a fresh catch-up while the root has an architect to tell. Only a root's catch-up
-		// names kept decisions, and it is enqueued on the root whose tree it states
-		// (workflow.QueueCatchUp), so the row's issue is that root. The hand-over is its own
-		// transaction, after this one: a receipt timeout marks no telling, so the told check
-		// supersededKept makes answers no here unless an earlier run of this row published.
-		if notice.CatchUp.Kept != nil && reported.claims != 0 {
-			if err := r.supersededKept(ctx, issue, reported.claims, key); err != nil {
-				return err
-			}
-		}
 		r.log.Info("outbox catch-up not re-held: a newer catch-up supersedes it; what it named is handed over",
 			"issue", issue, "key", key, "generation", notice.CatchUp.Generation, "launch", notice.CatchUp.Launch, "reason", reason)
 	}
@@ -544,10 +583,12 @@ type reportedNotice struct {
 	notice    record.Notice
 	row       int64
 	architect claim.Token
-	// claims is the outbox row still running that claims the decisions the notice names (the
-	// confirmed route's answer, in the row's own run), 0 when that row has already finished (an
-	// earlier listener's report).
-	claims int64
+	// leased is the outbox row the executor holds under its lease when the re-hold is that row's
+	// own answer (the confirmed route's receipt timeout, in the row's run): it claims the decisions
+	// the notice names, and every write the re-hold makes on its behalf commits under its lease
+	// (reholdNotice, leasedSettle). The zero row for an earlier listener's report, whose row has
+	// already finished and which no run leases.
+	leased record.OutboxRow
 }
 
 // exceptionNotice reads the notice a report is about: a publish of this daemon's outbox (its
