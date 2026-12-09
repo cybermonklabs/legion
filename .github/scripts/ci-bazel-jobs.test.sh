@@ -387,6 +387,11 @@ def lock_sources():
 # query, manifest, real read). Whole-source censuses are derived separately from their tree edge.
 WHOLE_MANIFEST_READS = [
     (
+        "//packages/contracts:bun_test",
+        "package.json",
+        "scripts/openapi-files.test.ts reads the root manifest's scripts.postinstall and executes it",
+    ),
+    (
         "//packages/dispatch:check_programs",
         "packages/proof-editor/package.json",
         "scripts/check-programs.ts reads the proof editor's scripts: the project its typecheck script hands "
@@ -699,13 +704,18 @@ STEP_TRANSITIVE_READS = [
     ),
     (
         "//.github/ci/jobs:proof_sdk_offline_test",
-        "packages/contracts/schemas/dispatch-openapi.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/scripts/openapi-files.ts",
+        "packages/contracts/scripts/gen-api.ts imports it to assemble both OpenAPI documents during postinstall",
     ),
     (
         "//.github/ci/jobs:proof_sdk_offline_test",
-        "packages/contracts/schemas/dispatch-openapi-v2.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/schemas/dispatch-openapi/",
+        "packages/contracts/scripts/gen-api.ts assembles the /api/v1 document from these entries during postinstall",
+    ),
+    (
+        "//.github/ci/jobs:proof_sdk_offline_test",
+        "packages/contracts/schemas/dispatch-openapi-v2/",
+        "packages/contracts/scripts/gen-api.ts assembles the /api/v2 document from these entries during postinstall",
     ),
     (
         "//.github/scripts:go_release_notices",

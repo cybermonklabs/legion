@@ -27,6 +27,7 @@ harness_test(
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci_ok_classes.py",
         "//.github/scripts:test-lib.sh",
+        "//.github/scripts:workflow_paths.py",
     ] + glob([
         "testdata/coverage-list/**",
     ]),

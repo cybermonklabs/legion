@@ -117,11 +117,12 @@ bun_test(
 # tsconfig.json as tsc does; catalog-inventory.test.ts reads the root manifest's catalog and the
 # dependency fields of the root's and every workspace's manifest, all install fields
 # (//:bun_workspace_fields).
+# visual-guard.ts reads the OpenAPI document, assembled before the contracts build.
 bun_test(
     name = "bun_test_harness",
     timeout = "long",
     srcs = glob(["e2e/**/*.test.ts"]),
-    before = _SAME_TEST_SCRIPT + "cd packages/dispatch && bun run build:contracts\n",
+    before = _SAME_TEST_SCRIPT + GEN_API + "\ncd packages/dispatch && bun run build:contracts\n",
     bun_args = ["e2e/__tests__"],
     data = _LANE_DATA + glob([
         "web/**/*.test.ts",

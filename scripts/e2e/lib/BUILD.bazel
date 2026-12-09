@@ -16,6 +16,7 @@ load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 # live-daemon-proof.test.ts and approved-version-news-runs.test.ts run
 # claim_nats_host behind a stand-in go that writes a stand-in loopbackhost, and
 # claude-backend-choices.test.ts stands in claim_nats_host itself.
+# dispatch-keyed-comment.test.ts reads the assembled OpenAPI document through route-answers.ts.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -26,6 +27,7 @@ bun_test(
             "worker-tar.test.ts",
         ],
     ),
+    before = GEN_API,
     bun_args = [
         "--path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts",
         "--path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts",

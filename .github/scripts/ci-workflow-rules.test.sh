@@ -1283,38 +1283,36 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "names no problem of bazel-disk" "$(is "$(contains "$out" '::error.*bazel-disk')" false)"
 
-# dynamic_action_fill <root>: both jobs' disk caches are filled from the same matrix producer
-# ci-caches.yaml runs, over the fixture's real workflow units. Neither producer verb runs Bazel.
+# dynamic_action_fill <root>: the real cache-fill platform producer expands the fill's matrix.
 dynamic_action_fill() {
   second_action_call "$1"
-  mkdir -p "$1/bazel"
-  for file in cache-fill.sh bazel-select.sh bazel_patterns.py; do
-    ln -s "$script_dir/../../bazel/$file" "$1/bazel/$file"
-  done
-  for job in app image; do
-    replace "$1/.github/workflows/ci.yaml" $'\n  '"$job:"$'\n' \
-      $'\n  '"$job:"$'\n    env:\n      BAZEL_UNIT: '"$job/test"$'\n      BAZEL_TARGETS: //mod:app_test\n'
-  done
+  mkdir -p "$1/bazel" "$1/.github/ci"
+  ln -s "$script_dir/../../bazel/cache-fill.sh" "$1/bazel/cache-fill.sh"
+  echo '{"configurations":[{"architecture":"x86-64"},{"architecture":"arm64"}]}' > "$1/.github/ci/configurations.json"
+  replace "$1/.github/workflows/ci.yaml" $'  changes:\n' $'  changes:\n    runs-on: ubuntu-24.04\n'
+  replace "$1/.github/workflows/ci.yaml" '          job: app' '          job: X64'
+  replace "$1/.github/workflows/ci.yaml" '          job: image' '          job: ARM64'
+  replace "$1/.github/workflows/ci-caches.yaml" '          job: app' '          job: X64'
   replace "$1/.github/workflows/ci-caches.yaml" $'  bazel:\n    runs-on: ubuntu-24.04' \
-    $'  bazel:\n    needs: bazel-units\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.bazel-units.outputs.matrix) }}\n    runs-on: ubuntu-24.04'
+    $'  bazel:\n    needs: bazel-platforms\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.bazel-platforms.outputs.matrix) }}\n    runs-on: ubuntu-24.04'
   replace "$1/.github/workflows/ci-caches.yaml" \
-    $'  bazel:\n    needs: bazel-units\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.bazel-units.outputs.matrix) }}\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./.github/actions/setup-bazel\n        with:\n          job: app' \
-    $'  bazel:\n    needs: bazel-units\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.bazel-units.outputs.matrix) }}\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./.github/actions/setup-bazel\n        with:\n          job: ${{ matrix.job }}'
+    $'  bazel:\n    needs: bazel-platforms\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.bazel-platforms.outputs.matrix) }}\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./.github/actions/setup-bazel\n        with:\n          job: X64' \
+    $'  bazel:\n    needs: bazel-platforms\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.bazel-platforms.outputs.matrix) }}\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./.github/actions/setup-bazel\n        with:\n          job: ${{ matrix.arch }}'
   replace "$1/.github/workflows/ci-caches.yaml" \
-    '[app]-${{ github.sha }}' '[${{ matrix.job }}]-${{ github.sha }}'
+    '[app]-${{ github.sha }}' '[${{ matrix.arch }}]-${{ github.sha }}'
   cat >> "$1/.github/workflows/ci-caches.yaml" <<'YAML'
-  bazel-units:
+  bazel-platforms:
     runs-on: ubuntu-24.04
     outputs:
-      matrix: ${{ steps.units.outputs.matrix }}
+      matrix: ${{ steps.platforms.outputs.matrix }}
     steps:
-      - id: units
+      - id: platforms
         run: |
-          echo "matrix=$(bazel/cache-fill.sh matrix)" >> "$GITHUB_OUTPUT"
+          echo "matrix=$(bazel/cache-fill.sh platforms)" >> "$GITHUB_OUTPUT"
 YAML
 }
 
-echo "case: the dynamic fill resolves each matrix input through the existing unit producer"
+echo "case: the dynamic fill resolves each matrix input through the existing platform producer"
 root=$(fixture cache-action-dynamic-matrix)
 dynamic_action_fill "$root"
 run_check "$root"
@@ -1324,57 +1322,49 @@ check "names no cache-key problem" "$(is "$(contains "$out" '::error.*bazel-disk
 echo "case: a job absent from the producer's matrix has no matching fill"
 root=$(fixture cache-action-dynamic-missing)
 dynamic_action_fill "$root"
-replace "$root/.github/workflows/ci.yaml" $'    env:\n      BAZEL_UNIT: image/test\n      BAZEL_TARGETS: //mod:app_test\n' ''
+replace "$root/.github/ci/configurations.json" ',{"architecture":"arm64"}' ''
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the unserved job's own key" \
-  "$(contains "$out" 'job image restores cache family bazel-disk.*\[image].*but no save of a fill workflow')"
+  "$(contains "$out" 'job image restores cache family bazel-disk.*\[ARM64].*but no save of a fill workflow')"
 
-echo "case: a failed unit producer is a refused cache-matrix read, never an empty passing matrix"
+echo "case: a failed platform producer is a refused cache-matrix read, never an empty passing matrix"
 root=$(fixture cache-action-dynamic-refused)
 dynamic_action_fill "$root"
-replace "$root/.github/workflows/ci.yaml" $'  image:\n    env:\n      BAZEL_UNIT: image/test\n      BAZEL_TARGETS: //mod:app_test' \
-  $'  image:\n    env:\n      BAZEL_UNIT: not-a-unit\n      BAZEL_TARGETS: //mod:app_test'
+rm "$root/.github/ci/configurations.json"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the existing producer and its failed read" \
-  "$(contains "$out" 'file=bazel/bazel-select\.sh::cannot read repository input: units: .*the units cannot be read')"
+  "$(contains "$out" 'file=bazel/cache-fill\.sh::cannot read repository input: platforms: .*configurations.json cannot be read')"
 
 echo "case: native matrix axes, excludes and includes keep each input's own key"
 root=$(fixture cache-action-native-matrix)
 dynamic_action_fill "$root"
 replace "$root/.github/workflows/ci-caches.yaml" \
-  '        include: ${{ fromJSON(needs.bazel-units.outputs.matrix) }}' \
-  $'        job: [app, image]\n        exclude: [{job: image}]\n        include: [{job: image}]'
+  '        include: ${{ fromJSON(needs.bazel-platforms.outputs.matrix) }}' \
+  $'        arch: [X64, ARM64]\n        exclude: [{arch: ARM64}]\n        include: [{arch: ARM64}]'
 run_check "$root"
 check "the included job has its own fill" "$(is "$status" 0)"
-replace "$root/.github/workflows/ci-caches.yaml" '        include: [{job: image}]' ''
+replace "$root/.github/workflows/ci-caches.yaml" '        include: [{arch: ARM64}]' ''
 run_check "$root"
 check "an excluded job with no include is unserved" "$(is "$status" 1)"
 check "names image, not app" "$(contains "$out" 'job image restores cache family bazel-disk.*but no save')"
 
-echo "case: unit and native cache matrices match concrete values in excludes and includes"
-matching_rows=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$work" <<'PY'
+echo "case: cache matrices use the shared finite-matrix reader"
+matching_rows=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
 import json
-import subprocess
 import sys
-from pathlib import Path
-
-import yaml
 
 sys.path.insert(0, sys.argv[1])
 from ci_workflow_rules import cache_matrix_rows
 
-selector = Path(sys.argv[1]).resolve().parents[1] / "bazel/bazel-select.sh"
-root = Path(sys.argv[2]) / "matrix-matching"
-workflows = root / ".github/workflows"
-workflows.mkdir(parents=True)
 matrices = {
     "exclude-case": {"os": ["Ubuntu"], "exclude": [{"os": "ubuntu"}]},
     "include-case": {"os": ["Ubuntu"], "include": [{"os": "ubuntu", "extra": "added"}]},
     "exclude-missing": {"os": ["ubuntu"], "exclude": [{"missing": None}]},
     "exclude-all": {"os": ["ubuntu"], "exclude": [{"os": "ubuntu"}]},
     "include-only": {"include": [{"os": "ubuntu"}, {"os": "windows"}]},
+    "empty-include": {"include": []},
     "ordinary": {
         "os": ["ubuntu", "windows"],
         "version": [1, 2],
@@ -1387,37 +1377,30 @@ matrices = {
         ],
     },
 }
-results = {}
-for name, matrix in matrices.items():
-    job = {"runs-on": "${{ matrix.os }}", "strategy": {"matrix": matrix},
-           "env": {"BAZEL_UNIT": "matching/test", "BAZEL_TARGETS": "//mod:app_test"}}
-    document = {"jobs": {"matching": job}}
-    (workflows / "ci.yaml").write_text(yaml.safe_dump(document))
-    done = subprocess.run(["bash", str(selector), "units"], cwd=root,
-                          capture_output=True, text=True, check=True)
-    results[name] = {"native": cache_matrix_rows(document, job, {}),
-                     "selector": [run["matrix"] for run in json.loads(done.stdout)["matching"]["test"]["runs"]]}
-print(json.dumps(results, separators=(",", ":")))
+print(json.dumps({name: cache_matrix_rows({}, {"strategy": {"matrix": matrix}}, {})
+                  for name, matrix in matrices.items()}, separators=(",", ":")))
 PY
 )
-check "a differently cased exclusion leaves the original value in both readers" \
-  "$(jq -r '.["exclude-case"] | [.native, .selector] | all(. == [{"os":"Ubuntu"}])' <<<"$matching_rows")"
-check "a differently cased include adds a row instead of overwriting an original value" \
-  "$(jq -r '.["include-case"] | [.native, .selector] | all(. == [{"os":"Ubuntu"},{"os":"ubuntu","extra":"added"}])' <<<"$matching_rows")"
+check "exclusions compare strings without regard to case" \
+  "$(jq -r '.["exclude-case"] == []' <<<"$matching_rows")"
+check "includes preserve an original value's spelling while adding fields" \
+  "$(jq -r '.["include-case"] == [{"os":"Ubuntu","extra":"added"}]' <<<"$matching_rows")"
 check "a missing property does not match an exclusion's null" \
-  "$(jq -r '.["exclude-missing"] | [.native, .selector] | all(. == [{"os":"ubuntu"}])' <<<"$matching_rows")"
+  "$(jq -r '.["exclude-missing"] == [{"os":"ubuntu"}]' <<<"$matching_rows")"
 check "an exact exclusion can remove every row" \
-  "$(jq -r '.["exclude-all"] | [.native, .selector] | all(. == [])' <<<"$matching_rows")"
+  "$(jq -r '.["exclude-all"] == []' <<<"$matching_rows")"
 check "an include-only matrix keeps every included row" \
-  "$(jq -r '.["include-only"] | [.native, .selector] | all(. == [{"os":"ubuntu"},{"os":"windows"}])' <<<"$matching_rows")"
-check "products, partial matches, added-value updates and re-inclusion have the same concrete results" \
-  "$(jq -r '.ordinary | [.native, .selector] | all(. == [
+  "$(jq -r '.["include-only"] == [{"os":"ubuntu"},{"os":"windows"}]' <<<"$matching_rows")"
+check "an explicitly empty include runs nothing" \
+  "$(jq -r '.["empty-include"] == []' <<<"$matching_rows")"
+check "products, partial matches, added-value updates and re-inclusion keep every concrete result" \
+  "$(jq -r '.ordinary == [
     {"os":"ubuntu","version":1,"extra":"last"},
     {"os":"ubuntu","version":2,"extra":"last"},
     {"os":"windows","version":2},
     {"os":"windows","version":1,"extra":"restored"},
     {"os":"macos","version":3}
-  ])' <<<"$matching_rows")"
+  ]' <<<"$matching_rows")"
 
 # suite_bazel_cache <root>: the called workflow's rows job restores its own disk cache, and
 # the fill saves that key beside app's. Each composite call must be served on its own.
@@ -1491,10 +1474,18 @@ container_job() {
 # bazel_cache_root <root> <dir>: setup-bazel's restores and ci-caches.yaml's saves of both Bazel
 # caches under <dir> in place of /tmp/legion-bazel, the two still naming the same paths.
 bazel_cache_root() {
-  local cache
+  local cache file old new text
   for cache in repository disk; do
-    replace "$1/.github/actions/setup-bazel/action.yml" "path: /tmp/legion-bazel/$cache-cache" "path: $2/bazel-$cache-cache"
-    replace "$1/.github/workflows/ci-caches.yaml" "path: /tmp/legion-bazel/$cache-cache" "path: $2/bazel-$cache-cache"
+    old="path: /tmp/legion-bazel/$cache-cache"
+    new="path: $2/bazel-$cache-cache"
+    for file in "$1/.github/actions/setup-bazel/action.yml" "$1/.github/workflows/ci-caches.yaml"; do
+      text=$(<"$file")
+      if [[ $text != *"$old"* ]]; then
+        echo "  FAIL: $file has no '$old' to replace" >&2
+        return 1
+      fi
+      printf '%s\n' "${text//"$old"/"$new"}" > "$file"
+    done
   done
 }
 

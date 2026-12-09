@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_manifest_fields", "bun_script_test", "bun_test")
 
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
 # test:long (bun_test_long). Each holds the script to those two first, so a run the script gains
@@ -50,6 +50,7 @@ _LONG = [
 # runs outside the sandbox, as every target that uses Docker does. Its TMPDIR must be empty when
 # it ends (tmpdir_left_empty). The session-stall job's suites skip here: the two stack variables
 # are unset.
+# test/route-answers.ts reads the OpenAPI document assembled from the committed entries.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -57,7 +58,7 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _LONG,
     ),
-    before = _SAME_TEST_SCRIPT,
+    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
     data = _TEST_DATA + _LONG,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
@@ -75,7 +76,7 @@ bun_test(
     name = "bun_test_long",
     timeout = "long",
     srcs = _LONG,
-    before = _SAME_TEST_SCRIPT,
+    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
     data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},
     script = "test:long",
@@ -197,6 +198,7 @@ bun_test(
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
     ],
+    before = GEN_API,
     bun_args = [
         "--preload",
         "@legion/test-fixtures/row-deadline",

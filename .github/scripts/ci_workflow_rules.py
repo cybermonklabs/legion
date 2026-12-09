@@ -23,12 +23,11 @@ import subprocess
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
-from itertools import product
 from pathlib import Path
 
 import yaml
 
-from ci_router_outputs import EMBEDDED, Evaluator, Refused, input_enabled, interpolate, runs, text_of
+from workflow_paths import EMBEDDED, Evaluator, Refused, interpolate, matrix_rows, runs, text_of
 
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
                             merge_group_check_name, one_line)
@@ -546,10 +545,8 @@ def resolved(text: str, values: dict) -> str:
     takes none is left as it is."""
     return INPUT_EXPRESSION.sub(lambda read: values.get(read.group(1).lower(), read.group(0)), text)
 
-# Only the two read-only verbs of the existing fill producer can supply a dynamic cache matrix.
-# Its units reader also supplies the selector; this check never derives a second list of jobs.
+# Only the read-only platform verb of the existing fill producer can supply a dynamic cache matrix.
 CACHE_MATRIX_PROGRAM = "bazel/cache-fill.sh"
-UNIT_PROGRAM = "bazel/bazel-select.sh"
 MATRIX_READ = re.compile(r"(?<![\w.'\"-])matrix(?![\w-])", re.I)
 
 
@@ -579,16 +576,15 @@ def cache_matrix_include(document: dict, expression: str) -> list:
             producers = [step for step in source.get("steps") or [] if step.get("id") == step_read.group(1)]
             if len(producers) == 1:
                 lines = script_lines(str(producers[0].get("run", "")))
-                for verb in ("matrix", "platforms"):
-                    if f'echo "{step_read.group(2)}=$({CACHE_MATRIX_PROGRAM} {verb})" >> "$GITHUB_OUTPUT"' in lines:
-                        return cache_matrix_output(verb)
+                if f'echo "{step_read.group(2)}=$({CACHE_MATRIX_PROGRAM} platforms)" >> "$GITHUB_OUTPUT"' in lines:
+                    return cache_matrix_output("platforms")
     raise RepositoryInputError(CACHE_MATRIX_PROGRAM,
                                ValueError(f"cannot resolve cache matrix {expression!r} from its output-producing step"))
 
 
 def cache_matrix_rows(document: dict, job: dict, inputs: dict) -> list:
-    """The native matrix's products, exclusions and includes, using the existing producer for a
-    dynamic include. Match concrete values, not expression ==; an excluded key must be present.
+    """Resolve native matrix inputs and dynamic includes through the existing producer.
+    The shared matrix reader expands products, exclusions and includes.
     No job's event or changed targets are evaluated here."""
     matrix = (job.get("strategy") or {}).get("matrix") or {}
     if not isinstance(matrix, dict):
@@ -598,25 +594,13 @@ def cache_matrix_rows(document: dict, job: dict, inputs: dict) -> list:
             for name, values in matrix.items() if name not in ("include", "exclude")}
     if not all(isinstance(values, list) for values in axes.values()):
         raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"cache matrix axes are not arrays: {axes!r}"))
-    originals = [dict(zip(axes, values)) for values in product(*axes.values())] if axes else []
-    excluded = matrix.get("exclude") or []
-    originals = [row for row in originals if not any(all(k in row and row[k] == v for k, v in entry.items())
-                                                    for entry in excluded)]
-    rows = [dict(row) for row in originals]
-    included = matrix.get("include") or []
+    excluded = matrix.get("exclude")
+    included = matrix.get("include")
     if isinstance(included, str):
         included = cache_matrix_include(document, included)
-    if not isinstance(included, list) or not all(isinstance(entry, dict) for entry in included):
+    if included is not None and (not isinstance(included, list) or not all(isinstance(entry, dict) for entry in included)):
         raise RepositoryInputError(CACHE_MATRIX_PROGRAM, ValueError(f"cache matrix include is not an object array: {included!r}"))
-    for entry in included:
-        matched = False
-        for original, row in zip(originals, rows):
-            if all(name not in original or original[name] == value for name, value in entry.items()):
-                row.update(entry)
-                matched = True
-        if not matched:
-            rows.append(dict(entry))
-    return rows if matrix else [{}]
+    return matrix_rows(axes, included, excluded)
 
 
 def workflow_cache_inputs(path: str, seen: tuple = ()) -> list:
@@ -636,34 +620,6 @@ def workflow_cache_inputs(path: str, seen: tuple = ()) -> list:
                          input_values({"inputs": declared}, job).items()}
                 calls.append(given)
     return calls or [input_values({"inputs": declared}, {})]
-
-
-@cache
-def cache_unit_runs() -> dict:
-    """The unit reader's concrete run shapes, including each evaluated setup-bazel call. A
-    workflow fixture with no unit declares no dependency on that producer."""
-    if not any(any(str(key) == "BAZEL_UNIT" or str(key).startswith("BAZEL_UNIT_")
-                   for key in ((job or {}).get("env") or {}))
-               for document in directory_workflows().values()
-               for job in (document.get("jobs") or {}).values()):
-        return {}
-    try:
-        done = subprocess.run(["bash", UNIT_PROGRAM, "units"], cwd=REPO,
-                              capture_output=True, text=True, check=True)
-        units = json.loads(done.stdout)
-        found = defaultdict(list)
-        for by_unit in units.values():
-            for unit in by_unit.values():
-                for run in unit["runs"]:
-                    if not isinstance(run.get("matrix"), dict) or not isinstance(run.get("setup_bazel_calls"), list):
-                        raise ValueError("a unit run lacks matrix or setup_bazel_calls")
-                    key = run["workflow"], run["job"]
-                    if run not in found[key]:
-                        found[key].append(run)
-        return found
-    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError) as failure:
-        detail = failure.stderr if isinstance(failure, subprocess.CalledProcessError) else str(failure)
-        raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"units: {detail}")) from failure
 
 
 def cache_text(value, inputs: dict, matrix: dict) -> str:
@@ -692,7 +648,6 @@ def cache_condition_runs(holder: dict, values: dict) -> bool:
 def cache_jobs(documents: dict):
     """Jobs with each call's inputs and cache-relevant matrix properties resolved. Other
     expressions keep their text, so a runner's key still pairs with the fill on that runner."""
-    unit_runs = cache_unit_runs()
     cache_actions = {
         action_path.rsplit("/", 1)[0]
         for action_path, action in local_actions().items()
@@ -705,47 +660,38 @@ def cache_jobs(documents: dict):
                 job = job or {}
                 if not cache_condition_runs(job, values):
                     continue
-                steps = job.get("steps") or []
-                for native in unit_runs.get((path, job_id), [None]):
-                    setup_calls = iter(native["setup_bazel_calls"]) if native is not None else None
-                    shaped = []
-                    for step in steps:
-                        step = step or {}
-                        if str(step.get("uses", "")).removeprefix("./") == ".github/actions/setup-bazel" and setup_calls is not None:
-                            call = next(setup_calls, None)
-                            if (call is None or "job" not in call
-                                    or not all(isinstance(call.get(flag), bool)
-                                               for flag in ("restore_cache", "restore_disk_cache"))):
-                                raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"{path} job {job_id}: incomplete setup_bazel_calls"))
-                            step = {**step, "with": {**(step.get("with") or {}), "job": call["job"],
-                                                    "restore-cache": input_enabled(call["restore_cache"]),
-                                                    "restore-disk-cache": input_enabled(call["restore_disk_cache"])}}
-                        shaped.append(step)
-                    if setup_calls is not None and next(setup_calls, None) is not None:
-                        raise RepositoryInputError(UNIT_PROGRAM, ValueError(f"{path} job {job_id}: extra setup_bazel_calls"))
-                    def cache_relevant(step):
-                        used = str(step.get("uses", ""))
-                        if used.removeprefix("./").rstrip("/") in cache_actions:
-                            return True
-                        action_name = used.split("@")[0]
-                        if action_name == "actions/cache/save":
-                            return True
-                        if action_name == "actions/cache/restore":
-                            key = resolved(str((step.get("with") or {}).get("key", "")), values)
-                            return path in CACHE_WORKFLOWS or bool(cache_family(key))
-                        return False
+                steps = [step or {} for step in job.get("steps") or []]
 
-                    relevant = [step for step in shaped if cache_relevant(step)]
-                    needed = any(MATRIX_READ.search(body) for step in relevant
+                def relevant(step, by_matrix=True):
+                    used = str(step.get("uses", ""))
+                    if used.removeprefix("./").rstrip("/") in cache_actions:
+                        return True
+                    action_name = used.split("@")[0]
+                    if action_name == "actions/cache/save":
+                        return True
+                    if action_name == "actions/cache/restore":
+                        key = resolved(str((step.get("with") or {}).get("key", "")), values)
+                        return (path in CACHE_WORKFLOWS or bool(cache_family(key))
+                                or by_matrix and any(MATRIX_READ.search(body) for body in EMBEDDED.findall(key)))
+                    return False
+
+                selected = [step for step in steps if relevant(step)]
+                try:
+                    needed = any(MATRIX_READ.search(body) for step in selected
                                  for value in (step.get("with") or {}).values()
                                  for body in EMBEDDED.findall(resolved(str(value), values)))
-                    rows = ([native["matrix"]] if native is not None else
-                            cache_matrix_rows(document, job, values) if needed else [{}])
-                    for row in rows:
-                        yield path, job_id, {**job, "steps": [
-                            {**step, "with": {name: cache_text(value, values, row)
-                                             for name, value in (step.get("with") or {}).items()}}
-                            if step in relevant else step for step in shaped]}
+                    rows = cache_matrix_rows(document, job, values) if needed else [{}]
+                except Refused:
+                    selected = [step for step in steps if relevant(step, by_matrix=False)]
+                    needed = any(MATRIX_READ.search(body) for step in selected
+                                 for value in (step.get("with") or {}).values()
+                                 for body in EMBEDDED.findall(resolved(str(value), values)))
+                    rows = cache_matrix_rows(document, job, values) if needed else [{}]
+                for row in rows:
+                    yield path, job_id, {**job, "steps": [
+                        {**step, "with": {name: cache_text(value, values, row)
+                                         for name, value in (step.get("with") or {}).items()}}
+                        if step in selected else step for step in steps]}
 
 
 def action_restores(documents: dict) -> dict:

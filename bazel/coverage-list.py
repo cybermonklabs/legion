@@ -150,7 +150,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+sys.path[:0] = [str(HERE), str(HERE.parent / ".github" / "scripts")]
 import bazel_patterns  # noqa: E402  (beside this script)
 from bazel_patterns import Graph, named_labels, path_of  # noqa: E402
 
@@ -897,6 +897,18 @@ def set_mode(checkout, flags):
     return go_mode(checkout.expand(flags))
 
 
+def checkout_command(rule):
+    """The (directory, command) of a step_test's checkout runner, or None for another rule."""
+    args = rule["args"]
+    if rule["srcs"] != [CHECKOUT_RUNNER] or args[:1] != ["--in"] or len(args) < 3 or "--" not in args:
+        return None
+    try:
+        command = tuple(token for word in args[args.index("--") + 1:] for token in shlex.split(word))
+    except ValueError as error:
+        raise Failed(f"step_test args {args} do not split as a shell's words: {error}") from error
+    return os.path.normpath(args[1]), command
+
+
 def holds(label, rule, modes, checkout):
     """(kind, test) of each test the target holds, under each (tags, race) its unit runs it."""
     kind = rule["kind"]
@@ -928,8 +940,7 @@ def holds(label, rule, modes, checkout):
             held.add((file_kind(rest[0]), os.path.normpath(rest[0])))
             held |= {("go-run", package) for package in harness_go_packages(checkout, rest[1:])}
     elif srcs == [CHECKOUT_RUNNER]:
-        directory = args[1] if len(args) > 1 else "."
-        command = args[args.index("--") + 1:] if "--" in args else []
+        directory, command = checkout_command(rule) or (".", ())
         for word in command:
             try:
                 tokens = shlex.split(word)
@@ -1031,7 +1042,6 @@ def head_jobs(checkout, units, listing):
     """The `job` lines, and the tests the steps of each job that runs in every merge group name."""
     import yaml  # the runners' and the pod's python3 carry PyYAML
 
-    sys.path.insert(0, str(HERE.parent / ".github" / "scripts"))
     import ci_ok_classes
 
     workflow = checkout.root / ".github" / "workflows" / "ci.yaml"
@@ -1071,13 +1081,21 @@ def job_steps(checkout, document, job, source, seen):
     uses = definition.get("uses")
     if isinstance(uses, str) and uses.startswith("./"):
         import yaml
+        from workflow_paths import Evaluator, Refused, runs
 
         called = uses[2:]
         if called in seen:
             return
         seen.add(called)
         inner = yaml.safe_load((checkout.root / called).read_text())
-        for name in inner.get("jobs", {}):
+        given = {key: str(value) for key, value in (definition.get("with") or {}).items()
+                 if "${{" not in str(value)}
+        for name, entry in inner.get("jobs", {}).items():
+            try:
+                if not runs(entry, Evaluator({"inputs": given}), f"{called} job {name}"):
+                    continue
+            except Refused:
+                pass
             yield from job_steps(checkout, inner, name, called, seen)
         return
     default = ((definition.get("defaults") or {}).get("run") or {}).get("working-directory")

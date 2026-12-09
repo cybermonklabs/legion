@@ -14,9 +14,11 @@ _DATA = glob(
 
 # Job test (unit test/test): the Dispatch census script's test (`bun test scripts/dispatch` from
 # the root).
+# Its route-answers.ts import reads the OpenAPI document assembled from the committed entries.
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
+    before = GEN_API,
     bun_args = ["scripts/dispatch"],
     data = _DATA,
     directory = "",

@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_manifest_fields", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 _PACKAGE = glob(
@@ -125,6 +125,7 @@ _LANE_TOOLS = [
 # test-timings.json; timeouts and preloads from bunfig.toml). Its *-omp.test.ts files run the
 # pinned Oh My Pi (LEGION_TEST_OMP), extensions/legion.test.ts jj, and the skill scenarios the go
 # of the Go SDK the lane holds: the lane holds all three (bazel/tools/defs.bzl).
+# controller-p0.test.ts reads both OpenAPI documents, assembled after the copy's commit.
 bun_test(
     name = "bun_test",
     timeout = "eternal",
@@ -132,7 +133,7 @@ bun_test(
         ["**/*.test.ts"],
         exclude = ["scripts/skill-scenarios/score.test.ts"],
     ),
-    before = _LANES_BEFORE,
+    before = _LANES_BEFORE + "\n" + GEN_API + "\n",
     data = _LANE_DATA,
     git_index = True,
     script = "test:main",

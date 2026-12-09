@@ -409,6 +409,7 @@ filegroup(
 filegroup(
     name = "reads_contracts",
     srcs = [
+        "schema/blocks.json",
         "schema_generated.go",
         "testdata/ask-block-scanner.json",
         "testdata/block-pointer-values.json",

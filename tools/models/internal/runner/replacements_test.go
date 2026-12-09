@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/tools/internal/testcheckout"
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/report"
@@ -225,6 +226,14 @@ func TestPatchedWorkspaceVersion(t *testing.T) {
 	if err != nil || row.Verdict.Status != verdict.Pass || !strings.Contains(string(work), "go 1.24") {
 		t.Fatalf("patched version workspace %q: %+v %v", work, row, err)
 	}
+}
+
+// TestMain runs the tests in the checkout's directory of this package, as go test does. Under Bazel
+// the test starts in its runfiles tree of links, and the repository TestActualNestedModelCommand
+// reads is the checkout, whose own manifest and paths manifest.Load validates (a runfiles tree of
+// links is not one); this file's link resolves to the checkout's copy.
+func TestMain(m *testing.M) {
+	testcheckout.Main(m, "replacements_test.go")
 }
 
 func TestActualNestedModelCommand(t *testing.T) {

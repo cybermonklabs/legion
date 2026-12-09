@@ -7,6 +7,7 @@ mapping's repeated keys, a loader that refuses a file holding one, and the compo
 what a Docker build's context holds: a `.dockerignore` read
 as Docker reads it, the instructions of a Dockerfile, the sources and the destination of a COPY
 or ADD, and the bind mounts of a RUN, each read one way for each check that reads them.
+The workflow checks also share the expression and finite-matrix readers below.
 
 check-image-trigger-paths.sh and check-image-build-inputs.sh import it from the repository they
 check, running
@@ -20,9 +21,302 @@ import posixpath
 import re
 import shlex
 from collections.abc import Callable, Iterator
+from itertools import product
 from pathlib import Path
 
 import yaml
+
+# A quoted expression string doubles a single quote to escape it.
+STRING = r"'(?:[^']|'')*'"
+TOKEN = re.compile(r"""\s*(?:
+    (?P<string>""" + STRING + r""")
+  | (?P<number>-?\d+(?:\.\d+)?)
+  | (?P<op>==|!=|&&|\|\||!|\(|\)|\[|\]|,|\.)
+  | (?P<name>[A-Za-z_][A-Za-z0-9_-]*(?:\.(?:\*|[A-Za-z_][A-Za-z0-9_-]*))*)
+)""", re.X)
+MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id|github\.run_attempt"
+                      r"|github\.event\.pull_request\.number|github\.event\.pull_request\.draft"
+                      r"|github\.event\.pull_request\.base\.sha|github\.event\.merge_group\.base_sha"
+                      r"|runner\.temp|inputs\.[A-Za-z0-9_-]+|vars\.[A-Za-z0-9_-]+|matrix(?:\.[A-Za-z0-9_-]+)*"
+                      r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?|steps\.[A-Za-z0-9_-]+\.outcome"
+                      r"|needs\.[A-Za-z0-9_-]+(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)
+
+
+class Refused(Exception):
+    pass
+
+
+class Skipped(dict):
+    """A skipped step's outputs read as null."""
+
+
+class Succeeded(dict):
+    """Missing jobs or steps succeeded and wrote no outputs."""
+
+
+def tokens(text):
+    out, at = [], 0
+    while at < len(text):
+        if text[at:].strip() == "":
+            break
+        match = TOKEN.match(text, at)
+        if not match or match.end() == at:
+            raise Refused(f"cannot read {text[at:at + 20]!r}")
+        kind = match.lastgroup
+        out.append((kind, match.group(kind)))
+        at = match.end()
+    return out
+
+
+def truthy(value):
+    return value not in (False, None, "", 0) and value == value
+
+
+def equal(a, b):
+    if isinstance(a, str) and isinstance(b, str):
+        return a.lower() == b.lower()
+    return a == b
+
+
+def matrix_rows(axes: dict, includes: list | None = None, excludes: list | None = None) -> list:
+    """Expand finite axes and apply GitHub's exclusions and non-overwriting includes."""
+    if not axes and includes is None and excludes is None:
+        return [{}]
+    originals = [dict(zip(axes, values)) for values in product(*axes.values())] if axes else []
+    rows = [(row, dict(row)) for row in originals
+            if not any(all(key in row and equal(row[key], value) for key, value in excluded.items())
+                       for excluded in excludes or [])]
+    added = []
+    for included in includes or []:
+        matched = False
+        for original, row in rows:
+            if all(key not in original or equal(original[key], value) for key, value in included.items()):
+                row.update({key: value for key, value in included.items() if key not in original})
+                matched = True
+        if not matched:
+            added.append(dict(included))
+    return [row for _, row in rows] + added
+
+
+class Evaluator:
+    def __init__(self, context):
+        self.context = context
+
+    def evaluate(self, text):
+        self.items, self.at = tokens(text), 0
+        value = self.either()
+        if self.at != len(self.items):
+            raise Refused(f"unread {self.items[self.at][1]!r} in {text!r}")
+        return value
+
+    def peek(self):
+        return self.items[self.at][1] if self.at < len(self.items) else None
+
+    def take(self, op=None):
+        kind, value = self.items[self.at]
+        if op is not None and value != op:
+            raise Refused(f"expected {op!r}, read {value!r}")
+        self.at += 1
+        return kind, value
+
+    def either(self):
+        left = self.both()
+        while self.peek() == "||":
+            self.take()
+            right = self.both()
+            left = left if truthy(left) else right
+        return left
+
+    def both(self):
+        left = self.compare()
+        while self.peek() == "&&":
+            self.take()
+            right = self.compare()
+            left = right if truthy(left) else left
+        return left
+
+    def compare(self):
+        left = self.unary()
+        while self.peek() in ("==", "!="):
+            op = self.take()[1]
+            right = self.unary()
+            left = equal(left, right) if op == "==" else not equal(left, right)
+        return left
+
+    def unary(self):
+        if self.peek() == "!":
+            self.take()
+            return not truthy(self.unary())
+        return self.primary()
+
+    def primary(self):
+        kind, value = self.take()
+        if value == "(":
+            result = self.either()
+            self.take(")")
+        elif kind == "string":
+            result = value[1:-1].replace("''", "'")
+        elif kind == "number":
+            result = float(value)
+        elif kind == "name":
+            if value in ("true", "false"):
+                result = value == "true"
+            elif value == "null":
+                result = None
+            elif self.peek() == "(":
+                result = self.call(value)
+            elif not MODELLED.fullmatch(value):
+                raise Refused(f"context {value} is outside the modelled contexts")
+            else:
+                result = self.lookup(value)
+        else:
+            raise Refused(f"cannot read {value!r} here")
+        while self.peek() in (".", "["):
+            if self.peek() == ".":
+                self.take(".")
+                pkind, attr = self.take()
+                if pkind != "name":
+                    raise Refused(f"expected property after '.', read {attr!r}")
+                for part in attr.split("."):
+                    if isinstance(result, dict):
+                        key = next((k for k in result if str(k).lower() == part.lower()), None)
+                        result = result[key] if key is not None else None
+                    else:
+                        result = None
+            else:
+                self.take("[")
+                idx = self.either()
+                self.take("]")
+                if isinstance(result, dict):
+                    key = next((k for k in result if str(k).lower() == str(idx).lower()), None)
+                    result = result[key] if key is not None else None
+                elif isinstance(result, list) and isinstance(idx, (int, float)):
+                    i = int(idx)
+                    result = result[i] if 0 <= i < len(result) else None
+                else:
+                    result = None
+        return result
+
+    def call(self, function):
+        self.take("(")
+        if self.peek() == ")":
+            self.take(")")
+            status = {"always": True, "success": True, "failure": False, "cancelled": False}
+            if function.lower() in status:
+                return status[function.lower()]
+            raise Refused(f"function {function} with no argument is not modelled")
+        args = [self.either()]
+        while self.peek() == ",":
+            self.take()
+            args.append(self.either())
+        self.take(")")
+        function = function.lower()
+        if function == "contains" and len(args) == 2:
+            search, item = args
+            if isinstance(search, list):
+                return any(equal(element, item) for element in search)
+            return str(item).lower() in str(search).lower()
+        if function == "tojson" and len(args) == 1:
+            return json.dumps(args[0], indent=2)
+        if function == "fromjson" and len(args) == 1:
+            try:
+                return json.loads(text_of(args[0]))
+            except ValueError as error:
+                raise Refused(f"fromJSON({args[0]!r}) is not JSON: {error}") from error
+        if function == "format":
+            return formatted(args[0], args[1:])
+        raise Refused(f"function {function} with {len(args)} arguments is not modelled")
+
+    def lookup(self, path):
+        parts = path.split(".")
+        if parts[0].lower() == "vars":
+            return ""
+        value = self.context
+        for at, part in enumerate(parts):
+            if part == "*":
+                if not isinstance(value, list):
+                    raise Refused(f"{'.'.join(parts[:at])} is no array in {path}")
+                rest = ".".join(parts[at + 1:])
+                return [Evaluator(element).lookup(rest) if rest else element for element in value]
+            if isinstance(value, Skipped):
+                return None
+            if isinstance(value, Succeeded) and not any(str(k).lower() == part.lower() for k in value):
+                rest = [name.lower() for name in parts[at + 1:]]
+                if rest in (["outcome"], ["result"]):
+                    return "success"
+                if len(rest) == 2 and rest[0] == "outputs":
+                    return ""
+                raise Refused(f"context {path} is outside the modelled contexts")
+            key = next((k for k in value if str(k).lower() == part.lower()), None) if isinstance(value, dict) else None
+            if key is None:
+                if at == 3 and len(parts) == 4 and parts[0].lower() in ("steps", "needs") and parts[2].lower() == "outputs":
+                    return ""
+                raise Refused(f"context {path} is outside the modelled contexts")
+            value = value[key]
+        return value
+
+
+def text_of(value):
+    """A value as GitHub writes it into a string, output or input."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+FORMAT_PART = re.compile(r"\{\{|\}\}|\{([0-9]+)\}|[{}]")
+
+
+def formatted(template, values):
+    """GitHub's format(): numbered arguments and doubled braces, refusing unknown braces."""
+    template = text_of(template)
+
+    def part(match):
+        text = match.group(0)
+        if text in ("{{", "}}"):
+            return text[0]
+        if match.group(1) is None or int(match.group(1)) >= len(values):
+            raise Refused(f"format of {template!r} holds {text!r}, which is no doubled brace and names "
+                          f"none of the {len(values)} value(s) after it")
+        return text_of(values[int(match.group(1))])
+
+    return FORMAT_PART.sub(part, template)
+
+
+EMBEDDED = re.compile(r"\$\{\{((?:" + STRING + r"|.)*?)\}\}", re.S)
+
+
+def interpolate(text, evaluator):
+    """Keep a whole expression's value typed, and write embedded values as text."""
+    text = str(text)
+    stripped = text.strip()
+    whole = EMBEDDED.match(stripped)
+    if whole and whole.end() == len(stripped):
+        return evaluator.evaluate(whole.group(1))
+    return EMBEDDED.sub(lambda m: text_of(evaluator.evaluate(m.group(1))), text)
+
+
+def expression_of(text):
+    text = str(text).strip()
+    return text[3:-2] if text.startswith("${{") and text.endswith("}}") else None
+
+
+def runs(holder, evaluator, where):
+    """Read a job or step condition, refusing an empty or unsupported condition."""
+    if "if" not in holder:
+        return True
+    value = holder["if"]
+    if isinstance(value, bool):
+        return value
+    if not isinstance(value, str) or not value.strip():
+        raise Refused(f"{where} has `if: {value!r}`, which holds no condition this reader can evaluate")
+    text = value.strip()
+    expression = expression_of(text)
+    return truthy(evaluator.evaluate(expression if expression is not None else text))
+
 
 SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor"}
 # The checks main's ruleset requires, by check run name: the one list every checker reads them

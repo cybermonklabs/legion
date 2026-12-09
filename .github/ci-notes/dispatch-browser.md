@@ -32,6 +32,10 @@ It places what the suite reads from the checkout, under one lock on the runner, 
 - The dashboard of `:e2e_dashboard` goes to `web/dist`, the path the harness serves to every process (`e2e/harness-processes.ts`).
   It is the `web/` of `//packages/envoy/scripts:dispatch_head_build`, this tree's `bun run build:web` under a fixed stamp, so its bytes are a function of its sources and a served build serves every target that holds it.
 
+- The OpenAPI documents are assembled with `bun packages/contracts/scripts/gen-api.ts` from the repository root before the contracts build, under the same placement lock.
+  The checkout install uses `--ignore-scripts`, so it does not run the root postinstall that normally assembles these documents.
+  The wrapper hashes both committed entry directories, `scripts/gen-api.ts` and `scripts/openapi-files.ts` under `packages/contracts`, and assembles again when that hash changes or either output document is missing.
+
 - The contracts' dist, which Playwright's Node runner reads (#why-every-job-that-runs-the-suite-builds-contracts-first), is built by `bun run build:dispatch` when the contracts' sources differ from the ones it was last built from.
 
 It refuses a `DISPATCH_E2E_PG_CONNECTIONS` other than what the `connections` binary prints (#the-values-a-browser-target-reads-fixed-in-its-configuration).
@@ -54,6 +58,7 @@ Where a leg runs:
   The visual leg runs its Playwright in the pinned Playwright image (`e2e/visual-run.sh`), whose own comments say why.
 
 The two cross-build targets of the two-build tests (`e2e_cross_build_previous`, `e2e_cross_build_first_rollout`) place this tree's binaries, dashboard and contracts' dist through the same wrapper and run on the runner as the multiprocess leg does.
+Their `x86-64-two-builds-browser` configuration sets `--local_test_jobs=1` so one target's Postgres container teardown cannot change the runner's network while the other's Chromium loads its chunks.
 
 ## The values a browser target reads, fixed in its configuration
 
