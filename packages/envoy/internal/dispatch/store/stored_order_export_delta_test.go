@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -145,11 +144,7 @@ func TestStoredOrderExportReadsADeltaVersionThroughTheSQLAccessor(t *testing.T) 
 	}))
 	defer sqlServer.Close()
 
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("cannot resolve test file path")
-	}
-	clusterScript := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", "..", "loadtest", "cluster", "cluster.sh"))
+	clusterScript := filepath.Join("..", "..", "..", "loadtest", "cluster", "cluster.sh")
 	if _, err := os.Stat(clusterScript); err != nil {
 		t.Fatalf("locate cluster.sh at %s: %v", clusterScript, err)
 	}

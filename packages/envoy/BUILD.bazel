@@ -824,6 +824,7 @@ exports_files(
         "//:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )

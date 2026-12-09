@@ -340,6 +340,7 @@ filegroup(
         "replay.sh",
         "stack.sh",
     ],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): common.sh's lock (inherited lock,
@@ -433,5 +434,6 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
     ],
 )

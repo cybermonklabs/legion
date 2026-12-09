@@ -230,10 +230,16 @@ go_test(
     data = glob(["testdata/search-corpus/**"]) + [
         "//:.dispatch/architecture/dispatch-store.md",  # keep
         "//docs/site:src/content/docs/dispatch/running-dispatch.md",  # keep
+        # version_text_inventory_test.go reads the module's non-test Go source and module path.
+        "//packages/envoy:go.mod",  # keep
+        "//packages/envoy:go_tree",  # keep
         "//packages/envoy/cmd/dispatch:README.md",  # keep
         "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep
         "//packages/envoy/deploy/scripts:autodeploy_test.sh",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
+        # stored_order_export_delta_test.go sources cluster.sh and its common scripts.
+        "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
+        "//packages/envoy/loadtest:common_scripts",  # keep
     ],
     embed = [":store"],
     deps = [
