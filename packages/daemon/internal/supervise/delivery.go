@@ -2847,12 +2847,13 @@ func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
 	return err
 }
 
-// settle retires a delivery whose life is over, and runs around every decision, so that two things
+// settle retires a delivery whose life is over, and runs around every decision. The first two rules
 // hold however the claim got where it is — the turn ending, a suspension — and hold again at once
 // for a claim restored from a store a crash left in between: a confirmed delivery lives exactly as
-// long as its turn, and a suspended claim holds no task the suspension finished. A death is not
-// one of them: it takes the task whose turn it ended back first (interrupted), so settle finds
-// nothing of it to retire.
+// long as its turn, and a suspended claim holds no task the suspension finished. A death takes
+// the task whose turn it ended back first (interrupted), so the confirmed-turn rule finds nothing
+// to retire. A death that leaves the claim failed can still reach the conditional ended-look rule
+// below.
 //
 // Which turn was the delivery's is what the result of its outstanding prompt answers
 // (Machine.outstanding), and until it has, no turn that ends is taken for it (resultPending).

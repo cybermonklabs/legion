@@ -903,9 +903,9 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 		}
 	}
 	// countReads puts a count in front of fence's answer (Deps.LookHolds), in h's machine and in
-	// each machine a restart builds, before the first decision: each read is counted, and a read
-	// while failWith holds an error answers that error in place of the fence's answer. It answers
-	// the count and that switch.
+	// each machine a restart builds after installation. It counts reads in subsequent decisions.
+	// A read while failWith holds an error answers that error in place of the fence's answer. It
+	// answers the count and that switch.
 	countReads := func(h *harness, fence *lookFence) (reads func() int, failWith func(error)) {
 		h.t.Helper()
 		var mu sync.Mutex
