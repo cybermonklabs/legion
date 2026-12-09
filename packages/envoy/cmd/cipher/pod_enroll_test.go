@@ -630,26 +630,21 @@ func TestEnrollPodWaitsOutA503sRetryAfter(t *testing.T) {
 	})
 }
 
-// enrolPodOnFakeClock runs enrolPod for tokenFile into out on fake, and moves fake to the end of
-// each wait the run arms on it once the run has armed it, until the run exits. It answers the
-// run's exit code, stdout and stderr, and each wait the run made, in order.
+// enrolPodOnFakeClock runs enrolPod for tokenFile into out on fake (startEnrolPod), and moves fake
+// to the end of each wait the run arms on it once the run has armed it, until the run exits. It
+// answers the run's exit code, stdout and stderr, and each wait the run made, in order.
 func enrolPodOnFakeClock(t *testing.T, fake *clocktest.Fake, tokenFile, out string) (code int, stdout, stderr string, waits []time.Duration) {
 	t.Helper()
-	var runOut, runErr bytes.Buffer
-	exited := make(chan int, 1)
-	go func() {
-		exited <- enrolPod(fake, testPodService, tokenFile, out, podProjects{}, brokerBaseURL(), "agent-secrets enroll", &runOut, &runErr)
-	}()
+	enrol := startEnrolPod(t, fake, testPodService, tokenFile, out)
 	type step struct {
 		exited bool
-		code   int
 		until  time.Time
 	}
 	for {
 		next := testwait.Until(t, "enroll --pod to arm a wait on its clock or to exit", func() (step, bool) {
 			select {
-			case code := <-exited:
-				return step{exited: true, code: code}, true
+			case <-enrol.done:
+				return step{exited: true}, true
 			default:
 			}
 			if armed := fake.Armed(); len(armed) > 0 {
@@ -658,9 +653,73 @@ func enrolPodOnFakeClock(t *testing.T, fake *clocktest.Fake, tokenFile, out stri
 			return step{}, false
 		})
 		if next.exited {
-			return next.code, runOut.String(), runErr.String(), waits
+			return enrol.code, enrol.stdout.String(), enrol.stderr.String(), waits
 		}
 		waits = append(waits, next.until.Sub(fake.Now()))
 		fake.Set(next.until)
 	}
+}
+
+// podRunClock is the podClock a run startEnrolPod started waits on: fake itself until stop, after
+// which each wait passes at once and moves fake by its length. A wait armed before stop is one of
+// at most maxRetryAfter, which stop's move fires. A wait asked for after stop, between the run's
+// Now and its After or in a run that reads its start after stop, moves fake toward the end of the
+// run's budget, so a run whose broker answers 503 every time still ends after a finite number of
+// tries. mu holds stop's move and an After apart, so no wait is armed on fake after that move.
+type podRunClock struct {
+	fake    *clocktest.Fake
+	mu      sync.Mutex
+	stopped bool
+}
+
+func (c *podRunClock) Now() time.Time { return c.fake.Now() }
+
+func (c *podRunClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.stopped {
+		return c.fake.After(d)
+	}
+	c.fake.Advance(d)
+	passed := make(chan time.Time, 1)
+	passed <- c.fake.Now()
+	return passed
+}
+
+// stop makes every later wait pass at once, and fires every wait armed before it.
+func (c *podRunClock) stop() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stopped = true
+	c.fake.Advance(maxRetryAfter)
+}
+
+// podRun is one enrolPod run startEnrolPod started: done closes once it has returned, and code,
+// stdout and stderr are its exit code and output, each read only once done has closed.
+type podRun struct {
+	clock          *podRunClock
+	done           chan struct{}
+	code           int
+	stdout, stderr bytes.Buffer
+}
+
+// startEnrolPod starts enrolPod for service, tokenFile and out on a goroutine of its own, waiting
+// on fake through a podRunClock, and registers, beside the start, the cleanup that stops that
+// clock and waits for the run to return. A caller starts it after every fixture the run reads
+// (the environment, the directories, the broker and an http.DefaultTransport it replaced), so the
+// cleanup runs before each of theirs; its bare receive is never cut short, as a testwait wait past
+// its give-up would be, so none of them is undone while the run is live, on a failure as on a pass.
+func startEnrolPod(t *testing.T, fake *clocktest.Fake, service, tokenFile, out string) *podRun {
+	t.Helper()
+	r := &podRun{clock: &podRunClock{fake: fake}, done: make(chan struct{})}
+	base := brokerBaseURL()
+	go func() {
+		defer close(r.done)
+		r.code = enrolPod(r.clock, service, tokenFile, out, podProjects{}, base, "agent-secrets enroll", &r.stdout, &r.stderr)
+	}()
+	t.Cleanup(func() {
+		r.clock.stop()
+		<-r.done
+	})
+	return r
 }

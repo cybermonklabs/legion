@@ -105,18 +105,16 @@ func TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter(t *testi
 	t.Cleanup(func() { http.DefaultTransport = base })
 
 	rig.FailPodKeys(http.StatusServiceUnavailable)
-	var stdout, stderr strings.Builder
-	exited := make(chan int, 1)
-	go func() {
-		exited <- enrolPod(fake, "legion-daemon", tokenFile, out, podProjects{}, brokerBaseURL(), "agent-secrets enroll", &stdout, &stderr)
-	}()
+	// startEnrolPod registers its stop-and-join after the http.DefaultTransport restore above, so
+	// the run has returned before the recorder is taken away, on a failure as on a pass.
+	enrol := startEnrolPod(t, fake, "legion-daemon", tokenFile, out)
 	// As enrolPodOnFakeClock does, wait for an arm or an exit before moving the fake. This
 	// row keeps legion-daemon, not that driver's stand-in broker's k8s-session service.
 	for i := range 2 {
 		until := testwait.Until(t, "the broker's Retry-After wait to arm on the pod clock", func() (time.Time, bool) {
 			select {
-			case code := <-exited:
-				t.Fatalf("enroll --pod exited %d before Retry-After wait %d, stderr %q", code, i+1, stderr.String())
+			case <-enrol.done:
+				t.Fatalf("enroll --pod exited %d before Retry-After wait %d, stderr %q", enrol.code, i+1, enrol.stderr.String())
 			default:
 			}
 			armed := fake.Armed()
@@ -130,8 +128,9 @@ func TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter(t *testi
 		}
 		fake.Set(until)
 	}
-	if code := testwait.Receive(t, "enroll --pod to complete after both broker Retry-After waits", exited); code != 0 {
-		t.Fatalf("enroll --pod through an unreadable key set = exit %d, stderr %q; want it to wait the outage out and enrol", code, stderr.String())
+	testwait.Receive(t, "enroll --pod to complete after both broker Retry-After waits", enrol.done)
+	if enrol.code != 0 {
+		t.Fatalf("enroll --pod through an unreadable key set = exit %d, stderr %q; want it to wait the outage out and enrol", enrol.code, enrol.stderr.String())
 	}
 
 	mu.Lock()
@@ -149,7 +148,7 @@ func TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter(t *testi
 			t.Fatalf("token login %d left %s after the preceding 503 advertised Retry-After: %s, want no sooner than %s on the fake clock", i+2, gap, each.retryAfter, wait)
 		}
 	}
-	id := strings.TrimSpace(stdout.String())
+	id := strings.TrimSpace(enrol.stdout.String())
 	var thumbprint string
 	if err := rig.Store.Pool.QueryRow(context.Background(), `select thumbprint from enrollments where id=$1 and revoked_at is null`, id).
 		Scan(&thumbprint); err != nil {

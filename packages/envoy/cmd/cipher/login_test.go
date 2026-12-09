@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -277,7 +278,10 @@ func forceMetadataMachine(t *testing.T) {
 	gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
 }
 
-// selectMetadataIdentity sets the machine identity and its audience without starting a server.
+// selectMetadataIdentity sets the machine identity and its audience without starting a server. A
+// caller that starts no metadata server still points GCE_METADATA_HOST at an address of the
+// test's own, such as testport.Refused(t), so a regression that asks the metadata server reaches
+// no real one.
 func selectMetadataIdentity(t *testing.T) {
 	t.Helper()
 	t.Setenv(cipherclient.IdentityVar, cipherclient.IdentityMetadata)
@@ -525,7 +529,10 @@ func loginIssuerWithKey(t *testing.T, person string, key *oidctest.Key) *oidctes
 	return issuer
 }
 
-// loginClient configures the device client without starting an issuer a refusal never reaches.
+// loginClient configures the device client without starting an issuer a refusal never reaches. A
+// caller that starts no issuer still points SignInIssuerVar at an address of the test's own, such
+// as testport.Refused(t), so a regression that asks the issuer reaches no real one, Google's
+// default among them.
 func loginClient(t *testing.T) (string, string) {
 	t.Helper()
 	const deviceStem = "example-device-"
@@ -718,6 +725,7 @@ func TestLoginFindsTheMachineWithNoSetting(t *testing.T) {
 				issuer = loginIssuer(t, "ada@example.com")
 			} else {
 				loginClient(t)
+				t.Setenv(cipherclient.SignInIssuerVar, "http://"+testport.Refused(t))
 			}
 			metadata := gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
 
@@ -889,6 +897,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 				forceMetadataMachine(t)
 			} else {
 				selectMetadataIdentity(t)
+				t.Setenv("GCE_METADATA_HOST", testport.Refused(t))
 			}
 			issuer := loginIssuerWithKey(t, person, signingKey)
 

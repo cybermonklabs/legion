@@ -69,7 +69,6 @@ go_test_part(
         anchored(["TestEachStoreStaysInItsPackage"]),
     ],
     data = [
-        "//:go_work",
         "//packages/envoy:tree",
     ],
 )

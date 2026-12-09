@@ -11,7 +11,8 @@ import (
 )
 
 // The boundary checks must see direct production imports, not a dependency graph, test imports,
-// another module's packages or files the default build would leave out.
+// another module's packages or files the default build would leave out. A package under
+// node_modules is one `go list ./...` lists, so it is read too.
 func TestModuleImportsReadsOnlyTheDefaultNonTestBuild(t *testing.T) {
 	t.Parallel()
 	const module = "example.com/boundary"
@@ -36,9 +37,10 @@ func TestModuleImportsReadsOnlyTheDefaultNonTestBuild(t *testing.T) {
 	write("plain/cgo.go", "package plain\nimport \"C\"\n")
 	write("clean/a.go", "package clean\n")
 	write("testonly/a_test.go", "package testonly\nimport _ \"example.com/test-only\"\n")
-	for _, dir := range []string{"testdata", ".hidden", "_ignored", "vendor", "node_modules", "nested"} {
+	for _, dir := range []string{"testdata", ".hidden", "_ignored", "vendor", "nested"} {
 		write(dir+"/a.go", "package ignored\nimport _ \"example.com/ignored\"\n")
 	}
+	write("node_modules/child/a.go", "package child\nimport _ \"example.com/node-modules\"\n")
 	write("nested/go.mod", "module example.com/nested\n")
 	write("nested/deeper/a.go", "package deeper\nimport _ \"example.com/ignored\"\n")
 	imports := []string{"example.com/direct", "strings"}
@@ -52,6 +54,7 @@ func TestModuleImportsReadsOnlyTheDefaultNonTestBuild(t *testing.T) {
 	want := []PackageImports{
 		{ImportPath: module, Imports: []string{"example.com/direct"}},
 		{ImportPath: module + "/clean", Imports: []string{}},
+		{ImportPath: module + "/node_modules/child", Imports: []string{"example.com/node-modules"}},
 		{ImportPath: module + "/plain", Imports: imports},
 	}
 	if !slices.EqualFunc(got, want, func(a, b PackageImports) bool {

@@ -19,7 +19,8 @@ type PackageImports struct {
 
 // ModuleImports enumerates the default build's non-test imports without loading dependencies.
 // root must be the root of modulePath, not a directory below it. Like Go's ./... walk, it leaves
-// out nested modules, vendor, node_modules, testdata and dot- or underscore-prefixed directories.
+// out nested modules, vendor, testdata and dot- or underscore-prefixed directories, and reads a
+// package under node_modules as that walk lists it.
 func ModuleImports(root, modulePath string) ([]PackageImports, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -62,7 +63,7 @@ func ModuleImports(root, modulePath string) ([]PackageImports, error) {
 		}
 		if dir != root {
 			name := entry.Name()
-			if name == "node_modules" || name == "vendor" || name == "testdata" ||
+			if name == "vendor" || name == "testdata" ||
 				strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
 				return filepath.SkipDir
 			}
