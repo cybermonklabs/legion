@@ -1,0 +1,93 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestStagingUsesAttemptOne(t *testing.T) {
+	r := readFixture[stagingRecord](t, "staging", "drill-pass")
+	r.Run.Attempt = 2
+	out := checkStaging(&r, options{})
+	if len(out.failures) == 0 && len(out.unknown) == 0 {
+		t.Fatal("a re-run attempt passed as staging evidence")
+	}
+}
+
+func TestGoalUnknownForAnEmptyFailedInputKey(t *testing.T) {
+	r := readFixture[goalRecord](t, "goal", "known-failure")
+	r.Landed[0].Evidence.FailedTargets["31"].Targets[0].FailedInputKeys = []string{""}
+	out := checkGoal(&r, options{})
+	if len(out.unknown) == 0 {
+		t.Fatalf("empty input key is not UNKNOWN: %+v", out)
+	}
+}
+
+func TestMainRecordArchiveHasExactlyItsContractFile(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		z := zip.NewWriter(w)
+		for _, name := range []string{"main-record.json", "other.json"} {
+			f, _ := z.Create(name)
+			fmt.Fprint(f, `{}`)
+		}
+		z.Close()
+	}))
+	defer server.Close()
+	c := apiClient{http: server.Client(), github: server.URL}
+	if _, err := c.artifactFile(t.Context(), "acme/widgets", artifact{ID: 1, Name: "main-record"}, "main-record.json"); err == nil {
+		t.Fatal("record archive with an extra file was accepted")
+	}
+}
+
+func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
+	for _, sub := range []string{"staging", "writer", "required-set"} {
+		t.Run(sub, func(t *testing.T) {
+			fixture := readFixture[stagingRecord](t, "staging", "drill-pass")
+			writer := readFixture[writerRecord](t, "writer", "day-pass")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.Contains(r.URL.Path, "/rulesets/"):
+					if sub == "required-set" {
+						fmt.Fprint(w, `{}`)
+					} else {
+						json.NewEncoder(w).Encode(writer.Ruleset)
+					}
+				case strings.HasSuffix(r.URL.Path, "/attempts/1/jobs"):
+					fmt.Fprint(w, `{"jobs":[]}`)
+				case strings.HasSuffix(r.URL.Path, "/attempts/1"):
+					json.NewEncoder(w).Encode(fixture.Run)
+				case r.URL.Path == "/search/issues":
+					fmt.Fprint(w, `{"total_count":1,"items":[{"number":1}]}`)
+				case r.URL.Path == "/api/v2/merge-bot/journal":
+					fmt.Fprint(w, `{"entries":[]}`)
+				case r.URL.Path == "/api/v2/merge-bot/shadow":
+					fmt.Fprint(w, `{"queue_reads":[]}`)
+				case r.URL.Path == "/graphql":
+					fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}}`)
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			t.Setenv("DISPATCH_URL", server.URL)
+			args := []string{sub, "--repo", "acme/widgets", "--github-api", server.URL}
+			if sub == "staging" {
+				args = append(args, "--run", "101", "--sha", fixture.ExpectedSHA)
+			}
+			if sub == "writer" {
+				args = append(args, "--day", "2026-12-09")
+			}
+			var stdout, stderr bytes.Buffer
+			if code := run(t.Context(), args, &stdout, &stderr); code != 3 || strings.Contains(stdout.String(), "PASS") {
+				t.Fatalf("exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+			}
+		})
+	}
+}

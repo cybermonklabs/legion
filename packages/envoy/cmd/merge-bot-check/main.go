@@ -1,0 +1,211 @@
+// Command merge-bot-check checks staging runs, GitHub merge groups, required
+// checks, queue writers and landing goals. Each command reads live API facts or
+// --from-file JSON. --record keeps those same facts for a reproducible check.
+//
+// Exit 0 means PASS, 1 means FAIL, 2 means invalid arguments, and 3 means UNKNOWN.
+// An unreadable input or an empty enumeration is UNKNOWN, never a pass.
+// staging, required-set, writer and goal only read. github-groups creates pull
+// requests and check runs, and enters the queue, only in an explicitly named
+// scratch repository. It refuses cybermonklabs/legion.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/signal"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type options struct {
+	repo, fromFile, record, githubAPI, day, from, sha string
+	run                                               int64
+	entries, days                                     int
+	lastGroupDiffers                                  bool
+}
+
+type result struct{ failures, unknown []string }
+
+func (r *result) fail(format string, args ...any) {
+	r.failures = append(r.failures, fmt.Sprintf(format, args...))
+}
+func (r *result) unread(format string, args ...any) {
+	r.unknown = append(r.unknown, fmt.Sprintf(format, args...))
+}
+
+type subcommand struct {
+	name      string
+	newRecord func() any
+	collect   func(context.Context, *apiClient, options, any) error
+	check     func(any, options) result
+}
+
+var subcommands = []subcommand{
+	{"required-set", func() any { return new(requiredSetRecord) }, collectRequiredSet, checkRequiredSet},
+	{"staging", func() any { return new(stagingRecord) }, collectStaging, checkStaging},
+	{"github-groups", func() any { return new(githubGroupsRecord) }, collectGithubGroups, checkGithubGroups},
+	{"writer", func() any { return new(writerRecord) }, collectWriter, checkWriter},
+	{"goal", func() any { return new(goalRecord) }, collectGoal, checkGoal},
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "usage: merge-bot-check <staging|github-groups|required-set|writer|goal> [flags]")
+		return 2
+	}
+	var command *subcommand
+	for i := range subcommands {
+		if subcommands[i].name == args[0] {
+			command = &subcommands[i]
+			break
+		}
+	}
+	if command == nil {
+		fmt.Fprintf(stderr, "unknown subcommand %q\n", args[0])
+		return 2
+	}
+	fs := flag.NewFlagSet(command.name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var o options
+	fs.StringVar(&o.repo, "repo", "cybermonklabs/legion", "GitHub owner/repository")
+	fs.StringVar(&o.fromFile, "from-file", "", "read recorded JSON instead of live APIs")
+	fs.StringVar(&o.record, "record", "", "write the input JSON, including inputs that fail")
+	fs.StringVar(&o.githubAPI, "github-api", "https://api.github.com", "GitHub REST API base URL")
+	switch command.name {
+	case "staging":
+		fs.Int64Var(&o.run, "run", 0, "staging workflow run id")
+		fs.StringVar(&o.sha, "sha", "", "expected staging commit SHA")
+	case "github-groups":
+		fs.IntVar(&o.entries, "entries", 10, "number of one-file pull requests")
+		fs.BoolVar(&o.lastGroupDiffers, "last-group-differs", false, "make the final group differ from the tested tree")
+	case "writer":
+		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
+	case "goal":
+		fs.StringVar(&o.from, "from", "", "first UTC date, YYYY-MM-DD")
+		fs.IntVar(&o.days, "days", 7, "number of days")
+	}
+	if err := fs.Parse(args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintf(stderr, "unexpected argument %q\n", fs.Arg(0))
+		return 2
+	}
+	if !regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`).MatchString(o.repo) {
+		fmt.Fprintln(stderr, "--repo must name owner/repository")
+		return 2
+	}
+	if o.entries < 0 || o.entries > 50 || (command.name == "github-groups" && o.entries == 0) {
+		fmt.Fprintln(stderr, "--entries must be from 1 through 50")
+		return 2
+	}
+	if command.name == "goal" && o.days < 1 {
+		fmt.Fprintln(stderr, "--days must be positive")
+		return 2
+	}
+	if o.fromFile == "" {
+		if command.name == "staging" && o.run <= 0 {
+			fmt.Fprintln(stderr, "--run is required")
+			return 2
+		}
+		for flagName, value := range map[string]string{"day": o.day, "from": o.from} {
+			if (command.name == "writer" && flagName == "day") || (command.name == "goal" && flagName == "from") {
+				if _, err := time.Parse(time.DateOnly, value); err != nil {
+					fmt.Fprintf(stderr, "--%s must be YYYY-MM-DD\n", flagName)
+					return 2
+				}
+			}
+		}
+		if command.name == "github-groups" && (strings.EqualFold(o.repo, "cybermonklabs/legion") || !explicitFlag(args[1:], "repo")) {
+			fmt.Fprintln(stderr, "github-groups requires --repo naming a scratch repository, not cybermonklabs/legion")
+			return 2
+		}
+	}
+	data := command.newRecord()
+	var collection struct {
+		ReadError string `json:"read_error,omitempty"`
+	}
+	if o.fromFile != "" {
+		b, err := os.ReadFile(o.fromFile)
+		if err == nil {
+			err = json.Unmarshal(b, data)
+			if err == nil {
+				err = json.Unmarshal(b, &collection)
+			}
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "UNKNOWN: cannot read recorded input: %v\n", err)
+			return 3
+		}
+	} else {
+		client := &apiClient{http: &http.Client{Timeout: 2 * time.Minute}, github: strings.TrimRight(o.githubAPI, "/"), githubToken: os.Getenv("GH_TOKEN"), dispatch: strings.TrimRight(os.Getenv("DISPATCH_URL"), "/"), dispatchToken: os.Getenv("DISPATCH_TOKEN")}
+		if err := command.collect(ctx, client, o, data); err != nil {
+			collection.ReadError = err.Error()
+		}
+	}
+	if o.record != "" {
+		b, err := json.MarshalIndent(data, "", "  ")
+		if err == nil && collection.ReadError != "" {
+			var fields map[string]json.RawMessage
+			err = json.Unmarshal(b, &fields)
+			if err == nil {
+				fields["read_error"], err = json.Marshal(collection.ReadError)
+			}
+			if err == nil {
+				b, err = json.MarshalIndent(fields, "", "  ")
+			}
+		}
+		if err == nil {
+			err = os.WriteFile(o.record, append(b, '\n'), 0600)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "UNKNOWN: cannot write recording: %v\n", err)
+			return 3
+		}
+	}
+	if collection.ReadError != "" {
+		fmt.Fprintln(stderr, "UNKNOWN: "+collection.ReadError)
+		return 3
+	}
+	r := command.check(data, o)
+	for _, failure := range r.failures {
+		fmt.Fprintln(stderr, "FAIL: "+failure)
+	}
+	for _, unknown := range r.unknown {
+		fmt.Fprintln(stderr, "UNKNOWN: "+unknown)
+	}
+	if len(r.unknown) > 0 {
+		return 3
+	}
+	if len(r.failures) > 0 {
+		return 1
+	}
+	fmt.Fprintln(stdout, "PASS: "+command.name)
+	return 0
+}
+
+func explicitFlag(args []string, name string) bool {
+	for _, arg := range args {
+		if arg == "--"+name || strings.HasPrefix(arg, "--"+name+"=") {
+			return true
+		}
+	}
+	return false
+}
