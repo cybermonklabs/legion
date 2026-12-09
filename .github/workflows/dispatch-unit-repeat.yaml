@@ -166,9 +166,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
-      # surface-lists.test.ts reads the generated contract's bytes in both web lanes.
+      # The web lanes read the generated API types; the harness lane reads the assembled document.
       - name: Generate Dispatch API types
-        if: matrix.lane != 'harness'
         run: bun packages/contracts/scripts/gen-api.ts
       # As ci-job-dispatch-ui.yaml's step of this name, for its reason:
       # e2e/__tests__/outside-path-reach-input.test.ts runs the path-reach driver under zsh, and

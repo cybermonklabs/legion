@@ -10,11 +10,15 @@ name: CI job plugin-pack
 # the nearest pair: both run named tests of packages/daemon's internal/daemon on the real Oh My
 # Pi, off the same go-daemon cache family.
 #
-# The split is for the filters. Each job's filter names this file beside ci.yaml. So a change to
-# these steps selects these two jobs alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs these two jobs whole, and envoy-go-build, ci-filters and
+# test run the targets that read every workflow file (//:github_workflows); a change to ci.yaml
+# runs every job whole. A slow suite the lane terms hold back on a pull request, test among
+# them, runs there only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # What the plugin-pack job runs is the three tests of internal/daemon that
-# .github/scripts/ci_job_reads.py's PLUGIN_PACK_TESTS names. A fourth test of that package
+# packages/daemon/internal/daemon/test_groups.bzl's PLUGIN_PACK names. A fourth test of that package
 # loading a plugin on the real Oh My Pi stays in daemon-go
 # (TestThePromptReferenceProbeOnTheRealOhMyPi). TestTheRealPluginsOnTheRealOhMyPi packs
 # packages/pi-envoy and packages/pi-legion with `bun pm pack`. Each pack runs that package's
@@ -24,15 +28,14 @@ name: CI job plugin-pack
 # release lays them out. That layout is packages/pi-legion/agents copied and each plugin's
 # partition of skills/ staged with scripts/pi-plugin-prepack.sh itself.
 # TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName probes a plugin it writes
-# itself. They were tests of .github/workflows/ci-job-daemon-go.yaml's race step, which skips them
-# by name now: their reads are the whole reason that job's filter named the lockfile and skills/,
-# and a change to either then ran the daemon's entire Go suite, 1,083 s of tests that could not
-# see it (dispatch://INFRA-1413). With the tests here, a change to bun.lock or to one skill runs
-# them and no other daemon Go test.
+# itself. The race step of .github/workflows/ci-job-daemon-go.yaml skips them by name (daemon_test's
+# -test.skip): their Bazel target declares bun.lock and skills/, so a change to either runs the
+# plugin-pack tests and step-models-chain's, whose target holds the same data, and no other test
+# of internal/daemon.
 #
-# The tests' names are written in .github/scripts/ci_job_reads.py (PLUGIN_PACK_TESTS), which
-# builds this step's `-run` and the race step's `-skip` from the one list and holds each step's
-# whole script to the text it builds, so the two cannot come to name different tests.
+# The tests' names are written once, in packages/daemon/internal/daemon/test_groups.bzl
+# (PLUGIN_PACK): the plugin-pack part runs them by its -test.run and the package's other targets
+# skip them, so the two cannot come to name different tests (.github/scripts/go_name_lists.py).
 #
 # Everything the plugin-pack job holds is what those tests need:
 #   * Bun and a frozen install. `bun pm pack` is the pack test's first act. Each prepack builds
@@ -88,6 +91,10 @@ jobs:
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: plugin-pack/plugin-pack
+      BAZEL_TARGETS: >-
+        //packages/daemon/internal/daemon:daemon_plugin_pack_test
+        //.github/ci/jobs:plugin-pack_steps
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -109,8 +116,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
 
       # go-daemon, shared with typecheck, daemon-go, step-models-chain and pi-legion: this step
       # compiles internal/daemon's test binary, with no race detector, on the dependencies that
@@ -129,21 +134,22 @@ jobs:
       # it (.github/actions/install-omp).
       - uses: ./.github/actions/install-omp
 
-      # The three tests, by name. .github/scripts/ci_job_reads.py builds this text and the
-      # daemon-go race step's `-skip` from PLUGIN_PACK_TESTS and holds both steps to what it
-      # builds.
-      - name: Pack the plugin releases and run the prompt probes on the real Oh My Pi
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/plugin-pack.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 15m -run '^(TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$' ./internal/daemon/
-        working-directory: packages/daemon
-
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          check-run-id: ${{ job.check_run_id }}
+          job: plugin-pack
+          export-go-env: 'true'
 
+      # The three tests, by name, in //packages/daemon/internal/daemon:daemon_plugin_pack_test
+      # (held current by .github/scripts/go_name_lists.py). --test_env=HOME keeps Oh My Pi's and
+      # Bun's caches where the test reads them.
+      - name: Pack the plugin releases and run the prompt probes on the real Oh My Pi
+        uses: ./.github/actions/bazel-test
+        with:
+          job: plugin-pack
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: plugin-pack
+          flags: --test_timeout=900 --test_env=HOME
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -169,9 +175,9 @@ jobs:
   #     test starts, and a step checks it, as every lane that starts one checks its own.
   #
   # The step runs the daemon's e2e tag, which no other job of ci.yaml runs, and selects with
-  # -run. So internal/daemon's untagged tests run in "Test the concurrent packages under the race
+  # -run. So internal/daemon's untagged tests run in "Test internal/daemon under the race
   # detector", the step of the daemon-go-race-legs matrix, whose legs ci-ok reads through ci.yaml's
-  # daemon-go (the TAG_RUNS entry of .github/ci-gates/step-models-chain.py)
+  # daemon-go
   # (.github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own).
   step-models-chain:
     if: inputs.job == 'step-models-chain'
@@ -211,6 +217,10 @@ jobs:
       # clean up. Its image (testcontainers/ryuk, on Docker Hub) would be one more registry pull a
       # test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
+      BAZEL_UNIT: step-models-chain/step-models-chain
+      BAZEL_TARGETS: >-
+        //packages/daemon/internal/daemon:daemon_step_models_chain_test
+        //.github/ci/jobs:step-models-chain_steps
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -284,15 +294,24 @@ jobs:
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
 
-      # The two tests, by name. .github/scripts/ci_job_reads.py builds this text from
-      # STEP_MODELS_CHAIN_TESTS and holds the step to what it builds.
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: step-models-chain
+          export-go-env: 'true'
+
+      # The two e2e-tagged tests of internal/daemon in
+      # //packages/daemon/internal/daemon:daemon_step_models_chain_test.
       - name: Run the step-models chain on the real harnesses
-        run: go test -tags e2e -count=1 -timeout 40m -v -run '^(TestStepModelsLive|TestTheStandInGivesEachResponseItsOwnID)$' ./internal/daemon/
-        working-directory: packages/daemon
         env:
           LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log
           LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
-
+        uses: ./.github/actions/bazel-test
+        with:
+          job: step-models-chain
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: step-models-chain
+          flags: --config=e2e --test_timeout=2400 --test_env=HOME --test_env=TESTCONTAINERS_RYUK_DISABLED --test_env=LEGION_E2E_DAEMON_LOG --test_env=LEGION_E2E_STEP_MODELS_EVIDENCE
       # The chain writes passed.txt as its last act, and only where it has neither failed nor
       # skipped. So a run whose test skipped, or whose -run matched nothing, fails here rather
       # than reporting a green job that proved nothing.

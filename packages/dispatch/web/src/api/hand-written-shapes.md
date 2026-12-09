@@ -1,12 +1,13 @@
 # The shapes under `web/src/api` and `e2e` that are still written by hand
 
 The Dispatch HTTP API's request and response shapes are generated: `envoy-dispatch openapi`
-reflects the Go route table and the Go types each row takes and answers into
-`packages/contracts/schemas/dispatch-openapi.json`. The default developer root postinstall renders
-that into `packages/contracts/src/dispatch-api.generated.ts`; CI's `--ignore-scripts` installs
-use explicit producers before typechecks. `bun run gen:api` in packages/contracts refreshes it
-for a direct `tsc` run or an editor. `@legion/contracts` re-exports it with `export type *`, so
-bundles and Bun execution do not load the module (dispatch://INFRA-1406).
+reflects the Go route table and the Go types each row takes and answers into one committed file
+per path and component under `packages/contracts/schemas/dispatch-openapi/`.
+The default developer root postinstall assembles the ignored document and renders
+`packages/contracts/src/dispatch-api.generated.ts`; CI's `--ignore-scripts` installs use explicit
+producers before typechecks. `bun run gen:api` in packages/contracts refreshes it for a direct
+`tsc` run or an editor. `@legion/contracts` re-exports it with `export type *`, so bundles and
+Bun execution do not load the module.
 
 So a request or response shape written by hand here is a finding. This file is the list of what
 is left and why each one is not a shape of that kind, so a reader checks the grep's answer rather
