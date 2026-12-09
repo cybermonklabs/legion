@@ -17,10 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // The projects of the rows: PRIV, whose key the bucket holds; PUB, which no key names; NEW, whose

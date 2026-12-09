@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -84,7 +85,9 @@ func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 				// ends the call however long a loaded machine takes to end it.
 				window = 150 * time.Millisecond
 			}
-			s := &server{deps: Deps{Envoy: envoy.New(url, envoy.WithTimeout(window))}}
+			// Dispatch presents an identity of its own, as a deployment does: without one it refuses
+			// every send (envoy.ErrNoListenerIdentity). The stand-in listener checks no bearer.
+			s := &server{deps: Deps{Envoy: envoy.New(url, envoy.WithTimeout(window), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, url)))}}
 			ctx, cancel := context.WithCancel(context.Background())
 			answered, returned := make(chan sendOutcome, 1), make(chan struct{})
 			// Registered after the listener's Close, so it runs before it: the call's context ends,
@@ -97,7 +100,7 @@ func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 			go func() {
 				defer close(returned)
 				answered <- s.sendResolvedDelivery(
-					ctx, tc.target, "session:s1", "body", "m1:steer", nil, contracts.ExpectsReplyOptional, outboundFrame{}, false, "")
+					ctx, tc.target, "session:s1", "body", "m1:steer", nil, contracts.ExpectsReplyOptional, outboundFrame{}, false, "", deliverymask.Limits{})
 			}()
 			outcome := testwait.Receive(t, "sendResolvedDelivery to answer", answered)
 			if (outcome.envelopeID != nil) != tc.wantEnvelope || outcome.duplicate != tc.wantDup ||
@@ -127,9 +130,9 @@ func TestASendTheListenerCouldNotConfirmStoredIsRecordedAsPossiblyDelivered(t *t
 		t.Cleanup(listener.Close)
 		// A window past the run (pastTheRun): the listener answers at once, and a loaded machine
 		// that carries that answer slowly must not turn it into a receipt timeout.
-		s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(pastTheRun))}}
+		s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(pastTheRun), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
 		return s.sendResolvedDelivery(
-			context.Background(), live, "session:s1", "body", "m1:steer", nil, contracts.ExpectsReplyOptional, outboundFrame{}, false, "")
+			context.Background(), live, "session:s1", "body", "m1:steer", nil, contracts.ExpectsReplyOptional, outboundFrame{}, false, "", deliverymask.Limits{})
 	}
 	maybe := send(`{"code":"maybe_stored","error":"envoy: the message bus did not answer: publish unacknowledged"}`)
 	if maybe.failure != storeUnconfirmedText || maybe.failure == receiptTimeoutText || maybe.envelopeID != nil {
@@ -173,9 +176,9 @@ func TestASendTheListenerAnsweredWithAnOutageIsTriedAgain(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer listener.Close()
-			s := &server{deps: Deps{Envoy: envoy.New(listener.URL)}}
+			s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
 			outcome := s.sendResolvedDelivery(
-				context.Background(), live, "session:s1", "body", "m1:steer", nil, contracts.ExpectsReplyOptional, outboundFrame{}, false, "")
+				context.Background(), live, "session:s1", "body", "m1:steer", nil, contracts.ExpectsReplyOptional, outboundFrame{}, false, "", deliverymask.Limits{})
 			if outcome.failure == "" || outcome.envelopeID != nil {
 				t.Fatalf("a send the listener answered %d = %+v, want a failure and no envelope", tc.status, outcome)
 			}

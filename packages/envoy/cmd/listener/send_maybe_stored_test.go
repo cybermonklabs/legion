@@ -68,7 +68,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		}
 		relay.arm(contracts.LegacyAgentSubject(target)+" ", 1)
 		deadline := fake.Now().Add(sendRequestBudget)
-		status, body, err := sendThroughDispatch(t, sendHandler(state, logging.New("test")), target, func() {
+		status, body, err := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
 			fake.AwaitArmedAt(t, "the send request budget", deadline)
 			if err := testwait.Receive(t, "the target's plug-in to answer the connection probe", probed); err != nil {
 				t.Fatalf("answer %s's connection probe: %v", target, err)
@@ -98,7 +98,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 			return status, status == natsgo.RECONNECTING
 		})
 		started := fake.Now()
-		status, body, err := sendThroughDispatch(t, sendHandler(state, logging.New("test")), target, func() {
+		status, body, err := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
 			deadline := started.Add(sendRequestBudget)
 			fake.AwaitArmedAt(t, "the send request budget", deadline)
 			armed := fake.AwaitArmed(t, "the route budget and publish acknowledgement bound during reconnect", 2)
@@ -117,11 +117,13 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 	})
 }
 
-// sendThroughDispatch sends one message to target with Dispatch's own client through mux, the
-// listener's routes, and returns the route's status and body as the client met them, and the
-// client's error. drive advances the listener while the client's own clock stays still.
-func sendThroughDispatch(t *testing.T, mux http.Handler, target string, drive func()) (int, string, error) {
+// sendThroughDispatch sends one message to target with Dispatch's own client through mux, d's
+// routes, behind the API auth of a listener that names Dispatch's principal, on Dispatch's own
+// identity (dispatchsListener), and returns the route's status and body as the client met them,
+// and the client's error. drive advances the listener while the client's own clock stays still.
+func sendThroughDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target string, drive func()) (int, string, error) {
 	t.Helper()
+	routes, tokenFile := dispatchsListener(t, d, mux)
 	type answer struct {
 		status int
 		body   string
@@ -129,7 +131,7 @@ func sendThroughDispatch(t *testing.T, mux http.Handler, target string, drive fu
 	answered := make(chan answer, 1)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		recorder := httptest.NewRecorder()
-		mux.ServeHTTP(recorder, r)
+		routes.ServeHTTP(recorder, r)
 		answered <- answer{recorder.Code, recorder.Body.String()}
 		for key, values := range recorder.Header() {
 			w.Header()[key] = values
@@ -142,7 +144,7 @@ func sendThroughDispatch(t *testing.T, mux http.Handler, target string, drive fu
 	})
 	clientDone := make(chan error, 1)
 	go func() {
-		_, err := dispatchenvoy.New(listener.URL, dispatchenvoy.WithClock(clocktest.Held())).Send(t.Context(), dispatchenvoy.SendInput{
+		_, err := dispatchenvoy.New(listener.URL, dispatchenvoy.WithClock(clocktest.Held()), dispatchenvoy.WithAccountTokenFile(tokenFile)).Send(t.Context(), dispatchenvoy.SendInput{
 			TargetSession: target, Message: "may be stored", Payload: json.RawMessage(`{}`), IdempotencyKey: "maybe-stored-" + target,
 		})
 		clientDone <- err
@@ -160,9 +162,9 @@ func sendThroughDispatch(t *testing.T, mux http.Handler, target string, drive fu
 // the stream refused as in process under an earlier publish until its request ended, which
 // publishHeld publishes again past each refusal (publishPastInProcess), since the stream may store
 // that earlier publish yet, and one whose resend the stream answered a duplicate
-// (bus.StoredAck.Resent) whose copy could not be read back: that copy may be this request's own,
-// stored by the first send. The controls are a full stream that sent nothing, a keep that stored
-// nothing, and a first send's duplicate whose copy could not be read, which carry no code.
+// (contracts.StoredAck.Resent) whose copy could not be read back: that copy may be this request's
+// own, stored by the first send. The controls are a full stream that sent nothing, a keep that
+// stored nothing, and a first send's duplicate whose copy could not be read, which carry no code.
 func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T) {
 	t.Parallel()
 	unacknowledged := fmt.Errorf("%w: %w", bus.ErrUnacknowledged, errors.New("nats: connection closed"))
@@ -177,12 +179,12 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			sends := 0
-			_, err = publishHeld(ctx, nil, func(context.Context, string, contracts.Envelope) (bus.StoredAck, error) {
+			_, err = publishHeld(ctx, nil, func(context.Context, string, contracts.Envelope) (contracts.StoredAck, error) {
 				sends++
 				if sends == 2 {
 					cancel()
 				}
-				return bus.StoredAck{}, inProcess
+				return contracts.StoredAck{}, inProcess
 			}, item.Topic, &requestRecord{}, requestSender{}, &item)
 		})
 		return err
@@ -192,8 +194,8 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 	unread := func(resent bool) error {
 		item := contracts.MessageEnvelope(contracts.Message{Text: "resent"}, "notifications.team.resent-unread", bus.PublishDedupePrefix+uuid.NewString())
 		reader := &standInReader{stored: &bus.StoredMessage{Sequence: 8, Subject: item.Topic}}
-		_, err := publishHeld(context.Background(), reader, func(context.Context, string, contracts.Envelope) (bus.StoredAck, error) {
-			return bus.StoredAck{Sequence: 7, Duplicate: true, Resent: resent}, nil
+		_, err := publishHeld(context.Background(), reader, func(context.Context, string, contracts.Envelope) (contracts.StoredAck, error) {
+			return contracts.StoredAck{Sequence: 7, Duplicate: true, Resent: resent}, nil
 		}, item.Topic, &requestRecord{}, requestSender{}, &item)
 		return err
 	}

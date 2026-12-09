@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// The role lane forwards an envelope to its holder with StartRequestStoredTo, under
+// The role lane forwards an envelope to its holder with StartRequestStoredWithin, under
 // contracts.RoleForwardDedupePrefix and the envelope's own dedupe key, to the holder's agent
 // subject, which the stream captures, and chooses the forward's MsgId from the envelope before the
 // prefix is added (roleForward.msgID). A forward of an envelope whose key names its event -
@@ -61,15 +61,15 @@ func TestARoleForwardIsStoredOncePerMessageAndTwoUnderOneChosenKeyTwice(t *testi
 				t.Cleanup(cfg.attemptCache.Stop)
 				var forwardErr error
 				forwards := 0
-				cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+				cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (contracts.StoredAck, error), error) {
 					forwards++
 					wait, err := forwardThrough(subject, item, msgID, timeout)
 					if err != nil {
 						forwardErr = err
 						return nil, err
 					}
-					return func() (bus.StoredAck, error) {
-						var ack bus.StoredAck
+					return func() (contracts.StoredAck, error) {
+						var ack contracts.StoredAck
 						ack, forwardErr = wait()
 						return ack, forwardErr
 					}, nil

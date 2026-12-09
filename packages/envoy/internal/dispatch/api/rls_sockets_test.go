@@ -78,6 +78,8 @@ type socketWorldOptions struct {
 	// a row in which an access notification, and no heartbeat, must close a socket sets one longer
 	// than the row; zero keeps socketHeartbeat.
 	heartbeat time.Duration
+	// agentStream replaces the in-memory relay for a row that holds or records a session's answer.
+	agentStream agentstream.Source
 }
 
 // socketWorld is one row's server, on a listener of its own, and the issue and document of each
@@ -118,8 +120,12 @@ func newSocketWorld(t *testing.T, options socketWorldOptions) *socketWorld {
 	if options.broker {
 		broker = ciphertokentest.NewStubBroker(t)
 	}
+	source := options.agentStream
+	if source == nil {
+		source = stream
+	}
 	server := newRLSServer(t, database, rlsServerConfig{
-		streamHeartbeat: cmp.Or(options.heartbeat, socketHeartbeat), liveSocketClock: clocktest.Held(), agentStream: stream,
+		streamHeartbeat: cmp.Or(options.heartbeat, socketHeartbeat), liveSocketClock: clocktest.Held(), agentStream: source,
 		requestTracer: options.requestTracer, broker: broker,
 	})
 	url, held := serveSockets(t, server)

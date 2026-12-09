@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "member_kind": {
+      "enum": [
+        "full",
+        "limited"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "member_kind"
+  ],
+  "type": "object"
+}

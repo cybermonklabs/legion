@@ -372,7 +372,12 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // (refs.CommentsNamingNoNode, graphcensus.BlockRowsStatement, the node write of
 // refs.CommentWrite.Queue). Those columns move no row in or out of what a pass owes, and no build
 // of rule 1 has shipped with the statements before them, so the rule stays 1 and its digest is
-// re-recorded rather than raised.
+// re-recorded rather than raised. It was re-recorded again when the store's write path
+// (graphstore.QueueWrite) began reading the types of the nodes it writes (queueSupertagCheck),
+// which refs.CommentWrite.Queue now sends first, renumbering the statements after it, while its
+// node move and its append changed in whitespace alone: that read writes nothing and refuses a
+// comment write only where the store holds no live supertag row of comment, person or session,
+// rows migration 20261109051232 seeds, so it too moves no row in or out of what a pass owes.
 //
 // It was re-recorded again when main's #4883 made store.LatestEventID a scalar subquery,
 // `(select currval(...))`, which the node write of refs.CommentWrite.Queue names as each comment
@@ -382,21 +387,54 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 //
 // It was re-recorded once more when the digest came to fold each statement's whitespace and to
 // cover OwedMarkListed and the revision fence's statement, which both read store_owed_rule: no
-// statement moved a row in or out of what a pass owes.
+// statement moved a row in or out of what a pass owes. The digest recorded then on this change,
+// 2f925616f2b946b6c37e9949f50a72ff2ced0050ac34426c0b14efe0b7a0e3cb, holds that change and the
+// supertag read above together: the statements are the folded ones with that read added before
+// the node write of refs.CommentWrite.Queue, and nothing else.
 //
 // A change of words that keeps every statement's rows keeps the rule, and records its digest in
 // place of the rule's old one, with the test that proves the rows unchanged. Rule 1's digest moved
 // once so, from 127c62eb231428cab90c580dacb6d4ceda4f8137e4ac91b2924e982e7e5357ea, main's before
-// #5491, and from 62acb9e403b4ee1c6df6a6612723f37403a8eb94040d669e5d58b35946ff3954, #5491's own
-// before the hint below, whose statements also read the project columns above: the backfill's
-// block selection (graphcensus.BlockRowsStatement) wrote its version lookups `caused as
-// materialized (`, a planner hint that runs them once per batch, which changes the statement's plan
-// and not its rows (graphcensus' TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot
-// walks a seed with the word and without it, under both plan-cache modes, and holds the two to the
-// same rows). The documents a pass of rule 1 marks are the same, so a build of either text beside
-// the other reads rule 1's cursors, horizons and marks as its own rightly.
+// #5491, from 62acb9e403b4ee1c6df6a6612723f37403a8eb94040d669e5d58b35946ff3954, #5491's own
+// before the hint below, whose statements also read the project columns above, and from the
+// digest above on this change, whose statements also hold the supertag read: the backfill's block
+// selection (graphcensus.BlockRowsStatement) wrote its version lookups `caused as materialized (`,
+// a planner hint that runs them once per batch, which changes the statement's plan and not its
+// rows (graphcensus' TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot walks a
+// seed with the word and without it, under both plan-cache modes, and holds the two to the same
+// rows). The documents a pass of rule 1 marks are the same, so a build of either text beside the
+// other reads rule 1's cursors, horizons and marks as its own rightly. The digest recorded then,
+// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700, holds the word and the
+// supertag read together: the statements are the ones of the digest above with the word added,
+// which are #4173's branch's with the word,
+// c5a0294efa51da0e1fa6da286c3ec33c8020b2a7e807acd39bdb064022f72af3, with the supertag read added,
+// and nothing else.
+//
+// It moved once more when the backfill came to write nothing of a retired document:
+// its block selection (graphcensus.BlockRowsStatement), its read of a batch's rows again under the
+// owner locks (graphcensus.HeldBlockRowsStatement) and its stale mark's selection
+// (graphcensus.StaleDocumentsStatement) leave out every row of a document artifact_retirements
+// holds (RetireDocument). The filter moves only retired documents, which take no new version
+// (retiredWriteRefusal), in or out of what the three statements answer, so the documents a pass of
+// rule 1 marks that are not retired stay the same, and a mark either build writes is one the other
+// build drains the same way: a build of either text beside the other reads rule 1's cursors,
+// horizons and marks rightly. The digest moved from
+// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 to the one below,
+// 6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a: the statements of the digest
+// before with the filter (refs.DocumentRetired) added to those three, and nothing else.
+//
+// Rule 2 versions the row-name update of refs.CommentWrite.Queue: its unnest casts the batch's
+// ids to uuid inside an OFFSET 0 fence before matching comments, so the request role compares
+// bare uuid keys rather than an unfenced cast of text. The new rule isolates its cursors, horizons
+// and marks from builds of rule 1. Its statements also hold the retirement filter above: rule 2's
+// digest was 0f5134e2910dd003ac4dd61e124747b6f2e184dc19547d7a118b0a4962329cfe while its statements
+// were those of 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 with the fenced
+// update, and it is the one below now that the same statements also carry the filter
+// (refs.DocumentRetired) of the three rule 1's last move names. Rule 2 already keeps its own
+// cursors, horizons and marks, so the filter raises no rule of its own.
 var markingStatementDigests = map[int]string{
-	1: "c5a0294efa51da0e1fa6da286c3ec33c8020b2a7e807acd39bdb064022f72af3",
+	1: "6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a",
+	2: "d4589a4847b1edb8f0d6f0df808cea9b867e27b7b69b23d613c6551f81389699",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks

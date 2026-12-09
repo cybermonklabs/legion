@@ -35,11 +35,11 @@ var errStoredCopyUnread = errors.New("no stored copy read")
 // client for the send route (publishOnClient), publishOnTransport over it bound to the transport
 // the publish route decided for that route (publishOnDecided), and a function of the test's own
 // where a test stands in for an answer of the stream's, as keptRolePublish is for a keep.
-type storedPublish func(ctx context.Context, subject string, item contracts.Envelope) (bus.StoredAck, error)
+type storedPublish func(ctx context.Context, subject string, item contracts.Envelope) (contracts.StoredAck, error)
 
 // publishOnClient is the storedPublish of the send route: publishOn over client.
 func publishOnClient(client *bus.Client) storedPublish {
-	return func(ctx context.Context, subject string, item contracts.Envelope) (bus.StoredAck, error) {
+	return func(ctx context.Context, subject string, item contracts.Envelope) (contracts.StoredAck, error) {
 		return publishOn(ctx, client, subject, item)
 	}
 }
@@ -48,7 +48,7 @@ func publishOnClient(client *bus.Client) storedPublish {
 // the transport the route judged once for subject (bus.Client.PublishTakesJetStream) and counted
 // the message's recipients by (recipientCounts).
 func publishOnDecided(client *bus.Client, jetStream bool) storedPublish {
-	return func(ctx context.Context, subject string, item contracts.Envelope) (bus.StoredAck, error) {
+	return func(ctx context.Context, subject string, item contracts.Envelope) (contracts.StoredAck, error) {
 		return publishOnTransport(ctx, client, subject, item, jetStream)
 	}
 }
@@ -183,24 +183,24 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 //
 // A publish the stream stored as a new copy leaves *item as it was, and duplicate false. A
 // duplicate verdict names the copy the stream holds under the same message id, at its sequence
-// (bus.StoredAck), and *item becomes the answer of that copy as storedCopy reads it: whole for its
-// own sender (for a copy of a closing, private or unknown project, on a broker token that sees
-// the project), and for anyone else the key-taken answer or the envelope the route built
+// (contracts.StoredAck), and *item becomes the answer of that copy as storedCopy reads it: whole
+// for its own sender (for a copy of a closing, private or unknown project, on a broker token that
+// sees the project), and for anyone else the key-taken answer or the envelope the route built
 // (requestSender.answer). duplicate is whether that copy is another request's, which is when its
 // event_id is not *item's: a caller's repeat under the same idempotency_key built a new envelope,
 // with a new event_id, that no stored message carries. A verdict that answers the bus's own resend
-// after a closed connection (bus.StoredAck.Resent) can name the copy this request's first send
-// stored, which carries its own event_id: that copy is this request's, answered with no duplicate
-// as any new copy is.
+// after a closed connection (contracts.StoredAck.Resent) can name the copy this request's first
+// send stored, which carries its own event_id: that copy is this request's, answered with no
+// duplicate as any new copy is.
 //
 // A copy that cannot be read is an error wrapping errStoredCopyUnread, with *item untouched, and
 // the charge stays marked by the publish's own answer. A copy that cannot be read after the
-// publish was sent again (bus.StoredAck.Resent: the bus's resend, or publishPastInProcess's after
-// an in-process refusal of a send nothing answered) may be the one this request's first send
+// publish was sent again (contracts.StoredAck.Resent: the bus's resend, or publishPastInProcess's
+// after an in-process refusal of a send nothing answered) may be the one this request's first send
 // stored, so that error is bus.ErrUnacknowledged too (mayBeOwnUnread), and its 503 says
 // maybe_stored as every answer that may have stored the message does (mayHaveStored).
 func publishHeld(ctx context.Context, reader storedReader, publish storedPublish, subject string, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
-	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) { return publish(ctx, subject, *item) })
+	ack, err := publishPastInProcess(ctx, clock.Real(), func() (contracts.StoredAck, error) { return publish(ctx, subject, *item) })
 	record.charge.published(ack, err)
 	if err != nil || !ack.Duplicate {
 		return false, err

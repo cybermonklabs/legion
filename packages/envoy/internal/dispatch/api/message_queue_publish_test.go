@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -127,17 +126,17 @@ func publishedBy(t *testing.T, deps Deps) []contracts.Envelope {
 // failingAgentPublisher refuses every publish, as a bus the server cannot reach does.
 type failingAgentPublisher struct{ err error }
 
-func (p failingAgentPublisher) PublishStoredAck(context.Context, string, contracts.Envelope, string) (bus.StoredAck, error) {
-	return bus.StoredAck{}, p.err
+func (p failingAgentPublisher) PublishStoredAck(context.Context, string, contracts.Envelope, string) (contracts.StoredAck, error) {
+	return contracts.StoredAck{}, p.err
 }
 
 // agentPublisherFunc is a publisher whose publish of an envelope answers the function's duplicate
 // verdict and error, on whichever subject and under whichever stream id it is asked.
 type agentPublisherFunc func(context.Context, contracts.Envelope) (bool, error)
 
-func (p agentPublisherFunc) PublishStoredAck(ctx context.Context, _ string, envelope contracts.Envelope, _ string) (bus.StoredAck, error) {
+func (p agentPublisherFunc) PublishStoredAck(ctx context.Context, _ string, envelope contracts.Envelope, _ string) (contracts.StoredAck, error) {
 	duplicate, err := p(ctx, envelope)
-	return bus.StoredAck{Duplicate: duplicate}, err
+	return contracts.StoredAck{Duplicate: duplicate}, err
 }
 
 // assertQueuedEnvelope fails t unless envelope is the one a send of attempt `attempt` of message

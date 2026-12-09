@@ -1,9 +1,10 @@
 // as_of_documents_test.go holds the document routes at a cut to
 // the cases the equality harness (as_of_equality_test.go) does not write: a document read after a
 // version and an unsettled edit made after the cut, with a typed block, two blocks of one text and
-// a table; a version this build cannot read back; a document removed after the cut; a version
-// made after the cut; an approval request written before approval requests held their documents;
-// and a review whose hash the boot fill pinned with no event.
+// a table; a version this build cannot read back; a version whose row stores no markdown, no
+// bytes and no hash; a document removed after the cut; a version made after the cut; an approval
+// request written before approval requests held their documents; and a review whose hash the boot
+// fill pinned with no event.
 package api
 
 import (
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -38,13 +40,13 @@ func settleServed(t *testing.T, served *server) {
 	safeHorizon(t, served)
 }
 
-// requireRefusedAtCut fails the test unless answer is 404 with code.
-func requireRefusedAtCut(t *testing.T, what string, answer asOfAnswer, code string) {
+// requireRefusedAtCut fails the test unless answer is status with code.
+func requireRefusedAtCut(t *testing.T, what string, answer asOfAnswer, status int, code string) {
 	t.Helper()
 	var refusal refusalAnswer
 	_ = json.Unmarshal(answer.body, &refusal)
-	if answer.status != http.StatusNotFound || refusal.Code != code {
-		t.Errorf("%s answers %d %s, want 404 %s", what, answer.status, abbreviateAnswer(answer.body), code)
+	if answer.status != status || refusal.Code != code {
+		t.Errorf("%s answers %d %s, want %d %s", what, answer.status, abbreviateAnswer(answer.body), status, code)
 	}
 }
 
@@ -257,6 +259,210 @@ func TestAVersionThisBuildCannotReadIsReadAtACutAsItsBlocksAre(t *testing.T) {
 	}
 }
 
+// TestAVersionThatNamesNoTypeIsRefusedAtACut: a version whose row stores no markdown, no bytes and
+// no hash names no type, so it is no text, an empty one least of all. Where it is a document's
+// newest version at a cut, each read at that cut that reads the version's text refuses it as GET
+// …/versions/{number} refuses that version, now and at the cut: 500 FILE_MISSING where a file
+// store is configured, and where none is 503 FILE_STORE_UNAVAILABLE, the /api/v1 name of
+// apicode.FileStoreUnconfigured, since no /api/v2 route reads as_of. Those reads are the text
+// route, with and without ?blocks=true, the document's block route by slug, and the results route
+// of the issue whose Verification document it is, and no refusal names the cut. They refuse it as
+// well where an older version of the document stores markdown: no read passes over the newest
+// version for an older one. A version that stores the empty markdown reads at the cut as the empty
+// document it is, with no block and no check, and a version that stores markdown reads as that
+// markdown, with its blocks and its checks. The test writes the row of each document's newest
+// version by SQL once its uploads have settled, so no settlement reads the row it wrote.
+func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
+	t.Parallel()
+	for _, variant := range []struct {
+		name      string
+		fileStore bool
+		status    int
+		code      string
+	}{
+		{name: "with a file store", fileStore: true, status: http.StatusInternalServerError, code: "FILE_MISSING"},
+		{name: "with no file store", status: http.StatusServiceUnavailable, code: "FILE_STORE_UNAVAILABLE"},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			t.Parallel()
+			options := testServerOptions{}
+			if variant.fileStore {
+				options.files = filestest.NewMemory()
+			}
+			handler, database, _, served := newRegisteredTestServer(t, options)
+			// Each case is the Verification document of an issue of its own, uploaded as twoChecks
+			// and, where newer is not "", uploaded again as newer. write is the statement that
+			// writes the row of the document's newest version ($1 the document), "" to keep the row
+			// the upload stored, number is that version's number, and markdown is what its row
+			// then stores.
+			type versionCase struct {
+				stores, project, write string
+				newer                  string
+				typeless               bool
+				issue                  string
+				document               model.Artifact
+				number                 int
+				markdown               string
+			}
+			cases := []*versionCase{
+				{stores: "no markdown, no bytes and no hash", project: "ASNT", typeless: true,
+					write: `update artifact_versions set markdown = null, content = null, sha256 = null where artifact_id = $1`},
+				{stores: "no markdown, no bytes and no hash, after a version that stores markdown", project: "ASNO", typeless: true,
+					newer: twoChecks + "\nThe second version, whose row the test then empties.\n",
+					write: `update artifact_versions set markdown = null, content = null, sha256 = null where artifact_id = $1 and number = 2`},
+				{stores: "the empty markdown", project: "ASNE", write: `update artifact_versions set markdown = '' where artifact_id = $1`},
+				{stores: "markdown", project: "ASNM"},
+			}
+			for _, c := range cases {
+				c.issue = createInteractionIssue(t, handler, c.project, "A version read at a cut", "The spec.\n").Key
+				c.document = uploadDocument(t, handler, "/api/v1/issues/"+c.issue, "verification.md", twoChecks).Artifact
+				if c.newer != "" {
+					uploadDocument(t, handler, "/api/v1/issues/"+c.issue, "verification.md", c.newer)
+				}
+			}
+			// The uploads owe no settlement once these return, so no settlement reads a row the
+			// test writes below.
+			settlePendingDocuments(t, database, served)
+			settleServed(t, served)
+			for _, c := range cases {
+				if c.write != "" {
+					if _, err := database.Pool.Exec(t.Context(), c.write, c.document.ID); err != nil {
+						t.Fatalf("write the version that stores %s: %v", c.stores, err)
+					}
+				}
+				// The document holds one version for each upload: each older version stores
+				// markdown, and the newest stores markdown, or where the case is typeless no
+				// markdown, no bytes and no hash.
+				var numbers []int
+				var markdowns []*string
+				var typeless []bool
+				if err := database.Pool.QueryRow(t.Context(), `
+					select array_agg(number order by number), array_agg(markdown order by number),
+					       array_agg(markdown is null and content is null and sha256 is null order by number)
+					from artifact_versions where artifact_id = $1`, c.document.ID).Scan(&numbers, &markdowns, &typeless); err != nil {
+					t.Fatalf("read the versions of the document whose newest version stores %s: %v", c.stores, err)
+				}
+				storing := make([]bool, len(markdowns))
+				for index, markdown := range markdowns {
+					storing[index] = markdown != nil
+				}
+				want := []bool{!c.typeless}
+				if c.newer != "" {
+					want = []bool{true, !c.typeless}
+				}
+				newest := len(numbers) - 1
+				if !slices.Equal(storing, want) || typeless[newest] != c.typeless {
+					t.Fatalf("the document whose newest version stores %s holds the versions %v, storing markdown %v and naming no type %v; want %d versions, storing markdown %v, the newest naming no type %t",
+						c.stores, numbers, storing, typeless, len(want), want, c.typeless)
+				}
+				c.number = numbers[newest]
+				c.markdown = deref(markdowns[newest])
+			}
+			cut := databaseCut(t, database)
+
+			// refused fails the test unless answer is the version route's refusal of a version that
+			// names no type, with no Dispatch-As-Of: a refusal answers nothing about the cut.
+			refused := func(t *testing.T, what string, answer asOfAnswer) {
+				t.Helper()
+				requireRefusedAtCut(t, what, answer, variant.status, variant.code)
+				if named := answer.header.Get(contracts.DispatchAsOfHeader); named != "" {
+					t.Errorf("%s names the cut %s on a refusal", what, named)
+				}
+			}
+			// answered decodes answer into body, and fails the test unless it is 200 and names the
+			// cut.
+			answered := func(t *testing.T, what string, answer asOfAnswer, body any) {
+				t.Helper()
+				if named := answer.header.Get(contracts.DispatchAsOfHeader); answer.status != http.StatusOK || named != cut.String() {
+					t.Fatalf("%s answers %d %s=%q %s, want 200 at the cut %s", what, answer.status, contracts.DispatchAsOfHeader, named, abbreviateAnswer(answer.body), cut)
+				}
+				if err := json.Unmarshal(answer.body, body); err != nil {
+					t.Fatalf("decode %s: %v: %s", what, err, abbreviateAnswer(answer.body))
+				}
+			}
+			for _, c := range cases {
+				t.Run(c.stores, func(t *testing.T) {
+					numbered := fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", c.document.ID, c.number)
+					text := "/api/v1/artifacts/" + c.document.ID + "/text"
+					blocks := "/api/v1/issues/" + c.issue + "/artifacts/" + c.document.Slug + "/blocks"
+					results := "/api/v1/issues/" + c.issue + "/results"
+					read := func(target string) (string, asOfAnswer) {
+						asOf := withAsOf(t, target, cut)
+						return "GET " + asOf, documentRead(t, handler, asOf)
+					}
+					if c.typeless {
+						// The version route's refusal now is the answer of each read at the cut.
+						refused(t, "GET "+numbered+" now", documentRead(t, handler, numbered))
+						for _, target := range []string{numbered, text, text + "?blocks=true", blocks, results} {
+							what, answer := read(target)
+							refused(t, what, answer)
+						}
+						return
+					}
+
+					var version artifactVersionText
+					what, answer := read(numbered)
+					answered(t, what, answer, &version)
+					var plain, withBlocks artifactText
+					what, answer = read(text)
+					answered(t, what, answer, &plain)
+					what, answer = read(text + "?blocks=true")
+					answered(t, what, answer, &withBlocks)
+					var listed []json.RawMessage
+					what, answer = read(blocks)
+					answered(t, what, answer, &listed)
+					var checked struct {
+						Checks []struct {
+							BlockID string `json:"block_id"`
+						} `json:"checks"`
+					}
+					what, answer = read(results)
+					answered(t, what, answer, &checked)
+
+					if version.Markdown != c.markdown || plain.Markdown != c.markdown || withBlocks.Markdown != c.markdown {
+						t.Errorf("at the cut the version route reads %q, the text route %q and %q with its blocks; want the stored %q",
+							version.Markdown, plain.Markdown, withBlocks.Markdown, c.markdown)
+					}
+					switch {
+					case withBlocks.Blocks == nil:
+						t.Errorf("the text route with ?blocks=true at the cut lists no blocks member")
+					case c.markdown == "" && (len(*withBlocks.Blocks) != 0 || len(listed) != 0):
+						t.Errorf("at the cut the empty document lists %d blocks on the text route and %d on the block route, want none",
+							len(*withBlocks.Blocks), len(listed))
+					case c.markdown != "" && (len(*withBlocks.Blocks) == 0 || len(listed) == 0):
+						t.Errorf("at the cut the document lists %d blocks on the text route and %d on the block route, want the blocks of %q",
+							len(*withBlocks.Blocks), len(listed), c.markdown)
+					}
+					checks := []string{}
+					for _, check := range checked.Checks {
+						checks = append(checks, check.BlockID)
+					}
+					want := []string{}
+					if c.markdown != "" {
+						want = []string{"k1", "k2"}
+					}
+					if !slices.Equal(checks, want) {
+						t.Errorf("at the cut the results route reads the checks %v, want %v", checks, want)
+					}
+
+					// Now the version route answers the version as its row stores it, and the text
+					// route the live document, which is the uploaded markdown the test kept.
+					var now artifactVersionText
+					if answer := documentRead(t, handler, numbered); answer.status != http.StatusOK || json.Unmarshal(answer.body, &now) != nil || now.Markdown != c.markdown {
+						t.Errorf("GET %s now answers %d %s, want 200 with the stored %q", numbered, answer.status, abbreviateAnswer(answer.body), c.markdown)
+					}
+					if c.write == "" {
+						var live artifactText
+						if answer := documentRead(t, handler, text); answer.status != http.StatusOK || json.Unmarshal(answer.body, &live) != nil || live.Markdown != c.markdown {
+							t.Errorf("GET %s now answers %d %s, want 200 with the stored %q", text, answer.status, abbreviateAnswer(answer.body), c.markdown)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
 // TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval: a document removed after the cut is absent
 // at the cut, as its removal left no row of it: each read of it by id or by slug answers 404
 // ARTIFACT_NOT_FOUND as of the cut, and the issue's document list and the issue read, as of the
@@ -300,8 +506,8 @@ func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 	settleServed(t, served)
 
 	for _, target := range reads {
-		requireRefusedAtCut(t, "GET "+target+" now", documentRead(t, handler, target), "ARTIFACT_NOT_FOUND")
-		requireRefusedAtCut(t, "GET "+target+" as of the cut", documentRead(t, handler, withAsOf(t, target, cut)), "ARTIFACT_NOT_FOUND")
+		requireRefusedAtCut(t, "GET "+target+" now", documentRead(t, handler, target), http.StatusNotFound, "ARTIFACT_NOT_FOUND")
+		requireRefusedAtCut(t, "GET "+target+" as of the cut", documentRead(t, handler, withAsOf(t, target, cut)), http.StatusNotFound, "ARTIFACT_NOT_FOUND")
 	}
 	for index, list := range lists {
 		asOf := documentRead(t, handler, withAsOf(t, list.target, cut))
@@ -413,18 +619,14 @@ func TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments(t *test
 		{target: "/api/v1/artifacts/" + issue.PrimaryArtifactID, absent: "/approval/documents"},
 		{target: "/api/v1/issues/" + issue.Key + "/artifacts", absent: "/*/approval/documents"},
 		{target: "/api/v1/issues/" + issue.Key, list: "artifacts", absent: "/artifacts/*/approval/documents"},
+		{target: "/api/v1/issues/" + issue.Key, list: "approval_gate", absent: "/approval_gate/*/approval/documents"},
+		{target: "/api/v1/inbox?project=ASDA", list: "approval_gate", absent: "/*/approval_gate/*/approval/documents"},
 	} {
-		t.Run(read.target, func(t *testing.T) {
+		t.Run(read.target+" "+read.list, func(t *testing.T) {
 			approval := func(doc any) map[string]any {
 				t.Helper()
-				candidates := []any{doc}
-				if read.list != "" {
-					candidates, _ = doc.(map[string]any)[read.list].([]any)
-				} else if listed, ok := doc.([]any); ok {
-					candidates = listed
-				}
-				for _, candidate := range candidates {
-					if document, _ := candidate.(map[string]any); document["id"] == issue.PrimaryArtifactID {
+				for _, candidate := range approvalDocumentsInAnswer(t, doc, read.list) {
+					if document, _ := candidate.(map[string]any); approvalDocumentID(document, read.list) == issue.PrimaryArtifactID {
 						found, _ := document["approval"].(map[string]any)
 						return found
 					}
@@ -450,6 +652,33 @@ func TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments(t *test
 	}
 }
 
+// approvalDocumentsInAnswer takes either artifact rows or gate lines from a read. The Inbox
+// fixtures each seed a single open ask whose gate they check.
+func approvalDocumentsInAnswer(t *testing.T, answer any, list string) []any {
+	t.Helper()
+	if listed, ok := answer.([]any); ok {
+		if list == "" {
+			return listed
+		}
+		if len(listed) != 1 {
+			t.Fatalf("Inbox answered %d rows, want one", len(listed))
+		}
+		answer = listed[0]
+	}
+	if list == "" {
+		return []any{answer}
+	}
+	documents, _ := answer.(map[string]any)[list].([]any)
+	return documents
+}
+
+func approvalDocumentID(document map[string]any, list string) any {
+	if list == "approval_gate" {
+		return document["artifact_id"]
+	}
+	return document["id"]
+}
+
 // TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut: the boot fill of review hashes
 // (docs.FillReviewContentHashes) writes the hash of the reviewed version, and its source backfill,
 // into a review written before reviews held them, with no event and no record of its time. So no
@@ -470,8 +699,10 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 		"project": "ASDH", "title": "A review the boot fill pinned", "spec": "# Spec\n\nApprove this.\n",
 	})
 	spec, owner := issue.PrimaryArtifactID, "/api/v1/issues/"+issue.Key
-	uploadDocument(t, world.handler, owner, "notes.md", "# Notes\n\nThe notes as approved.\n")
-	uploaded := uploadDocument(t, world.handler, owner, "notes.md", "# Notes\n\nThe notes as changed since.\n").Artifact
+	publishGatedSteps(t, world.handler, "ASDH", []string{model.GatedStepCriteria, model.GatedStepSpec})
+	createIssueAsk(t, world.handler, issue.Key, "Which version did you review?")
+	uploadDocument(t, world.handler, owner, "verification.md", "# Notes\n\nThe notes as approved.\n")
+	uploaded := uploadDocument(t, world.handler, owner, "verification.md", "# Notes\n\nThe notes as changed since.\n").Artifact
 	notes := uploaded.ID
 	// The spec's review is pinned by its insert, as every review this build writes is.
 	reviewDocument(t, world.handler, spec, "alice", "approved", "")
@@ -541,7 +772,7 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 		t.Fatalf("the reviews hold the pins %+v, want the spec's pinned by its insert and the notes' with none", held)
 	}
 
-	named := map[string]string{spec: "the spec", notes: "notes.md"}
+	named := map[string]string{spec: "the spec", notes: "verification.md"}
 	// Each document's approval now: the spec approved at its one version, the notes stale at
 	// version 1 of 2.
 	states := map[string]string{spec: "approved", notes: "stale"}
@@ -555,21 +786,18 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 		{target: owner + "/artifacts/" + uploaded.Slug, holds: []string{notes}},
 		{target: owner + "/artifacts", prefix: "/*", holds: []string{spec, notes}},
 		{target: owner, list: "artifacts", prefix: "/artifacts/*", holds: []string{spec, notes}},
+		{target: owner, list: "approval_gate", prefix: "/approval_gate/*", holds: []string{spec, notes}},
+		{target: "/api/v1/inbox?project=ASDH", list: "approval_gate", prefix: "/*/approval_gate/*", holds: []string{spec, notes}},
 	}
 	// approvalsIn is the approval of each of the two documents that doc, an answer, holds, by the
 	// document's id: under list, else in the array doc is, else doc's own.
 	approvalsIn := func(t *testing.T, doc any, list string) map[string]map[string]any {
 		t.Helper()
-		documents := []any{doc}
-		if list != "" {
-			documents, _ = doc.(map[string]any)[list].([]any)
-		} else if listed, ok := doc.([]any); ok {
-			documents = listed
-		}
+		documents := approvalDocumentsInAnswer(t, doc, list)
 		approvals := map[string]map[string]any{}
 		for _, candidate := range documents {
 			document, _ := candidate.(map[string]any)
-			if id, _ := document["id"].(string); id == spec || id == notes {
+			if id, _ := approvalDocumentID(document, list).(string); id == spec || id == notes {
 				approval, ok := document["approval"].(map[string]any)
 				if !ok {
 					t.Fatalf("%s in the answer holds no approval: %s", named[id], abbreviateValue(document))

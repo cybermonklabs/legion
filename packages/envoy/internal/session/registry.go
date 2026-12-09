@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	envoyclock "github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -260,6 +261,16 @@ func (e SessionEntry) HostOrMachine() string {
 
 type SessionRegistryOption func(*sessionRegistryOpts)
 
+// sessionBucketRequestWait is the wait every JetStream request the session registry makes gets
+// unless a test sets another (WithSessionRequestWait), which no deployment does: the open, writes,
+// reads (Refresh, RefreshFromLeader), bucket age updates and the cache watcher all go through that
+// handle, while callers' own contexts bound them besides (bus.BoundedOn). The one exception is the
+// delete-marker read of a key a read found missing (bus.KeyValue.GetLatest, through readLatest): it
+// waits the request wait of the bus client that owns the handle's connection
+// (bus.WithRequestWait), or bus.RequestTimeout where none does, so a test whose rows reach it
+// gives that client the same wait.
+const sessionBucketRequestWait = 10 * time.Second
+
 type sessionRegistryOpts struct {
 	replicas          int
 	ttl               time.Duration
@@ -267,8 +278,14 @@ type sessionRegistryOpts struct {
 	liveWindow        time.Duration
 	goneHorizon       time.Duration
 	lastSeenRetention time.Duration
-	log               *slog.Logger
-	now               func() time.Time
+	// requestWait is the JetStream MaxWait OpenSessionRegistry gives its handle,
+	// sessionBucketRequestWait unless a test sets it (WithSessionRequestWait).
+	requestWait time.Duration
+	log         *slog.Logger
+	now         func() time.Time
+	// clock arms the expiry timer (armExpiryLocked): the wall clock (clock.Real) unless a test
+	// sets a fake (withSessionFakeClock, export_test.go).
+	clock envoyclock.Clock
 }
 
 func WithSessionReplicas(n int) SessionRegistryOption {
@@ -327,9 +344,26 @@ func WithSessionLogger(log *slog.Logger) SessionRegistryOption {
 
 // WithSessionClock sets the registry's clock, time.Now by default: the time a heartbeat records,
 // and the time a row's expiry and a last-seen record's retention are measured against. Tests move
-// it past a session's TTL without waiting it out.
+// it past a session's TTL without waiting it out. The expiry timer runs on the registry's timer
+// clock, the wall clock unless a test sets a fake (withSessionFakeClock).
 func WithSessionClock(now func() time.Time) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.now = now }
+}
+
+// WithSessionRequestWait sets the JetStream MaxWait of the handle OpenSessionRegistry opens and
+// of its watcher's move (Rewatch). It bounds every bucket open, read, write, age update and cache
+// watch the registry makes on it, sessionBucketRequestWait (10 s) unless a test sets it, except the
+// delete-marker read of GetLatest on a key that is missing. That read waits the owning bus
+// client's request wait (bus.WithRequestWait), or bus.RequestTimeout where none owns the connection.
+// A test whose rows need each call answered sets the time left to its shared give-up here and on
+// that client, so a call the server answers late is not ended at 10 s. A d of zero or less keeps
+// sessionBucketRequestWait. No deployment sets it.
+func WithSessionRequestWait(d time.Duration) SessionRegistryOption {
+	return func(o *sessionRegistryOpts) {
+		if d > 0 {
+			o.requestWait = d
+		}
+	}
 }
 
 // cachedSession is a SessionEntry plus its local expiry deadline. JetStream
@@ -367,6 +401,9 @@ func (s lastSeenSession) expired(now time.Time) bool {
 // once it completes (sessionCache), so a list served during the read is the copy it had.
 type SessionRegistry struct {
 	now func() time.Time
+	// clock arms the expiry timer; nil, as in a registry built from a struct literal, is the wall
+	// clock (armExpiryLocked).
+	clock envoyclock.Clock
 	// liveWindow and goneHorizon are the windows this registry judges a record's age against
 	// (StateOf); zero, as in a registry built from a struct literal, means the package's own
 	// (windows). Both are fixed when the registry is opened, so no lock covers them.
@@ -411,7 +448,7 @@ type SessionRegistry struct {
 	// built from a struct literal starts with none of them (scheduleLocked).
 	expiries       expiryHeap
 	expiryIndex    map[expiryKey]*expiryItem
-	expiryTimer    *time.Timer
+	expiryTimer    envoyclock.Timer
 	expiryArmedFor time.Time
 
 	// watcher feeds the cache from the session bucket and holds the handle the registry writes
@@ -533,11 +570,11 @@ func (r *SessionRegistry) unlockAndNotify() {
 // OpenSessionRegistry opens the session bucket on conn, creating or raising it to the registry's
 // copies (bus.EnsureKeyValue) for as long as ctx lasts, and starts its cache.
 func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...SessionRegistryOption) (*SessionRegistry, error) {
-	opts := sessionRegistryOpts{replicas: 1, ttl: BucketMaxAge, liveWindow: LiveWindow, goneHorizon: GoneHorizon, lastSeenRetention: LastSeenMemory, now: time.Now}
+	opts := sessionRegistryOpts{replicas: 1, ttl: BucketMaxAge, liveWindow: LiveWindow, goneHorizon: GoneHorizon, lastSeenRetention: LastSeenMemory, requestWait: sessionBucketRequestWait, now: time.Now}
 	for _, o := range options {
 		o(&opts)
 	}
-	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
+	js, err := conn.JetStream(nats.MaxWait(opts.requestWait))
 	if err != nil {
 		return nil, err
 	}
@@ -571,6 +608,7 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 	}
 	r := &SessionRegistry{
 		now:               opts.now,
+		clock:             opts.clock,
 		liveWindow:        opts.liveWindow,
 		goneHorizon:       opts.goneHorizon,
 		lastSeenRetention: opts.lastSeenRetention,
@@ -582,7 +620,7 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 		log:               opts.log,
 	}
 	r.cache = newSessionCopy(r)
-	r.watcher = kvwatch.New("session registry", kv, sessionCache{r}, kvwatch.WithLogger(opts.log))
+	r.watcher = kvwatch.New("session registry", kv, sessionCache{r}, kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait))
 	// The watcher populates the cache asynchronously. A synchronous Keys()+per-key Get() loop
 	// blocks for seconds when the KV stream leader is on a remote node.
 	r.watcher.Start()
@@ -1417,8 +1455,9 @@ func (r *SessionRegistry) Lookup(sessionID string) (SessionEntry, State) {
 // (bus.ErrRefused), `ses:bad` among them, which is outside nats.go's key alphabet and which an
 // earlier build or a direct bucket write could leave as a role holder. Any other error is a read
 // that did not answer, ctx's end among them: nats.go's KV read takes no context and waits out
-// the JetStream MaxWait (10 s), so Refresh stops waiting when ctx ends, or when the read's
-// connection is lost (bus.BoundedOn), and lets that read finish on its own.
+// the JetStream MaxWait (sessionBucketRequestWait, 10 s, unless a test sets another with
+// WithSessionRequestWait), so Refresh stops waiting when ctx ends, or when the read's connection
+// is lost (bus.BoundedOn), and lets that read finish on its own.
 //
 // A direct get of a clustered bucket is answered by any copy near enough to current, so this
 // read can report a record the bucket holds as missing while the copy answering catches up. A

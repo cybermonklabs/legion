@@ -395,11 +395,11 @@ func (s *server) maskRelayedEvents(ctx context.Context, run []relayedEvent) ([]r
 	for index, event := range run {
 		events[index] = event.Event
 	}
-	masked, changed, err := s.maskDeliveryEvents(ctx, s.deps.Store.Pool, events)
+	masked, changed, err := s.maskDeliveryEvents(ctx, s.maskPool(), events)
 	if err != nil {
 		return run, err
 	}
-	masked, changed, err = s.maskIssueEvents(ctx, s.deps.Store.Pool, masked, changed)
+	masked, changed, err = s.maskIssueEvents(ctx, s.maskPool(), masked, changed)
 	if err != nil || changed == nil {
 		return run, err
 	}

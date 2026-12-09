@@ -61,6 +61,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -105,9 +106,11 @@ const (
 // (bus.DispatchLegionStateDurable): one push consumer over every state lane, acknowledged by hand,
 // delivering new messages at its first creation, since a whole read of each configured project is
 // the starting point and a message older than the durable says nothing that read does not. A
-// take-over of a durable that exists creates it again at its ack floor (delivery's takeOverStart),
-// so a stopped process's messages are replayed. Its one filter is stateSubject, as it was before
-// the private durable: a second one would change its create subject (privateConsumerConfig).
+// take-over of a durable that exists delivers again what a stopped process left unacknowledged
+// (delivery's takeOverStart): it creates the durable again at its ack floor, or keeps it, updated
+// to delivery's keptConfig on a fresh deliver subject with its acknowledgement state as it was.
+// Its one filter is stateSubject, as it was before the private durable: a second one would change
+// its create subject (privateConsumerConfig).
 //
 // Three settings hold the rule of an owed read (cursor.readFor), by which the message that holds
 // the read goes back to the stream unacknowledged (delivery.HeldMessage.HandBackAfter) until the
@@ -123,9 +126,11 @@ const (
 //     each project that owes a read holds one message of the window, and every other project's
 //     messages go on being delivered.
 //
-// While the message waits, the durable's ack floor stays below it, so a take-over, which creates
-// the durable again at that floor, delivers the message again and replays every message of every
-// project after it, for as long as stateMaxHolds bounds the hold.
+// While the message waits, the durable's ack floor stays below it. A take-over that keeps the
+// durable (delivery's takeOverStart and keptConfig) delivers again only the messages still
+// unacknowledged, the held one among them. A take-over that creates the durable again at that floor
+// delivers the message again and replays every message of every project after it, for as long as
+// stateMaxHolds bounds the hold.
 func consumerConfig() natsgo.ConsumerConfig {
 	return stateConsumerConfig(bus.DispatchLegionStateDurable, stateSubject)
 }
@@ -252,12 +257,15 @@ type Intake struct {
 	// settingsWake is signalled on each write of a Legion setting (SettingsChannel); nil reads the
 	// settings only at each take-over.
 	settingsWake <-chan struct{}
-	// now is Dispatch's clock: a whole read's rows are stamped by it, and an owed read's retry is
-	// spaced by it. after runs f once, d from now on that clock (time.AfterFunc): the deferred
-	// starting point of a wake or a take-over that found the starting read not due runs on it
-	// (startLater). A test moves both.
-	now   func() time.Time
-	after func(d time.Duration, f func())
+	// clock is Dispatch's clock: a whole read's rows are stamped by its Now, and an owed read's
+	// retry is spaced by it, and the deferred starting point of a wake or a take-over that found the
+	// starting read not due runs on its AfterFunc (startLater). clock.Real, which newIntake sets; a
+	// test hands it the module's fake (clocktest), which it moves.
+	clock timeSource
+	// handBackAfter hands a message that holds its project's owed read back to the stream, to come
+	// round again after a delay (deliver), and reports whether the hand-back was admitted:
+	// delivery.HeldMessage.HandBackAfter, which newIntake sets. A test answers it on its own clock.
+	handBackAfter func(delivery.HeldMessage, time.Duration) bool
 	// firstRetry is how long a database step that failed waits before it is tried again the first
 	// time, and lastRetry how long at the most, the wait doubling after each failure between
 	// (untilDone): applyFirstRetry and applyLastRetry. A test shrinks both.
@@ -272,10 +280,19 @@ type Intake struct {
 	// RequestTimeout. A test gives its own intake's reads a shorter window with WithTimeout (the
 	// rig's windowed), rather than replace http.DefaultTransport for every test of the process.
 	stateOptions []Option
-	// afterTakeOver, when set, runs at the end of each durable's take-over callback (takenOver),
-	// after its Queue of the settings read, with that durable. Nil in a program; a test learns from
-	// it that the callback of each durable ran.
-	afterTakeOver func(on *formDurable)
+	// takeOverHook, when set, is handed takenOver's body at each take-over of either durable, with
+	// that durable, and runs it, at once or later, so a test can hold the body back until the
+	// messages its schedule needs are keyed, and learn that the callback of each durable ran. Nil
+	// outside tests: takenOver then runs its body itself.
+	takeOverHook func(on *formDurable, body func())
+	// callQueued, when set, runs each time callRead has queued a project's starting point on the
+	// project's runner and the durable took it, with the project, so a test counts the calls
+	// queued. Nil outside tests.
+	callQueued func(project string)
+	// wakeHandled, when set, runs each time Run's wake loop has handled a signal of settingsWake,
+	// once SettingsChanged has returned, so each configured project's starting point is queued by
+	// then: a test knows from it that a wake it sent has been handled. Nil outside tests.
+	wakeHandled func()
 
 	mu sync.Mutex
 	// reported is when each line of reportEvery was last logged for each project, for the lines
@@ -288,25 +305,20 @@ type Intake struct {
 }
 
 // formDurable is one of the intake's two durables, the public form's or the private form's, and
-// what the intake counts of the subscription it delivers on now. calling and waiting are guarded by
-// Intake.mu, and each subscription of the durable starts both again (subscribing).
+// what the intake counts of the subscription it delivers on now. waiting is guarded by Intake.mu,
+// and each subscription of the durable starts it again (subscribing).
 type formDurable struct {
 	durable *delivery.HeldDurable
-	// calling is each project for which a message of a store its cursor drops, delivered on this
-	// durable, has queued a call for the owed read on the project's runner of this durable
-	// (callRead), until that call has run, so a burst of such messages queues one call. Each
-	// subscription of the durable starts it empty (subscribing): the subscription before dropped
-	// each call that still waited when it stopped (delivery.HeldDurable.Queue).
-	calling map[string]bool
-	// waiting counts the messages that wait on each project's runner of this durable, for the
-	// subscription the durable delivers on now (waitingCounts). Each subscription of the durable
-	// starts it again (subscribing).
+	// waiting counts the messages that wait on each project's runner of this durable, and marks
+	// each project whose call for the owed read, made by a message this durable delivered, waits on
+	// that runner (callRead), for the subscription the durable delivers on now (waitingCounts): each
+	// subscription of the durable starts both again in one assignment (subscribing).
 	waiting waitingCounts
 }
 
 // newFormDurable is a formDurable with its counts at 0 and no held durable yet.
 func newFormDurable() *formDurable {
-	return &formDurable{calling: map[string]bool{}, waiting: newWaitingCounts()}
+	return &formDurable{waiting: newWaitingCounts()}
 }
 
 // reportKey is one line of reportEvery for one project.
@@ -327,18 +339,27 @@ func NewIntake(publicClient, privateClient *bus.Client, pool *store.Pool, leases
 		func() { in.subscribing(in.public) }, func() { in.takenOver(in.public) })
 	in.private.durable = delivery.NewHeldDurable(privateClient, leases.private, privateConsumerConfig, in.messageKey, in.deliver,
 		func() { in.subscribing(in.private) }, func() { in.takenOver(in.private) },
-		delivery.WithRefusalWait(func() time.Time { return in.now() }))
+		delivery.WithRefusalWait(func() time.Time { return in.clock.Now() }))
 	return in
 }
 
 // newIntake is an intake on pool, reading the settings again on each signal of settingsWake, with
-// every field NewIntake makes but the durables: the wall clock, its deferred calls, the retry
-// waits, both durables' counts (formDurable) and every map. NewIntake completes it with the held
+// every field NewIntake makes but the durables: the wall clock, the hand-back, the retry waits,
+// both durables' counts (formDurable) and every map. NewIntake completes it with the held
 // durables, and ReadWhole uses it as it is: its read runs on no runner of a durable.
 func newIntake(pool *store.Pool, settingsWake <-chan struct{}) *Intake {
-	return &Intake{pool: pool, settingsWake: settingsWake, now: time.Now, after: func(d time.Duration, f func()) { time.AfterFunc(d, f) },
-		firstRetry: applyFirstRetry, lastRetry: applyLastRetry, public: newFormDurable(), private: newFormDurable(),
+	return &Intake{pool: pool, settingsWake: settingsWake, clock: clock.Real(),
+		handBackAfter: delivery.HeldMessage.HandBackAfter, firstRetry: applyFirstRetry, lastRetry: applyLastRetry,
+		public: newFormDurable(), private: newFormDurable(),
 		reported: map[reportKey]time.Time{}, reading: map[string]readInFlight{}}
+}
+
+// timeSource is the part of clock.Clock the intake reads (Intake.clock): Now, and AfterFunc for the
+// deferred starting point. It is a narrowing of clock.Clock, with Clock's own signatures, so
+// clock.Real and the module's fake both fit it.
+type timeSource interface {
+	Now() time.Time
+	AfterFunc(d time.Duration, f func()) clock.Timer
 }
 
 // Leases is the intake's reservation of the lease pool (ReserveLeases): each durable's callers.
@@ -412,6 +433,9 @@ func (in *Intake) Run(ctx context.Context) {
 					return
 				case <-in.settingsWake:
 					in.SettingsChanged(ctx)
+					if in.wakeHandled != nil {
+						in.wakeHandled()
+					}
 				}
 			}
 		})
@@ -501,30 +525,32 @@ func (in *Intake) durableOfForm(private bool) *formDurable {
 
 // subscribing is the callback of on's durable for each subscription a take-over makes
 // (delivery.NewHeldDurable), which runs before the server can deliver that subscription a message.
-// It empties the durable's projects whose call for the owed read is queued (calling), since the
-// subscription before dropped each call that still waited when it stopped, and starts the
-// durable's counts of the messages that wait on each runner again at 0 (waiting), since that
-// subscription handed back each message that still waited. The other durable's calls and counts
-// are its own subscription's, which this take-over did not stop. So each message the new
-// subscription delivers is counted under the counts deliver counts it down in (finished), a
-// message it delivers before the take-over's callback (takenOver) included.
+// It starts the durable's counts of the messages that wait on each runner again at 0, with no
+// project's call for the owed read queued (waiting), in one assignment, since the subscription
+// before handed back each message that still waited and dropped each call that still waited when
+// it stopped. The other durable's calls and counts are its own subscription's, which this
+// take-over did not stop. So each message the new subscription delivers is counted under the
+// counts deliver counts it down in (finished), a message it delivers before the take-over's
+// callback (takenOver) included. A connection the bus client replaces binds the same subscription
+// again with no new subscribe, so no subscribing runs for it and the counts and calls go on.
 func (in *Intake) subscribing(on *formDurable) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	clear(on.calling)
 	on.waiting = newWaitingCounts()
 }
 
 // takenOver is the take-over callback of on's durable (delivery.NewHeldDurable): once a take-over
 // has bound the durable, its first creation included, it queues queueStartingPoints for on's
-// projects on the durable's settingsKey runner, then runs afterTakeOver with on where a test set
-// it. The callback runs on the durable's run loop, which waits for it, so it only queues the
-// settings read and does not make it.
+// projects on the durable's settingsKey runner. The callback runs on the durable's run loop, which
+// waits for it, so it only queues the settings read and does not make it. Where a test set
+// takeOverHook, takenOver hands it on and that body to run instead of running it.
 func (in *Intake) takenOver(on *formDurable) {
-	on.durable.Queue(settingsKey, func(ctx context.Context) { in.queueStartingPoints(ctx, on) })
-	if in.afterTakeOver != nil {
-		in.afterTakeOver(on)
+	body := func() { on.durable.Queue(settingsKey, func(ctx context.Context) { in.queueStartingPoints(ctx, on) }) }
+	if in.takeOverHook != nil {
+		in.takeOverHook(on, body)
+		return
 	}
+	body()
 }
 
 // durableOf is the durable msg arrived on: the private durable for a message in a private project's
@@ -568,7 +594,7 @@ func (in *Intake) startingPoint(ctx context.Context, on *formDurable, project st
 		if !current.follows(setting.StateURL) {
 			reason = ReadReasonStart
 		}
-		answer := current.readFor(reason, in.now(), 0, false, nil)
+		answer := current.readFor(reason, in.clock.Now(), 0, false, nil)
 		if !answer.read {
 			if wake && answer.later > 0 {
 				in.startLater(on, project, answer.later)
@@ -593,14 +619,14 @@ func (in *Intake) startingPoint(ctx context.Context, on *formDurable, project st
 }
 
 // startLater queues project's starting point on the project's runner of on once more, the durable
-// the call that defers it ran on, d from now on the intake's clock (after): the call of a wake or a
-// take-over that found the starting read not due and held by no message (startingPoint). The
-// deferred call defers no further call, and makes no read where a message holds the starting read
-// by the time it runs (cursor.readFor). A process that no longer delivers from the durable when d
-// ends queues nothing (delivery.HeldDurable.Queue), and the process that took the durable over has
-// queued the starting point of its own take-over.
+// the call that defers it ran on, d from now on the intake's clock (Intake.clock's AfterFunc): the
+// call of a wake or a take-over that found the starting read not due and held by no message
+// (startingPoint). The deferred call defers no further call, and makes no read where a message
+// holds the starting read by the time it runs (cursor.readFor). A process that no longer delivers
+// from the durable when d ends queues nothing (delivery.HeldDurable.Queue), and the process that
+// took the durable over has queued the starting point of its own take-over.
 func (in *Intake) startLater(on *formDurable, project string, d time.Duration) {
-	in.after(d, func() {
+	in.clock.AfterFunc(d, func() {
 		on.durable.Queue(project, func(ctx context.Context) { in.startingPoint(ctx, on, project, false) })
 	})
 }
@@ -694,9 +720,9 @@ const (
 // deliver applies one state message on its project's runner and acknowledges it (applyMessage),
 // or, where the message holds its project's owed whole read (cursor.readFor), hands it back to the
 // stream unacknowledged for the time left until the read is due, so its redelivery makes the read,
-// and logs that hand-back (heldLine). A hand-back HandBackAfter does not admit is not made, so
-// deliver logs no heldLine for it: HandBackAfter logs its own line, and the next holder's
-// take-over delivers the message again. A message that went back stateMaxHolds times is
+// and logs that hand-back (heldLine). A hand-back that handBackAfter (HandBackAfter) does not admit
+// is not made, so deliver logs no heldLine for it: HandBackAfter logs its own line, and the next
+// holder's take-over delivers the message again. A message that went back stateMaxHolds times is
 // acknowledged at its next delivery, which logs releasedLine at WARN only where it ends the hold
 // with the read still owed. A message whose hold a write of the setting ended is acknowledged
 // unapplied, and logged at INFO (writeReleasedLine). A message on its project's crowded key is
@@ -733,7 +759,7 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 	}
 	sequences := []any{"run", message.Run, "firstSeq", message.FirstSeq, "seq", message.Seq}
 	if attempt.back > 0 {
-		if m.HandBackAfter(attempt.back) {
+		if in.handBackAfter(m, attempt.back) {
 			in.logger().Info(heldLine, append([]any{"project", message.Project, "streamSeq", attempt.seq, "delivery", attempt.delivered,
 				"handBack", attempt.holds, "delay", attempt.back, "reason", attempt.reason}, sequences...)...)
 		}
@@ -827,7 +853,7 @@ func (in *Intake) inProgress(msg *natsgo.Msg) {
 // would grow with every name ever published: each entry older than dropLogEvery is deleted when an
 // entry is written, and the map holds only the lines and projects logged in the last dropLogEvery.
 func (in *Intake) reportEvery(line, project string, attributes ...any) {
-	now := in.now()
+	now := in.clock.Now()
 	key := reportKey{line: line, project: project}
 	in.mu.Lock()
 	last, logged := in.reported[key]
@@ -862,7 +888,7 @@ func logValue[T any](value *T) any {
 // pruneHourly prunes legion_reads (PruneReads) after a message the intake took, at most once per
 // pruneEvery in this process.
 func (in *Intake) pruneHourly(ctx context.Context) {
-	now := in.now()
+	now := in.clock.Now()
 	in.mu.Lock()
 	if !in.pruned.IsZero() && now.Sub(in.pruned) < pruneEvery {
 		in.mu.Unlock()

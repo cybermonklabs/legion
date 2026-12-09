@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "serverwait",
+    srcs = ["serverwait.go"],
+    importpath = "github.com/sjawhar/envoy/internal/serverwait",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "serverwait_test",
+    srcs = ["serverwait_test.go"],
+    embed = [":serverwait"],
+)

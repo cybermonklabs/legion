@@ -1,0 +1,38 @@
+# A Bun test waits for its fact, and its command sets its one guard
+
+- Wait for a fact through `@legion/test-fixtures/wait` (`until`, `settled`), and give the wait no duration.
+  Each wait ends at its row's deadline: the newest mark of the row-deadline preload plus the command's `--timeout`, less a margin, so that the wait's own failure prints before Bun's timeout ends the row (`packages/test-fixtures/src/wait.ts`).
+  A probe that throws ends the wait at once, so a probe that reads a report which makes its fact impossible throws.
+  A wait under `jest.useFakeTimers()` refuses to start, because those timers hold `performance.now()` and every timer still until the test advances them.
+  Outside `bun test`, a Bun driver takes its deadline from `LEGION_PROOF_DEADLINE_MS`, epoch milliseconds its script sets, and with neither a wait refuses to start.
+
+- A command whose rows wait through it loads the row-deadline preload, `--preload @legion/test-fixtures/row-deadline`, as `packages/test-fixtures`' own `test` script does.
+  The preload marks the start of each row, the end of each row's body, the end of each row and the start of a run, so each wait of a row ends before the row's guard, and so does a wait in a `beforeAll` or in a row's first `afterEach`.
+  Without it a wait counts from its own start, and its failure says so.
+  A hook that no mark directly precedes counts from an earlier mark, so its waits end earlier than its own clock would allow, never later (`packages/test-fixtures/src/row-deadline.ts`).
+  So a row's second `afterEach` counts from the mark before its first, and the time the first took is gone from it.
+
+- A command sets one guard, its `--timeout`.
+  A row or a hook sets no timeout of its own, neither a third argument to `test` or `beforeAll` nor a `setDefaultTimeout`, because the shared wait reads the command's guard and not a row's.
+  The exceptions are a row of `packages/dispatch/e2e/__tests__` that states its limit through `bounded-subprocess.ts`'s `rowLimit` or through `outside-path-reach-fixtures.ts`'s `row` and `probingRow`;
+  a row that needs more than the command's guard by design, such as one that starts a cold role pane (5-6 s, more than Bun's 5000 ms default), which calls `@legion/test-fixtures/deadline`'s `useRowGuard(ms)` for the shared wait's deadline and passes the same value as `test`'s third argument, which Bun honours as the row's kill under `bun test`, `--parallel` and `bun run test` alike, so the two agree in every mode (the guard is forgotten at the next mark, so it belongs to that one row);
+  and if that row's own cleanup runs past the command's guard in raw awaits (no shared wait), its `afterEach` passes the same value as its own hook timeout, which Bun arms a clock of its own for;
+  and a hook or a row whose work is one measured download or one measured process run with no shared wait in it.
+  Such a row takes a guard of its own, at least twice its slowest reading on a machine that runs the suite (CI's, or a dev box's), and the `"//"` note of its package's `package.json`, where the command's guards are written, gives that number with the readings and their runs.
+  A file whose rows need a much larger guard than the rest runs in a second `bun test` command of the same script, with its own `--timeout` and the same preload.
+  Tests written before this rule still set guards of their own (`git grep -n setDefaultTimeout -- '*.ts'` lists the files);
+  each moves to its command's guard as it is carried to the shared wait.
+
+- The guard belongs on the command line, because Bun 1.4.4 gives no other way to raise it across a whole non-parallel run.
+  It reads no `[test] timeout` from `bunfig.toml`, and a `setDefaultTimeout` from a preload holds only for the first file of a non-parallel (shared-process) `bun test`:
+  a two-file run with `setDefaultTimeout(20000)` in a preload passed the first file's 8 s row and timed the second file's out at 5000 ms, and a `setDefaultTimeout` inside a `beforeEach` changes nothing, because a row's guard is fixed when the row is registered.
+  Under `--parallel` each file is its own process and reloads the preload, so a preload's `setDefaultTimeout` does hold there.
+  So `packages/test-fixtures` and `packages/pi-envoy`, which run non-parallel, keep `--timeout` in their `test` scripts, and a plain `bun test` in them (no `--timeout`) gives each row Bun's 5000 ms default, not the script's guard.
+  `packages/pi-legion`'s `test` script runs two commands.
+  The first, `test:main`, runs `--parallel=4`, so it sets the guard through a preload instead (`test-timeout-preload.ts`):
+  inside a `--test-worker` it calls `setDefaultTimeout` beside `@legion/test-fixtures/deadline`'s `declareGuard`, so Bun's kill and the shared wait's deadline are one length for every worker.
+  It sets neither outside a worker, because a non-parallel `bun test` would raise the deadline for the first file alone, so `bun test` (and a `--parallel` run of a single file, which takes no worker) keeps Bun's 5000 ms, as on main;
+  only the `--parallel=4` `bun run test:main` gets the 300000 ms guard.
+  The second, `test:score`, runs `scripts/skill-scenarios/score.test.ts` alone and non-parallel, so no worker declares a guard and its own `--timeout` is the guard.
+  The declared guard wins over the command line, so the worker `--timeout=5000` that `--parallel` injects does not lower it;
+  a package that declares none takes the command line's `--timeout`, unchanged.

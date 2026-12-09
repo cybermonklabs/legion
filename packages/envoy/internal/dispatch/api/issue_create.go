@@ -565,10 +565,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// index's projection rows name the spec's node. The node write and the issue's row go to the
 	// server as one batch (store.WriteBatch), the node write first, as createStoredMessage writes
 	// a message's node and row: the node write adds no round trip while the create holds its
-	// transaction id (INFRA-636).
+	// transaction id, which the xid window tests count.
+	// Both nodes are ones this write creates (graphstore.Created).
 	issueNodes := graphstore.PlanUncaused([]graphstore.Node{
-		graphstore.IssueNode(key, input.Project, actor, createdAt),
-		graphstore.ArtifactNode(specRef, input.Project, "", actor, createdAt),
+		graphstore.Created(graphstore.IssueNode(key, input.Project, actor, createdAt)),
+		graphstore.Created(graphstore.ArtifactNode(specRef, input.Project, "", actor, createdAt)),
 	}, nil)
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, issueNodes)
@@ -629,20 +630,24 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	issue, err := s.loadIssue(r.Context(), tx, key)
+	// The event records the new issue as the owner reads it, whoever files it: its ancestors and
+	// the issue its priority comes from can be issues the filer does not see. The answer gives
+	// issue, the filer's own read. ownerIssueRead reads the two together, in one round trip of
+	// the create's window while a project is private.
+	issue, recorded, err := s.ownerIssueRead(r.Context(), tx, key, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	issue.LastSeq++
 	// A new issue's blocked_by edges move each blocker's count, beside what its spec cites.
-	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, issue, false)
+	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, recorded, false)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	// A new issue changed every field it holds a value in, measured from an issue with none.
-	payload, err := newIssueEventPayload(r.Context(), tx, issue, refs.MergeChanges(specChanges, blockerChanges), issueChangedFields(unsetIssue, issue))
+	payload, err := newIssueEventPayload(r.Context(), tx, recorded, refs.MergeChanges(specChanges, blockerChanges), issueChangedFields(unsetIssue, recorded))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -890,7 +895,7 @@ func (s *server) respondWithExistingExternalIssue(
 	}, relatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
 	// The issue an import finds may stand under a parent its caller does not see, which its
 	// answer reads as null, as every read of the issue does.
-	maskHiddenIssuesOfAnswer(r.Context(), s.deps.Store.Pool, &existing.Parent)
+	maskHiddenIssuesOfAnswer(r.Context(), s.maskPool(), &existing.Parent)
 	WriteJSON(w, http.StatusOK, withSuggestions(existing, advice, suggestions))
 }
 

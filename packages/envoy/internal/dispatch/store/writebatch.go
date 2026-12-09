@@ -23,6 +23,13 @@ import (
 // id sequence's currval), never read back in Go between them. A value the caller needs once the
 // batch has run - an event's id, a returned timestamp - is read by the statement's callback (Exec,
 // QueryRow, Query), which runs as Send reads that statement's result, in statement order.
+//
+// A batch is built for the context its transaction serves (NewWriteBatch) and carries the run of
+// the command bar that context names (Run), so a writer that queues on it reads the run off the
+// batch rather than off a context of its own: every statement of one write phase is made for one
+// run, or for none. It carries too whether the viewer of that context reads every row
+// (ReadsEveryRow), which a writer reads off the batch in the same way. The zero WriteBatch is made
+// for no run and for no viewer that reads every row.
 type WriteBatch struct {
 	batch pgx.Batch
 	// builds holds, beside each statement queued, the function that builds its arguments when
@@ -33,7 +40,9 @@ type WriteBatch struct {
 	sections []ownerSection
 	// owning is true while QueueAsOwner queues a section, so a section queued inside it is part of
 	// it.
-	owning bool
+	owning   bool
+	run      string
+	everyRow bool
 }
 
 // ownerSection is one owner section of a write phase (QueueAsOwner): the indexes of its two
@@ -59,9 +68,12 @@ type ownerSection struct{ to, back int }
 // is private when a shared-token request names it in its body, and the node of the session a
 // delivery attempt's stored row names, written once a settle reached it or its answer flips the
 // attempt to sent, with that answer's delivered_to, since a session nothing ties to a project is
-// seen by no viewer but its own while a project is private. No statement of a section returns a
-// row the request reads: what it writes is the hidden end's record of the caller's own write, and
-// nothing of that end comes back.
+// seen by no viewer but its own while a project is private. No statement of those sections
+// returns a row the request reads: what it writes is the hidden end's record of the caller's own
+// write, and nothing of that end comes back. One section reads: an issue write's read of its own
+// issue as the owner (api's ownerIssueRead), which goes into the write's event record alone and
+// never into its answer, sent in the round trip of the write's own read of that issue under its
+// viewer, so the two reads hold the write's transaction id for one round trip, not six statements.
 //
 // A statement that fails aborts the transaction, so nothing after it runs, as the owner or
 // otherwise. A switch back that does not leave the transaction as RequestRole fails Send, and so
@@ -96,6 +108,54 @@ func QueueAsOwner(b *WriteBatch, queue func(*WriteBatch)) {
 	})
 	b.sections = append(b.sections, section)
 }
+
+// runContextKey is the context key WithRun carries a run under.
+type runContextKey struct{}
+
+// WithRun is ctx carrying run, the uuid of a run of the command bar - its interaction node's id,
+// in the lowercase form Postgres writes a uuid as text - for which every write made on that
+// context is made: a batch built for it carries the run (NewWriteBatch), and the graph store's
+// writers name each node such a write changes as changed by it. It is the one way a run reaches
+// a write. Its caller has proved the run live and the caller's own (api's withinGoingRun); nothing
+// here asks either again. The empty run is no run, so WithRun(ctx, "") takes a run off ctx.
+func WithRun(ctx context.Context, run string) context.Context {
+	return context.WithValue(ctx, runContextKey{}, run)
+}
+
+// RunOf is the run ctx carries (WithRun), and the empty string where it carries none.
+func RunOf(ctx context.Context) string {
+	run, _ := ctx.Value(runContextKey{}).(string)
+	return run
+}
+
+// NewWriteBatch is an empty write phase built for ctx: its writes are made for the run ctx
+// carries (RunOf), which the batch keeps for every statement queued on it (Run), and it keeps
+// whether the viewer ctx carries reads every row (ReadsEveryRow).
+func NewWriteBatch(ctx context.Context) WriteBatch {
+	batch := WriteBatch{run: RunOf(ctx)}
+	if viewed, ok := ctx.Value(viewerKey{}).(*viewerContext); ok {
+		// Every form of a viewer's settings carries the same answer (newViewerContext), and a
+		// viewer whose settings cannot be sent carries none, so it answers false.
+		batch.everyRow = viewed.settings[asRequestRole].readsEveryRow()
+	}
+	return batch
+}
+
+// Run is the run of the command bar the batch's writes are made for, the empty string for none.
+func (b *WriteBatch) Run() string { return b.run }
+
+// ReadsEveryRow is whether the batch is built for a context whose viewer reads every row
+// (model.Viewer.ReadsEveryRow): an open viewer while no project is private, to whom every policy
+// passes every row by its fast path. It is what viewerSettings.readsEveryRow answers for that
+// viewer, which is also what switchesToOwner reads off a transaction the request pool began under
+// that context. Where it is true, Send sends no switch of an owner section (QueueAsOwner) on such a
+// transaction, or on one the system pool began, which runs as the owner: each section runs as the
+// statements around it run. So a writer that puts rows in an owner section only so that no policy
+// filters them can queue those rows in its other statements on such a batch (graphstore's
+// QueueNodes and QueueCaused). The zero WriteBatch answers false, and so does a batch built for a
+// context with no viewer or with a viewer whose settings cannot be sent: on such a batch a writer
+// keeps those rows in their owner sections.
+func (b *WriteBatch) ReadsEveryRow() bool { return b.everyRow }
 
 // LatestEventID is the SQL expression for the id of the event this session appended last: the
 // events id sequence's currval, which the event's insert set (events.Broker.QueueAppend). A
@@ -430,10 +490,10 @@ func valueBytes(value reflect.Value) int {
 	}
 }
 
-// RunWrite runs write's statements in tx at once, as a batch of their own (Send): what a write
-// step does in a transaction that queues no write phase.
+// RunWrite runs write's statements in tx at once, as a batch of their own (Send) built for ctx
+// (NewWriteBatch): what a write step does in a transaction that queues no write phase.
 func RunWrite(ctx context.Context, tx pgx.Tx, write func(*WriteBatch) error) error {
-	var batch WriteBatch
+	batch := NewWriteBatch(ctx)
 	if err := write(&batch); err != nil {
 		return batch.SendFailed(ctx, tx, err)
 	}

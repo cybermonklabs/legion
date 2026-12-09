@@ -22,10 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // The people the bucket's tests add beside the seed's (seedBucket).
@@ -220,9 +220,9 @@ func (h *bucketHub) rig(t *testing.T) *bucketRig {
 	r := &bucketRig{t: t, ctx: t.Context(), hub: h, database: seedBucket(t), broker: events.NewBroker(), by: model.Actor{Kind: "user", ID: olga}}
 	r.bucket = NewBucket(func(context.Context) (BusClient, error) {
 		r.connects.Add(1)
-		return h.writer, nil
+		return privatebucket.NewClient(h.writer), nil
 	}, 1, r.database.Pool)
-	r.refused = NewBucket(func(context.Context) (BusClient, error) { return h.refused, nil }, 1, r.database.Pool)
+	r.refused = NewBucket(func(context.Context) (BusClient, error) { return privatebucket.NewClient(h.refused), nil }, 1, r.database.Pool)
 	return r
 }
 
@@ -846,7 +846,7 @@ func TestEachAccessChangeRewritesTheBucketBeforeItCommits(t *testing.T) {
 		// And with no bucket, a process that has never seen the bucket creates none, while this
 		// one, which has, creates it empty (createsEmpty).
 		r.hub.drop(t)
-		if err := ReconcilePrivateBucket(r.ctx, NewBucket(func(context.Context) (BusClient, error) { return hub.writer, nil }, 1, r.database.Pool)); err != nil {
+		if err := ReconcilePrivateBucket(r.ctx, NewBucket(func(context.Context) (BusClient, error) { return privatebucket.NewClient(hub.writer), nil }, 1, r.database.Pool)); err != nil {
 			t.Fatalf("reconcile the bucket as a process that has never seen it: %v", err)
 		}
 		if r.hub.exists(t) {
@@ -921,7 +921,7 @@ func TestEachAccessChangeRewritesTheBucketBeforeItCommits(t *testing.T) {
 		r.reconcile()
 		committed := map[string][]byte{"PRIV": r.hub.value(t, "PRIV"), "OTHER": r.hub.value(t, "OTHER")}
 		pool := &gatedPool{pool: r.database.Pool, begins: make(chan chan error)}
-		bucket := NewBucket(func(context.Context) (BusClient, error) { return hub.writer, nil }, 1, pool)
+		bucket := NewBucket(func(context.Context) (BusClient, error) { return privatebucket.NewClient(hub.writer), nil }, 1, pool)
 		refused := errors.New("the test's pool refuses the settle")
 		rolledBack := func(project string) <-chan error {
 			done := make(chan error, 1)

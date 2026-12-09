@@ -326,6 +326,115 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 	}
 }
 
+// On the line of the retro beside the merge, a pull request merged into another Legion issue's
+// branch (record.PullRequest.MergedIntoIssueBase) closes nothing at the move into merging, as it
+// closes nothing at the merge itself, whichever move it is (startMove, mergeClosesAtMove): the
+// release of a parent held for its child before its merge and its retro, once the child leaves
+// (StartHeldRetro), and the pass of the last step of a parent with nothing beneath it
+// (transition). The parent stays in merging, not done, and the task of the retro beside the merge
+// that the move gives does not say the issue is closed, and says that only a person writes done on
+// the parent, a root (retroStackedMergeTask).
+func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testing.T) {
+	t.Parallel()
+	const key, other = "LEGION-208", "LEGION-300"
+	// reviewing seeds key at admitted on `implementer reviewer`, with its pull request #42, and
+	// other, an issue of a tree of its own whose open pull request #50 is on its own branch, then
+	// walks key to reviewing on the line of the retro beside the merge, with heldParentChild in the
+	// workflow beneath it where child is true.
+	reviewing := func(t *testing.T, child bool) (*pgxpool.Pool, *Engine) {
+		t.Helper()
+		pool := migratedPool(t)
+		engine, _ := loggedEngine()
+		stepRoot(t, pool, phase.Admitted)
+		seedIssue(t, pool, record.Issue{Key: other, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: other,
+			Project: "LEGION", Title: other, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "W", LastDispatchSeq: 1})
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: other, Repo: "sjawhar/legion", Number: 50,
+			Branch: claim.IssueBranch(other), HeadSHA: "head-50", Failing: []string{}})
+		seedStepsPlan(t, pool, key, 1, "implementer", "reviewer")
+		if child {
+			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+		}
+		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		if w := walkOf(t, pool, engine, key); !w.RetroBesideMerge {
+			t.Fatalf("the walk of %s = %v, want the retro beside the merge", key, w.Line)
+		}
+		return pool, engine
+	}
+	// mergesIntoOther merges #42 into other's branch and fails unless the record holds it merged
+	// into another issue's branch.
+	mergesIntoOther := func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
+		t.Helper()
+		merge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head", MergeSHA: "merge-42", Base: claim.IssueBranch(other),
+			MergedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)}
+		if result := applyFacts(t, pool, engine)("merged-42", merge); result.Refusal != nil {
+			t.Fatalf("the merge of #42 was refused: %+v", result.Refusal)
+		}
+		if pr := recordedPR(t, pool, key); pr.State != record.PullRequestMerged || !pr.MergedIntoIssueBase {
+			t.Fatalf("the pull request of %s after its merge into %s = %s, merged into an issue's branch %t; want merged into another issue's branch",
+				key, merge.Base, pr.State, pr.MergedIntoIssueBase)
+		}
+	}
+	// staysInMerging fails unless key stands in merging after the move named moved, not done, and
+	// the rows since mark give the retro beside the merge once, whose task names the stacked merge,
+	// says that only a person writes done on key, a root (stepRoot), whose close `close_root`
+	// refuses once its phase has started, and says neither that the issue is closed, nor that the
+	// merger merges, nor that its architect writes done.
+	staysInMerging := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, mark int64, moved string) {
+		t.Helper()
+		if after := issueOf(t, pool, engine, key); after.Phase != phase.Merging || after.Status == record.DoneStatus {
+			t.Fatalf("%s after %s stands in %s, status %s; want it in merging, not done: its pull request merged into another issue's branch",
+				key, moved, after.Phase, after.Status)
+		}
+		retros := retroStartsOf(supervisesSince(t, pool, key, mark))
+		if len(retros) != 1 {
+			t.Fatalf("starts of the retro at %s = %+v, want the retro beside the merge once", moved, retros)
+		}
+		want := "This issue is not closed: its pull request merged into another issue's branch, " +
+			"and it stays in merging until a person writes done: `close_root` refuses it once its phase has started. The retro moves the issue nowhere."
+		if !strings.Contains(retros[0].Task, want) {
+			t.Fatalf("the retro's task at %s = %q, want it to say %q", moved, retros[0].Task, want)
+		}
+		for _, wrong := range []string{"This issue is closed", "the merger merges", "or its architect"} {
+			if strings.Contains(retros[0].Task, wrong) {
+				t.Fatalf("the retro's task at %s = %q, want it not to say %q: %s, a root, stays in merging with no merger until a person writes done",
+					moved, retros[0].Task, wrong, key)
+			}
+		}
+	}
+
+	t.Run("the release of a parent held for its child", func(t *testing.T) {
+		t.Parallel()
+		pool, engine := reviewing(t, true)
+		// heldFromMerging fails unless key is held from merging for its children, after when.
+		heldFromMerging := func(when string) {
+			t.Helper()
+			if held := issueOf(t, pool, engine, key); !record.HeldForChildren(held) || record.PlacedAt(held) != phase.Merging {
+				t.Fatalf("%s after %s stands in %s with hold %+v, want held from merging for its children", key, when, held.Phase, held.Hold)
+			}
+		}
+		approveReview(t, pool, engine)
+		heldFromMerging("the review")
+		mergesIntoOther(t, pool, engine)
+		heldFromMerging("its merge")
+
+		mark := lastOutboxID(t, pool)
+		childLeavesDone(t, pool, engine)
+		staysInMerging(t, pool, engine, mark, "the release of its hold")
+	})
+
+	t.Run("the pass of the last step", func(t *testing.T) {
+		t.Parallel()
+		pool, engine := reviewing(t, false)
+		mergesIntoOther(t, pool, engine)
+		issueStandsIn(t, pool, key, phase.Reviewing)
+
+		mark := lastOutboxID(t, pool)
+		approveReview(t, pool, engine)
+		staysInMerging(t, pool, engine, mark, "the pass of its review")
+	})
+}
+
 func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 	t.Parallel()
 	const root, child, middle = "ACME-0", "ACME-1", "ACME-2"

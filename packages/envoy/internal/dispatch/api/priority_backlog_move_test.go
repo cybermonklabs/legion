@@ -1,8 +1,8 @@
 // priority_backlog_move_test.go holds the read of each issue's move into `backlog` or `icebox`
 // (backlogMoveLateral) to what it reads and to what it answers, in the two statements that splice
 // it: the second fault of the priorities read's statement (priorityReadQuery) and the listing with
-// `?moved=true` (listIssuesQuery with $14 true, issueMovedJoin). The lateral reads the issue's
-// events newest first through the partial index events_backlog_moves
+// `?moved=true` (listingTextsV1.walk.unpaged with $14 true, issueMovedJoin). The lateral reads the
+// issue's events newest first through the partial index events_backlog_moves
 // (store/migrations/20261125131100_events_backlog_moves.up.sql) and stops at the first event that
 // matches. Both statements answer the rows that they answer with that index dropped, which is the
 // schema of main.
@@ -439,7 +439,7 @@ func TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex(t *testing.T) {
 			"a viewer with a project private", searchRequestRole, []any{corpus.priorities, []string{}}, len(corpus.backlog)},
 		{"the second fault of the statement over the stored membership", priorityReadQuery, priorityBacklogListCTE,
 			"a viewer on the fast path", fastPathRequestRole, []any{corpus.priorities, []string{}}, len(corpus.backlog)},
-		{"the listing with ?moved=true", listIssuesQuery, "",
+		{"the listing with ?moved=true", listingTextsV1.walk.unpaged, "",
 			"a viewer with a project private", searchRequestRole, projectListingArguments(backlogMoveProject, true), corpus.standingInBacklog()},
 	}
 	for statementNumber, statement := range statements {
@@ -643,7 +643,7 @@ func backlogMoveAnswers(t *testing.T, database *store.Store, priorities, setup [
 		t.Fatalf("run the priorities read's statement: %v", err)
 	}
 	answer.Count, answer.ByPriority, answer.Backlog = read.parked.resolve(true)
-	listed, err := tx.Query(ctx, listIssuesQuery, projectListingArguments(backlogMoveProject, true)...)
+	listed, err := tx.Query(ctx, listingTextsV1.walk.unpaged, projectListingArguments(backlogMoveProject, true)...)
 	if err != nil {
 		t.Fatalf("run the listing: %v", err)
 	}

@@ -87,12 +87,15 @@ func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string,
 ) (sendOutcome, error) {
-	if withheld := s.withheldFromSession(ctx, pending.resolved.attemptSessionID, message.IssueKey, nil); withheld != "" {
+	if pending.limits.Failure != "" {
+		return sendOutcome{failure: frameUnreadFailure(pending.resolved.attemptSessionID, errors.New(pending.limits.Failure))}, nil
+	}
+	if withheld := s.withheldFromMessage(ctx, pending.resolved.attemptSessionID, message, pending); withheld != "" {
 		return sendOutcome{failure: withheld}, nil
 	}
 	// The copy goes to the session's own subject, so its frame is what that session may read
 	// (encodeFrame), as a send's is.
-	frame, err := s.encodeFrame(ctx, pending.frame, "", pending.resolved.attemptSessionID)
+	frame, err := s.encodeFrame(ctx, pending.frame, "", pending.resolved.attemptSessionID, pending.limits)
 	if err != nil {
 		return sendOutcome{failure: frameUnreadFailure(pending.resolved.attemptSessionID, err)}, nil
 	}
@@ -140,17 +143,17 @@ const queuedPublishExitWarning = "dispatch: stopped waiting for message publish 
 // (bus.EnvelopeMsgID), and leaves the delivery's own context with the settlement. At shutdown the
 // shared deadline can stop waiting even if the publisher has not returned from NATS. A result
 // already available wins, including the publisher's own verdict about whether NATS stored it.
-func (s *server) publishQueuedMessage(ctx context.Context, subject string, envelope contracts.Envelope) (bus.StoredAck, error) {
+func (s *server) publishQueuedMessage(ctx context.Context, subject string, envelope contracts.Envelope) (contracts.StoredAck, error) {
 	exit := s.natsExit.ctx
 	publish := s.deps.AgentPublisher.PublishStoredAck
 	if exit.Err() != nil {
-		return bus.StoredAck{}, errQueuedPublishNotStartedAtExit
+		return contracts.StoredAck{}, errQueuedPublishNotStartedAtExit
 	}
 	publishing, cancel := context.WithCancel(ctx)
 	var admitted atomic.Bool
-	ack, answered, err := bus.Bounded(exit, nil, func() (bus.StoredAck, error) {
+	ack, answered, err := bus.Bounded(exit, nil, func() (contracts.StoredAck, error) {
 		if exit.Err() != nil || !admitted.CompareAndSwap(false, true) || exit.Err() != nil {
-			return bus.StoredAck{}, errQueuedPublishNotStartedAtExit
+			return contracts.StoredAck{}, errQueuedPublishNotStartedAtExit
 		}
 		return publish(publishing, subject, envelope, bus.EnvelopeMsgID(envelope, subject))
 	})
@@ -160,10 +163,10 @@ func (s *server) publishQueuedMessage(ctx context.Context, subject string, envel
 	}
 	// If the worker did not acquire permission, claim it now so it cannot start.
 	if admitted.CompareAndSwap(false, true) {
-		return bus.StoredAck{}, errQueuedPublishNotStartedAtExit
+		return contracts.StoredAck{}, errQueuedPublishNotStartedAtExit
 	}
 	slog.Warn(queuedPublishExitWarning, "topic", envelope.Topic, "event_id", envelope.EventID, "error", errQueuedPublishWaitAtExit)
-	return bus.StoredAck{}, errQueuedPublishWaitAtExit
+	return contracts.StoredAck{}, errQueuedPublishWaitAtExit
 }
 
 // retryQueueForUnknownSession is a sender's queue of its message for a session no store of the
@@ -256,19 +259,19 @@ func NewAgentPublishRecorder() *AgentPublishRecorder {
 // same subject under the same dedupe key. A ctx that has ended records nothing, as a publish
 // whose ctx has ended sends nothing. The message id is the stream's to read, and the recorder
 // reads none.
-func (r *AgentPublishRecorder) PublishStoredAck(ctx context.Context, subject string, envelope contracts.Envelope, _ string) (bus.StoredAck, error) {
+func (r *AgentPublishRecorder) PublishStoredAck(ctx context.Context, subject string, envelope contracts.Envelope, _ string) (contracts.StoredAck, error) {
 	if err := ctx.Err(); err != nil {
-		return bus.StoredAck{}, err
+		return contracts.StoredAck{}, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, stored := range r.copies {
 		if stored.subject == subject && stored.envelope.DedupeKey == envelope.DedupeKey {
-			return bus.StoredAck{Duplicate: true}, nil
+			return contracts.StoredAck{Duplicate: true}, nil
 		}
 	}
 	r.copies = append(r.copies, queuedCopy{subject: subject, envelope: envelope})
-	return bus.StoredAck{}, nil
+	return contracts.StoredAck{}, nil
 }
 
 // recorded answers every copy recorded so far with the subject it was published on, oldest first.

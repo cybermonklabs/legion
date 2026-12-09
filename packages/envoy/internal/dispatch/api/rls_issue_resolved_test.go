@@ -108,7 +108,7 @@ func TestAListingForAViewerOfAPrivateProjectAnswersAsTheWalkBeforeAndAfterTheRes
 	phase := func(name string, source issueListingSource, filled, private bool) {
 		t.Helper()
 		handler, _, served := build()
-		requirePriorityMembersRead(t, served, true, name)
+		requirePriorityMembersRead(t, served, true, true, name)
 		if got := served.issueResolvedFilled(ctx); got != filled {
 			t.Fatalf("%s: the server reads the fill of issue_resolved done = %t, want %t", name, got, filled)
 		}
@@ -133,9 +133,9 @@ func TestAListingForAViewerOfAPrivateProjectAnswersAsTheWalkBeforeAndAfterTheRes
 				target, walking string
 				paged, v2       bool
 			}{
-				{"/api/v1/issues?" + form.query, listIssuesQuery, false, false},
-				{"/api/v1/issues?" + form.query + "&limit=50", listIssuesPageQuery, true, false},
-				{"/api/v2/issues?" + form.query, listIssuesV2PageQuery, true, true},
+				{"/api/v1/issues?" + form.query, listingTextsV1.walk.unpaged, false, false},
+				{"/api/v1/issues?" + form.query + "&limit=50", listingTextsV1.walk.paged, true, false},
+				{"/api/v2/issues?" + form.query, listingTextsV2.walk.paged, true, true},
 			} {
 				want := listingTextsV1.selectText(false, request.paged, source)
 				if request.v2 {

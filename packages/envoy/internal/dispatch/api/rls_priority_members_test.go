@@ -69,7 +69,7 @@ func TestThePrioritiesReadSendsTheStoredStatementOnlyOnTheFastPath(t *testing.T)
 	srv.asOK(t, "alice", http.MethodPatch, "/api/v1/issues/"+pub1, map[string]any{"advances": []string{priority}}, http.StatusOK)
 
 	fillPriorityMembers(t, database)
-	requirePriorityMembersRead(t, srv.served, true, "the fast-path gate fixture")
+	requirePriorityMembersRead(t, srv.served, true, true, "the fast-path gate fixture")
 
 	readAs := func(login string) (model.Priorities, bool, bool) {
 		t.Helper()
@@ -173,7 +173,7 @@ func TestAPriorityListForAViewerOfAPrivateProjectAnswersAsTheWalk(t *testing.T) 
 	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
 	const private = "PRD01"
 	makeRLSPrivate(t, corpus.database, deps.Events, private)
-	requirePriorityMembersRead(t, served, true, "the list corpus with "+private+" private")
+	requirePriorityMembersRead(t, served, true, true, "the list corpus with "+private+" private")
 	viewer := personViewer(t, corpus.database, rlsOwner)
 	if viewer.ReadsEveryRow() || !viewer.SeesProject(private) {
 		t.Fatalf("%s's viewer reads every row = %t and sees %s = %t, want a viewer off the fast path who sees it",
@@ -196,11 +196,11 @@ func TestAPriorityListForAViewerOfAPrivateProjectAnswersAsTheWalk(t *testing.T) 
 		{query: "advances=any&advances=" + third, total: listCorpusAdvancing},
 	} {
 		for _, request := range []struct{ target, walking string }{
-			{"/api/v1/issues?" + form.query, listIssuesQuery},
-			{"/api/v1/issues?" + form.query + "&limit=50", listIssuesPageQuery},
-			{"/api/v1/issues?" + form.query + "&limit=50&offset=100", listIssuesPageQuery},
-			{"/api/v2/issues?" + form.query, listIssuesV2PageQuery},
-			{"/api/v2/issues?" + form.query + "&limit=50&offset=100", listIssuesV2PageQuery},
+			{"/api/v1/issues?" + form.query, listingTextsV1.walk.unpaged},
+			{"/api/v1/issues?" + form.query + "&limit=50", listingTextsV1.walk.paged},
+			{"/api/v1/issues?" + form.query + "&limit=50&offset=100", listingTextsV1.walk.paged},
+			{"/api/v2/issues?" + form.query, listingTextsV2.walk.paged},
+			{"/api/v2/issues?" + form.query + "&limit=50&offset=100", listingTextsV2.walk.paged},
 		} {
 			response, sent := listingRequest(t, handler, trace, request.target)
 			if sent.sql != request.walking {
@@ -221,7 +221,10 @@ func TestAPriorityListForAViewerOfAPrivateProjectAnswersAsTheWalk(t *testing.T) 
 // viewedListingAnswer runs statement on s's connections under ctx's viewer, through the scan the
 // route of target reads it with, and encodes the rows as that route writes them: /api/v2's page
 // of the limit and offset the last two arguments bind (newPage), and /api/v1's page beside its
-// count where target names one, or every row.
+// count where target names one, or every row. It writes them through WriteJSON on a writer that
+// carries a GET of target's sight under ctx's viewer, as the route's chain hands its handler one
+// (sightedAnswers): each actor and act reads as that viewer reads it (maskAnswerActors), so an act
+// naming a session the viewer does not see reads as that session alone, in both answers.
 func viewedListingAnswer(t *testing.T, ctx context.Context, s *server, target, statement string, arguments []any) listAnswer {
 	t.Helper()
 	parsed, err := url.Parse(target)
@@ -248,7 +251,9 @@ func viewedListingAnswer(t *testing.T, ctx context.Context, s *server, target, s
 	if err != nil {
 		t.Fatalf("run the listing statement of %s: %v", target, err)
 	}
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	response := httptest.NewRecorder()
+	writer := &sightWriter{ResponseWriter: response, sight: answerSight{server: s, request: request}}
 	switch {
 	case v2:
 		limit, limited := arguments[len(arguments)-2].(int)
@@ -256,11 +261,11 @@ func viewedListingAnswer(t *testing.T, ctx context.Context, s *server, target, s
 		if !limited || !offsetted {
 			t.Fatalf("%s's last two arguments are %v and %v, want its page's limit and offset", target, arguments[len(arguments)-2], arguments[len(arguments)-1])
 		}
-		WriteJSON(response, http.StatusOK, newPage(issues, total, pageQuery{Limit: limit, Offset: offset}))
+		WriteJSON(writer, http.StatusOK, newPage(issues, total, pageQuery{Limit: limit, Offset: offset}))
 	case cut != nil:
-		WriteJSON(response, http.StatusOK, cut.holding(issues, total))
+		WriteJSON(writer, http.StatusOK, cut.holding(issues, total))
 	default:
-		WriteJSON(response, http.StatusOK, issues)
+		WriteJSON(writer, http.StatusOK, issues)
 	}
 	answer := listAnswer{body: response.Body.Bytes(), total: total}
 	for _, issue := range issues {
@@ -384,7 +389,7 @@ func TestRunPriorityMembersFillRunsAsSystemWork(t *testing.T) {
 	// A fresh server over the filled store takes the stored read and matches the walk's answer.
 	recorder := &storetest.StatementRecorder{}
 	fresh := newRLSServer(t, database, rlsServerConfig{requestTracer: recorder})
-	requirePriorityMembersRead(t, fresh.served, true, "the filled store")
+	requirePriorityMembersRead(t, fresh.served, true, false, "the filled store")
 	before := len(recorder.Statements())
 	storedResp := fresh.asOK(t, "alice", http.MethodGet, "/api/v1/priorities", nil, http.StatusOK)
 	var storedBody model.Priorities

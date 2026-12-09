@@ -86,7 +86,7 @@
      });
    } catch (error) {
      thrown = error;
-@@ -306,4 +332,652 @@ await test("headless Proof rejects a content rule naming an unknown node type",
+@@ -306,4 +332,653 @@ await test("headless Proof rejects a content rule naming an unknown node type",
      `unknown content rule error = ${(thrown as Error).message}`
    );
  });
@@ -447,10 +447,11 @@
 +  );
 +});
 +
-+// The shapes of the schema the rules below read: a decision and an ask that a reading
-+// closes, an ask attribute, and attributes markdown never carries.
++// The shapes of this build's version-15 schema the rules below read, all read from version 12 and
++// created from version 15: a decision and an ask that a reading closes, an ask attribute, and
++// attributes markdown never carries.
 +const readingSchema = {
-+  version: 12,
++  version: 15,
 +  types: [
 +    {
 +      name: "ask",

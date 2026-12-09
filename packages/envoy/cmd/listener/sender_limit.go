@@ -101,17 +101,23 @@ func describeSenderLimit(l *senderLimit) string {
 //
 // The sender is the session a secrets-broker token proved, else the request's trimmed
 // source_session: sessionNotBound has already refused a body that names a session the token does
-// not, so a token's session is the sender whether the body names it or not. Two messages are not
-// counted, and both answer nil and nil, as no limit does. One is a message with no sender, which is
-// how the Legion daemon sends its notices (packages/daemon/internal/notify). The other is a message
-// whose source is not agent (contracts.MessageEnvelope writes agent for an absent one), whatever
-// credential the request presented: a secrets-broker token names the sender and does not make the
-// message count. Such a message is another system's delivery, Dispatch's or Envoy's own among
-// them, or a request its caller wrote itself. The Envoy tools send the source agent and give an
-// agent no argument for it, so the limit counts each of their messages that has a sender and is
+// not, so a token's session is the sender whether the body names it or not. Three messages are not
+// counted, and each answers nil and nil, as no limit does. One is a message with no sender, which is
+// how the Legion daemon sends its notices (packages/daemon/internal/notify) under its bearer. One is
+// a message under a Legion daemon's own broker token (daemonCaller): the same notices, whose sender
+// the token would otherwise name, and which the operator's limit on each agent session would
+// otherwise hold back, the daemon's whole outbox counted as one session's sends. The other is a
+// message whose source is not agent (contracts.MessageEnvelope writes agent for an absent one),
+// whatever credential the request presented: a secrets-broker token names the sender and does not
+// make the message count. Such a message is another system's delivery, Dispatch's or Envoy's own
+// among them, or a request its caller wrote itself. The Envoy tools send the source agent and give
+// an agent no argument for it, so the limit counts each of their messages that has a sender and is
 // not a security boundary.
 func (l *senderLimit) take(r *http.Request, item contracts.Envelope) (*senderCharge, *senderRefusal) {
 	if l == nil || item.Source != "agent" {
+		return nil, nil
+	}
+	if daemonCaller(r) {
 		return nil, nil
 	}
 	sender := strings.TrimSpace(item.SourceSession)
@@ -232,9 +238,9 @@ func (c *senderCharge) forgive() {
 // still in process (earlierAttemptInProcess), with no send of its own unanswered, whose copy is
 // that earlier publish's. A duplicate verdict names a copy the stream already held, which costs
 // nothing, also after a wake report, unless it answers a resend of this request's own
-// (bus.StoredAck.Resent), whose first send may have stored that copy. Every other answer stored
-// the message.
-func (c *senderCharge) published(ack bus.StoredAck, err error) {
+// (contracts.StoredAck.Resent), whose first send may have stored that copy. Every other answer
+// stored the message.
+func (c *senderCharge) published(ack contracts.StoredAck, err error) {
 	switch {
 	case mayHaveStored(err):
 		c.stored()
@@ -259,7 +265,7 @@ func (c *senderCharge) published(ack bus.StoredAck, err error) {
 // nothing, so it is forgiven too. A forgiven keep costs nothing, the wake included, unless a
 // stored mark stands (forgive).
 func (c *senderCharge) keepFailed(err error) {
-	c.published(bus.StoredAck{}, err)
+	c.published(contracts.StoredAck{}, err)
 	if keepUnanswered(err) {
 		c.forgive()
 	}

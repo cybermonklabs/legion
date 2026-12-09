@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // privateProjectsState is what the view knows of the bucket.
@@ -67,9 +67,10 @@ const (
 	// valid limited-members value the view holds, unknown where it holds none (limitation). It
 	// asks again every ProbeEvery; Dispatch's reconcile creates the bucket again within
 	// privatebucket.ReconcileEvery, and the view is watched again once the first read of a watch of
-	// that bucket completes. Dispatch creates the bucket empty and then puts each key, so the view
-	// keeps each carried key for one ReconcileEvery after that watch began, whatever the new
-	// bucket's first read found.
+	// that bucket completes. Dispatch creates the bucket and then puts its key list and each key, so
+	// the view keeps each carried key for one ReconcileEvery after that watch began, whatever the
+	// new bucket's first read found, and past that each carried key the new bucket does not hold
+	// until a key list of the new bucket leaves it out or a marker removes it (lost).
 	privateProjectsLost
 )
 
@@ -103,11 +104,13 @@ const privateProjectsUnconfirmedError = "the listener cannot yet tell from its c
 const privateProjectsBySeedLine = "private projects: the listener connects by an nkey seed, and a hub that stores a client's seed holds no private project, so the bucket is not asked for: no project is closing or private and no person is limited"
 
 // privateProjectsChange is one change the view applied, as each function onChange registered is
-// handed it. Key is the bucket key whose value changed: a project's key, or
+// handed it. Key is the bucket key whose answer may have changed: a project's key, or
 // privatebucket.LimitedMembersKey, for a put the copy took above the key's fence, a key the copy
-// removed, or a key carried from a lost bucket that the view dropped at the carry's end (endCarry).
-// Key is empty when the view changed as a whole: it settled on a refusal or a missing bucket and
-// dropped every value it held.
+// removed or lost, a lost key a marker or a key list resolved, a key one key list names and the
+// list before it did not, or a key carried from a lost bucket that the view dropped at the carry's
+// end (endCarry). Key is empty when the view changed as a whole: it settled on a refusal or a
+// missing bucket and dropped every value it held, or its copy gained or lost its key list, which
+// decides every project's answer (listMissingLocked).
 type privateProjectsChange struct {
 	Key string
 }
@@ -152,34 +155,58 @@ type privateProjects struct {
 	failedClosed bool
 	unanswered   bool
 	// values is the copy of the bucket, and applied the newest revision the copy has applied:
-	// each record it took, and the last sequence of each read it completed. values keeps each
+	// each record it took, and the last sequence of each read it completed, so applied above 0 says
+	// the bucket's stream has stored a message (listMissingLocked). values keeps each
 	// key's last valid value, nil for a key that has held no valid value since it was last absent:
-	// a project key with a nil value, and a limited-members key with a nil value, answer unknown.
-	// Beside each value it keeps the times a person began to be owed the project's private
-	// messages, and the span the copy applied it in (heldValue).
+	// a project key with a nil value, and a limited-members key with a nil value, answer unknown,
+	// and a key list key with a nil value answers as no list. Beside each value it keeps the times a
+	// person began to be owed the project's private messages, and the span the copy applied it in
+	// (heldValue).
 	values  kvwatch.Copy[heldValue]
 	applied uint64
+	// read counts non-retired completed reads across watcher replacements, starting at 1.
+	read uint64
+	// completed is the greatest completed (copy generation, stream read) pair, not necessarily
+	// the last to finish: overlapping attempts can install and complete out of start order.
+	completed privateProjectsRead
+	// completedChanged is made only by a blocked waitReadAfter, then closed and cleared when
+	// completed advances. Reads allocate no channel when nobody waits.
+	completedChanged chan struct{}
 	// span numbers the stretches in which the view applied every record of its bucket as the
 	// bucket stored it: it moves at each gap (gapLocked), and the view's one gap test
 	// (unbrokenLocked) reads it. It starts at 1, so the zero span, of a value the view did not
 	// apply itself (decode), is never the view's.
 	span uint64
 	// held is each key, a project's or limited-members, the view has held since it last saw that
-	// key go: a key enters it when the copy stores it, and leaves it only at a delete or purge the
-	// watch applied, at a complete read of the same bucket stream that does not hold it, or at
-	// the end of the carry that kept it (endCarry). A key the view carries stays in it through the
-	// recreated read that does not find it (removed). So it holds every key of the copy and every
-	// carried one. While a key is in it, it never answers public or no one limited, whatever the
-	// view's state, so a settle, a lost bucket or a recreated one can never turn a project public
-	// that the view did not see made public.
+	// key go: a key enters it when the copy stores it, and leaves it only once the view saw it go: a
+	// delete or purge marker the watch applied, or a key list the view applied after it lost the key
+	// that does not name it (lost); a key the view carries leaves it at the end of the carry once one
+	// of those has resolved it (endCarry). A complete read that does not find a key, with no marker,
+	// loses the key and keeps it here (removed). So it holds every key of the copy, every carried
+	// one and every lost one, and never the key list's key. While a key is in it, it never answers
+	// public or no one limited, whatever the view's state, so a settle, a lost bucket, a recreated
+	// one or a purged stream can never turn a project public that the view did not see made public.
 	held map[string]struct{}
+	// lost is each key of the held set that the view lost and nothing has resolved since: a key a
+	// complete read did not find, with no delete or purge marker the watch applied (removed while
+	// sweeping), and a key the copy held when the view began a carry (carryLocked). A key leaves it
+	// when the copy stores it again (stored), at a marker of it the watch applies (removed, Apply),
+	// or at a key list the view applies after the loss that does not name it (listAppliedLocked).
+	// Each holds listMark as it stood at the loss, so a list of the read that found the loss, or one
+	// read again, resolves nothing.
+	lost map[string]listMark
+	// listMark is the newest valid key list record the view applied (listAppliedLocked).
+	listMark listMark
+	// sweeping is set while the copy's complete read removes each key it did not find
+	// (CompleteRead), so removed tells that loss from a marker's removal.
+	sweeping bool
 	// carried is each key, with its last value, that the view held when it lost its bucket
 	// (privateProjectsLost) or began a read its watch marks recreated (BeginRead), and carryUntil
 	// the end of the carry: one privatebucket.ReconcileEvery after the watch of the bucket found
 	// again began, or after that read began. A carried key stays in the held set, so it answers
-	// unknown until the copy holds it with a valid value or the carry ends; its carried value is
-	// the last valid value a record of no valid value keeps (decode). The loop drops the carried
-	// keys once the carry has ended (endCarry).
+	// unknown until the copy holds it with a valid value, or the carry ends after the view saw it go
+	// (lost); its carried value is the last valid value a record of no valid value keeps (decode).
+	// The loop drops the carried values once the carry has ended (endCarry).
 	carried    map[string]heldValue
 	carryUntil time.Time
 	watcher    *kvwatch.Watcher
@@ -199,6 +226,40 @@ type privateProjects struct {
 	waiting map[string]answerWait
 }
 
+// privateProjectsRead identifies an attempt within the view, across watcher replacements.
+type privateProjectsRead struct {
+	generation uint64
+	streamRead uint64
+}
+
+// after reports whether r began after the sampled boundary, including a later copy generation.
+func (r privateProjectsRead) after(generation, streamRead uint64) bool {
+	return r.generation > generation || r.generation == generation && r.streamRead > streamRead
+}
+
+// waitReadAfter waits for a completed read that began after the sampled boundary. The identity
+// and change channel are read together under mu, so neither an early completion nor a later
+// completion of an older overlapping attempt can hide a qualifying read.
+func (v *privateProjects) waitReadAfter(ctx context.Context, generation, streamRead uint64) error {
+	for {
+		v.mu.Lock()
+		if v.completed.after(generation, streamRead) {
+			v.mu.Unlock()
+			return nil
+		}
+		if v.completedChanged == nil {
+			v.completedChanged = make(chan struct{})
+		}
+		changed := v.completedChanged
+		v.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
 // newPrivateProjects is a view that has had no answer yet; start begins it.
 func newPrivateProjects(logger *logging.Logger) *privateProjects {
 	v := &privateProjects{
@@ -209,6 +270,7 @@ func newPrivateProjects(logger *logging.Logger) *privateProjects {
 		reconnected: make(chan struct{}, 1),
 		ended:       make(chan struct{}),
 		held:        map[string]struct{}{},
+		lost:        map[string]listMark{},
 		span:        1,
 	}
 	v.values = v.emptyCopy()
@@ -276,24 +338,40 @@ func (v *privateProjects) holdsKeyLocked() bool {
 // carryLocked records, as the view loses its bucket or begins a recreated read, each key the view
 // holds as carried, under mu: each key of its copy, with the copy's value, and each key an earlier
 // loss or recreated read carries still, whether or not that carry has ended, so a second loss or
-// recreated read keeps both, and the end of this carry (endCarry) takes out of the held set each
-// one the copy does not hold then.
+// recreated read keeps both. Each key of the copy is lost from here (lost), as of the newest key
+// list the view applied, until the new bucket holds it, a marker removes it or a list after this
+// one leaves it out; the end of this carry (endCarry) takes out of the held set each carried key
+// the copy does not hold and one of those resolved. The key list itself is no key the view holds,
+// and is not carried.
 func (v *privateProjects) carryLocked() {
 	carried := make(map[string]heldValue, v.values.Len()+len(v.carried))
 	maps.Copy(carried, v.carried)
-	maps.Insert(carried, v.values.All())
+	for key, held := range v.values.All() {
+		if key == privatebucket.KeyListKey {
+			continue
+		}
+		carried[key] = held
+		if _, lost := v.lost[key]; !lost {
+			v.lost[key] = v.listMark
+		}
+	}
 	v.carried = carried
 }
 
 // endCarry drops the carried keys once the carry has ended (carriedLocked), takes each one the copy
-// does not hold out of the held set, and tells the listeners of it, whose removal changes what the
-// view reads. From then on the view reads the bucket as Dispatch's reconcile has made it.
+// does not hold and nothing left lost out of the held set, and tells the listeners of it, whose
+// removal changes what the view reads. A carried key still lost stays in the held set, answering
+// unknown, until Dispatch writes it, a marker removes it or a key list leaves it out: a carry's end
+// is no sight of the key going. From then on the view reads the bucket as Dispatch's reconcile has
+// made it.
 func (v *privateProjects) endCarry() {
 	v.mu.Lock()
 	ended := len(v.carried) > 0 && v.carriedLocked() == nil
 	if ended {
 		for _, key := range slices.Sorted(maps.Keys(v.carried)) {
-			if _, held := v.values.Get(key); !held {
+			_, copied := v.values.Get(key)
+			_, lost := v.lost[key]
+			if !copied && !lost {
 				delete(v.held, key)
 				v.notifyLocked(privateProjectsChange{Key: key})
 			}
@@ -304,6 +382,57 @@ func (v *privateProjects) endCarry() {
 	if ended {
 		v.deliver()
 	}
+}
+
+// resolveLocked records, under mu, that the view saw key go after it lost it or as its copy
+// removed it: a marker the watch applied, or a key list applied after the loss that does not name
+// it. The key is lost no more, and leaves the held set, unless the view carries it, whose carry's
+// end then takes it out (endCarry).
+func (v *privateProjects) resolveLocked(key string) {
+	delete(v.lost, key)
+	if _, carried := v.carried[key]; !carried {
+		delete(v.held, key)
+	}
+}
+
+// listMark names one key list record the view applied: the stream it was read from
+// (kvwatch.Read.Stream, the stream's creation time) and its revision.
+type listMark struct {
+	stream   time.Time
+	revision uint64
+}
+
+// after reports whether m is a record the view applied after the one at: of another stream (a
+// bucket created again, whose revisions number from 1 again), or later in the same one. A record
+// read again, as every read of the whole bucket delivers it, is not after itself.
+func (m listMark) after(at listMark) bool {
+	return !m.stream.Equal(at.stream) || m.revision > at.revision
+}
+
+// listLocked is the valid key list the copy holds, under mu, and false where it holds none: no
+// record of the key list's key, or none valid since the copy last lacked the key. A list the view
+// carries counts for nothing here: only the bucket the view reads now names what Dispatch holds.
+func (v *privateProjects) listLocked() (privatebucket.KeyList, bool) {
+	held, _ := v.values.Get(privatebucket.KeyListKey)
+	list, ok := held.value.(privatebucket.KeyList)
+	return list, ok
+}
+
+// listedLocked reports, under mu, whether the copy's valid key list names key: a key Dispatch
+// holds, which answers unknown while the copy lacks it.
+func (v *privateProjects) listedLocked(key string) bool {
+	list, ok := v.listLocked()
+	return ok && list.Names(key)
+}
+
+// listMissingLocked reports, under mu, whether the bucket's stream has stored a message (applied
+// above 0) while the copy holds no valid key list: Dispatch writes the list from its first write
+// of the bucket, so the copy cannot tell which keys Dispatch holds, as after a purge of the stream,
+// which leaves no marker. Every project then answers unknown and no person is taken as no limited
+// member. A stream that has stored nothing answers as it did before the list.
+func (v *privateProjects) listMissingLocked() bool {
+	_, ok := v.listLocked()
+	return v.applied > 0 && !ok
 }
 
 // start begins the view on client: it opens the bucket at once, then every
@@ -372,13 +501,16 @@ type projectState uint8
 const (
 	// projectUnknown is a project the view cannot tell public or private now: the view has had no
 	// answer yet, or is not current, or holds the project's key with no valid value, or holds it in
-	// its held set alone (carried from a lost or recreated bucket, or not yet seen to go). A message
+	// its held set alone (carried from a lost or recreated bucket, lost from a complete read with no
+	// marker, or not yet seen to go), or its copy's key list names the key and the copy lacks it, or
+	// the bucket's stream has stored a message and the copy holds no key list. A message
 	// of such a project is stored in its private form, or refused 503, and never in its public
 	// form. It is the zero value, so an answer nothing filled in fails closed.
 	projectUnknown projectState = iota
 	// projectPublic is a project whose messages take the public form: the view is current, holds no
-	// key of it and has not held one since it last saw that key go; or the view never held any key
-	// and the hub refused the bucket or holds none, so nothing is private.
+	// key of it and has not held one since it last saw that key go, and its copy's key list does not
+	// name it, or the bucket's stream has stored nothing; or the view never held any key and the hub
+	// refused the bucket or holds none, so nothing is private.
 	projectPublic
 	// projectPrivate is a closing or private project: the view is current and its copy holds the
 	// project's key with a valid value.
@@ -552,8 +684,10 @@ func (v *privateProjects) gapLocked() {
 // refused or missing bucket, a current view's states besides watched, answers public: the view is
 // in either only while it holds no key, of its copy, carried or in the held set, since a refusal
 // or a missing bucket met while it holds one settles it lost (settle), which is not current. A
-// watched copy answers private for a key with a valid value, unknown for a key with none and for
-// a key of the held set the copy does not hold, and public for every other project.
+// watched copy answers unknown for every project while it holds no key list of a stream that has
+// stored a message (listMissingLocked); otherwise private for a key with a valid value, unknown for
+// a key with none, for a key of the held set the copy does not hold and for a key the key list
+// names that the copy does not hold, and public for every other project.
 func (v *privateProjects) projectLocked(project string) projectAnswer {
 	answer := projectAnswer{project: project}
 	if !v.currentLocked() {
@@ -563,13 +697,16 @@ func (v *privateProjects) projectLocked(project string) projectAnswer {
 		answer.state = projectPublic
 		return answer
 	}
+	if v.listMissingLocked() {
+		return answer
+	}
 	if held, ok := v.values.Get(project); ok {
 		if valid, ok := held.value.(privatebucket.Project); ok {
 			answer.state, answer.value = projectPrivate, valid
 		}
 		return answer
 	}
-	if _, held := v.held[project]; held {
+	if _, held := v.held[project]; held || v.listedLocked(project) {
 		return answer
 	}
 	answer.state = projectPublic
@@ -579,7 +716,7 @@ func (v *privateProjects) projectLocked(project string) projectAnswer {
 // answersLocked reports, under mu, whether any project answers private, and whether any answers
 // unknown: a project the view holds no key of (the answer of "", which is no key), which answers
 // unknown only where every project does, and otherwise each project of the held set, which holds
-// every key the copy holds or the view carries.
+// every key the copy holds or the view carries or lost, and each key the copy's key list names.
 func (v *privateProjects) answersLocked() (anyPrivate, anyUnknown bool) {
 	note := func(project string) {
 		if project == privatebucket.LimitedMembersKey {
@@ -599,6 +736,11 @@ func (v *privateProjects) answersLocked() (anyPrivate, anyUnknown bool) {
 	for key := range v.held {
 		note(key)
 	}
+	if list, ok := v.listLocked(); ok {
+		for _, key := range list.Keys() {
+			note(key)
+		}
+	}
 	return anyPrivate, anyUnknown
 }
 
@@ -616,13 +758,17 @@ const (
 	// limitUnknown is a view that holds no valid limited-members value to answer by: it has had no
 	// answer yet, or is lost and neither its copy nor its carry holds a valid value of the key, or
 	// the key holds a value that is no record and the view has seen no valid value of it, or the
-	// key is in the held set alone. It is the zero value.
+	// key is in the held set alone, or its copy's key list names the key and the copy lacks it. It
+	// is also a person a valid value does not name, and a token that names no person, while the
+	// bucket's stream has stored a message and the copy holds no key list (listMissingLocked). It is
+	// the zero value.
 	limitUnknown limitState = iota
 	// limitNone is a person the view knows is no limited member: a view, neither starting nor lost,
 	// that holds no limited-members key, in its copy, its carry or its held set (one that never held
-	// a key and met a refused or missing bucket among them), or a valid value that does not name the
-	// person. A token that names no person answers limitNone in those states alone; in every other
-	// it answers limitUnknown, as every person does.
+	// a key and met a refused or missing bucket among them), and whose key list does not name the
+	// key, or a valid value that does not name the person, while the copy holds a key list or its
+	// stream has stored nothing. A token that names no person answers limitNone in those states
+	// alone; in every other it answers limitUnknown, as every person does.
 	limitNone
 	// limitLimited is a person the last valid limited-members value names, held to projects.
 	limitLimited
@@ -651,9 +797,12 @@ type limitation struct {
 // (projectAnswer.seenBy); a project that answers unknown holds the member to nothing. While the
 // view is not current it is held to each project the value names for the person whose last
 // record in the view the session sees (lastSeenLocked). A person it does not name is no limited
-// member. A view that holds no value of the key and does not hold it in its held set limits no
-// one, unless it has had no answer yet or is lost: a lost view whose copy and carry hold no valid
-// value of the key, and a view that has had no answer, cannot tell who is limited.
+// member, unless the bucket's stream has stored a message and the copy holds no key list, when the
+// view cannot tell whether Dispatch wrote a value since that names the person. A view that holds no
+// value of the key, does not hold it in its held set and has no key list that names it limits no
+// one, unless it has had no answer yet, is lost, or holds no key list of a stream that stored a
+// message: a lost view whose copy and carry hold no valid value of the key, and a view that has had
+// no answer, cannot tell who is limited.
 func (v *privateProjects) limitation(person string, tokenProjects []string) limitation {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -666,8 +815,10 @@ func (v *privateProjects) limitationLocked(person string, tokenProjects []string
 		return answer
 	}
 	kept, ok := v.getLocked(privatebucket.LimitedMembersKey)
+	missing := v.listMissingLocked()
 	if !ok {
-		if _, held := v.held[privatebucket.LimitedMembersKey]; !held && v.state != privateProjectsLost {
+		if _, held := v.held[privatebucket.LimitedMembersKey]; !held && v.state != privateProjectsLost &&
+			!missing && !v.listedLocked(privatebucket.LimitedMembersKey) {
 			answer.state = limitNone
 		}
 		return answer
@@ -676,9 +827,12 @@ func (v *privateProjects) limitationLocked(person string, tokenProjects []string
 	if !valid {
 		return answer
 	}
-	answer.state, answer.namesAnyone = limitNone, members.NamesAnyone()
+	answer.namesAnyone = members.NamesAnyone()
 	named, limited := members.Projects(person)
 	if person == "" || !limited {
+		if !missing {
+			answer.state = limitNone
+		}
 		return answer
 	}
 	answer.state, answer.projects = limitLimited, make([]string, 0, len(named))
@@ -696,14 +850,16 @@ func (v *privateProjects) limitationLocked(person string, tokenProjects []string
 
 // lastSeenLocked reports, under mu, whether a session whose token lists tokenProjects, for person,
 // sees project by the view's last record of it, whatever the view's state: the view holds no key
-// of it, in its copy, its carry or its held set, so it was public; or the last valid value the
+// of it, in its copy, its carry or its held set, its copy's key list does not name it, and the copy
+// holds a key list or its stream has stored nothing, so it was public; or the last valid value the
 // view holds of its key (getLocked) is a project the session sees (projectAnswer.seenBy). A key
-// the view holds with no valid value, or in its held set alone, is seen by no session.
+// the view holds with no valid value, or in its held set or its key list alone, is seen by no
+// session.
 func (v *privateProjects) lastSeenLocked(project string, tokenProjects []string, person string) bool {
 	held, ok := v.getLocked(project)
 	if !ok {
 		_, inHeld := v.held[project]
-		return !inHeld
+		return !inHeld && !v.listedLocked(project) && !v.listMissingLocked()
 	}
 	value, valid := held.value.(privatebucket.Project)
 	return valid && projectAnswer{project: project, state: projectPrivate, value: value}.seenBy(tokenProjects, person)
@@ -999,7 +1155,9 @@ func (v *privateProjects) watch(kv bus.KeyValue) {
 		v.mu.Unlock()
 		return
 	}
-	watcher := kvwatch.New("private projects", kv, privateProjectsCopy{v: v, generation: v.generation}, kvwatch.WithLogger(v.logger.Slog()), kvwatch.WithNow(v.now))
+	cache := privateProjectsCopy{v: v, generation: v.generation}
+	watcher := kvwatch.New("private projects", kv, cache,
+		kvwatch.WithLogger(v.logger.Slog()), kvwatch.WithNow(v.now), kvwatch.WithReadStart(cache.readStarting))
 	v.watcher = watcher
 	if v.state == privateProjectsLost {
 		v.carryUntil = v.now().Add(privatebucket.ReconcileEvery)
@@ -1221,8 +1379,9 @@ func (v *privateProjects) retireLocked() *kvwatch.Watcher {
 // a key with no valid value yet answers unknown, with the stored time of the first such record the
 // view took (heldValue.firstRecord). The kept value holds no span: the refused record may be a put
 // that began to name a person, so the next valid value takes no named-at time over it. A key that
-// is neither limited-members nor a project key names nothing a reader asks of, and is kept as no
-// key.
+// is neither limited-members, the key list's key nor a project key names nothing a reader asks of,
+// and is kept as no key. A key list record that is no record keeps the last valid list, or answers
+// as no list where the copy has held none since it last lacked the key (listMissingLocked).
 func (v *privateProjects) decode(entry kvwatch.Entry) (heldValue, bool, error) {
 	value, err := privatebucket.Decode(entry.Key, entry.Value)
 	kept, held := v.getLocked(entry.Key)
@@ -1232,7 +1391,7 @@ func (v *privateProjects) decode(entry kvwatch.Entry) (heldValue, bool, error) {
 	v.logger.Error("private projects: a value of the bucket is no record of its key; the key keeps its last valid value",
 		slog.String("bucket", privatebucket.Bucket), slog.String("key", entry.Key),
 		slog.Uint64("revision", entry.Revision), slog.String("error", err.Error()))
-	if entry.Key != privatebucket.LimitedMembersKey && !projectKeyPattern.MatchString(entry.Key) {
+	if entry.Key != privatebucket.LimitedMembersKey && entry.Key != privatebucket.KeyListKey && !projectKeyPattern.MatchString(entry.Key) {
 		return heldValue{}, false, nil
 	}
 	if !held {
@@ -1275,21 +1434,77 @@ func (v *privateProjects) namedAtLocked(kept heldValue, value privatebucket.Valu
 // projectKeyPattern is a whole project key (contracts.ProjectKeyPattern).
 var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
-// stored records a key the copy stored (kvwatch.Rows.Stored) in the held set, under mu.
+// stored records a key the copy stored (kvwatch.Rows.Stored) in the held set, under mu: Dispatch
+// wrote it, so it is lost no more. The key list's key is no key the view holds.
 func (v *privateProjects) stored(key string, _ heldValue) {
+	if key == privatebucket.KeyListKey {
+		return
+	}
 	v.held[key] = struct{}{}
+	delete(v.lost, key)
 }
 
 // removed records a key the copy removed (kvwatch.Rows.Removed), under mu, and tells the
-// listeners of it. The removal is the view seeing the key go, which takes it out of the held set,
-// unless the view carries the key from a lost or recreated bucket: the read that removed it is of
-// a bucket created again, not the one the key was held in, so the key stays held, and answers
-// unknown, until the carry ends (endCarry).
+// listeners of it. A removal by the complete read's sweep (sweeping) is no sight of the key going:
+// the bucket's stream holds no record of it, as after a purge, which leaves no marker, so the key
+// is lost (lost) and stays in the held set, answering unknown; a key the view carries keeps the
+// state its carry gave it. Any other removal is a delete or purge marker the watch applied, the
+// view seeing the key go (resolveLocked), which takes it out of the held set unless the view
+// carries it, whose carry's end then does (endCarry). The key list's removal changes the answer of
+// every project (listMissingLocked).
 func (v *privateProjects) removed(key string, _ heldValue) {
-	if _, carried := v.carried[key]; !carried {
-		delete(v.held, key)
+	switch {
+	case key == privatebucket.KeyListKey:
+		v.notifyLocked(privateProjectsChange{})
+		return
+	case !v.sweeping:
+		v.resolveLocked(key)
+	default:
+		_, carried := v.carried[key]
+		if _, lost := v.lost[key]; !lost && !carried {
+			v.lost[key] = v.listMark
+		}
 	}
 	v.notifyLocked(privateProjectsChange{Key: key})
+}
+
+// listAppliedLocked takes the key list record at mark, which the copy has just applied over
+// before, the valid list the copy held before it (the zero list for none), under mu; missing says
+// the copy answered as on no list before it (listMissingLocked). A record that is no key list
+// keeps the last valid one (decode), which the copy then holds with no span, and changes nothing
+// here; a valid one holds the view's span. A valid list is the newest the view applied
+// (listMark), and each lost key it does not name that it was applied after the loss
+// (listMark.after) resolves (resolveLocked): Dispatch writes the list from its committed tables,
+// so a list written after the loss that leaves a key out says the key left. The listeners hear of
+// each key whose answer the list may change: every project where the copy answered as on no list
+// before (Key empty), and otherwise each key one list names and the other does not.
+func (v *privateProjects) listAppliedLocked(before privatebucket.KeyList, missing bool, mark listMark) {
+	held, _ := v.values.Get(privatebucket.KeyListKey)
+	list, valid := held.value.(privatebucket.KeyList)
+	if !valid || held.span != v.span {
+		return
+	}
+	v.listMark = mark
+	for _, key := range slices.Sorted(maps.Keys(v.lost)) {
+		if !list.Names(key) && mark.after(v.lost[key]) {
+			v.resolveLocked(key)
+			v.notifyLocked(privateProjectsChange{Key: key})
+		}
+	}
+	if missing {
+		v.notifyLocked(privateProjectsChange{})
+		return
+	}
+	for _, key := range before.Keys() {
+		if !list.Names(key) {
+			v.notifyLocked(privateProjectsChange{Key: key})
+		}
+	}
+	for _, key := range list.Keys() {
+		if !before.Names(key) {
+			v.notifyLocked(privateProjectsChange{Key: key})
+		}
+	}
 }
 
 // privateProjectsCopy is the view as the cache its watcher feeds (kvwatch.Cache): the view, and
@@ -1306,6 +1521,22 @@ type privateProjectsCopy struct {
 // (retireLocked).
 func (c privateProjectsCopy) retiredLocked() bool {
 	return c.generation != c.v.generation
+}
+
+// readStarting logs the attempt before its stream read or subscription. Logging under the
+// view's lock orders it against retirement, so a retired copy writes no start line.
+// The watcher calls it without its own locks held.
+func (c privateProjectsCopy) readStarting(streamRead uint64) {
+	v := c.v
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if c.retiredLocked() {
+		return
+	}
+	v.logger.Info("private projects: bucket read starting",
+		slog.String("bucket", privatebucket.Bucket),
+		slog.Uint64("generation", c.generation),
+		slog.Uint64("stream_read", streamRead))
 }
 
 // BeginRead begins a read of the copy's bucket, a gap in what the view applied (gapLocked): a read
@@ -1344,7 +1575,10 @@ func (c privateProjectsCopy) BeginRead(read kvwatch.Read) {
 // key's fence, the one record that may change the key's value: a record at or below the fence is
 // one the copy took already, as every record a read of the whole bucket delivers again after a
 // reconnect is, and a recreated bucket clears the fence, so each of its records is told. A record
-// that removes the key is told by removed.
+// that removes a key the copy holds is told by removed. A delete or purge marker above the fence
+// of a key the copy does not hold is the view seeing a lost key go (resolveLocked): the copy's
+// sweep took the key's entry, so no removal reaches removed for it. A key list put above its fence
+// is taken by listAppliedLocked.
 func (c privateProjectsCopy) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 	v := c.v
 	v.mu.Lock()
@@ -1352,12 +1586,26 @@ func (c privateProjectsCopy) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 		v.mu.Unlock()
 		return
 	}
-	changed := entry.Op == kvwatch.OpPut && entry.Revision > v.values.FenceFor(read.Epoch, entry.Key)
+	fresh := entry.Revision > v.values.FenceFor(read.Epoch, entry.Key)
+	_, copied := v.values.Get(entry.Key)
+	before, _ := v.listLocked()
+	missing := v.listMissingLocked()
 	// decode never answers an error: a value that is no record keeps the key's last valid value.
 	_ = v.values.Delivered(entry)
 	v.applied = max(v.applied, entry.Revision)
-	if changed {
+	switch {
+	case !fresh:
+	case entry.Key == privatebucket.KeyListKey:
+		if entry.Op == kvwatch.OpPut {
+			v.listAppliedLocked(before, missing, listMark{stream: read.Stream, revision: entry.Revision})
+		}
+	case entry.Op == kvwatch.OpPut:
 		v.notifyLocked(privateProjectsChange{Key: entry.Key})
+	case !copied:
+		if _, lost := v.lost[entry.Key]; lost {
+			v.resolveLocked(entry.Key)
+			v.notifyLocked(privateProjectsChange{Key: entry.Key})
+		}
 	}
 	v.mu.Unlock()
 	v.deliver()
@@ -1365,9 +1613,16 @@ func (c privateProjectsCopy) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 
 // CompleteRead completes the copy's read: it sweeps what the read did not find, counts the read's
 // last sequence as applied, confirms the view, and is the view's first answer when it had none. The
-// first read a lost view completes returns it to watched, which it logs at INFO; a key the lost
-// bucket held, or the copy held as a recreated read began, that this read did not find stays in
-// the held set until the carry ends (removed, endCarry), so it answers unknown until then.
+// first read a lost view completes returns it to watched, which it logs at INFO. A key the read did
+// not find, with no marker the watch applied, is lost, not removed (removed while sweeping): it
+// stays in the held set and answers unknown until Dispatch writes it, a marker removes it or a key
+// list applied after the loss leaves it out, whether the copy held it or the view carries it from a
+// lost bucket or from the copy as a recreated read began (endCarry). A read that lost keys, or that
+// leaves the copy of a stream that has stored a message with no key list, logs it at WARN: every
+// such project answers unknown until Dispatch's reconcile writes the bucket again.
+// It publishes the completed identity only after that work, and captures the completion event
+// under mu before logging it after unlocking. Older overlapping completions never lower the
+// identity a waiter can observe, though each non-retired completion advances the read count.
 func (c privateProjectsCopy) CompleteRead(read kvwatch.Read) {
 	v := c.v
 	v.mu.Lock()
@@ -1379,11 +1634,47 @@ func (c privateProjectsCopy) CompleteRead(read kvwatch.Read) {
 	if returned {
 		v.state = privateProjectsWatched
 	}
+	lostBefore := len(v.lost)
+	v.sweeping = true
 	v.values.CompleteRead()
+	v.sweeping = false
 	v.applied = max(v.applied, read.LastSeq)
+	lost, missing := len(v.lost)-lostBefore, v.listMissingLocked()
 	restored := v.confirmLocked()
 	v.answerLocked(nil)
+	v.read++
+	readNumber := v.read
+	keys, held := v.values.Len(), len(v.held)
+	keyList := "missing"
+	if value, exists := v.values.Get(privatebucket.KeyListKey); exists {
+		keyList = "invalid"
+		if _, valid := value.value.(privatebucket.KeyList); valid {
+			keyList = "present"
+		}
+	}
+	identity := privateProjectsRead{generation: c.generation, streamRead: read.StreamRead}
+	if identity.after(v.completed.generation, v.completed.streamRead) {
+		v.completed = identity
+		if v.completedChanged != nil {
+			close(v.completedChanged)
+			v.completedChanged = nil
+		}
+	}
 	v.mu.Unlock()
+	v.logger.Info("private projects: bucket read completed",
+		slog.String("bucket", privatebucket.Bucket),
+		slog.Uint64("read", readNumber),
+		slog.Uint64("generation", c.generation),
+		slog.Uint64("stream_read", read.StreamRead),
+		slog.Uint64("last_seq", read.LastSeq),
+		slog.Int("keys", keys),
+		slog.Int("held", held),
+		slog.Int("lost", lost),
+		slog.String("key_list", keyList))
+	if lost > 0 || missing {
+		v.logger.Warn("private projects: a complete read of the bucket did not find keys the view held, with no delete or purge marker, or found no key list in a stream that has stored messages, as after a purge of the bucket's stream; each such project answers unknown, and no person is taken as no limited member while the list is missing, until Dispatch writes the keys and the list again",
+			slog.String("bucket", privatebucket.Bucket), slog.Int("lost_keys", lost), slog.Bool("key_list_missing", missing))
+	}
 	if returned {
 		v.logger.Info("private projects: the bucket answers again and the view has read it whole; the routes take a project's messages again",
 			slog.String("bucket", privatebucket.Bucket))

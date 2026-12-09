@@ -16,9 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // accessBucketHubMaxPayload is the max payload of the access routes' bucket hub: small, so a
@@ -109,7 +109,7 @@ func TestTheAccessRoutesAnswerTheBucketNamingNoProjectAndTakeItsLockLast(t *test
 	var client atomic.Pointer[bus.Client]
 	client.Store(writer)
 	handler, database, _ := newTestServer(t, testServerOptions{admins: []string{owner}, privateBucket: func(system *store.Store) *access.Bucket {
-		return access.NewBucket(func(context.Context) (access.BusClient, error) { return client.Load(), nil }, 1,
+		return access.NewBucket(func(context.Context) (access.BusClient, error) { return privatebucket.NewClient(client.Load()), nil }, 1,
 			settlingPool{pool: system.Pool, settles: func() { client.Store(writer) }})
 	}})
 	seedPeople(t, database, owner, crewOwner, alice)

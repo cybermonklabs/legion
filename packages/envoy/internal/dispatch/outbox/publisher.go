@@ -1143,6 +1143,9 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		resolvable = append(resolvable, event)
 		_, _ = eventDestinations(ctx, deps, event, want)
 	}
+	if err := prepareBatchIssueScope(ctx, deps, resolvable, want); err != nil {
+		return nil, err
+	}
 	found, err := readLookups(ctx, deps, want)
 	if err != nil {
 		return nil, err
@@ -1151,6 +1154,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	// of every session they would send a copy to (unpinnedRoleMentions, mentionHolds).
 	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
 	for _, event := range resolvable {
+		event.copySight = found.sight
 		to, err := eventDestinations(ctx, deps, event, found)
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
@@ -1365,9 +1369,13 @@ func (d *destinations) err(cause error) error {
 // neither.
 func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
-	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered, look: look, project: event.Project, eventID: event.ID}
-	if event.Project != "" {
-		look.judgedBy(event.Project)
+	project := event.Project
+	if project == "" {
+		project = item.sourceProject
+	}
+	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered, look: look, project: project, eventID: event.ID}
+	if project != "" {
+		look.judgedBy(project)
 	}
 	var err error
 	if event.Type == "comment.created" && payloadHasMentions(event.Payload) {

@@ -142,6 +142,7 @@ export const WrittenMessageEventPayloadSchema = z
 export type MessageEventPayload = z.output<typeof WrittenMessageEventPayloadSchema>;
 
 export const MessageEventPayloadSchema = z.object({
+  withheld: referenceChangesFields.withheld,
   id: messageFields.id.optional(),
   body: messageFields.body.optional(),
   target: messageFields.target.optional(),

@@ -88,16 +88,21 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 			"max_chars must be one integer from 1 to %d", sessionAnswersMaxChars))
 		return
 	}
+	commandOutcomes, declared, valid := parseQueryBool(query, "command_outcomes", false, false)
+	if declared && !valid {
+		writeError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
+		return
+	}
 	// A session the caller does not see is answered as a session id that does not exist is: no
 	// delivery names it, so nothing it was sent is listed (hiddenDeliverySessions).
-	hidden, err := hiddenDeliverySessions(r.Context(), s.deps.Store.Pool, []string{session})
+	hidden, err := hiddenDeliverySessions(r.Context(), s.maskPool(), []string{session})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	items := []model.SessionAnswer{}
 	if !since.After(now) && !hidden[session] {
-		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, session, since); err != nil {
+		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, session, since, commandOutcomes); err != nil {
 			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
 				leaveOut(r.Context(), "/items", "/total")
 				WriteJSON(w, http.StatusOK, model.SessionAnswersResponse{SessionID: session, Since: since})

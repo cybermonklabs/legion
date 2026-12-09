@@ -503,7 +503,7 @@ func MaskPayload(
 	if !rewritten {
 		return nil, false, false, nil
 	}
-	encoded, err := canonicalObject(keys)
+	encoded, err := CanonicalObject(keys)
 	if err != nil {
 		return nil, false, false, fmt.Errorf("encode %s %d: %w", eventType, eventID, err)
 	}
@@ -583,8 +583,9 @@ func members(object []byte) ([]member, error) {
 	return found, nil
 }
 
-// canonicalObject is the object of keys' members in Canonical form.
-func canonicalObject(keys map[string]json.RawMessage) (json.RawMessage, error) {
+// CanonicalObject writes keys as an object in Canonical form.
+// Values must contain valid JSON, as values decoded from a payload or written by json.Marshal do.
+func CanonicalObject(keys map[string]json.RawMessage) (json.RawMessage, error) {
 	found := make([]member, 0, len(keys))
 	for key, value := range keys {
 		found = append(found, member{key: key, value: value})

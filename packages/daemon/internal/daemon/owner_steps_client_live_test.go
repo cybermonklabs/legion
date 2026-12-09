@@ -209,8 +209,8 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatalf("the tester's pass after the refused return %s, want it taken", taken)
 		}
 		tester.endTurn()
-		l.waitPhase(phase.Retro)
-		l.note("the tester's pass after it: %s; %s reached its retro", taken, returnRefused)
+		l.waitPhase(phase.Merging)
+		l.note("the tester's pass after it: %s; %s reached merging, with its retro beside the merge", taken, returnRefused)
 	})
 
 	// The plugin of the release before. This daemon refuses a registration at any contract but its

@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/privatebucket"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 const (
@@ -224,8 +224,10 @@ func TestSlackChannelInTwoProjectsTakesFirstByKeyAndLogsError(t *testing.T) {
 	firstPut := time.Now()
 	put(1, privatebucket.NewProject("ZETA", []string{"C0SHARED"}, nil, firstPut))
 	put(2, privatebucket.NewProject("ALPHA", []string{"C0SHARED"}, nil, firstPut))
+	put(3, privatebucket.NewKeyList([]string{"ALPHA", "ZETA"}))
 
-	// The view watches the copy the puts filled, confirmed now, so it answers each project.
+	// The view watches the copy the puts filled, both keys and the key list that names them,
+	// confirmed now, so it answers each project.
 	view.mu.Lock()
 	view.state, view.confirmedAt = privateProjectsWatched, view.now()
 	view.mu.Unlock()

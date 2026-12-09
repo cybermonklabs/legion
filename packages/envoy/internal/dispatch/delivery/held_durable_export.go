@@ -66,8 +66,8 @@ type HeldDurableOption func(*heldDurable)
 // WithRefusalWait is the option of a held durable whose grant may refuse it: Dispatch's private
 // Legion state durable (bus.DispatchLegionStatePrivateDurable), which a hub whose Dispatch user
 // holds the grant of a build before that durable refuses. Under it, a
-// take-over call the grant refuses (bus.ErrPublishDenied) - the durable's lookup, its delete or
-// its create - is logged at WARN as RefusedDurableLine, at once and then at most once per
+// take-over call the grant refuses (bus.ErrPublishDenied) - the durable's lookup, its delete,
+// create or update - is logged at WARN as RefusedDurableLine, at once and then at most once per
 // refusalWaitFor (a minute), in place of the ERROR the held durable logs for a failed call, and
 // the durable's next attempt waits refusalWaitFor on now rather than durableBindInterval: so each
 // refused call, and the line the bus logs for the server's refusal of it (internal/bus's async
@@ -78,9 +78,20 @@ func WithRefusalWait(now func() time.Time) HeldDurableOption {
 	return func(d *heldDurable) { d.refusals = &refusalWait{now: now} }
 }
 
+// SetStopBudget sets the budget of the stop Run makes once its ctx ends (stopContext), in place of
+// intakeStopBudget, which NewHeldDurable gives it: the handlers still running once the budget has
+// passed from ctx's end are given up and their messages handed back. It is for tests, and no
+// production caller sets it. It is called before Run, which reads the budget as it starts. A budget
+// of 0 or less gives the handlers up the moment ctx ends: their context is cancelled at once, so a
+// handler inside a call is cut short and hands its message back, and the stop waits for no drain.
+func (h *HeldDurable) SetStopBudget(budget time.Duration) {
+	h.tuning.stopBudget = budget
+}
+
 // Run delivers from the durable while this process holds its hold, and stands by for the hold
-// otherwise, until ctx ends; then it stops delivering and releases the hold under intakeStopBudget
-// from ctx's end, as the intakes' Runs do (heldDurable.run), and returns.
+// otherwise, until ctx ends; then it stops delivering and releases the hold under its stop budget
+// (intakeStopBudget, unless a test set another with SetStopBudget) from ctx's end, as the intakes'
+// Runs do (heldDurable.run), and returns.
 func (h *HeldDurable) Run(ctx context.Context) {
 	h.run(ctx)
 }

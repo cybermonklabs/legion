@@ -14,6 +14,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -23,6 +25,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -30,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The sessions the sends rows name. Each is tied to rlsMember, a full member HUSH's list names
@@ -322,7 +327,13 @@ func TestAQueuedSendWhoseSessionDoesNotSeeTheProjectIsWithheld(t *testing.T) {
 		queue := func(project string) sendOutcome {
 			issue := w.issue[project]
 			message := model.Message{ID: "m1-" + project, IssueKey: &issue, Body: "A note for bob's agent.", Target: new("session:" + sendsOutside)}
-			outcome, cutoff := w.served.queueForUnknownSession(store.WithSystemWork(t.Context()), message, pending, message.ID+":btw",
+			// The claim reads the project of the attempt it hands the queue from the message's
+			// issue (recordPendingMessageDelivery); this row reads it from the same row.
+			claimed := pending
+			if err := w.database.Pool.QueryRow(t.Context(), `select project_key from issues where key = $1`, issue).Scan(&claimed.project); err != nil {
+				t.Fatalf("read the project of %s: %v", issue, err)
+			}
+			outcome, cutoff := w.served.queueForUnknownSession(store.WithSystemWork(t.Context()), message, claimed, message.ID+":btw",
 				contracts.ExpectsReplyOptional, deliverymask.NoLiveSessionPrefix+" "+sendsOutside)
 			if cutoff != nil {
 				t.Fatalf("a queued send of %s's to %s was cut off by an exit deadline nothing armed: %v", project, sendsOutside, cutoff)
@@ -461,7 +472,7 @@ func TestASendWhoseSightReadFailsIsTriedAgain(t *testing.T) {
 			try := sendOutcome{failure: w.served.withheldFromDelivery(ctx, target, &issue, nil)}
 			if try.failure == "" {
 				try = w.served.sendResolvedDelivery(ctx, target, target.Target, "body", "m1:btw", nil,
-					contracts.ExpectsReplyOptional, outboundFrame{}, false, "")
+					contracts.ExpectsReplyOptional, outboundFrame{}, false, "", deliverymask.Limits{})
 			}
 			tries = append(tries, try)
 			return try.failure
@@ -525,7 +536,7 @@ func TestASendWhoseSightReadFailsIsTriedAgain(t *testing.T) {
 		failer.armed.Store(true)
 		takeover := w.served.newTakeoverRetry()
 		if err := takeover.retry(ctx, func() string {
-			try := w.served.sendResolvedDelivery(ctx, target, target.Target, "body", "m2:btw", nil, contracts.ExpectsReplyOptional, frame, false, "")
+			try := w.served.sendResolvedDelivery(ctx, target, target.Target, "body", "m2:btw", nil, contracts.ExpectsReplyOptional, frame, false, "", deliverymask.Limits{Private: true, Hides: true})
 			tries = append(tries, try)
 			return try.failure
 		}, nil); err != nil {
@@ -869,4 +880,503 @@ func TestAPersonsUnfollowOfASessionSheCannotSeeIsMade(t *testing.T) {
 		}
 		followThenUnfollow(t, w)
 	})
+}
+
+// frameClaimCounter counts statements, not round trips, on both stores. A send's snapshot starts
+// at its existing claim statement and ends at the real listener boundary, before settlement.
+// The public controls below hold that whole interval to its existing statement total.
+type frameClaimCounter struct {
+	statementCounter
+	claims      int
+	start       int
+	beforeClaim func(int)
+}
+
+func (c *frameClaimCounter) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "public.dispatch_delivery_frame_limits()") {
+		c.mu.Lock()
+		c.claims++
+		claim := c.claims
+		c.start = len(c.sent)
+		c.mu.Unlock()
+		if c.beforeClaim != nil {
+			c.beforeClaim(claim)
+		}
+	}
+	return c.statementCounter.TraceQueryStart(ctx, conn, data)
+}
+
+func (c *frameClaimCounter) atSend() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	statements := make([]string, 0, len(c.sent)-c.start)
+	for _, statement := range c.sent[c.start:] {
+		statements = append(statements, statement.sql)
+	}
+	return statements
+}
+
+// frameAgentToken is the broker-issued token newFrameLimitsWorld stages: it proves sightHidden and
+// acts for rlsOwner with the person scope, as a person's dev box session's token does.
+const frameAgentToken = "a-broker-token-of-the-hidden-agent"
+
+// frameLimitsWorld is the frame rows' world: the actor-sight world on a server that traces both
+// stores and verifies broker-issued tokens, the stand-in listener's captured sends, and the caller
+// that presents frameAgentToken.
+type frameLimitsWorld struct {
+	*actorSightWorld
+	sends  *broadcastListener
+	caller *brokerCaller
+}
+
+// newFrameLimitsWorld reuses the actor-sight world's projects and explicit session history.
+// Its sending server traces both stores, and its recipient is tied to bob, who cannot see HUSH
+// once it is private. The role route also exercises the next holder's shared reader.
+func newFrameLimitsWorld(t *testing.T, counter *frameClaimCounter, intercept func(http.ResponseWriter, *http.Request) bool) *frameLimitsWorld {
+	t.Helper()
+	listener, sends := newBroadcastListener(t,
+		`[{"session_id":"`+sightSeen+`","title":"Bob's recipient","capabilities":["btw","steer"]}]`,
+		func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodGet && r.URL.Path == "/v1/roles/reviewer" {
+				_, _ = w.Write([]byte(`{"role":"reviewer","holder":"` + sightSeen + `","title":"Bob's recipient","capabilities":["btw","steer"]}`))
+				return true
+			}
+			if intercept != nil {
+				return intercept(w, r)
+			}
+			return false
+		})
+	broker, caller := ciphertokentest.NewStubBroker(t), newBrokerCaller(t)
+	answer := personScopedTokenAnswer(caller.jkt)
+	answer.Session, answer.Person = sightHidden, rlsOwner
+	broker.Says(frameAgentToken, answer)
+	w := newActorSightWorld(t)
+	w.rlsServer = newRLSServer(t, w.database, rlsServerConfig{
+		envoyURL: listener.URL, broker: broker, requestTracer: counter, system: storetest.TracedStore(t, w.database, counter),
+	})
+	seedExec(t, w.database, "tie the frame's recipient to bob",
+		`insert into session_owners (session_id, login) values ($1, $2)`, sightSeen, rlsMember)
+	return &frameLimitsWorld{actorSightWorld: w, sends: sends, caller: caller}
+}
+
+// frameNoteRequest is one write of kind on its mounted route, as rlsOwner or, with sessionAuthor,
+// by sightHidden. An issue mention takes the session the existing actor-sight rows write as: the
+// deployment token with the session's titled body actor. The direct message route
+// (POST /api/v1/agents/{session_id}/messages) takes only a credential that holds the person scope
+// (actingPerson), so the session writes it as production's agent does: through its broker-issued
+// token, which proves the session and acts for its person. The message's author is then rlsOwner
+// with an act that names sightHidden, which its frame names too. The request is built on the test's
+// own goroutine.
+func frameNoteRequest(t *testing.T, w *frameLimitsWorld, kind string, sessionAuthor bool) *http.Request {
+	t.Helper()
+	path := "/api/v1/agents/" + sightSeen + "/messages"
+	body := map[string]any{"body": "A note whose delivered actor is checked.", "delivery": "btw"}
+	switch kind {
+	case "mention", "role mention":
+		path = "/api/v1/issues/" + w.issue + "/comments"
+		target := "session:" + sightSeen
+		if kind == "role mention" {
+			target = "role:reviewer"
+		}
+		body["mentions"] = []map[string]string{{"target": target}}
+	}
+	switch {
+	case sessionAuthor && kind == "direct message":
+		return w.caller.presenting(t, http.MethodPost, path, frameAgentToken, body)
+	case sessionAuthor:
+		body["actor"] = claimActorBody(sightHidden, sightHiddenTitle)
+		return brokerRequest(t, http.MethodPost, path, body, "Bearer agent-token", "")
+	}
+	return withPerson(brokerRequest(t, http.MethodPost, path, body, "", ""), rlsOwner)
+}
+
+// hiddenFrameAuthor is the session-authored write's actor of kind as a reader who does not see
+// sightHidden reads it (deliverymask.ReduceActor): a session's kind and id, or rlsOwner's act
+// through the session, its session alone.
+func hiddenFrameAuthor(kind string) model.Actor {
+	if kind == "direct message" {
+		return model.Actor{Kind: "user", ID: rlsOwner, Act: &model.ActorAct{Session: sightHidden}, Proven: true}
+	}
+	return model.Actor{Kind: "session", ID: sightHidden}
+}
+
+// wholeFrameAuthor reports whether actor is the session-authored write's actor of kind with what a
+// reader who does not see sightHidden loses: the session's title, or the proven act and its scopes.
+func wholeFrameAuthor(kind string, actor model.Actor) bool {
+	if kind == "direct message" {
+		return actor.Kind == "user" && actor.ID == rlsOwner && actor.Act != nil && actor.Act.Session == sightHidden &&
+			actor.Act.SessionProven && len(actor.Act.Scopes) > 0
+	}
+	return actor.Kind == "session" && actor.ID == sightHidden && actor.Origin != nil
+}
+
+// requireWholeFrameAuthor fails unless raw is want, whole (wholeFrameAuthor).
+func requireWholeFrameAuthor(t *testing.T, kind, what string, raw json.RawMessage, want model.Actor) {
+	t.Helper()
+	var got model.Actor
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("%s: decode %s: %v", what, raw, err)
+	}
+	if !reflect.DeepEqual(got, want) || !wholeFrameAuthor(kind, got) {
+		t.Errorf("%s = %s, want the stored actor whole: %+v", what, raw, want)
+	}
+}
+
+// frameNote is sightHidden's write of kind, served on a goroutine of its own while the row moves
+// the server's clock. A direct message answers only once its attempt settles, so any answer before
+// the row's fact is the failure. A comment answers 201 before its mention is sent, from the mention
+// sender's lane (sendCommentMention), so only another answer is; the mention's attempt settling
+// before its retry is armed is that failure.
+type frameNote struct {
+	w       *frameLimitsWorld
+	kind    string
+	posted  <-chan *httptest.ResponseRecorder
+	answer  *httptest.ResponseRecorder
+	comment string
+}
+
+// serveFrameNote starts sightHidden's write of kind (frameNoteRequest). The request is built on
+// the test's goroutine, and only the handler runs on the goroutine.
+func serveFrameNote(t *testing.T, w *frameLimitsWorld, kind string) *frameNote {
+	t.Helper()
+	request := frameNoteRequest(t, w, kind, true)
+	posted := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		w.handler.ServeHTTP(response, request)
+		posted <- response
+	}()
+	return &frameNote{w: w, kind: kind, posted: posted}
+}
+
+// took keeps the write's answer, which came before what, and fails at once unless it is a
+// comment's 201, which comes before its mention's sends.
+func (n *frameNote) took(t *testing.T, response *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	n.answer = response
+	if n.kind == "direct message" || response.Code != http.StatusCreated {
+		t.Fatalf("the %s answered %d %s before %s", n.kind, response.Code, cutBody(response.Body.String()), what)
+	}
+	var comment struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &comment); err != nil || comment.ID == "" {
+		t.Fatalf("decode the comment's answer %s: %v", cutBody(response.Body.String()), err)
+	}
+	n.comment = comment.ID
+}
+
+// await waits for reached, a fact of the write's first try (took).
+func (n *frameNote) await(t *testing.T, what string, reached <-chan struct{}) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	posted := n.posted
+	if n.answer != nil {
+		posted = nil
+	}
+	for {
+		select {
+		case <-reached:
+			return
+		case response := <-posted:
+			n.took(t, response, what)
+			posted = nil
+		case <-ctx.Done():
+			t.Fatalf("gave up waiting for %s: %v", what, context.Cause(ctx))
+		}
+	}
+}
+
+// awaitRetry waits until fake holds the attempt's retry at at, and fails at once where the write
+// ends first: its answer (took), or a comment's mention attempt settled with no retry, read on the
+// untraced store so the counter sees nothing of it.
+func (n *frameNote) awaitRetry(t *testing.T, fake *clocktest.Fake, what string, at time.Time) {
+	t.Helper()
+	testwait.Until(t, what+" armed for "+at.Format(time.RFC3339Nano), func() (struct{}, bool) {
+		if n.answer == nil {
+			select {
+			case response := <-n.posted:
+				n.took(t, response, what)
+			default:
+			}
+		}
+		if slices.ContainsFunc(fake.Armed(), at.Equal) {
+			return struct{}{}, true
+		}
+		if n.comment != "" {
+			var state string
+			if err := n.w.database.Pool.QueryRow(t.Context(), `
+				select coalesce((select state from comment_deliveries where comment_id = $1 order by attempt desc limit 1), 'pending')
+			`, n.comment).Scan(&state); err != nil {
+				t.Fatalf("read the mention's attempt: %v", err)
+			}
+			if state != "pending" {
+				t.Fatalf("the mention's attempt settled %s before %s", state, what)
+			}
+		}
+		return struct{}{}, false
+	})
+}
+
+// result is the write's answer, waiting for it where it has not come.
+func (n *frameNote) result(t *testing.T, what string) *httptest.ResponseRecorder {
+	t.Helper()
+	if n.answer == nil {
+		n.answer = testwait.Receive(t, what, n.posted)
+	}
+	return n.answer
+}
+
+// sentPostFrame decodes only fields the rows inspect, from an actual listener request.
+type sentPostFrame struct {
+	Event struct {
+		Actor   model.Actor `json:"actor"`
+		Payload struct {
+			ID     string      `json:"id"`
+			Author model.Actor `json:"author"`
+		} `json:"payload"`
+	} `json:"event"`
+	Delivery struct {
+		Attempt int `json:"attempt"`
+	} `json:"delivery"`
+}
+
+func readSentPostFrame(t *testing.T, send listenerSend) sentPostFrame {
+	t.Helper()
+	var carried string
+	var frame sentPostFrame
+	if err := json.Unmarshal(send.frame, &carried); err != nil {
+		t.Fatalf("decode the listener's payload: %v", err)
+	}
+	if err := json.Unmarshal([]byte(carried), &frame); err != nil {
+		t.Fatalf("decode the delivered frame: %v", err)
+	}
+	return frame
+}
+
+// A session-authored issue mention and direct message cost exactly what their person-authored
+// controls cost between the existing claim and the real send. The session writes the direct
+// message through its person-scoped broker token (frameNoteRequest). The fixed ceilings make one
+// added statement fail even if it is added to both writers' paths.
+func TestAllPublicDeliveryFramesAddNoStatements(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"mention", "direct message"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			counter := &frameClaimCounter{}
+			var mu sync.Mutex
+			var statements [][]string
+			w := newFrameLimitsWorld(t, counter, func(_ http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
+					mu.Lock()
+					statements = append(statements, counter.atSend())
+					mu.Unlock()
+				}
+				return false
+			})
+			wantStatements := 2 // claim and commit; an issue-less send reads no project.
+			if kind == "mention" {
+				// Claim, commit, issue's project, recipient's project sight, private send form.
+				wantStatements = 5
+			}
+			for _, sessionAuthor := range []bool{false, true} {
+				response := w.serve(t, frameNoteRequest(t, w, kind, sessionAuthor))
+				if response.Code != http.StatusCreated {
+					t.Fatalf("post the %s, session author %t: %d %s", kind, sessionAuthor, response.Code, response.Body.String())
+				}
+				w.awaitWork(t)
+				var posted struct {
+					ID     string      `json:"id"`
+					Author model.Actor `json:"author"`
+				}
+				if err := json.Unmarshal(response.Body.Bytes(), &posted); err != nil {
+					t.Fatal(err)
+				}
+				w.sends.Lock()
+				captured := slices.Clone(w.sends.sends)
+				w.sends.Unlock()
+				if len(captured) != len(statements) || len(captured) == 0 {
+					t.Fatalf("the listener captured %d sends and %d statement intervals", len(captured), len(statements))
+				}
+				frame := readSentPostFrame(t, captured[len(captured)-1])
+				if frame.Event.Payload.ID != posted.ID || frame.Delivery.Attempt != 1 ||
+					!reflect.DeepEqual(frame.Event.Actor, posted.Author) || !reflect.DeepEqual(frame.Event.Payload.Author, posted.Author) {
+					t.Errorf("the all-public %s frame = %+v, want post %s at attempt 1 with its whole actor %+v", kind, frame, posted.ID, posted.Author)
+				}
+				if sessionAuthor && !wholeFrameAuthor(kind, posted.Author) {
+					t.Fatalf("the session-authored control has no whole actor: %+v", posted.Author)
+				}
+			}
+			if len(statements) != 2 {
+				t.Fatalf("%d sends, want the person and session controls once each", len(statements))
+			}
+			for index, ran := range statements {
+				if len(ran) != wantStatements {
+					t.Errorf("%s writer %d ran %d statements from claim through send, want exactly %d:\n%s", kind, index, len(ran), wantStatements, strings.Join(ran, "\n---\n"))
+				}
+			}
+			if len(statements[0]) != len(statements[1]) {
+				t.Errorf("the %s's session author adds %d statements over its person control", kind, len(statements[1])-len(statements[0]))
+			}
+		})
+	}
+}
+
+// The same real attempt first sends while HUSH is public, then retries after HUSH becomes
+// private at the listener boundary. Its second frame must reduce the actor, including on the
+// role's shared lane, whose reader needs Private as well as Hides.
+func TestDeliveryFramesReadFreshLimitsForEveryTry(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"mention", "direct message", "role mention"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			counter := &frameClaimCounter{}
+			var world *frameLimitsWorld
+			var first listenerSend
+			var flipErr error
+			var calls atomic.Int32
+			flipped := make(chan struct{})
+			w := newFrameLimitsWorld(t, counter, func(answer http.ResponseWriter, request *http.Request) bool {
+				if request.Method != http.MethodPost || request.URL.Path != "/v1/messages/send" || calls.Add(1) != 1 {
+					return false
+				}
+				var input struct {
+					Payload json.RawMessage `json:"payload"`
+				}
+				flipErr = json.NewDecoder(request.Body).Decode(&input)
+				first.frame = input.Payload
+				if flipErr == nil {
+					_, flipErr = world.database.Pool.Exec(request.Context(),
+						`update projects set visibility = 'private' where key = $1`, rlsHush)
+				}
+				close(flipped)
+				answer.WriteHeader(http.StatusServiceUnavailable)
+				return true
+			})
+			world = w
+			fake := clocktest.New(time.Now())
+			t.Cleanup(func() { fake.Advance(time.Hour) })
+			w.served.deps.Clock = fake
+			note := serveFrameNote(t, w, kind)
+			note.await(t, "the first send to change HUSH's privacy", flipped)
+			if flipErr != nil {
+				t.Fatalf("change privacy at the first send: %v", flipErr)
+			}
+			retryAt := fake.Now().Add(takeoverFirstBackoff)
+			note.awaitRetry(t, fake, "the same attempt's retry after the first send failed", retryAt)
+			fake.Set(retryAt)
+			response := note.result(t, "the write to answer after its retry")
+			if response.Code != http.StatusCreated {
+				t.Fatalf("post the %s: %d %s", kind, response.Code, response.Body.String())
+			}
+			w.awaitWork(t)
+			w.sends.Lock()
+			captured := slices.Clone(w.sends.sends)
+			w.sends.Unlock()
+			if len(captured) != 1 || calls.Load() != 2 || counter.claims != 2 {
+				t.Fatalf("%s: %d retried sends, %d listener calls and %d claim reads, want 1, 2 and 2", kind, len(captured), calls.Load(), counter.claims)
+			}
+			before, after := readSentPostFrame(t, first), readSentPostFrame(t, captured[0])
+			if !wholeFrameAuthor(kind, before.Event.Actor) ||
+				!reflect.DeepEqual(before.Event.Actor, before.Event.Payload.Author) {
+				t.Fatalf("the first public frame has no whole session-authored actor: %+v", before)
+			}
+			bare := hiddenFrameAuthor(kind)
+			if !reflect.DeepEqual(after.Event.Actor, bare) || !reflect.DeepEqual(after.Event.Payload.Author, bare) {
+				t.Errorf("the second, private %s frame kept its actor: %+v", kind, after)
+			}
+			if before.Event.Payload.ID != after.Event.Payload.ID || before.Delivery.Attempt != 1 || after.Delivery.Attempt != 1 {
+				t.Errorf("the two tries did not keep the same post and attempt: %+v, %+v", before, after)
+			}
+			table, column, eventType := "message_deliveries", "message_id", "message.created"
+			if kind != "direct message" {
+				table, column, eventType = "comment_deliveries", "comment_id", "comment.created"
+			}
+			var attempts int
+			var state string
+			if err := w.database.Pool.QueryRow(t.Context(), `select count(*), min(state) from `+table+` where `+column+` = $1`,
+				after.Event.Payload.ID).Scan(&attempts, &state); err != nil || attempts != 1 || state != "sent" {
+				t.Errorf("the %s's stored attempt: count %d, state %q, error %v; want one sent attempt", kind, attempts, state, err)
+			}
+			var storedActor, storedAuthor []byte
+			if err := w.database.Pool.QueryRow(t.Context(),
+				`select actor, payload->'author' from events where type = $1 and payload->>'id' = $2`,
+				eventType,
+				after.Event.Payload.ID).Scan(&storedActor, &storedAuthor); err != nil {
+				t.Fatal(err)
+			}
+			requireWholeFrameAuthor(t, kind, "the unchanged stored event actor", storedActor, before.Event.Actor)
+			requireWholeFrameAuthor(t, kind, "the unchanged stored payload author", storedAuthor, before.Event.Payload.Author)
+		})
+	}
+}
+
+// A real SQL read inside the owner-run function fails, not the claim's write. The production
+// exception arm reports the unread pair, the first try sends nothing, and the existing retry
+// reads the restored function and sends the same attempt once.
+func TestAnUnreadDeliveryFrameLimitsReadSendsNothingAndRetries(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"mention", "direct message"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			counter := &frameClaimCounter{}
+			w := newFrameLimitsWorld(t, counter, nil)
+			var definition string
+			if err := w.database.Pool.QueryRow(t.Context(),
+				`select pg_get_functiondef('public.dispatch_delivery_frame_limits()'::regprocedure)`).Scan(&definition); err != nil {
+				t.Fatal(err)
+			}
+			const probe = "member_kind = 'restricted'"
+			if strings.Count(definition, probe) != 1 {
+				t.Fatalf("the frame-limits function does not hold its one limited-member probe")
+			}
+			unread := strings.Replace(definition, probe, "member_kind = current_setting('dispatch.test_frame_limits_missing')", 1)
+			if _, err := w.database.Pool.Exec(t.Context(), unread); err != nil {
+				t.Fatal(err)
+			}
+			var limits deliverymask.Limits
+			if err := w.database.Pool.QueryRow(t.Context(), `select * from public.dispatch_delivery_frame_limits()`).
+				Scan(&limits.Private, &limits.Hides, &limits.Failure); err != nil || !strings.Contains(limits.Failure, "dispatch.test_frame_limits_missing") {
+				t.Fatalf("the real fact read = %+v, %v; want the production function's explicit read failure", limits, err)
+			}
+			firstClaim := make(chan struct{})
+			var restoreErr error
+			var sentBeforeRetry int
+			counter.beforeClaim = func(claim int) {
+				switch claim {
+				case 1:
+					close(firstClaim)
+				case 2:
+					sentBeforeRetry = len(w.sends.targets())
+					_, restoreErr = w.database.Pool.Exec(t.Context(), definition)
+				}
+			}
+			// The fixture's direct probe above is outside both traced stores and counts no claim.
+			fake := clocktest.New(time.Now())
+			t.Cleanup(func() { fake.Advance(time.Hour) })
+			w.served.deps.Clock = fake
+			note := serveFrameNote(t, w, kind)
+			note.await(t, "the first claim with the unread fact pair", firstClaim)
+			retryAt := fake.Now().Add(takeoverFirstBackoff)
+			note.awaitRetry(t, fake, "the frame-read failure's existing retry", retryAt)
+			fake.Set(retryAt)
+			response := note.result(t, "the write to answer after the fact read recovered")
+			w.awaitWork(t)
+			if restoreErr != nil || response.Code != http.StatusCreated {
+				t.Fatalf("restore the fact read: %v; post the %s: %d %s", restoreErr, kind, response.Code, response.Body.String())
+			}
+			if sentBeforeRetry != 0 || len(w.sends.targets()) != 1 || counter.claims != 2 {
+				t.Errorf("the %s sent %d before retry, %d total, after %d claims; want 0, 1 and 2", kind, sentBeforeRetry, len(w.sends.targets()), counter.claims)
+			}
+			w.sends.Lock()
+			captured := slices.Clone(w.sends.sends)
+			w.sends.Unlock()
+			if len(captured) == 1 {
+				frame := readSentPostFrame(t, captured[0])
+				if frame.Delivery.Attempt != 1 || !wholeFrameAuthor(kind, frame.Event.Actor) {
+					t.Errorf("the recovered send changed attempt or lost its public actor: %+v", frame)
+				}
+			}
+		})
+	}
 }

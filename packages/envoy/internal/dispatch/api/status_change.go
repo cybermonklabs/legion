@@ -973,7 +973,7 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	if changed == nil {
 		changed = []statusChangeEntry{}
 	}
-	changed = maskStatusChangeParents(r.Context(), s.deps.Store.Pool, nil, changed)
+	changed = maskStatusChangeParents(r.Context(), s.maskPool(), nil, changed)
 	var conflict *parentStatusConflict
 	if errors.As(err, &conflict) {
 		code, status := refusalPair(r, apicode.ParentStatusConflict)
@@ -996,7 +996,7 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 // writeStatusChangeAnswer writes answer, the 200 of a status change or of its dry run, with each
 // parent it names that the request's viewer does not see read as null (maskStatusChangeParents).
 func (s *server) writeStatusChangeAnswer(w http.ResponseWriter, r *http.Request, answer statusChangeAnswer) {
-	answer.Changed = maskStatusChangeParents(r.Context(), s.deps.Store.Pool, &answer.Issue, answer.Changed)
+	answer.Changed = maskStatusChangeParents(r.Context(), s.maskPool(), &answer.Issue, answer.Changed)
 	WriteJSON(w, http.StatusOK, answer)
 }
 

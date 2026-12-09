@@ -36,19 +36,22 @@ func planWithoutSeqScans(t *testing.T, database *store.Store, statement string, 
 	return explaintest.OnePlan(t, raw)
 }
 
-// An ask's reads of its own events by the payload id - each listed ask's opening event
-// (events.OpenedEventIDs, which every read of an ask makes), its edit history (askEditsStatement)
-// and its answers (askAnswersStatement) - must use the partial events payload index rather than
-// scale with global event history. Under row security that index is read by an owner lookup given
-// the asks' ids (plan D6, form F2: dispatch_ask_opened_event_ids, dispatch_ask_edit_events,
+// An ask's reads and transitions of its own events by the payload id - each listed ask's opening
+// event (events.OpenedEventIDs, which every read of an ask makes), the check of a transition that
+// its ask has an opening event before the owner lock (askOwnerForTransitionQuery, through
+// events.AskOpenedEventExistsSQL), its edit history (askEditsStatement), its answers
+// (askAnswersStatement) and its rewrite (askRewritesStatement, and askEditsAndRewriteStatement of
+// the single-ask read) - must seek events by payload id: otherwise their cost grows with the
+// global event history. Under row security that index is read by an owner lookup given the asks'
+// ids (plan D6, form F2: dispatch_ask_opened_event_ids, dispatch_ask_edit_events,
 // dispatch_ask_answered_events), so each statement is explained as the request role runs it
 // (requestPlanWithoutSeqScans), where it reads the asks under the viewer and calls its lookup,
 // and the lookup's body as its owner runs it (candidatePlanWithoutSeqScans), where it reads the
 // events of those asks; neither plan may scan events. The opening events' statement is the one
-// events.QueueOpenedEventIDs queues, and its row holds both plans to the ask's id as the Index
-// Cond of each read of events_ask_payload_id (keyed), and the body to such a read: under row
-// security the payload's ->> keeps no index condition, so the request role reads that index
-// whole, the id a Filter on each entry, which no sequential scan shows.
+// events.QueueOpenedEventIDs queues, and its row and the transition's row hold both plans to the
+// ask's id as the Index Cond of each read of events_ask_payload_id (keyed), and the body to such a
+// read: under row security the payload's ->> keeps no index condition, so the request role reads
+// that index whole, the id a Filter on each entry, which no sequential scan shows.
 func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
@@ -68,10 +71,16 @@ func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 	}{
 		{name: "attach opened event ids", sql: opened.QueuedQueries[0].SQL, args: opened.QueuedQueries[0].Arguments,
 			lookup: "dispatch_ask_opened_event_ids", lookupArgs: []any{[]string{ask}}, keyed: "events_ask_payload_id"},
+		{name: "check opened event before owner lock", sql: askOwnerForTransitionQuery, args: []any{ask},
+			lookup: "dispatch_ask_opened_event_ids", lookupArgs: []any{[]string{ask}}, keyed: askPayloadIndex},
 		{name: "load ask edits", sql: askEditsStatement, args: []any{[]string{ask}},
 			lookup: "dispatch_ask_edit_events", lookupArgs: []any{ask}},
 		{name: "load ask answers", sql: askAnswersStatement, args: []any{[]string{ask}},
 			lookup: "dispatch_ask_answered_events", lookupArgs: []any{[]string{ask}}},
+		{name: "load ask rewrites", sql: askRewritesStatement, args: []any{[]string{ask}, intervalOf(askRewriteBound())},
+			lookup: "dispatch_ask_edit_events", lookupArgs: []any{ask}},
+		{name: "load ask edits and rewrite", sql: askEditsAndRewriteStatement, args: []any{ask, intervalOf(askRewriteBound())},
+			lookup: "dispatch_ask_edit_events", lookupArgs: []any{ask}},
 	} {
 		t.Run(query.name, func(t *testing.T) {
 			plan := requestPlanWithoutSeqScans(t, database, query.sql, query.args...)
