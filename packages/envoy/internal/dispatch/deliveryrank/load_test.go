@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -24,16 +23,15 @@ func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 func TestReadableByUsesTheExactVisibleProjects(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name   string
-		viewer model.Viewer
-		want   []bool
+		name     string
+		projects []string
+		want     []bool
 	}{
-		{"empty", model.Viewer{}, []bool{false, false, false}},
-		{"exact set", model.Viewer{Sees: []string{"CORE", "PRIV"}}, []bool{true, true, false}},
-		{"server", *model.ServerViewer, []bool{true, true, true}},
+		{"empty", nil, []bool{false, false, false}},
+		{"exact set", []string{"CORE", "PRIV"}, []bool{true, true, false}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			readable := ReadableBy(test.viewer.All, test.viewer.Sees)
+			readable := ReadableBy(test.projects)
 			for i, project := range []string{"CORE", "PRIV", "PUB"} {
 				if got := readable.Covers(project); got != test.want[i] {
 					t.Errorf("Covers(%s) = %t, want %t", project, got, test.want[i])

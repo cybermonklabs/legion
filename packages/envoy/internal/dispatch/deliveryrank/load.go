@@ -395,13 +395,10 @@ type Readable struct {
 // everyProject is the Readable of a read whose inputs are every issue.
 var everyProject = Readable{every: true}
 
-// ReadableBy is the Readable of a caller's scope: every project when all is true, and exactly
-// projects otherwise. Callers pass the scope resolved by Dispatch's project access rule. A public
-// project outside that scope, for example one a restricted member is not on, is not readable.
-func ReadableBy(all bool, projects []string) Readable {
-	if all {
-		return everyProject
-	}
+// ReadableBy returns a Readable for exactly projects. Callers pass the scope resolved by
+// Dispatch's project access rule. A public project outside that scope, for example one a
+// restricted member is not on, is not readable.
+func ReadableBy(projects []string) Readable {
 	return Readable{projects: projects}
 }
 

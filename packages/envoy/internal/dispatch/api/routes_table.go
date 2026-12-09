@@ -83,9 +83,7 @@ const (
 	// that the credential does not name, and a project that does not exist, with one answer at that
 	// one step: createIssueFrom 404 NOT_FOUND, and createGoingRequestFrom 404 PROJECT_NOT_FOUND.
 	// The delivery rank of issues of any projects (POST /api/v1/delivery-rank) is a read whose
-	// body names those issues, so postDeliveryRankOrder reads in its snapshot only the issues of
-	// the projects the credential reads, and answers an issue of a private project the credential
-	// does not name as an issue that does not exist, unread RANK_INPUT_MISSING.
+	// body names those issues, so there is no path object to resolve.
 	// withinProjectScope passes the row through by this class rather than by a name it compares.
 	scopeProjectInBody writeScope = "project-in-body"
 	// scopeNoWrite is a row that writes nothing and reads no row: its answer is computed from
