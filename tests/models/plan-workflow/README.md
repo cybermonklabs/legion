@@ -166,9 +166,9 @@ Fast fallback's smaller settings remain distinct.
 Counterexamples stay in the log and in `$RUNNER_TEMP/traces`.
 Deep artifacts use `trace-<part>-<attempt>`.
 The approved fast artifact uses `trace-plan-workflow-approved-<attempt>`.
-No completed TLC run or runner timing is recorded for the final v45 head.
-The configured sixteen shards remain a configuration, not a measured v45 sizing decision.
-Measure one or two at the final v45 head first.
+No completed TLC run or runner timing is recorded for the final approved candidate.
+The configured sixteen shards remain a configuration, not a sizing decision measured at the final approved candidate.
+Measure one or two at the final approved candidate first.
 Split any shard that cannot fit GitHub's six-hour limit, without dropping any family plan.
 Record the measurement that sets the final count.
 The deep run has 22 check declarations across 21 parts.
@@ -358,7 +358,7 @@ Actual remote tags, credentials, namespace and branch-deletion survival are [v-w
 
 ## Properties
 
-The candidate exports 33 properties; every ordinary hold must name all of them. Source declarations and pending CI synchronization are not measured hold results.
+The candidate exports 33 properties; every ordinary hold must name all of them. The configured source, CI jobs and check declarations are not measured hold results and prove no runtime result.
 The historical `hold`/`violate` labels below belong to old generator catalogs and measured revisions only.
 `broken` reads effects and accumulates violations. Current-state properties inspect available actions and terminal states.
 An independent monitor is not a completed check run.
@@ -471,7 +471,7 @@ The `sim12` inline mapping is real canonicalization of its unchanged parts, not 
 These are source cases, not observed verdicts.
 The earlier sixteen named domain setups and extended `session-loss` setup remain. The correction adds the source paths listed next.
 All remain in `FIXTURES`, so whole fast/deep modules include them at their own bounds.
-The fifteen-leg fixture matrix does not isolate every setup in `FIXTURES`.
+The fifteen generated fixture facades, run in sixteen fixture legs, do not isolate every setup in `FIXTURES`.
 
 | Setup | Positive test in `v44_test.qnt` | Monitor / fault |
 | --- | --- | --- |
@@ -810,7 +810,7 @@ A source ID `R22.L151.S6.C1` means requirement R22, line 151, sentence 6, clause
 The 169 original supplemental Design IDs also retain their v44 line anchors.
 R32 uses the separate `V45.R32` namespace below: 24 new normative clause IDs and eight consequence-mapping row IDs.
 These additions do not renumber the original 981 rows or change the original counter's expected counts.
-The existing counter checks those 981 rows only. The 32 new R32 rows are reported separately.
+The existing original-row counter checks those 981 rows only. R32's 32 rows are counted separately.
 Design prefixes identify “Waits in a circle” (D-WAITS), “When an issue is done, and a defect after the last step” (D-DONE), and “One work graph, issue and task views” (D-GRAPH).
 Action/helper symbols are in workflow.qnt unless prefixed otherwise.
 `targets`, `original`, `resolveWork`, `issueDefs`, `composedPlan`, `blockedEvents`, `waitCycleWith`, `waitCycle`, `mergesBy`, `repositoryMerges`, `repositoryPlan`, `workIssue` and `workRepository` are in plan_form.qnt.
@@ -2223,7 +2223,7 @@ The follow-up source is dispatch://INFRA-3570/comment/77feb3f5-43f0-4957-a786-f3
 
 ## Results
 
-Final-head v45 whole-runtime results remain pending.
+Whole-runtime results for the final approved candidate remain pending.
 An earlier local run recorded 42 positive v44 scenarios and 31 fault controls passing.
 Its evidence is dispatch://INFRA-6542/artifact/plan-workflow-v44-basic-parent-proof-tar-gz.
 Those counts apply only to that artifact's source, not later source changes, a final head, samplers, witnesses or TLC.
@@ -2300,7 +2300,7 @@ Historical tables retain their measured sources and do not supply these results.
 
 | Current run or evidence | Remaining measurement |
 | --- | --- |
-| Nine fast jobs and fifteen-leg fixture matrix | Candidate outcomes and hosted times after the separate CI update. Every ordinary hold must check all 33 properties. F-INTERRUPTION-DEFECT remains pre-v40 measured evidence. |
+| Five fast job definitions, with fifteen generated fixture facades in sixteen fixture legs | Candidate outcomes and hosted checker times for the configured jobs. Every ordinary hold must check all 33 properties. F-INTERRUPTION-DEFECT remains pre-v40 measured evidence. |
 | Deep setups and family | Final-head 33-property grouped holds, states, elapsed times and measured limits. No standalone approved-text expected loss. |
 | Configured sixteen family shards | Measure at the final v47 candidate before changing the split. Keep every plan; no new cutoff or successful result is claimed. |
 | Three standalone corpus parts | Final-head grouped 33-property results, states, elapsed times and measured limits. |
@@ -2497,13 +2497,13 @@ These runs measured `6afc436aeeaf1d0c091e9b3eadbe3f6a15d80cdf`, not the correcte
 | --- | --- |
 | 0 | Hold completed. 14,340,003 distinct states. TLC 30,096 s. Whole checker 30,268 s. |
 | 2 | Hold completed. 11,072,453 distinct states. TLC 20,327 s. Whole checker 20,492 s. |
-| 1, 3, 5–7, 10–15 | Eleven failed Job conditions near the 30,600-second bound, with unfinished searches and no hold verdict. |
-| 4, 8, 9 | Recovered logs end at 07:18Z. No verdict. Termination cause is unknown, not an established timeout. |
+| 1, 3, 5–7, 10–15 | Reported historical observation: eleven failed Job conditions near the 30,600-second bound. The retained log archive holds no terminal Job status. Its logs show unfinished searches and no hold verdict. |
+| 4, 8, 9 | Recovered logs end at about 07:18Z. No verdict. Termination cause is unknown, not an established timeout. |
 
 All sixteen remain accounted for.
 The source logs are dispatch://INFRA-6542/artifact/plan-workflow-v40-shards-6afc436a-2026-12-08-tar-gz@v1.
 These measurements do not size v44 or justify a completed family hold.
-The configured shard count remains sixteen until final-v44 measurements determine any required split.
+The configured shard count remains sixteen until measurements at the final approved candidate determine any required split.
 
 <details>
 <summary>Frozen pre-v44 README evidence and configuration</summary>

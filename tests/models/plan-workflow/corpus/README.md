@@ -110,12 +110,12 @@ They neither establish version 45's composition properties nor replace a result 
 The source manifests, logs and exact index are in dispatch://INFRA-6542/artifact/plan-workflow-corrected-v40-corpus-parts-tar-gz.
 The index is also available at dispatch://INFRA-6542/artifact/plan-workflow-corrected-v40-corpus-index-json.
 The INFRA-3585 normal checker reported 21,649 s, 49 s beyond six hours on that build surface.
-That is not a hosted-runner measurement or a limit for the final v45 model.
+That is not a hosted-runner measurement or a limit for the final approved candidate.
 Final-head GitHub measurements must determine the configured parts and their timeouts.
 
-The configured sixteen family shards also await final-v45 sizing.
+The configured sixteen family shards also await sizing at the final approved candidate.
 Measure one or two at the final head first. Split any that cannot fit six hours, retain every family plan and record the measurement that sets the count.
-No changed count or completed v45 shard measurement is claimed.
+No changed count or completed shard measurement at the final approved candidate is claimed.
 
 ### Earlier v40 corpus measurements
 
