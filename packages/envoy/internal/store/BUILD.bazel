@@ -87,6 +87,7 @@ go_test(
     embed = [":store"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvchunk/kvchunktest",
