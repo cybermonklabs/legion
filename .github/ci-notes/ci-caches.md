@@ -998,6 +998,23 @@ Consumers must treat this documented exit 3 as native-failure evidence, not trea
 SIGKILL between classification and recording is an unobserved boundary, not a guaranteed marker write.
 This extension establishes no general Bazel flush bound or live observer-cutoff integration proof.
 
+### The configuration catalog and its reader
+
+`.github/ci/configurations.json` is the catalog of the required-target interface's build and test configurations: each configuration's job, architecture, command, startup flags, flags and ordered pattern sets, with the held-back suites and each set's `from`, `full_runs_only` and `dispatch_admission`.
+No workflow reads it: ci.yaml still selects through `bazel/affected.sh` and `bazel/bazel-select.sh`, and each called workflow's `BAZEL_UNIT` and `BAZEL_TARGETS` stay the definition of what a run requests and how.
+The catalog's `about` and the reader's package doc name `tools/bazelci/cmd/bazel-shards`, that interface's planner, which this tree does not hold.
+
+`tools/bazelci/configurations.Read(path, workflowPath)` decodes the catalog, refuses an unknown field, and checks each configuration against the workflow's `jobs.shard.timeout-minutes`, a literal positive whole number.
+It refuses a workflow with no such job or deadline, and never takes another job's deadline, a default or zero in its place.
+ci.yaml has no `shard` job, so `Read` refuses it: the reader is not the exporter of ci.yaml's effective definitions.
+`Expression` reads each pattern set alone, left to right, and joins the sets as a union, so a later set's subtraction removes nothing an earlier set adds.
+`NamedLabels` lists the positive labels that name no wildcard, the patterns through which a manual target runs.
+
+A pattern set's optional `quality` mark names it a quality candidate among the sets CI requests.
+It selects no work: a set is requested, and `Expression` and `NamedLabels` read it, whether or not it is marked.
+An unmarked set, `false` or omitted, is only not claimed as quality, never a set a consumer may leave out of the fast checks.
+The exported JSON holds `quality` only where it is true.
+
 ### Why the caches are at /tmp/legion-bazel
 
 The fills run on a bare runner, and the jobs `.github/workflows/dispatch-browser.yaml#shard` and `.github/workflows/dispatch-browser.yaml#alone` restore in a `container:`, so the path must be one string that both see alike.
