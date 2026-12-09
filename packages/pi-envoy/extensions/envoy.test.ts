@@ -20367,7 +20367,7 @@ console.log(JSON.stringify(args));
             {
               accept: () => ({
                 accepted: true,
-                body: `!touch '${started}'; while [ ! -e '${go}' ]; do sleep 0.02; done; printf hi`,
+                body: `!touch ${shellQuote(started)}; while [ ! -e ${shellQuote(go)} ]; do sleep 0.02; done; printf hi`,
               }),
               dispatch: broker.trade,
               dispatchCredential: "broker",
