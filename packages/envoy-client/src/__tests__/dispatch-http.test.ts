@@ -715,7 +715,7 @@ describe("DispatchClient", () => {
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
       "/api/v1/issues",
-      "/api/v1/issues/DSP-1?referenced_by_count=none",
+      "/api/v1/issues/DSP-1",
       "/api/v1/issues/DSP-1/events?after=4&limit=10",
       "/api/v1/issues/DSP-1/asks",
       "/api/v1/issues/DSP-1/comments",
@@ -729,7 +729,7 @@ describe("DispatchClient", () => {
       "/api/v1/artifacts/artifact-1/versions",
       "/api/v1/asks/ask-1",
       "/api/v1/issues/DSP-1/comments",
-      "/api/v1/issues/DSP-1?referenced_by_count=none",
+      "/api/v1/issues/DSP-1",
       "/api/v1/issues/DSP-1/events?after=0&limit=10",
     ]);
     expect(requests.map((request) => request.init.method)).toEqual([
@@ -1423,8 +1423,7 @@ describe("DispatchClient", () => {
         () => "",
         (error: Error) => error.message
       );
-    const request =
-      "GET http://dispatch.test/api/v1/issues/DSP-1?referenced_by_count=none answered ";
+    const request = "GET http://dispatch.test/api/v1/issues/DSP-1 answered ";
     const gateway = ", which looks like a proxy or gateway page rather than Dispatch's own answer";
 
     const unauthorized = await refusal(client);
@@ -1567,7 +1566,7 @@ describe("DispatchClient", () => {
     ];
 
     expect(requests.map((request) => request.url)).toEqual([
-      `${configured}/api/v1/issues/DSP-1?referenced_by_count=none`,
+      `${configured}/api/v1/issues/DSP-1`,
       `${configured}/api/v1/issues?limit=2&offset=0`,
       `${configured}/api/v1/issues`,
       `${configured}/api/v1/issues/DSP-1/messages`,
@@ -1639,7 +1638,7 @@ describe("DispatchClient", () => {
       );
 
       expect(message).toStartWith(
-        "GET http://dispatch.test/api/v1/issues/DSP-1?referenced_by_count=none answered 502 with "
+        "GET http://dispatch.test/api/v1/issues/DSP-1 answered 502 with "
       );
     }
   }, 5_000);
@@ -1793,8 +1792,7 @@ describe("DispatchClient", () => {
         () => "",
         (error: Error) => error.message
       );
-    const request =
-      "GET http://dispatch.test/api/v1/issues/DSP-1?referenced_by_count=none answered 502 with ";
+    const request = "GET http://dispatch.test/api/v1/issues/DSP-1 answered 502 with ";
     const gateway =
       ", which looks like a proxy or gateway page rather than Dispatch's own answer, so a retry " +
       "may succeed.";
@@ -1849,7 +1847,7 @@ describe("DispatchClient", () => {
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
       "/api/v1/issues/resolve?ref=owner%2Frepo%2342",
-      "/api/v1/issues/DSP-42?referenced_by_count=none",
+      "/api/v1/issues/DSP-42",
       "/api/v1/issues/DSP-42/events?after=0&limit=10",
     ]);
   });
@@ -1873,7 +1871,7 @@ describe("DispatchClient", () => {
       )
     ).rejects.toThrow("GET /api/v1/issues/DSP-1/events?after=200 answered no event after seq 200");
     expect(stuck.requests.map((request) => new URL(request.url).search)).toEqual([
-      "?referenced_by_count=none",
+      "",
       "?after=0&limit=200",
       "?after=200&limit=200",
     ]);
@@ -1888,7 +1886,7 @@ describe("DispatchClient", () => {
       Array.from({ length: 10 }, (_, index) => index + 1)
     );
     expect(last.requests.map((request) => new URL(request.url).search)).toEqual([
-      "?referenced_by_count=none",
+      "",
       "?after=40&limit=10",
     ]);
   });

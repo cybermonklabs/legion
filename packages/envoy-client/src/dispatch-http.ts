@@ -2196,14 +2196,10 @@ export class DispatchClient {
     );
   }
 
-  /** `GET /api/v1/issues/{key}` with `referenced_by_count=none`: no caller of this client shows
-   *  the issue's backlink count, which is most of the read's database time on an issue many
-   *  documents cite, so the read asks Dispatch to count none and the answer's
-   *  `referenced_by_count` is null. A Dispatch older than the parameter ignores it and counts. */
   async getIssue(issue: string, read: AsOfRead = {}): Promise<IssueDetails> {
     return this.#read(
       ["api", "v1", "issues", await this.#resolveIssue(issue, read)],
-      { referenced_by_count: "none" },
+      undefined,
       read
     );
   }
