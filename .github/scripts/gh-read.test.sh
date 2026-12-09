@@ -763,8 +763,7 @@ done
 echo "case: the real gh starts with INT and QUIT at their default, not ignored"
 # A background simple command starts with both ignored, and gh keeps an ignored INT until it
 # installs a handler of its own, so an INT that comes first would be lost. The helper's gh starts
-# gh from a subshell whose exec does not ignore them. The first gh on PATH records whether INT
-# and QUIT were inherited as ignored, then execs the real gh.
+# gh from a subshell whose exec does not ignore them.
 rm -rf "$work/maskbin"
 mkdir -p "$work/maskbin"
 cat > "$work/maskbin/gh" <<'PY'
