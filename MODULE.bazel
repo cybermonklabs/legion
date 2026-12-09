@@ -39,18 +39,20 @@ go_deps.gazelle_override(
 )
 
 # pg_query_go's root package holds libpg_query's generated parse-tree types, which
-# internal/pgmigrate reads, and, in pg_query.go (built only with cgo), the functions that call its
-# cgo parser. The repository parses through go-pgquery's wasm build and calls none of them, and
-# Gazelle's rules for the cgo parser do not compile here (their `-Iparser/include` names no
-# directory of the external repository, so parser.go finds no pg_query.h). The root package is
-# built without pg_query.go, as a build with cgo off builds it. The parser package's patch declares
-# its include tree as a header-only C++ dependency, so rules_go supplies those headers to the cgo
-# compile.
+# internal/pgmigrate reads, and, in pg_query.go (built only with cgo), the Scan and Parse that call
+# the cgo parser in its parser package, which the claims walk (packages/daemon/internal/textcheck/
+# claimwalk) uses. parser.go names its include tree with a relative `#cgo CFLAGS: -Iinclude`, which
+# a compile in an external repository cannot find, so the rule Gazelle writes for the package finds
+# no pg_query.h. Gazelle skips parser/, and the patch writes parser/BUILD.bazel: the package's
+# cgo go_library and a cc_library of its include tree, headers and the .c files that other C files
+# #include as text, which rules_go adds to each C compile as a cdep. go_deps applies a patch after
+# Gazelle has run, and patch_strip drops the a/ and b/ of the patch's paths.
 go_deps.gazelle_override(
-    directives = ["gazelle:exclude pg_query.go"],
+    directives = ["gazelle:exclude parser"],
     path = "github.com/pganalyze/pg_query_go/v6",
 )
 go_deps.module_override(
+    patch_strip = 1,
     patches = ["//patches:pg_query_go-parser-headers.patch"],
     path = "github.com/pganalyze/pg_query_go/v6",
 )
