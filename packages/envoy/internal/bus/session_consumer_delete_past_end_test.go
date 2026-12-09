@@ -155,7 +155,7 @@ func createdAtTheStreamsFirstSequence(t *testing.T, again createAgain, owner *Cl
 	if err != nil {
 		t.Fatalf("Ensure after the delete, asked for the start %d: %v", asked, err)
 	}
-	if want := (SessionConsumerStart{Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1}); start != want {
+	if want := (SessionConsumerStart{Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1, LastSeq: state.lastSeq}); start != want {
 		t.Errorf("Ensure after the delete, asked for the start %d = %+v; want %+v, the consumer created at the stream's first sequence, the floor %d the delete recorded plus one", asked, start, want, recordFloor)
 	}
 	requireConsumerStart(t, consumers, session, first, "the stream's first sequence, the floor the delete recorded plus one")
@@ -190,11 +190,14 @@ func TestADeregistrationsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheS
 	t.Parallel()
 	deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t, "ses_deleted_past_end", func(t *testing.T, consumers *SessionConsumers, session string, _ []string) uint64 {
 		t.Helper()
-		floor, err := consumers.Delete(context.Background(), session, nil)
+		deleted, err := consumers.Delete(context.Background(), session, nil)
 		if err != nil {
 			t.Fatalf("delete: %v", err)
 		}
-		return floor
+		if !deleted.Deleted {
+			t.Errorf("the delete of a consumer the stream held answered %+v, want it deleted", deleted)
+		}
+		return deleted.Floor
 	})
 }
 
@@ -217,11 +220,14 @@ func TestTheSweepsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheStreamsF
 		if listed[session] == nil {
 			t.Fatalf("the list holds no consumer for %s (%d listed), so the sweep would delete none", session, len(listed))
 		}
-		floor, err := consumers.Delete(ctx, session, listed[session])
+		deleted, err := consumers.Delete(ctx, session, listed[session])
 		if err != nil {
 			t.Fatalf("delete from the listed info: %v", err)
 		}
-		return floor
+		if !deleted.Deleted {
+			t.Errorf("the delete of a listed consumer the stream held answered %+v, want it deleted", deleted)
+		}
+		return deleted.Floor
 	})
 }
 
@@ -253,15 +259,18 @@ func TestADroppedPendingStartPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t
 		if !ok {
 			t.Fatal("the restart whose create faulted left no pending start, so the delete below would record nothing")
 		}
-		floor, err := consumers.Delete(ctx, session, nil)
+		deleted, err := consumers.Delete(ctx, session, nil)
 		if err != nil {
 			t.Fatalf("the delete that found no consumer: %v", err)
+		}
+		if deleted.Deleted || deleted.Owed != 0 {
+			t.Errorf("the delete that found no consumer answered %+v, want nothing deleted and nothing owed", deleted)
 		}
 		if start, ok := consumers.pendingStart(name); ok {
 			t.Errorf("the pending start after the delete is %d, want none: the next create would undo the delete", start)
 		}
-		t.Logf("the restart left the pending start %d, past the stream's end, and the delete that found no consumer recorded the floor %d for the sequence before it", pending, floor)
-		return floor
+		t.Logf("the restart left the pending start %d, past the stream's end, and the delete that found no consumer recorded the floor %d for the sequence before it", pending, deleted.Floor)
+		return deleted.Floor
 	})
 }
 
@@ -351,10 +360,11 @@ func TestADeleteOfTheConsumerAWholeLossLeftUnreconciledRecordsTheSequenceBeforeT
 			// The reconcile the restarted server made of the consumer kicked its state file's
 			// write.
 			waitForStoredState(t, owner, session)
-			floor, err := consumers.Delete(ctx, session, nil)
+			deleted, err := consumers.Delete(ctx, session, nil)
 			if err != nil {
 				t.Fatalf("delete: %v", err)
 			}
+			floor := deleted.Floor
 
 			requireFloorBeforeTheStreamsFirst(t, consumers, logs, session, id, floor, ackFloor(info), end)
 			createdAtTheStreamsFirstSequence(t, again, owner, consumers, logs, session, id, floor, held)

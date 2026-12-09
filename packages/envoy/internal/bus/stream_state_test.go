@@ -2,9 +2,12 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -156,5 +159,82 @@ func TestClientStreamIDAnswersErrNoStreamIDForAStreamWithNoIdentity(t *testing.T
 	}
 	if id, err := client.StreamID(ctx); !errors.Is(err, ErrNoStreamID) || id != "" {
 		t.Fatalf("StreamID of a stream with no identity = %q, %v; want \"\" and ErrNoStreamID", id, err)
+	}
+}
+
+// holeFixtureFile holds the stream info answer TestCaptureTheStreamInfoAnswerWithAHole writes and
+// TestTheStreamStateReadsItsNumberOfHoles reads.
+const holeFixtureFile = "stream-info-num-deleted-v" + capturedServerVersion + ".json"
+
+// holeFixture is holeFixtureFile: the command that captures it and the server it ran against, the
+// sequences the capture stored and the one it deleted, then the server's answer to
+// $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS.
+type holeFixture struct {
+	Capture string          `json:"capture"`
+	Server  string          `json:"server"`
+	Stored  []uint64        `json:"stored"`
+	Deleted uint64          `json:"deleted"`
+	Reply   json.RawMessage `json:"reply"`
+}
+
+// TestCaptureTheStreamInfoAnswerWithAHole writes holeFixtureFile under -capture, and skips
+// without it: the notification stream's info, as the module's nats-server answers the read
+// SessionConsumers makes (readStreamState), once a DeleteMsg removed one of three messages from
+// inside the stream, so the answer counts that hole (num_deleted) between the first sequence and
+// the last.
+func TestCaptureTheStreamInfoAnswerWithAHole(t *testing.T) {
+	t.Parallel()
+	if !*captureFixtures {
+		t.Skip("writes testdata/" + holeFixtureFile + " under -capture")
+	}
+	owner, _ := sessionConsumersOnStream(t)
+	var stored []uint64
+	for i := range 3 {
+		stored = append(stored, publishStored(t, owner, contracts.LegacyAgentSubject("ses_hole"), fmt.Sprintf("stored %d", i)))
+	}
+	if err := owner.JS().DeleteMsg(Stream, stored[1]); err != nil {
+		t.Fatalf("delete %d: %v", stored[1], err)
+	}
+	conn := owner.Connection()
+	reply, err := conn.RequestWithContext(forgedWait(t), streamInfoSubject, nil)
+	if err != nil {
+		t.Fatalf("read the stream's info: %v", err)
+	}
+	if state, err := decodeStreamState(reply.Data); err != nil || state.numDeleted != 1 {
+		t.Fatalf("the answer %s decodes as %+v, %v; want one message deleted from inside the stream", reply.Data, state, err)
+	}
+	writeFixture(t, conn, holeFixtureFile, holeFixture{
+		Capture: "go test -count=1 -run '^TestCaptureTheStreamInfoAnswerWithAHole$' ./internal/bus/ -capture",
+		Server:  capturedServer,
+		Stored:  stored,
+		Deleted: stored[1],
+		Reply:   json.RawMessage(reply.Data),
+	})
+}
+
+// The stream state SessionConsumers reads (decodeStreamState, readStreamState's decode) counts the
+// messages deleted from inside the stream, as the captured answer of the module's nats-server
+// reports them (holeFixtureFile), beside the stream's identity and its first and last sequences:
+// one deleted of three stored, the first and the last still held.
+func TestTheStreamStateReadsItsNumberOfHoles(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(filepath.Join("testdata", holeFixtureFile))
+	if err != nil {
+		t.Fatalf("read the fixture: %v", err)
+	}
+	var fixture holeFixture
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatalf("decode the fixture: %v", err)
+	}
+	if len(fixture.Stored) != 3 || fixture.Deleted != fixture.Stored[1] {
+		t.Fatalf("the fixture stored %v and deleted %d, want three messages and the middle one deleted", fixture.Stored, fixture.Deleted)
+	}
+	state, err := decodeStreamState(fixture.Reply)
+	if err != nil {
+		t.Fatalf("decode the captured answer: %v", err)
+	}
+	want := sessionStreamState{id: state.id, firstSeq: fixture.Stored[0], lastSeq: fixture.Stored[2], numDeleted: 1}
+	if state.id == "" || state != want {
+		t.Fatalf("the captured answer decodes as %+v, want %+v with the stream's identity", state, want)
 	}
 }
