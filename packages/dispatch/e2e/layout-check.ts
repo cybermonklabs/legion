@@ -906,7 +906,9 @@ export async function checkLayout(
         comparisonViewport: read.width,
       });
       expect(
-        judgeIssueGeometry({ ...place, width: body }, originalReference).map(({ message }) => message),
+        judgeIssueGeometry({ ...place, width: body }, originalReference).map(
+          ({ message }) => message
+        ),
         "unmodified reference geometry and Referenced by placement/inset edges"
       ).toEqual([]);
       await page.addStyleTag({ content: bodyReferenceStyle(frames, body) });

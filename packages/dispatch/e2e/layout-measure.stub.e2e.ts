@@ -1559,14 +1559,18 @@ async function checkIssueAnchorFixture(page: Page): Promise<void> {
     kind: "box",
     reference: { selector: 'div[data-testid="pane-child"]' },
   });
-  await move.evaluate((el) => el.remove());
+  await move.evaluate((el) => {
+    el.parentNode?.removeChild(el);
+  });
   const wrongHeight = await page.addStyleTag({
     content: '[data-testid="issue-contents"] { height:758px }',
   });
   // The static pane is now two pixels short of its own viewport-minus-identity allocation.
   const short = await page.evaluate(measureIssueGeometry, { snapshot: true });
   expect(short.problems?.some((problem) => problem.startsWith("Contents height"))).toBe(true);
-  await wrongHeight.evaluate((el) => el.remove());
+  await wrongHeight.evaluate((el) => {
+    el.parentNode?.removeChild(el);
+  });
   const rest = await page.addStyleTag({ content: "[data-body-frame] { margin-top:200px }" });
   // Moving the static host down leaves Contents at rest rather than at its sticky edge.
   const atRest = await page.evaluate(measureIssueGeometry, { snapshot: true });
@@ -1575,7 +1579,9 @@ async function checkIssueAnchorFixture(page: Page): Promise<void> {
     kind: "invalid",
     reason: expect.stringContaining("at rest vs at edge"),
   });
-  await rest.evaluate((el) => el.remove());
+  await rest.evaluate((el) => {
+    el.parentNode?.removeChild(el);
+  });
   await page.locator('[data-testid="sticky-foot"]').evaluate((el) => {
     el.replaceChildren();
     el.style.height = "0";
@@ -1617,12 +1623,12 @@ async function checkReferencedByFixture(page: Page): Promise<void> {
       <div data-body-frame><div data-testid="inner-row">
         <div data-page-column data-testid="issue-column">
           <article>Body</article>
-          ${phone ? "" : '<div data-issue-references><button><span>Referenced by (1)</span></button></div>'}
+          ${phone ? "" : "<div data-issue-references><button><span>Referenced by (1)</span></button></div>"}
           <footer><span data-testid="later">Composer</span></footer>
         </div>
       </div></div>
       <aside data-issue-sidebar-slot></aside>
-      ${phone ? '<div data-frame-inset><div data-issue-references><button><span>Referenced by (1)</span></button></div></div>' : ""}
+      ${phone ? "<div data-frame-inset><div data-issue-references><button><span>Referenced by (1)</span></button></div></div>" : ""}
     </div></main></div>
   `;
   for (const long of [false, true]) {
@@ -1698,7 +1704,9 @@ async function checkReferencedByFixture(page: Page): Promise<void> {
       kind: "box",
       reference: { selector: "span" },
     });
-    await moved.evaluate((el) => el.remove());
+    await moved.evaluate((el) => {
+      el.parentNode?.removeChild(el);
+    });
     await page.locator("[data-issue-references] span").evaluate((el) => el.remove());
     // Removing a drawn descendant must not shift the later body elements into its correspondence.
     const absentDescendant = await page.evaluate(measureIssueGeometry, {
@@ -1753,7 +1761,9 @@ async function checkReferencedByFixture(page: Page): Promise<void> {
   });
   // The original inset check must reject either bad edge even without an equal-B comparison.
   const badInset = await page.evaluate(measureIssueGeometry, { snapshot: true });
-  expect(badInset.problems?.some((problem) => problem.includes("Referenced by inset edges"))).toBe(true);
+  expect(badInset.problems?.some((problem) => problem.includes("Referenced by inset edges"))).toBe(
+    true
+  );
   await page.setContent(tree(false, false));
   await page.locator("[data-issue-references]").evaluate((el) => {
     el.removeAttribute("data-issue-references");

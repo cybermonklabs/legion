@@ -574,7 +574,10 @@ describe("the issue geometry readings' failures", () => {
     expect(
       judgeIssuePair(place, 1088, open, {
         ...reference,
-        elements: [{ ...referencePane, box: { ...referencePane.box, height: 848 } }, referenceChild],
+        elements: [
+          { ...referencePane, box: { ...referencePane.box, height: 848 } },
+          referenceChild,
+        ],
       })[0]?.message
     ).toContain("Contents height");
     expect(
@@ -658,7 +661,10 @@ describe("the issue geometry readings' failures", () => {
         })[0]?.message
       ).toContain("#reference-child");
       expect(
-        judgeIssuePair(place, 640, open, { ...reference, elements: reference.elements.slice(0, -1) })
+        judgeIssuePair(place, 640, open, {
+          ...reference,
+          elements: reference.elements.slice(0, -1),
+        })
       ).toHaveLength(1);
       // The same rendered locations do not license a relocation on two declared wide viewports.
       expect(judgeIssuePair(place, 900, open, { ...reference, viewport: 900 })).toHaveLength(1);
@@ -668,10 +674,7 @@ describe("the issue geometry readings' failures", () => {
           900,
           snapshot([references, child], 1024),
           snapshot(
-            [
-              { ...references, box: { ...references.box, y: references.box.y + 12 } },
-              child,
-            ],
+            [{ ...references, box: { ...references.box, y: references.box.y + 12 } }, child],
             900
           )
         )

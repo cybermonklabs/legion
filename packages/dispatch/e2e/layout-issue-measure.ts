@@ -273,7 +273,9 @@ export function measureIssueGeometry({
           (!(references.compareDocumentPosition(foot) & Node.DOCUMENT_POSITION_FOLLOWING) ||
             Number(getComputedStyle(references).order) > Number(getComputedStyle(foot).order)))
       )
-        problems.push("Referenced by must stand inside issue-column above the composer from 761 px");
+        problems.push(
+          "Referenced by must stand inside issue-column above the composer from 761 px"
+        );
     } else {
       const sidebar = page?.querySelector("[data-issue-sidebar-slot]") ?? null;
       const sidebarBox = drawn(sidebar);
@@ -324,7 +326,7 @@ export function measureIssueGeometry({
   // Only declared crossing pairs can use a contribution, and only a subtree inside B has one.
   if (
     comparisonViewport !== undefined &&
-    (window.innerWidth <= 760) !== (comparisonViewport <= 760) &&
+    window.innerWidth <= 760 !== comparisonViewport <= 760 &&
     references !== undefined &&
     referencesBox !== undefined &&
     root.contains(references)
@@ -442,7 +444,8 @@ export function measureIssueGeometry({
       selector: el === root ? rootSelector : selectorOf(el),
       anchor,
       contentsHeight,
-      paneY: el !== pane && pane?.contains(el) ? rect.top - (paneBox?.top ?? Number.NaN) : undefined,
+      paneY:
+        el !== pane && pane?.contains(el) ? rect.top - (paneBox?.top ?? Number.NaN) : undefined,
       referencesRoot: el === references ? true : undefined,
       referenceOffset:
         inReferences && referencesBox !== undefined
@@ -512,7 +515,7 @@ export function compareIssueBoxes(
       open: open.elements[0],
       reference: reference.elements[0],
     };
-  const crossing = (open.viewport <= 760) !== (reference.viewport <= 760);
+  const crossing = open.viewport <= 760 !== reference.viewport <= 760;
   for (
     let index = 0;
     index < Math.max(open.elements.length, reference.elements.length);
