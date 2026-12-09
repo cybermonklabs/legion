@@ -131,5 +131,6 @@ step_test(
 # keep
 go_srcs(
     name = "session_go_srcs",
+    testonly = True,
     deps = [":session_test"],
 )

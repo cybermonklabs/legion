@@ -6,8 +6,8 @@
   Without `--legacy-case`, use `legion-v23.21.0` as `--base-commit`.
   The base daemon delivers both prompts with the base listener but loses them at this checkout's default 404 refusal.
   This checkout's daemon waits and delivers each prompt once with this checkout's listener.
-  The mixed run prepares the archived rig to provision its NATS buckets before starting this checkout's listener.
-  The base-only control runs without that change.
+  The mixed run's archived rig provisions its NATS buckets before this checkout's listener starts.
+  The base-only control runs unmodified.
 
   For `--legacy-case`, use `--base-commit 2326c5d65772d3fbd040d91e70b8c8c314f32a88`.
   The script patches only the archived tests, provisions their NATS server and builds the listener from this checkout.
