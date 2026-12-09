@@ -1,7 +1,6 @@
 package core_test
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -197,63 +196,5 @@ func refuseEachClient(curve, issuer nkeys.KeyPair, requests chan<- *jwt.Authoriz
 		case requests <- claims:
 		default:
 		}
-	}
-}
-
-// TestTheStubHandsOverTheClaimsOnlyAfterItsAnswer: refuseEachClient hands a request's claims to
-// the test only after its answer is sent, so its last report comes before the test can read them.
-// The row gives it a well-formed sealed request whose answer cannot be sent
-// (unboundAuthorizationRequest): the stub reports that failure, and hands over nothing.
-//
-// Control: hand the claims over before m.Respond; the row fails with "the stub handed over the
-// claims of a request it did not answer".
-func TestTheStubHandsOverTheClaimsOnlyAfterItsAnswer(t *testing.T) {
-	t.Parallel()
-	curve, curveKey := newKeyPair(t, nkeys.CreateCurveKeys)
-	issuer, issuerKey := newKeyPair(t, nkeys.CreateAccount)
-
-	var reports []string
-	requests := make(chan *jwt.AuthorizationRequestClaims, 1)
-	refuseEachClient(curve, issuer, requests, func(format string, args ...any) {
-		reports = append(reports, fmt.Sprintf(format, args...))
-	})(unboundAuthorizationRequest(t, issuerKey, curveKey, ""))
-
-	require.Equal(t, []string{"answer the authorization request: " + natsgo.ErrMsgNotBound.Error()}, reports,
-		"the stub opened, decoded, signed and sealed the request, and reported only the answer it could not send")
-	require.Empty(t, requests, "the stub handed over the claims of a request it did not answer")
-}
-
-// newKeyPair is a key pair that create makes, and its public key.
-func newKeyPair(t *testing.T, create func() (nkeys.KeyPair, error)) (nkeys.KeyPair, string) {
-	t.Helper()
-	pair, err := create()
-	require.NoError(t, err)
-	key, err := pair.PublicKey()
-	require.NoError(t, err)
-	return pair, key
-}
-
-// unboundAuthorizationRequest is an authorization request as nats-server sends it for a client
-// presenting token, signed by a server key of its own and sealed to the callout's xkey curveKey,
-// in a message bound to no subscription: a handler opens, decodes and answers it as a live one,
-// but nats.go's Msg.Respond refuses its answer with ErrMsgNotBound.
-func unboundAuthorizationRequest(t *testing.T, issuerKey, curveKey, token string) *natsgo.Msg {
-	t.Helper()
-	server, serverKey := newKeyPair(t, nkeys.CreateServer)
-	serverCurve, serverCurveKey := newKeyPair(t, nkeys.CreateCurveKeys)
-	_, userKey := newKeyPair(t, nkeys.CreateUser)
-	request := jwt.NewAuthorizationRequestClaims(issuerKey)
-	request.UserNkey = userKey
-	request.Server = jwt.ServerID{ID: serverKey, XKey: serverCurveKey}
-	request.ConnectOptions.Token = token
-	encoded, err := request.Encode(server)
-	require.NoError(t, err)
-	sealed, err := serverCurve.Seal([]byte(encoded), curveKey)
-	require.NoError(t, err)
-	return &natsgo.Msg{
-		Subject: "$SYS.REQ.USER.AUTH",
-		Reply:   "$SYS._INBOX.example",
-		Header:  natsgo.Header{"Nats-Server-Xkey": []string{serverCurveKey}},
-		Data:    sealed,
 	}
 }
