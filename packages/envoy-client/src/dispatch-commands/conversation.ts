@@ -519,17 +519,29 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
     // No owner beside an `in_reply_to`: `resolveOwnerArguments` left it that way because the
     // caller named only the message it answers, which is a human's direct message to this
     // session - a conversation with no issue to post into. `POST /messages/{id}/reply` is
-    // the route for it, and it names the delivery attempt being answered. A direct message
-    // is delivered as attempt 1 when it is created, and a later retry never retires that
-    // row, so 1 is the attempt this session was handed. Dispatch takes the reply as proof
-    // the message arrived whatever that attempt's receipt says.
+    // the route for it, and it names the latest attempt delivered to this session, including a
+    // retry after a Stop. The thread read carries each message's own deliveries.
+    let attempt = 1;
+    if (actor.kind === "session") {
+      const thread = await client.getMessageThread(inReplyTo, actor.id).catch(() => undefined);
+      const message =
+        thread?.message.id === inReplyTo
+          ? thread.message
+          : thread?.replies?.find((reply) => reply.id === inReplyTo);
+      for (const delivery of message?.deliveries ?? []) {
+        if (delivery.session_id === actor.id && delivery.attempt > attempt)
+          attempt = delivery.attempt;
+      }
+    }
+    // If the read gives no attempt, 1 still works: Dispatch resolves a body reply naming a
+    // withdrawn or another session's attempt onto this session's latest later attempt.
     // A model calling dispatch_message means to post, so it asks to follow up: once the
     // attempt is answered, Dispatch posts new text as this session's follow-up, threaded
     // under its first reply. The host's automatic BTW answer never asks (delivery.ts), so a
     // frame handed to the session twice cannot post a second answer.
     const reply = await client.messageReply(
       inReplyTo,
-      { body, attempt: 1, actor },
+      { body, attempt, actor },
       { followUp: true }
     );
     // An attempt a Stop withdrew before this reply takes none: Dispatch stores nothing and

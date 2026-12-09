@@ -417,11 +417,12 @@ type StoppedAnswer = Extract<AgentStreamInterruptAnswer, { readonly outcome: "st
 
 /** The stream's stopped answer, as the live view builds it (`answerInterrupt`,
  *  ../src/agent-stream-runner.ts). */
-function stoppedAnswer(withdrawn: readonly string[]): StoppedAnswer {
+function stoppedAnswer(withdrawn: readonly string[], attempts?: readonly number[]): StoppedAnswer {
   const answer = parseAgentStreamInterruptAnswer({
     v: AGENT_STREAM_PROTOCOL,
     outcome: "stopped",
     withdrawn: [...withdrawn],
+    ...(attempts === undefined ? {} : { withdrawn_attempts: [...attempts] }),
   })
   if (answer?.outcome !== "stopped") {
     throw new Error(`the Stop's answer ${JSON.stringify(withdrawn)} is no stopped answer`)
@@ -655,7 +656,14 @@ export class ClaudeOrderDriver implements HostDriver {
       line.call.answer({ outcome: "withdrawn", reason: BRIDGE_WITHDREW })
       byBridge.push(line.messageId)
     }
-    return stoppedAnswer(await marked.finish(byBridge))
+    const withdrawals = await marked.finish(byBridge)
+    return stoppedAnswer(
+      withdrawals.map(({ id }) => id),
+      withdrawals.map(({ attempt }) => {
+        if (attempt === undefined) throw new Error("A bridge withdrawal has no attempt")
+        return attempt
+      }),
+    )
   }
 
   /** The real tmux Stop, as the live view calls it (`answerInterrupt`). */
@@ -665,7 +673,7 @@ export class ClaudeOrderDriver implements HostDriver {
     if (result.outcome !== "stopped") {
       throw new Error(`the tmux Stop answered ${JSON.stringify(result)}, not stopped`)
     }
-    return stoppedAnswer(result.withdrawn)
+    return stoppedAnswer(result.withdrawn, result.withdrawn_attempts)
   }
 
   /** Claude Code takes the bridge's line into a step, or writes the prompt's row. */

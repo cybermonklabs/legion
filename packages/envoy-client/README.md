@@ -2623,3 +2623,8 @@ An old server ignores the added required-accept parameter and retains its previo
 The client validates receipt values when a server supplies them.
 A stored reply, host failure or withdrawal stays authoritative over receipt recovery and expiry without erasing independent receipt evidence.
 
+`dispatch message --in-reply-to <id>` reads the message's conversation before posting a direct reply.
+It names the highest delivery attempt of that message to the replying session, not a later attempt to another session.
+If the read supplies no such attempt, the command names attempt 1: Dispatch resolves a body reply naming a withdrawn or another session's attempt onto the replying session's latest later attempt.
+A withdrawn attempt that is still this session's latest posts nothing, and the command reports that result.
+

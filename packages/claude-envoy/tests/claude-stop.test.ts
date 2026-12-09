@@ -2,7 +2,11 @@ import { expect, jest, test } from "bun:test"
 import { once } from "node:events"
 import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
-import { AGENT_STREAM_LIMITS, legacyAgentSubject } from "@legion/contracts"
+import {
+  AGENT_STREAM_LIMITS,
+  legacyAgentSubject,
+  parseAgentStreamInterruptAnswer,
+} from "@legion/contracts"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -148,6 +152,7 @@ async function bridge(
           recoveries.push(id)
           return stored(id, `Dispatch stored ${id}`)
         },
+        confirmMessageDeliveryWritten: async () => undefined,
       } as unknown as DispatchClient
     },
     reply,
@@ -329,8 +334,8 @@ test("a second stop of a turn gets the first's answer", async () => {
     expect(second).toBe(first)
     request.answer({ ok: true, outcome: "stopped", withdrawn: [] })
     expect(await Promise.all([first, second])).toEqual([
-      { outcome: "stopped", withdrawn: [] },
-      { outcome: "stopped", withdrawn: [] },
+      { outcome: "stopped", withdrawn: [], withdrawn_attempts: [] },
+      { outcome: "stopped", withdrawn: [], withdrawn_attempts: [] },
     ])
     expect(rig.requests.map(({ line }) => line.turn)).toEqual([TURN])
   } finally {
@@ -351,7 +356,11 @@ test("Stop withdraws a person message still waiting for Dispatch acceptance", as
     const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
     const stop = await rig.next(0)
     stop.answer({ ok: true, outcome: "stopped", withdrawn: [] })
-    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
+    expect(await stopped).toEqual({
+      outcome: "stopped",
+      withdrawn: [messageId(1)],
+      withdrawn_attempts: [1],
+    })
     expect(await sent).toBe("withdrawn")
     release.resolve()
     const notice = rig.delivery.notice("non-person message")
@@ -397,7 +406,11 @@ test("a Stop's answer waits until its withdrawal is on disk, however slow the re
     await settled()
     expect(answered).toBe(false)
     written.resolve()
-    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
+    expect(await stopped).toEqual({
+      outcome: "stopped",
+      withdrawn: [messageId(1)],
+      withdrawn_attempts: [1],
+    })
     expect((await readUserTurnState(rig.stateFile)).withdrawn).toEqual([[`${messageId(1)}#1`, ""]])
     expect(await sent).toBe("withdrawn")
   } finally {
@@ -429,7 +442,7 @@ test("a Stop whose withdrawal record could not be written leaves the Send out of
     const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
     const stop = await rig.next(0)
     stop.answer({ ok: true, outcome: "stopped", withdrawn: [] })
-    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [] })
+    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
     expect(rig.logs).toContain(
       `envoy-channel: could not record that a Stop withdrew message ${messageId(1)} — the disk is full\n`,
     )
@@ -471,7 +484,11 @@ test("Stop holds an accepted slash command until its atomic host handoff, then w
     expect(rig.replies).toEqual([])
     expect(rig.state.command(key)).toBe("queued")
     stop.answer({ ok: true, outcome: "stopped", withdrawn: [] })
-    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [messageId(2)] })
+    expect(await stopped).toEqual({
+      outcome: "stopped",
+      withdrawn: [messageId(2)],
+      withdrawn_attempts: [1],
+    })
     expect(await command).toBe("withdrawn")
     await rig.state.idle()
     expect(rig.state.command(key)).toBe("queued")
@@ -506,6 +523,7 @@ test("the person's messages waiting in claude-envoy's own queue when the stop ca
     expect(await interrupted).toEqual({
       outcome: "stopped",
       withdrawn: [1, 2, 3, 4].map(messageId),
+      withdrawn_attempts: [1, 1, 1, 1],
     })
     expect(await Promise.all(waiting)).toEqual(["withdrawn", "withdrawn", "withdrawn"])
     expect(await first).toBe("withdrawn")
@@ -580,6 +598,7 @@ test("a message that arrives after the stop is not withdrawn", async () => {
     expect(await interrupted).toEqual({
       outcome: "stopped",
       withdrawn: [messageId(1), messageId(2)],
+      withdrawn_attempts: [1, 1],
     })
     expect(await before).toBe("withdrawn")
     active.answer({ ok: false, code: "withdrawn" })
@@ -690,7 +709,11 @@ test("a withdrawal that arrives before this server's stop answers waits for that
     await settled()
     expect(settledEarly).toBe(false)
     stop.answer({ ok: true, outcome: "stopped", withdrawn: [messageId(1)] })
-    expect(await pending).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
+    expect(await pending).toEqual({
+      outcome: "stopped",
+      withdrawn: [messageId(1)],
+      withdrawn_attempts: [1],
+    })
     expect(await first).toBe("withdrawn")
     expect(rig.replies).toEqual([])
   } finally {
@@ -766,6 +789,7 @@ test("the bridge refuses the 101st queued person message before acceptance, name
     expect(await pending).toEqual({
       outcome: "stopped",
       withdrawn: Array.from({ length: 100 }, (_, index) => messageId(index + 1)),
+      withdrawn_attempts: Array(100).fill(1),
     })
     expect(await Promise.all([first, ...waiting])).not.toContain(true)
     expect(rig.delivery.inbox().map((entry) => entry.event_id)).toEqual(["event-201"])
@@ -801,7 +825,11 @@ test("a closed relay's reservations neither refuse nor enter the next relay's St
     const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
     const stop = await rig.next(1)
     stop.answer({ ok: true, outcome: "stopped", withdrawn: [] })
-    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [messageId(101)] })
+    expect(await stopped).toEqual({
+      outcome: "stopped",
+      withdrawn: [messageId(101)],
+      withdrawn_attempts: [1],
+    })
     expect(await next).toBe("withdrawn")
     active.answer({ ok: true })
     expect(await first).toBe(true)
@@ -846,7 +874,7 @@ test("a Send the bridge withdrew is named by the Stop only once its withdrawal i
     await settled()
     expect(answered).toBe(false)
     written.resolve()
-    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [id] })
+    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [id], withdrawn_attempts: [1] })
     expect((await readUserTurnState(rig.stateFile)).withdrawn).toEqual([[`${id}#1`, ""]])
   } finally {
     written.resolve()
@@ -888,7 +916,7 @@ test("a Send the bridge withdrew whose withdrawal record could not be written is
     const stop = await rig.next(1)
     line.answer({ ok: false, code: "withdrawn", error: reason })
     stop.answer({ ok: true, outcome: "stopped", withdrawn: [id] })
-    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [] })
+    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
     expect(await sent).toBe("refused")
     expect(rig.replies).toEqual([{ id, error: expect.stringContaining(reason) }])
     expect(rig.logs).toContain(
@@ -899,6 +927,44 @@ test("a Send the bridge withdrew whose withdrawal record could not be written is
     rig.close()
   }
 })
+
+test.each([false, true])(
+  "Stop names restored attempt 1 while attempt 2 is handed, withdrawing the newer too: %s",
+  async (withdrawNewer) => {
+    const id = messageId(310)
+    const key = `${id}#1`
+    const rig = await bridge(undefined, undefined, {
+      receipts: true,
+      restored: { handled: [key], commands: [], rows: [], receipt_states: [[key, "reserved"]] },
+    })
+    let sent: Promise<unknown> = Promise.resolve()
+    try {
+      sent = rig.delivery.enqueue(send(310, { attempt: 2 }), openDelivery)
+      void sent.catch(() => undefined)
+      const line = await rig.next(0)
+      const pending = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+      const stop = await rig.next(1)
+      stop.answer({ ok: true, outcome: "stopped", withdrawn: withdrawNewer ? [id] : [] })
+      const result = await pending
+      const attempts = withdrawNewer ? [2, 1] : [1]
+      const expected = {
+        outcome: "stopped" as const,
+        withdrawn: attempts.map(() => id),
+        withdrawn_attempts: attempts,
+      }
+      expect(result).toEqual(expected)
+      expect(parseAgentStreamInterruptAnswer({ v: 1, ...result })).toEqual({ v: 1, ...expected })
+      expect((await readUserTurnState(rig.stateFile)).withdrawn).toEqual(
+        (withdrawNewer ? [1, 2] : [1]).map((attempt) => [`${id}#${attempt}`, ""]),
+      )
+      line.answer(withdrawNewer ? { ok: false, code: "withdrawn" } : { ok: true })
+      expect(await sent).toBe(withdrawNewer ? "withdrawn" : true)
+    } finally {
+      rig.close()
+      await sent.catch(() => undefined)
+    }
+  },
+)
 
 // A restarted server restores every reservation its turn state holds, and those count against no
 // admission bound, so a Stop can withdraw more Sends than the most one answer names
@@ -931,7 +997,11 @@ test("a Stop that withdraws more Sends than its answer can name names that many,
     line.answer({ ok: false, code: "withdrawn", error: reason })
     stop.answer({ ok: true, outcome: "stopped", withdrawn: [messageId(303)] })
     const named = [messageId(303), messageId(304), ...restored.slice(0, -2)]
-    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: named })
+    expect(await stopped).toEqual({
+      outcome: "stopped",
+      withdrawn: named,
+      withdrawn_attempts: named.map(() => 1),
+    })
     expect(named).toHaveLength(AGENT_STREAM_LIMITS.withdrawnMessages)
     expect(await held).toBe("withdrawn")
     expect(await queued).toBe("withdrawn")
@@ -952,7 +1022,11 @@ test("a Stop that withdraws more Sends than its answer can name names that many,
     const secondStop = await rig.next(3)
     laterLine.answer({ ok: false, code: "withdrawn", error: reason })
     secondStop.answer({ ok: true, outcome: "stopped", withdrawn: [messageId(305)] })
-    expect(await again).toEqual({ outcome: "stopped", withdrawn: [messageId(305)] })
+    expect(await again).toEqual({
+      outcome: "stopped",
+      withdrawn: [messageId(305)],
+      withdrawn_attempts: [1],
+    })
     expect(await later).toBe("withdrawn")
     expect(rig.replies).toHaveLength(unnamed.length)
   } finally {
@@ -974,7 +1048,7 @@ test("a bridge withdrawal keeps its actual reservation when its delivery socket 
     line.disconnect()
     await expect(sent).rejects.toThrow("closed before it answered")
     stop.answer({ ok: true, outcome: "stopped", withdrawn: [id] })
-    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [id] })
+    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [id], withdrawn_attempts: [7] })
     expect((await readUserTurnState(rig.stateFile)).withdrawn).toEqual([[`${id}#7`, ""]])
     expect(await rig.delivery.enqueue(send(306, { attempt: 7 }), openDelivery)).toBe("withdrawn")
     expect(rig.requests).toHaveLength(2)
@@ -1124,7 +1198,9 @@ function terminalStop(
   const stop = createClaudeStop({
     inboxSocket: undefined,
     stopSocket: undefined,
-    markWaiting: input.mark ?? (() => ({ finish: async () => [] })),
+    markWaiting:
+      input.mark ??
+      (() => ({ finish: async (_stopped, named = []) => named.map((id) => ({ id })) })),
     sessionId: input.sessionId ?? (() => SESSION),
     log: (line) => logs.push(line),
     tmux: { mod, pane },
@@ -1259,7 +1335,10 @@ test("a tmux stop's answer leaves out each armed waiting message whose withdrawa
   const terminal = terminalStop({
     mark: () => ({
       ids: async () => [messageId(20), messageId(21)],
-      finish: async (stopped) => (stopped === undefined ? [] : [messageId(20)]),
+      finish: async (stopped, named = []) =>
+        stopped === undefined
+          ? []
+          : [...named.map((id) => ({ id })), { id: messageId(20), attempt: 1 }],
     }),
   })
   const stop = terminal.stop.stopTurn(TURN)
@@ -1335,9 +1414,11 @@ test("a withdrawal the mod committed before the deadline, whose note lands after
         return committing.promise
       },
       mark: () => ({
-        finish: async (stopped) => {
+        finish: async (stopped, named = []) => {
           finishes.push(stopped)
-          return stopped === undefined ? [] : [messageId(12)]
+          return stopped === undefined
+            ? []
+            : [...named.map((id) => ({ id })), { id: messageId(12), attempt: 1 }]
         },
       }),
     })
@@ -1398,6 +1479,86 @@ test("a withdrawal whose note the mod could not append withdraws nothing and ans
   // Neither stop withdrew a person's message: each gives its marks back.
   expect(finishes).toEqual([undefined, undefined])
 })
+
+test.each([false, true])(
+  "tmux Stop resolves a mod-named row's handed attempt, ambiguous: %s",
+  async (ambiguous) => {
+    const id = messageId(311)
+    const logs: string[] = []
+    let rows = 0
+    const state = userTurnState(join(scratch(), "turns.json"), {
+      handled: [],
+      commands: [],
+      rows: [],
+    })
+    const session = modSession({
+      link: {
+        connected: () => true,
+        request: async <N extends ModCallName>(call: N) => {
+          if (call !== "session.message") throw new Error(`unexpected call: ${call}`)
+          return { as: "row", uuid: `row-${++rows}` } as ModCallResults[N]
+        },
+      },
+      warn: (line) => logs.push(line),
+    })
+    const reply: UserTurnRouterOptions["reply"] = async () => {
+      throw new Error("no reply expected")
+    }
+    const router = createUserTurnRouter({
+      state,
+      session,
+      sessionId: () => SESSION,
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async () => ({
+            message_id: id,
+            body: "person's words",
+            delivery: "steer",
+            write_receipt: "pending",
+          }),
+          confirmMessageDeliveryWritten: async () => undefined,
+        }) as unknown as DispatchClient,
+      reply,
+      warn: (line) => logs.push(line),
+      effortPicked: () => undefined,
+      refreshSettings: () => undefined,
+    })
+    const delivery = createChannelDelivery({
+      identity: new SessionIdentity(SESSION, process.cwd()),
+      notifier: {
+        notification: async () => {
+          throw new Error("not a card")
+        },
+      },
+      routing: () => ({ router, state }),
+      unreadPersonMessages: async () => [],
+      reply,
+      stderr: (line) => logs.push(line),
+    })
+    for (const attempt of ambiguous ? [7, 8] : [7]) {
+      expect(await delivery.enqueue(send(311, { attempt }), openDelivery)).toBe(true)
+    }
+    const terminal = terminalStop({ mark: delivery.markWaitingPersonMessages })
+    const pending = terminal.stop.stopTurn(TURN)
+    await terminal.keyed
+    const { token } = await terminal.armed
+    terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [id] } })
+    const outcome = await pending
+    expect(outcome).toEqual({
+      outcome: "stopped",
+      withdrawn: [id],
+      ...(ambiguous ? {} : { withdrawn_attempts: [7] }),
+    })
+    expect(parseAgentStreamInterruptAnswer({ v: 1, ...outcome })).not.toBeNull()
+    expect(logs.filter((line) => line.includes("cannot identify one attempt"))).toEqual(
+      ambiguous
+        ? [
+            `envoy-channel: cannot identify one attempt for mod-withdrawn message ${id}; Stop uses Dispatch's newest-attempt rule\n`,
+          ]
+        : [],
+    )
+  },
+)
 
 test("tmux counts the mod's unread rows after server reconnect, refuses 101 before accept, and holds the next Send until the note", async () => {
   const rows = Array.from({ length: 99 }, (_, index) => messageId(index + 1))

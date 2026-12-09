@@ -337,11 +337,13 @@ export class UnwrittenFrames {
     });
   }
 
-  /** The typed turns still waiting for this session, in handoff order, answered or not. */
-  typedTurns(sessionID: string): string[] {
-    const turns: string[] = [];
+  /** The typed turns and their attempts still waiting for this session, in handoff order,
+   *  answered or not. */
+  typedTurns(sessionID: string): { readonly messageID: string; readonly attempt: number }[] {
+    const turns: { readonly messageID: string; readonly attempt: number }[] = [];
     for (const [messageID, turn] of this.#turns) {
-      if (turn.via === "typed" && turn.sessionID === sessionID) turns.push(messageID);
+      if (turn.via === "typed" && turn.sessionID === sessionID)
+        turns.push({ messageID, attempt: turn.attempt });
     }
     return turns;
   }

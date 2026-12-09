@@ -1544,6 +1544,80 @@ describe("executeDispatchTool", () => {
     expect(byRef.details).toMatchObject({ issue: "LEGION-3", message: "message-9" });
   });
 
+  test.each([false, true])(
+    "a reply after withdrawal and retry names this session's latest attempt, withdrawn: %s",
+    async (withdrawRetry) => {
+      const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+      const withdrawnAt = "2026-12-01T00:00:01Z";
+      const calls: { method: string; path: string; body?: unknown }[] = [];
+      const deliveries = [
+        { attempt: 3, session_id: "ses_other", state: "sent" },
+        { attempt: 1, session_id: "ses_reader", state: "sent", withdrawn_at: withdrawnAt },
+        {
+          attempt: 2,
+          session_id: "ses_reader",
+          state: "sent",
+          ...(withdrawRetry ? { withdrawn_at: withdrawnAt } : {}),
+        },
+      ];
+      const thread = routeAnswer("GET /api/v1/messages/{id}", {
+        message: {
+          id: parent,
+          issue_key: null,
+          deliveries: deliveries.map((delivery) =>
+            routeAnswer(
+              "POST /api/v1/messages/{id}/reply",
+              { message_id: parent, ...delivery },
+              200
+            )
+          ),
+        },
+        replies: [],
+      });
+      const result = await executeDispatchTool({
+        tool: "dispatch_message",
+        args: { body: "On it.", in_reply_to: parent },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "ses_reader",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: (async (url, init) => {
+          const target = new URL(String(url));
+          const method = init?.method ?? "GET";
+          const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
+          calls.push({ method, path: `${target.pathname}${target.search}`, body });
+          if (method === "GET" && target.pathname === `/api/v1/messages/${parent}`) {
+            return response(thread);
+          }
+          if (method === "POST" && target.pathname === `/api/v1/messages/${parent}/reply`) {
+            return response(
+              withdrawRetry
+                ? routeAnswer(
+                    "POST /api/v1/messages/{id}/reply",
+                    { message_id: parent, ...deliveries[2] },
+                    200
+                  )
+                : { id: "reply-retry", issue_key: null, body: "On it.", in_reply_to: parent }
+            );
+          }
+          throw new Error(`Unexpected request: ${method} ${target.pathname}`);
+        }) as typeof fetch,
+      });
+      expect(calls).toMatchObject([
+        { method: "GET", path: `/api/v1/messages/${parent}?session=ses_reader`, body: undefined },
+        {
+          method: "POST",
+          path: `/api/v1/messages/${parent}/reply?follow_up=true`,
+          body: { body: "On it.", attempt: 2, actor: { kind: "session", id: "ses_reader" } },
+        },
+      ]);
+      expect(result.details).toMatchObject({ in_reply_to: parent, posted: !withdrawRetry });
+      if (withdrawRetry) expect(result.details).toHaveProperty("withdrawn_at", withdrawnAt);
+    }
+  );
+
   /** One `dispatch send-to-agent` call under `env`, against a Dispatch whose first delivery
    *  attempt settles as `attempt`, with the requests the call sent. */
   async function sendToAgent(env: Record<string, string>, attempt: Record<string, unknown>) {

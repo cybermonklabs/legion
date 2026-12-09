@@ -294,6 +294,11 @@ The Stop posts its error reply under the attempt's owner.
 That answer is owed at once because no Stop answer names the Send.
 If the post fails, the next flush queues recovery behind it and either finds the attempt settled or posts the reply once.
 A successful post finishes the withdrawal under the same owner, so later flushes need no recovery call for it.
+Every stopped answer carries `withdrawn_attempts`, parallel to `withdrawn`, from the same withdrawal records.
+The pair is the message id and the attempt Pi withdrew, not the message's latest attempt.
+Withdrawing a restored older attempt therefore leaves a newer handed attempt alone.
+If Stop withdraws both attempts, it names the message twice with their distinct attempts.
+The 100-entry answer bound counts attempts, not distinct message ids.
 Before a handoff, the attempt's owner reads its saved withdrawal, native write, confirmed outcome and the Send Pi still holds unwritten.
 A second frame hands Pi nothing when any of those stands, even if Dispatch computed its recovery answer before the saved outcome.
 A saved native write settles the frame as taken and flushes its pending write receipt.

@@ -871,7 +871,7 @@ describe("a person's turn withdrawn by Stop", () => {
       [6, "s1", "typed"],
     ] as const) {
       const identity = dispatchFrame(n);
-      frames.awaitTurn(`m-${n}`, { sessionID, via, identity, claim: claim(identity), attempt: 1 });
+      frames.awaitTurn(`m-${n}`, { sessionID, via, identity, claim: claim(identity), attempt: n });
     }
     frames.turnSubmitted("m-1");
     frames.turnSubmitted("m-2");
@@ -881,11 +881,17 @@ describe("a person's turn withdrawn by Stop", () => {
     const card = dispatchFrame(7);
     frames.sendCard("s1", "card", "card", card, claim(card), "m-7");
 
-    expect(frames.typedTurns("s1")).toEqual(["m-1", "m-4"]);
-    expect(frames.typedTurns("s2")).toEqual(["m-2"]);
+    expect(frames.typedTurns("s1")).toEqual([
+      { messageID: "m-1", attempt: 1 },
+      { messageID: "m-4", attempt: 4 },
+    ]);
+    expect(frames.typedTurns("s2")).toEqual([{ messageID: "m-2", attempt: 2 }]);
     expect(frames.typedTurns("unknown")).toEqual([]);
     // Reading the list neither consumes it nor includes a text fallback or a queued card.
-    expect(frames.typedTurns("s1")).toEqual(["m-1", "m-4"]);
+    expect(frames.typedTurns("s1")).toEqual([
+      { messageID: "m-1", attempt: 1 },
+      { messageID: "m-4", attempt: 4 },
+    ]);
     expect(frames.waitsOnCard(card)).toBe(true);
   });
 });

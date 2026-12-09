@@ -2678,7 +2678,7 @@ for (const held of [
     else await pictureRead.promise
     const stop = channel.markWaitingPersonMessages()
     expect(await stop.ids?.()).toEqual([MESSAGE])
-    expect(await stop.finish([MESSAGE])).toEqual([MESSAGE])
+    expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 1 }])
     expect(await withdrawnSend).toBe("withdrawn")
     // The Stop's withdrawal is on disk before the frame settles.
     expect((await readUserTurnState(first.stateFile)).withdrawn).toEqual([[key, ""]])
@@ -3085,7 +3085,7 @@ for (const answer of ["200", "a lost answer"] as const) {
       await accepting.promise
       const stop = channel.markWaitingPersonMessages()
       expect(await stop.ids?.()).toEqual([MESSAGE])
-      expect(await stop.finish([MESSAGE])).toEqual([MESSAGE])
+      expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 1 }])
       expect(await withdrawnSend).toBe("withdrawn")
       expect((await readUserTurnState(first.stateFile)).withdrawn).toEqual([[key, ""]])
       expect(requests).toEqual(["accept"])
@@ -3252,7 +3252,7 @@ for (const [stopAnswer, dispatchHolds] of [
       await settled()
       const stop = channel.markWaitingPersonMessages()
       expect(await stop.ids?.()).toEqual([MESSAGE])
-      expect(await stop.finish([MESSAGE])).toEqual([MESSAGE])
+      expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 1 }])
       expect(await withdrawn).toBe("withdrawn")
       expect((await readUserTurnState(first.stateFile)).withdrawn).toEqual([[key, ""]])
       earlierTaken.resolve()
@@ -3362,7 +3362,7 @@ for (const dispatchWill of ["accepts", "refuses"] as const) {
         await accepting.promise
         const stop = channel.markWaitingPersonMessages()
         expect(await stop.ids?.()).toEqual([MESSAGE])
-        expect(await stop.finish([MESSAGE])).toEqual([MESSAGE])
+        expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 1 }])
         expect(await withdrawn).toBe("withdrawn")
         expect((await readUserTurnState(first.stateFile)).withdrawn).toEqual([[key, ""]])
       } finally {
@@ -3457,7 +3457,10 @@ test("a Send a Stop withdrew while its prepare waited behind an earlier Send's o
     await accepting.promise
     const stop = channel.markWaitingPersonMessages()
     expect(await stop.ids?.()).toEqual([EARLIER_SEND, MESSAGE])
-    expect(await stop.finish([EARLIER_SEND, MESSAGE])).toEqual([EARLIER_SEND, MESSAGE])
+    expect(await stop.finish([EARLIER_SEND, MESSAGE])).toEqual([
+      { id: EARLIER_SEND, attempt: 1 },
+      { id: MESSAGE, attempt: 1 },
+    ])
     expect(await withdrawn).toBe("withdrawn")
   } finally {
     answered.resolve()
@@ -3538,7 +3541,7 @@ for (const [name, dispatchHolds] of [
     await until("the command's queued receipt", () => first.state.command(key) === "queued")
     const stop = channel.markWaitingPersonMessages()
     expect(await stop.ids?.()).toEqual([MESSAGE])
-    expect(await stop.finish([MESSAGE])).toEqual([MESSAGE])
+    expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 1 }])
     expect(await command).toBe("withdrawn")
     earlierTaken.resolve()
     expect(await earlier).toBe(true)
@@ -3598,7 +3601,7 @@ test("a slash Send's start waits for the action that holds its attempt, and a St
     expect(mod.madeOf("command.run")).toEqual([])
     const stop = channel.markWaitingPersonMessages()
     expect(await stop.ids?.()).toEqual([MESSAGE])
-    expect(await stop.finish([MESSAGE])).toEqual([MESSAGE])
+    expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 1 }])
     expect((await readUserTurnState(session.stateFile)).withdrawn).toEqual([[key, ""]])
   } finally {
     release.resolve()
@@ -3652,7 +3655,7 @@ test("a Send a Stop withdrew whose answer never reached Dispatch gets the Stop's
   await settled()
   const stop = channel.markWaitingPersonMessages()
   expect(await stop.ids?.()).toEqual([MESSAGE])
-  expect(await stop.finish([MESSAGE])).toEqual([MESSAGE])
+  expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 1 }])
   expect(await withdrawn).toBe("withdrawn")
   earlierTaken.resolve()
   expect(await earlier).toBe(true)

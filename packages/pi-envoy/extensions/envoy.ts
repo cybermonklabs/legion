@@ -1000,9 +1000,9 @@ type AgentStreamTurn = {
   readonly session: string;
   stop?: {
     readonly replies: (AgentStreamStopReply & { readonly expiresAt: number })[];
-    /** The ids of the Dispatch inputs this stop withdrew from Oh My Pi's queue and from the
+    /** The Dispatch inputs and attempts this stop withdrew from Oh My Pi's queue and from the
      *  plugin's handoff (`withdrawForStop`), which its `stopped` answer names. */
-    readonly withdrawn: string[];
+    readonly withdrawn: Pick<DeliveryReplyTarget, "id" | "attempt">[];
     /** The person's Sends this stop withdrew while their accept was open or after restore
      *  without a live host hold (`withdrawHeldSends`), which its `stopped` answer names too. */
     readonly heldSends: DeliveryReplyTarget[];
@@ -4988,7 +4988,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         "envoy: an agent stream stop reply expired",
         stop.withdrawn.length === 0
           ? { sessionID: turn.session }
-          : { sessionID: turn.session, withdrawn: [...stop.withdrawn] }
+          : { sessionID: turn.session, withdrawn: stop.withdrawn.map(({ id }) => id) }
       );
     }
   };
@@ -5155,17 +5155,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // accepts a repeated Stop finds open, count against no admission bound: each one past the bound
     // is left out, and answered with the Stop's error reply on its attempt instead
     // (`answerWithdrawnSend`).
-    const named = new Set(turn.stop.withdrawn);
+    const named = new Map(
+      turn.stop.withdrawn.map((delivery) => [
+        handledAttemptKey(delivery.id, delivery.attempt),
+        delivery,
+      ])
+    );
     const unnamed: DeliveryReplyTarget[] = [];
     for (const delivery of turn.stop.heldSends) {
-      if (named.has(delivery.id)) continue;
-      if (named.size < AGENT_STREAM_LIMITS.withdrawnMessages) named.add(delivery.id);
+      const key = handledAttemptKey(delivery.id, delivery.attempt);
+      if (named.has(key)) continue;
+      if (named.size < AGENT_STREAM_LIMITS.withdrawnMessages) named.set(key, delivery);
       else unnamed.push(delivery);
     }
+    const withdrawals = [...named.values()];
     const answer = encodeAgentStreamInterruptAnswer({
       v: AGENT_STREAM_PROTOCOL,
       outcome: "stopped",
-      withdrawn: [...named],
+      withdrawn: withdrawals.map(({ id }) => id),
+      withdrawn_attempts: withdrawals.map(({ attempt }) => attempt),
     });
     for (const reply of turn.stop.replies) answerAgentStreamInterrupt(turn.session, reply, answer);
     if (unnamed.length === 0) return;
@@ -5177,7 +5185,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   interface StopWithdrawal {
-    readonly withdrawn: Map<string, PendingDispatchInput | undefined>;
+    readonly withdrawn: Map<
+      string,
+      {
+        readonly delivery: Pick<DeliveryReplyTarget, "id" | "attempt">;
+        readonly input: PendingDispatchInput | undefined;
+      }
+    >;
     readonly interrupted: Set<string>;
   }
 
@@ -5187,19 +5201,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     context: SessionContext | undefined,
     turn: AgentStreamTurn
   ): StopWithdrawal => {
-    const removed = new Map<string, PendingDispatchInput | undefined>();
+    const removed: StopWithdrawal["withdrawn"] = new Map();
     const interrupted = new Set<string>();
     const withdrawal = { withdrawn: removed, interrupted };
     try {
       if (typeof context?.withdrawQueued !== "function") return withdrawal;
       const owner = relay?.sessionID === turn.session ? relay : undefined;
-      const typed = unwritten.typedTurns(turn.session);
+      const typed = new Map(
+        unwritten.typedTurns(turn.session).map(({ messageID, attempt }) => [messageID, attempt])
+      );
       const inputs = [...(owner?.pendingInputs ?? [])].filter(
         ([, input]) =>
           input.state === "accepted" ||
-          (input.state === "handed" && typed.includes(input.address.message_id))
+          (input.state === "handed" && typed.has(input.address.message_id))
       );
-      const tags = [...new Set([...inputs.map(([, input]) => input.address.message_id), ...typed])];
+      const tags = [
+        ...new Set([...inputs.map(([, input]) => input.address.message_id), ...typed.keys()]),
+      ];
       const withdrawn = new Set(
         context.withdrawQueued(tags, { forInterrupt: true }).withdrawn.map(({ tag }) => tag)
       );
@@ -5229,15 +5247,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if (withdrawn.has(messageID)) interrupted.add(messageID);
           continue;
         }
-        removed.set(messageID, input.state === "accepted" ? input : undefined);
+        removed.set(messageID, {
+          delivery: { id: messageID, attempt: input.address.attempt },
+          input: input.state === "accepted" ? input : undefined,
+        });
         input.cancellation.abort();
         input.claim.releaseReservation();
         owner?.waitingHandoffs.delete(held);
       }
-      for (const messageID of typed) {
+      for (const [messageID, attempt] of typed) {
         if (!withdrawn.has(messageID)) continue;
         if (reached.has(messageID)) interrupted.add(messageID);
-        else if (!removed.has(messageID)) removed.set(messageID, undefined);
+        else if (!removed.has(messageID))
+          removed.set(messageID, { delivery: { id: messageID, attempt }, input: undefined });
       }
     } catch (error) {
       logger.warn("envoy: could not withdraw queued Dispatch inputs for Stop", {
@@ -5297,7 +5319,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         void unwritten.turnWithdrawn(messageID).catch((error: unknown) => failed(messageID, error));
     }
     const removed = withdrawal.withdrawn;
-    for (const [messageID, input] of removed) {
+    for (const [messageID, { delivery, input }] of removed) {
       try {
         if (!aborted) {
           if (input === undefined) unwritten.releaseTurn(messageID);
@@ -5308,7 +5330,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         if (handed?.recorded === false) {
           failed(messageID, handed.error);
           const named = turn.stop?.withdrawn ?? [];
-          const at = named.indexOf(messageID);
+          const at = named.findIndex(
+            (entry) => entry.id === delivery.id && entry.attempt === delivery.attempt
+          );
           if (at !== -1) named.splice(at, 1);
           answerWithdrawnSend(
             turn.session,
@@ -5387,14 +5411,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     });
     // Every Stop, a repeated one too, withdraws open accepts and restored Sends with no live hold.
     for (const delivery of withdrawHeldSends(turn)) {
-      if (!stop.heldSends.some((held) => held.id === delivery.id)) stop.heldSends.push(delivery);
+      if (
+        !stop.heldSends.some((held) => held.id === delivery.id && held.attempt === delivery.attempt)
+      )
+        stop.heldSends.push(delivery);
     }
     if (abortCalled) {
       timeAgentStreamInterrupts(turn, stop);
       return;
     }
     const withdrawal = withdrawForStop(context, turn);
-    stop.withdrawn.push(...withdrawal.withdrawn.keys());
+    stop.withdrawn.push(...[...withdrawal.withdrawn.values()].map(({ delivery }) => delivery));
     // Armed once the answer's withdrawals are known, so the timer reads the cutoff it expires at.
     timeAgentStreamInterrupts(turn, stop);
     try {

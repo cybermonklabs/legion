@@ -46,6 +46,7 @@ const stopped: AgentStreamInterruptAnswer = {
   outcome: "stopped",
   v: AGENT_STREAM_PROTOCOL,
   withdrawn: [],
+  withdrawn_attempts: [],
 };
 
 afterEach(async () => {
@@ -470,6 +471,7 @@ test.skipIf(skip)(
     expect(await session.interrupt(turnId)).toEqual({
       ...stopped,
       withdrawn: [withdrawnID],
+      withdrawn_attempts: [1],
     });
     const stoppedState = await session.waitForIdle();
     expect(stoppedState.queuedMessages.steering).toEqual([]);

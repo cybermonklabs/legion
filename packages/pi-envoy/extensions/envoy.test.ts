@@ -724,7 +724,12 @@ describe("the live view's stop", () => {
   const session = "ses_delivery";
   const protocol = AGENT_STREAM_PROTOCOL;
   const cannotAbort = "This Oh My Pi build gives its extensions no abort.";
-  const stopped = { outcome: "stopped", v: protocol, withdrawn: [] };
+  const stopped = { outcome: "stopped", v: protocol, withdrawn: [], withdrawn_attempts: [] };
+  const stoppedWith = (withdrawn: string[], attempts = withdrawn.map(() => 1)) => ({
+    ...stopped,
+    withdrawn,
+    withdrawn_attempts: attempts,
+  });
   const nothingToStop = { outcome: "nothing_to_stop", v: protocol };
 
   const packets = (subject: string): unknown[] =>
@@ -919,7 +924,7 @@ describe("the live view's stop", () => {
     expect(host.queued).toEqual([]);
     expect(answers("withdraw-stop")).toEqual([]);
     await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
-    const answer = { ...stopped, withdrawn: [NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID] };
+    const answer = stoppedWith([NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID]);
     expect(answers("withdraw-stop")).toEqual([answer]);
     expect(answers("joined-withdraw-stop")).toEqual([answer]);
     expect(stopEntries(fixture)).toEqual([
@@ -1014,7 +1019,7 @@ describe("the live view's stop", () => {
       expect(answers("late-stop-answer")).toEqual([]);
       jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS - 1);
       await emit("agent_end");
-      expect(answers("late-stop-answer")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+      expect(answers("late-stop-answer")).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
       expect(stopEntries(fixture)).toEqual([
         {
           type: "custom",
@@ -1155,7 +1160,7 @@ describe("the live view's stop", () => {
     agent.push(directDispatchEnvelope("steer", "stop-sync-queued"));
     await delivered(1);
     await interrupt(running(), "withdraw-sync-end");
-    expect(answers("withdraw-sync-end")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+    expect(answers("withdraw-sync-end")).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
     expect(host.calls.map((call) => call.kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
     expect(stopEntries(fixture)).toHaveLength(1);
   });
@@ -1239,9 +1244,7 @@ describe("the live view's stop", () => {
       expect(host.queued).toEqual([]);
       expect(answers("withdraw-entry-throws-stop")).toEqual([]);
       await emit("agent_end");
-      expect(answers("withdraw-entry-throws-stop")).toEqual([
-        { ...stopped, withdrawn: [DIRECT_MESSAGE_ID] },
-      ]);
+      expect(answers("withdraw-entry-throws-stop")).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
       expect(stopEntries(fixture)).toEqual([]);
     } finally {
       append.mockRestore();
@@ -1351,7 +1354,7 @@ describe("the live view's stop", () => {
       await interrupt(turnId, "before-handoff-stop");
       await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
       expect(answers("before-handoff-stop")).toEqual([
-        { ...stopped, withdrawn: [DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID] },
+        stoppedWith([DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID]),
       ]);
     } finally {
       picture.release();
@@ -1449,9 +1452,7 @@ describe("the live view's stop", () => {
         await delivered(1);
         await interrupt(running(), "late-answer-stop");
         await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
-        expect(answers("late-answer-stop")).toEqual([
-          { ...stopped, withdrawn: [DIRECT_MESSAGE_ID] },
-        ]);
+        expect(answers("late-answer-stop")).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
         expect(relayAnswers("late-answer-claim")).toEqual(["received", "done"]);
         expect(
           await fixture.handlers.get("input")?.(
@@ -1514,9 +1515,7 @@ describe("the live view's stop", () => {
       await delivered(1);
       await interrupt(running(), "withdraw-slash-stop");
       await emit("agent_end");
-      expect(answers("withdraw-slash-stop")).toEqual([
-        { ...stopped, withdrawn: [DIRECT_MESSAGE_ID] },
-      ]);
+      expect(answers("withdraw-slash-stop")).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
     } finally {
       answer.resolve({ handled: "withdrawn" });
     }
@@ -1637,7 +1636,7 @@ describe("the live view's stop", () => {
       options: { forInterrupt: true },
       sessionID: session,
     });
-    expect(answers("written-and-taken-stop")).toEqual([{ ...stopped, withdrawn: [ids[2]] }]);
+    expect(answers("written-and-taken-stop")).toEqual([stoppedWith([ids[2]])]);
     expect(stopEntries(fixture)).toEqual([
       expect.objectContaining({
         data: { turnId: expect.any(String), messageIds: [ids[2]], at: expect.any(Number) },
@@ -1692,7 +1691,7 @@ describe("the live view's stop", () => {
     await other.delivered(1);
     await interrupt(turnId, "first-session-stop");
     await first.emit("agent_end");
-    expect(answers("first-session-stop")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+    expect(answers("first-session-stop")).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
     expect(host.queued).toEqual([]);
     expect(otherHost.calls).toEqual([]);
     expect(otherHost.queued.map((input) => input.tag)).toEqual([NEXT_MESSAGE_ID]);
@@ -1770,7 +1769,7 @@ describe("the live view's stop", () => {
 
       await interrupt(turnId, "bound-stop");
       await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
-      expect(answers("bound-stop")).toEqual([{ ...stopped, withdrawn: ids }]);
+      expect(answers("bound-stop")).toEqual([stoppedWith(ids)]);
       const withdrawn = answers("bound-stop").flatMap((answer) =>
         answer.outcome === "stopped" ? answer.withdrawn : []
       );
@@ -1803,6 +1802,50 @@ describe("the live view's stop", () => {
       await settle();
     }
   });
+
+  test.each([false, true])(
+    "Stop names restored attempt 1 while attempt 2 is handed, withdrawing the newer too: %s",
+    async (withdrawNewer) => {
+      const host = createQueuedInputHost();
+      const row = await bootStop(`stop-attempt-names-${withdrawNewer}`, {
+        ...host,
+        idle: () => false,
+        accept: () => ({ accepted: true, writeReceipt: "pending" }),
+        entries: [
+          {
+            type: "custom",
+            customType: HANDLED_ATTEMPT_ENTRY,
+            data: { message_id: DIRECT_MESSAGE_ID, attempt: 1 },
+          },
+          {
+            type: "custom",
+            customType: WRITE_RESERVATION_ENTRY,
+            data: { message_id: DIRECT_MESSAGE_ID, attempt: 1, requested: true },
+          },
+        ],
+      });
+      await watch();
+      await row.emit("agent_start");
+      row.agent.push(
+        directDispatchEnvelope("steer", `attempt-names-${withdrawNewer}`, { attempt: 2 })
+      );
+      await row.delivered(1);
+      if (!withdrawNewer) host.take(DIRECT_MESSAGE_ID);
+      await interrupt(running(), "attempt-names-stop");
+      await interrupt(running(), "attempt-names-joined");
+      await row.emit("agent_end");
+      const attempts = withdrawNewer ? [2, 1] : [1];
+      const expected = {
+        v: protocol,
+        outcome: "stopped",
+        withdrawn: attempts.map(() => DIRECT_MESSAGE_ID),
+        withdrawn_attempts: attempts,
+      };
+      expect(answers("attempt-names-stop")).toEqual([expected]);
+      expect(answers("attempt-names-joined")).toEqual([expected]);
+      expect(host.queued).toEqual([]);
+    }
+  );
 
   // A restarted session restores every reserved Send its file names, and those count against no
   // admission bound, so a Stop can withdraw more Sends than the most one answer names
@@ -1862,7 +1905,7 @@ describe("the live view's stop", () => {
     await interrupt(turnId, "overflow-stop");
     await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
     expect(answers("overflow-stop")).toEqual([
-      { ...stopped, withdrawn: [DIRECT_MESSAGE_ID, ...restored.slice(0, -1)] },
+      stoppedWith([DIRECT_MESSAGE_ID, ...restored.slice(0, -1)]),
     ]);
     const unnamed = restored.at(-1) ?? "";
     const errorReply = { ...stopWithdrewReply, path: `/api/v1/messages/${unnamed}/reply` };
@@ -1922,7 +1965,7 @@ describe("the live view's stop", () => {
       await settled("the late Send's accept to reach Dispatch", accepting.promise);
       await interrupt(turnId, "second-stop");
       await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
-      const answer = { ...stopped, withdrawn: ids };
+      const answer = stoppedWith(ids);
       expect(answers("first-stop")).toEqual([answer]);
       expect(answers("second-stop")).toEqual([answer]);
     } finally {
@@ -2036,7 +2079,7 @@ describe("the live view's stop", () => {
       expect(beforeStop[1]?.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
       await interrupt(turnId, "non-model-bound-stop");
       await emit("agent_end");
-      expect(answers("non-model-bound-stop")).toEqual([{ ...stopped, withdrawn: ids }]);
+      expect(answers("non-model-bound-stop")).toEqual([stoppedWith(ids)]);
       expect(fixture.deliveries).toEqual(beforeStop);
       expect(stopEntries(fixture)).toEqual([
         {
@@ -2108,7 +2151,7 @@ describe("the live view's stop", () => {
       expect(host.queued.map((input) => input.tag)).toEqual(ids);
       await interrupt(running(), `false-shell-bound-stop-${mode}`);
       await emit("agent_end");
-      expect(answers(`false-shell-bound-stop-${mode}`)).toEqual([{ ...stopped, withdrawn: ids }]);
+      expect(answers(`false-shell-bound-stop-${mode}`)).toEqual([stoppedWith(ids)]);
     }
   );
 
@@ -2173,7 +2216,7 @@ describe("the live view's stop", () => {
       expect(replies).toEqual([]);
       await interrupt(turnId, `${slug}-stop`);
       await emit("agent_end");
-      expect(answers(`${slug}-stop`)).toEqual([{ ...stopped, withdrawn: ids }]);
+      expect(answers(`${slug}-stop`)).toEqual([stoppedWith(ids)]);
     } finally {
       released.resolve();
       await holding;
@@ -2250,7 +2293,7 @@ describe("the live view's stop", () => {
 
     await interrupt(turnId, "slash-model-bound-stop");
     await emit("agent_end");
-    expect(answers("slash-model-bound-stop")).toEqual([{ ...stopped, withdrawn: ids }]);
+    expect(answers("slash-model-bound-stop")).toEqual([stoppedWith(ids)]);
     expect(host.queued).toEqual([]);
     expect(stopEntries(fixture)).toEqual([
       expect.objectContaining({
@@ -2427,7 +2470,7 @@ describe("the live view's stop", () => {
         await settled("the Send's accept to reach Dispatch", accepting.promise);
         await interrupt(turn, "stop-reply");
         await emit("agent_end");
-        expect(answers("stop-reply")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+        expect(answers("stop-reply")).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
         expect(JSON.parse(readFileSync(record, "utf8"))).toEqual({
           session_id: session,
           message_id: DIRECT_MESSAGE_ID,
@@ -2487,9 +2530,7 @@ describe("the live view's stop", () => {
         }),
       ]);
       await emit("agent_end");
-      expect(answers("held-reference-stop")).toEqual([
-        { ...stopped, withdrawn: [DIRECT_MESSAGE_ID] },
-      ]);
+      expect(answers("held-reference-stop")).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
     } finally {
       answered.resolve();
     }
@@ -2677,7 +2718,7 @@ describe("the live view's stop", () => {
       await settled("the second frame's recovery to reach Dispatch", recovering.promise);
       await interrupt(turn, "stop-reply");
       await emit("agent_end");
-      expect(answers("stop-reply")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+      expect(answers("stop-reply")).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
       expect(host.queued).toEqual([]);
       expect(stopEntries(fixture)).toEqual([
         expect.objectContaining({
@@ -2732,7 +2773,7 @@ describe("the live view's stop", () => {
       await settled("the second frame's recovery to reach Dispatch", recovering.promise);
       await interrupt(turn, "stop-reply");
       await emit("agent_end");
-      expect(answers("stop-reply")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+      expect(answers("stop-reply")).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
       expect(host.queued).toEqual([]);
     } finally {
       recovered.resolve();
@@ -3260,9 +3301,7 @@ describe("the live view's stop", () => {
       await settled("the restored frame's recovery", recovering.promise);
       await interrupt(running(), "restored-stop-answer");
       await restored.emit("agent_end");
-      expect(answers("restored-stop-answer")).toEqual([
-        { ...stopped, withdrawn: [DIRECT_MESSAGE_ID] },
-      ]);
+      expect(answers("restored-stop-answer")).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
       expect(JSON.parse(readFileSync(sendRecord(), "utf8")).state).toBe("withdrawn");
     } finally {
       held = false;
@@ -3302,7 +3341,7 @@ describe("the live view's stop", () => {
     await row.emit("agent_start");
     await interrupt(running(), `${slug}-stop`);
     await row.emit("agent_end");
-    expect(answers(`${slug}-stop`)).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+    expect(answers(`${slug}-stop`)).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
     expect(stopEntries(row.fixture)).toHaveLength(1);
     expect(JSON.parse(readFileSync(sendRecord(), "utf8")).state).toBe("withdrawn");
     const resumed = natsState.controls.get(`notifications.agent.${session}`);
@@ -3799,7 +3838,7 @@ describe("the live view's stop", () => {
         await settled("the Send's accept to reach Dispatch", accepting.promise);
         await interrupt(turn, "stop-reply");
         await first.emit("agent_end");
-        expect(answers("stop-reply")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+        expect(answers("stop-reply")).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
         expect(JSON.parse(readFileSync(sendRecord(), "utf8")).state).toBe("withdrawn");
       } finally {
         answered.resolve();
@@ -3892,7 +3931,7 @@ describe("the live view's stop", () => {
           await settled("the Send's accept to reach Dispatch", accepting.promise);
           await interrupt(turn, "stop-reply");
           await first.emit("agent_end");
-          expect(answers("stop-reply")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+          expect(answers("stop-reply")).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
           expect(JSON.parse(readFileSync(sendRecord(), "utf8")).state).toBe("withdrawn");
         } finally {
           died.resolve();
@@ -4025,7 +4064,7 @@ describe("the live view's stop", () => {
         await settled("the Send's accept to reach Dispatch", accepting.promise);
         await interrupt(turn, "stop-reply");
         await session.emit("agent_end");
-        expect(answers("stop-reply")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+        expect(answers("stop-reply")).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
       } finally {
         answered.resolve();
       }
@@ -4099,7 +4138,7 @@ describe("the live view's stop", () => {
         await emit("agent_end");
         expect(answers(`${slug}-stop`)).toEqual([
           outcome === "returns"
-            ? { ...stopped, withdrawn: [NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID] }
+            ? stoppedWith([NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID])
             : {
                 outcome: "cannot_stop",
                 reason: "Oh My Pi's abort failed: the host refused the abort",
