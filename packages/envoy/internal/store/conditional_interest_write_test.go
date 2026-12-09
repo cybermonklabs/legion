@@ -14,6 +14,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
@@ -115,7 +117,15 @@ func TestAMergingInterestWriteIsBuiltAgainOverARowStoredUnderTheRevisionItRead(t
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
-	reg, kv := coldRegistry(t, conn)
+	// coldRegistry's registry without its role bucket or a watcher of its own: no topic this
+	// write merges names a controller notice lane, so it reads no role claim (ReadLaneHolders),
+	// and the one watcher it reads and writes through is the racing one below, which nothing
+	// starts.
+	_, kv := rawInterestBucket(t, conn)
+	still := clocktest.New(registryClockStart)
+	reg := &Registry{now: still.Now, timers: still, index: newSubjectIndex()}
+	reg.cache = newInterestCopy(reg)
+	reg.chunks = kvchunk.NewChunks(reg.now)
 
 	const sessionID = "ses_interest_merge_cas"
 	const merging, won = "notifications.merging", "notifications.won"
