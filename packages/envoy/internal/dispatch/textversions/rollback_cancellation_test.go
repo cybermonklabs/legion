@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sync"
 	"testing"
 	"time"
 
@@ -28,15 +27,15 @@ import (
 
 // TestKeywordTransactionRollbackHonorsCallerCancellation ends the caller's context at the entry of
 // the rollback of each keyword transaction a serving process's shutdown, or a restore run, waits
-// on, before pgx sends it (statementGate), with the transaction open and holding the fill's cursor
-// row: a batch of the fill (filler.batch) and of the spec vector pass (filler.sweep), each on the
-// raw lease pool a serving process writes it through and refused with duty.ErrHoldLost, and a
-// batch of the restore (filler.restoreTx, through RestoreSpecVectors), on the shared pool, refused
-// with *RestoreRefusedError. Each runs with the store's link frozen at the rollback
-// (storetest.LinkedStore), as a database that stops answering, and with it carrying bytes. A
-// rollback on a context the caller cannot end waits at the freeze until the test ends, so the
-// frozen row fails at the shared wait, and the carrying row fails on how the rollback ended: the
-// database answers it, where the caller's cancellation must end it unsent.
+// on, before pgx sends it (storetest.StatementGate), with the transaction open and holding the
+// fill's cursor row: a batch of the fill (filler.batch) and of the spec vector pass
+// (filler.sweep), each on the raw lease pool a serving process writes it through and refused with
+// duty.ErrHoldLost, and a batch of the restore (filler.restoreTx, through RestoreSpecVectors), on
+// the shared pool, refused with *RestoreRefusedError. Each runs with the store's link frozen at
+// the rollback (storetest.LinkedStore), as a database that stops answering, and with it carrying
+// bytes. A rollback on a context the caller cannot end waits at the freeze until the test ends, so
+// the frozen row fails at the shared wait, and the carrying row fails on how the rollback ended:
+// the database answers it, where the caller's cancellation must end it unsent.
 func TestKeywordTransactionRollbackHonorsCallerCancellation(t *testing.T) {
 	t.Parallel()
 	holdLost := func(err error) bool { return errors.Is(err, duty.ErrHoldLost) }
@@ -107,7 +106,7 @@ func TestKeywordTransactionRollbackHonorsCallerCancellation(t *testing.T) {
 			t.Run(site.name+", "+transport, func(t *testing.T) {
 				t.Parallel()
 				database := storetest.Open(t)
-				gate := newStatementGate()
+				gate := storetest.NewStatementGate()
 				through, link := storetest.LinkedStore(t, database, gate)
 				transaction := site.start(t, database, through)
 				caller, cancel := context.WithCancel(context.Background())
@@ -115,9 +114,9 @@ func TestKeywordTransactionRollbackHonorsCallerCancellation(t *testing.T) {
 				// Written on the call's goroutine at the rollback, before the call answers, and read
 				// once it has.
 				var held *pgx.Conn
-				var opened backendState
-				gate.arm(isRollback, func(_ context.Context, conn *pgx.Conn) {
-					held, opened = conn, readBackend(database, conn.PgConn().PID())
+				var opened storetest.Backend
+				gate.Arm(storetest.IsRollback, func(_ context.Context, conn *pgx.Conn) {
+					held, opened = conn, storetest.ReadBackend(database, conn.PgConn().PID())
 					if frozen {
 						link.Freeze()
 					}
@@ -140,13 +139,13 @@ func TestKeywordTransactionRollbackHonorsCallerCancellation(t *testing.T) {
 				if held == nil {
 					t.Fatalf("the call answered %v with no rollback started", err)
 				}
-				if opened.err != nil || !opened.there || opened.state != "idle in transaction" || !opened.xid {
+				if opened.Err != nil || !opened.There || opened.State != "idle in transaction" || !opened.Xid {
 					t.Fatalf("at its rollback the transaction's backend read %+v; want it idle in transaction, with a transaction id", opened)
 				}
 				if !transaction.refused(err) {
 					t.Fatalf("the call answered %v; want its own refusal, unchanged", err)
 				}
-				rolledBack := testwait.Receive(t, "the rollback's end", gate.rolledBack)
+				rolledBack := testwait.Receive(t, "the rollback's end", gate.RolledBack())
 				if !errors.Is(rolledBack, context.Canceled) || !pgconn.SafeToRetry(rolledBack) {
 					t.Fatalf("the rollback ended with %v; want the caller's cancellation, before any of it was sent", rolledBack)
 				}
@@ -158,11 +157,7 @@ func TestKeywordTransactionRollbackHonorsCallerCancellation(t *testing.T) {
 					return fmt.Sprintf("%d connections, %d idle, %d acquired", stat.TotalConns(), stat.IdleConns(), stat.AcquiredConns()), stat.TotalConns() == 0
 				})
 				if !frozen {
-					pid := held.PgConn().PID()
-					testwait.Until(t, "the backend that held the transaction to end", func() (backendState, bool) {
-						backend := readBackend(database, pid)
-						return backend, backend.err == nil && !backend.there
-					})
+					storetest.AwaitBackendGone(t, database, held.PgConn().PID())
 				}
 				if left := transaction.visible(t); left != "" {
 					t.Fatalf("the rolled-back transaction left %s visible", left)
@@ -175,8 +170,8 @@ func TestKeywordTransactionRollbackHonorsCallerCancellation(t *testing.T) {
 // TestCancelledKeywordBatchReleasesItsHold stops the holder of the fill's hold, as a serving
 // process stops, while a batch of its fill holds an open transaction that has written the row of
 // the event it reads: the batch waits, before pgx sends its move of the cursor
-// (advanceCursorQuery), for the holder's context to end (statementGate), and then rolls back on
-// that ended context. A batch that rolls back on a context the holder cannot end sends its
+// (advanceCursorQuery), for the holder's context to end (storetest.StatementGate), and then rolls
+// back on that ended context. A batch that rolls back on a context the holder cannot end sends its
 // rollback, which the database answers, so the row fails on how the rollback ended. The holder
 // still releases its hold, and the standby, whose clock never moves, takes it on the release's
 // notification alone, as in TestAStandbyTakesTheReleasedHoldAtOnce. The test forwards that
@@ -187,8 +182,8 @@ func TestCancelledKeywordBatchReleasesItsHold(t *testing.T) {
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	broker := events.NewBroker()
-	gate := newStatementGate()
-	first := startFill(t, storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = gate }), nil, true)
+	gate := storetest.NewStatementGate()
+	first := startFill(t, storetest.TracedStore(t, database, gate), nil, true)
 	firstHolder := awaitLiveHolder(t, database, "a fill to take the hold")
 	standbyStore := storetest.SecondProcess(t, database)
 	notified := releasedWake(t, standbyStore)
@@ -204,7 +199,7 @@ func TestCancelledKeywordBatchReleasesItsHold(t *testing.T) {
 
 	// The batch of the next event is the first whose move of the cursor passes written.
 	reached := make(chan *pgx.Conn, 1)
-	gate.arm(func(data pgx.TraceQueryStartData) bool {
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
 		if data.SQL != advanceCursorQuery || len(data.Args) == 0 {
 			return false
 		}
@@ -218,22 +213,19 @@ func TestCancelledKeywordBatchReleasesItsHold(t *testing.T) {
 	first.Wake()
 	held := testwait.Receive(t, "the holder's batch of the next event to reach its move of the cursor", reached)
 	pid := held.PgConn().PID()
-	if opened := readBackend(database, pid); opened.err != nil || !opened.there || opened.state != "idle in transaction" || !opened.xid {
+	if opened := storetest.ReadBackend(database, pid); opened.Err != nil || !opened.There || opened.State != "idle in transaction" || !opened.Xid {
 		t.Fatalf("at its move of the cursor the batch's backend read %+v; want it idle in transaction, with a transaction id", opened)
 	}
 
 	first.Stop(t)
-	rolledBack := testwait.Receive(t, "the stopped batch's rollback to end", gate.rolledBack)
+	rolledBack := testwait.Receive(t, "the stopped batch's rollback to end", gate.RolledBack())
 	if !errors.Is(rolledBack, context.Canceled) || !pgconn.SafeToRetry(rolledBack) {
 		t.Fatalf("the stopped batch's rollback ended with %v; want the holder's cancellation, before any of it was sent", rolledBack)
 	}
 	if !held.IsClosed() {
 		t.Fatal("the connection of the stopped batch is still open")
 	}
-	testwait.Until(t, "the backend of the stopped batch to end", func() (backendState, bool) {
-		backend := readBackend(database, pid)
-		return backend, backend.err == nil && !backend.there
-	})
+	storetest.AwaitBackendGone(t, database, pid)
 	notification := testwait.Receive(t, "the notification of the stopped holder's release", notified)
 	// The standby has not been told of the release yet, and its clock stands still, so it holds
 	// no hold and has written nothing: what these read is what the stopped batch left.
@@ -264,90 +256,6 @@ func TestCancelledKeywordBatchReleasesItsHold(t *testing.T) {
 	if got := readCursorRow(t, database).holder; got != standby {
 		t.Fatalf("the cursor row names holder %q; want the standby's, %s, which holds the hold", got, standby)
 	}
-}
-
-// statementGate is a pgx tracer that stops at one statement of the connections it traces. Once
-// armed, it calls at, once, at the start of the first statement match accepts, with that
-// statement's context and connection, before pgx sends the statement, and then returns the context
-// as it came: at ends the caller's context there, or waits for the caller to end it. It then
-// reports on rolledBack how the first ROLLBACK pgx starts on that connection from that statement on
-// ended: the statement itself, or the rollback of the transaction it failed.
-type statementGate struct {
-	mu          sync.Mutex
-	match       func(pgx.TraceQueryStartData) bool
-	at          func(context.Context, *pgx.Conn)
-	held        *pgx.Conn
-	rollingBack bool
-	rolledBack  chan error
-}
-
-func newStatementGate() *statementGate {
-	return &statementGate{rolledBack: make(chan error, 1)}
-}
-
-// isRollback matches the ROLLBACK pgx sends to end a transaction (pgx.Tx.Rollback).
-func isRollback(data pgx.TraceQueryStartData) bool { return data.SQL == "rollback" }
-
-// arm makes the gate stop at the first statement match accepts from now on.
-func (g *statementGate) arm(match func(pgx.TraceQueryStartData) bool, at func(context.Context, *pgx.Conn)) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.match, g.at = match, at
-}
-
-func (g *statementGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	g.mu.Lock()
-	var at func(context.Context, *pgx.Conn)
-	if g.at != nil && g.match(data) {
-		at, g.at, g.held = g.at, nil, conn
-	}
-	if conn == g.held && isRollback(data) {
-		g.rollingBack = true
-	}
-	g.mu.Unlock()
-	if at != nil {
-		at(ctx, conn)
-	}
-	return ctx
-}
-
-func (g *statementGate) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
-	g.mu.Lock()
-	ended := conn == g.held && g.rollingBack
-	if ended {
-		g.held, g.rollingBack = nil, false
-	}
-	g.mu.Unlock()
-	if ended {
-		g.rolledBack <- data.Err
-	}
-}
-
-// backendState is what pg_stat_activity shows of one backend of the test's own database: whether
-// it is there, its state, and whether it holds a transaction id; err is a read that failed.
-type backendState struct {
-	there bool
-	state string
-	xid   bool
-	err   error
-}
-
-// readBackend reads backend pid's state on database's own connection, which no link carries. It
-// takes no *testing.T, since it also runs on the goroutine of a statement a statementGate holds.
-func readBackend(database *store.Store, pid uint32) backendState {
-	var backend backendState
-	err := database.Pool.QueryRow(context.Background(), `
-		select coalesce(state, ''), backend_xid is not null
-		  from pg_stat_activity
-		 where pid = $1 and datname = current_database()`, int64(pid)).Scan(&backend.state, &backend.xid)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-	case err != nil:
-		backend.err = err
-	default:
-		backend.there = true
-	}
-	return backend
 }
 
 // keywordTransaction is one keyword transaction TestKeywordTransactionRollbackHonorsCallerCancellation

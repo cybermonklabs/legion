@@ -17,7 +17,7 @@ import (
 )
 
 // TestLedgerRollbackHonorsCallerCancellation ends a route's context at the entry of the rollback
-// of a ledger's write phase that a callback refused, before pgx sends it (storetest.RollbackGate),
+// of a ledger's write phase that a callback refused, before pgx sends it (storetest.StatementGate),
 // with the route's transaction open and holding the probe row its first step wrote. The row runs
 // with the store's link frozen at the rollback (storetest.LinkedStore), as a database that stops
 // answering while a shutdown waits for the route, and with it carrying bytes. A rollback on a
@@ -36,7 +36,7 @@ func TestLedgerRollbackHonorsCallerCancellation(t *testing.T) {
 			database := storetest.Open(t)
 			service := newTestServiceOn(t, database)
 			queueProbe(t, service)
-			gate := storetest.NewRollbackGate()
+			gate := storetest.NewStatementGate()
 			through, link := storetest.LinkedStore(t, database, gate)
 			caller, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -66,9 +66,9 @@ func TestLedgerRollbackHonorsCallerCancellation(t *testing.T) {
 			// Written on the commit's goroutine at the rollback, before Commit returns, and read
 			// once it has.
 			var held *pgx.Conn
-			var opened backendState
-			gate.Arm(func(conn *pgx.Conn) {
-				held, opened = conn, readBackend(database, conn.PgConn().PID())
+			var opened storetest.Backend
+			gate.Arm(storetest.IsRollback, func(_ context.Context, conn *pgx.Conn) {
+				held, opened = conn, storetest.ReadBackend(database, conn.PgConn().PID())
 				if frozen {
 					link.Freeze()
 				}
@@ -95,7 +95,7 @@ func TestLedgerRollbackHonorsCallerCancellation(t *testing.T) {
 			if held == nil {
 				t.Fatalf("the commit returned %v with no rollback started", err)
 			}
-			if opened.err != nil || !opened.there || opened.state != "idle in transaction" || !opened.xid {
+			if opened.Err != nil || !opened.There || opened.State != "idle in transaction" || !opened.Xid {
 				t.Fatalf("at its rollback the transaction's backend read %+v; want it idle in transaction, with a transaction id", opened)
 			}
 			if err != error(refused) {
@@ -116,43 +116,11 @@ func TestLedgerRollbackHonorsCallerCancellation(t *testing.T) {
 				return fmt.Sprintf("%d connections, %d idle, %d acquired", stat.TotalConns(), stat.IdleConns(), stat.AcquiredConns()), stat.TotalConns() == 0
 			})
 			if !frozen {
-				pid := held.PgConn().PID()
-				testwait.Until(t, "the backend that held the transaction to end", func() (backendState, bool) {
-					backend := readBackend(database, pid)
-					return backend, backend.err == nil && !backend.there
-				})
+				storetest.AwaitBackendGone(t, database, held.PgConn().PID())
 			}
 			if got := probedSteps(t, service); len(got) != 0 {
 				t.Fatalf("a rolled-back write phase left rows %v", got)
 			}
 		})
 	}
-}
-
-// backendState is what pg_stat_activity shows of one backend of the test's own database: whether
-// it is there, its state, and whether it holds a transaction id; err is a read that failed.
-type backendState struct {
-	there bool
-	state string
-	xid   bool
-	err   error
-}
-
-// readBackend reads backend pid's state on database's own connection, which no link carries. It
-// takes no *testing.T, since it also runs on the goroutine of a rollback a storetest.RollbackGate
-// holds.
-func readBackend(database *store.Store, pid uint32) backendState {
-	var backend backendState
-	err := database.Pool.QueryRow(context.Background(), `
-		select coalesce(state, ''), backend_xid is not null
-		  from pg_stat_activity
-		 where pid = $1 and datname = current_database()`, int64(pid)).Scan(&backend.state, &backend.xid)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-	case err != nil:
-		backend.err = err
-	default:
-		backend.there = true
-	}
-	return backend
 }

@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // LinkedStore is a store on database's own database whose statements tracer sees, and whose
@@ -75,8 +77,8 @@ func (l *Link) Restore() {
 	}
 }
 
-// freeze is the Freeze in force, nil for none.
-func (l *Link) freeze() chan struct{} {
+// frozenUntil is the channel Restore closes to end the Freeze in force, nil for none.
+func (l *Link) frozenUntil() chan struct{} {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.frozen
@@ -119,7 +121,7 @@ func (c *linkedConn) Write(p []byte) (int, error) {
 // the error a socket's op answers then.
 func (c *linkedConn) wait(op string, deadline *time.Time) error {
 	for {
-		frozen := c.link.freeze()
+		frozen := c.link.frozenUntil()
 		if frozen == nil {
 			return nil
 		}
@@ -192,57 +194,101 @@ func (c *linkedConn) Close() error {
 	return c.Conn.Close()
 }
 
-// RollbackGate is a pgx tracer that stops at the first ROLLBACK (pgx.Tx.Rollback) pgx starts on the
-// connections it traces once armed: it calls at there, once, with the connection, before pgx sends
-// the rollback, and returns the rollback's context as it came, and RolledBack delivers how that
-// rollback ended.
-type RollbackGate struct {
-	mu         sync.Mutex
-	at         func(*pgx.Conn)
-	held       *pgx.Conn
-	rolledBack chan error
+// StatementGate is a pgx tracer that stops at one statement of the connections it traces. Once
+// armed, it calls at, once, at the start of the first statement match accepts, with that
+// statement's context and connection, before pgx sends the statement, and then returns the context
+// as it came: at ends the caller's context there, or waits for the caller to end it. RolledBack
+// then delivers how the first ROLLBACK pgx starts on that connection from that statement on ended:
+// the statement itself, or the rollback of the transaction it failed.
+type StatementGate struct {
+	mu          sync.Mutex
+	match       func(pgx.TraceQueryStartData) bool
+	at          func(context.Context, *pgx.Conn)
+	held        *pgx.Conn
+	rollingBack bool
+	rolledBack  chan error
 }
 
-// NewRollbackGate is a RollbackGate that is not armed yet.
-func NewRollbackGate() *RollbackGate {
-	return &RollbackGate{rolledBack: make(chan error, 1)}
+// NewStatementGate is a StatementGate that is not armed yet.
+func NewStatementGate() *StatementGate {
+	return &StatementGate{rolledBack: make(chan error, 1)}
 }
 
-// Arm makes the gate stop at the next ROLLBACK.
-func (g *RollbackGate) Arm(at func(*pgx.Conn)) {
+// IsRollback matches the ROLLBACK pgx sends to end a transaction (pgx.Tx.Rollback).
+func IsRollback(data pgx.TraceQueryStartData) bool { return data.SQL == "rollback" }
+
+// Arm makes the gate stop at the first statement match accepts from now on.
+func (g *StatementGate) Arm(match func(pgx.TraceQueryStartData) bool, at func(context.Context, *pgx.Conn)) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.at = at
+	g.match, g.at = match, at
 }
 
-// RolledBack delivers, once, the error the ROLLBACK the gate stopped at ended with, nil where the
-// database rolled it back.
-func (g *RollbackGate) RolledBack() <-chan error { return g.rolledBack }
+// RolledBack delivers, once, the error the first ROLLBACK pgx starts on the connection the gate
+// stopped at, from the statement it stopped at on, ended with: nil where the database rolled it back.
+func (g *StatementGate) RolledBack() <-chan error { return g.rolledBack }
 
-func (g *RollbackGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if data.SQL != "rollback" {
-		return ctx
-	}
+func (g *StatementGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	g.mu.Lock()
-	at := g.at
-	if at != nil {
-		g.at, g.held = nil, conn
+	var at func(context.Context, *pgx.Conn)
+	if g.at != nil && g.match(data) {
+		at, g.at, g.held = g.at, nil, conn
+	}
+	if conn == g.held && IsRollback(data) {
+		g.rollingBack = true
 	}
 	g.mu.Unlock()
 	if at != nil {
-		at(conn)
+		at(ctx, conn)
 	}
 	return ctx
 }
 
-func (g *RollbackGate) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+func (g *StatementGate) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	g.mu.Lock()
-	ended := conn == g.held
+	ended := conn == g.held && g.rollingBack
 	if ended {
-		g.held = nil
+		g.held, g.rollingBack = nil, false
 	}
 	g.mu.Unlock()
 	if ended {
 		g.rolledBack <- data.Err
 	}
+}
+
+// Backend is what pg_stat_activity shows of one backend of a test's own database: whether it is
+// there, its state, and whether it holds a transaction id; Err is a read that failed.
+type Backend struct {
+	There bool
+	State string
+	Xid   bool
+	Err   error
+}
+
+// ReadBackend reads backend pid's state on database's own connection, which no link carries. It
+// takes no *testing.T, since it also runs on the goroutine of a statement a StatementGate holds.
+func ReadBackend(database *store.Store, pid uint32) Backend {
+	var backend Backend
+	err := database.Pool.QueryRow(context.Background(), `
+		select coalesce(state, ''), backend_xid is not null
+		  from pg_stat_activity
+		 where pid = $1 and datname = current_database()`, int64(pid)).Scan(&backend.State, &backend.Xid)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		backend.Err = err
+	default:
+		backend.There = true
+	}
+	return backend
+}
+
+// AwaitBackendGone waits until backend pid, which held a transaction, has ended: a read of it on
+// database's own connection (ReadBackend) succeeds and finds it no longer there.
+func AwaitBackendGone(t testing.TB, database *store.Store, pid uint32) {
+	t.Helper()
+	testwait.Until(t, "the backend that held the transaction to end", func() (Backend, bool) {
+		backend := ReadBackend(database, pid)
+		return backend, backend.Err == nil && !backend.There
+	})
 }

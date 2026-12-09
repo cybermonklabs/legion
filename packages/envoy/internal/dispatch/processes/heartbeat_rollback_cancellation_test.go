@@ -18,7 +18,7 @@ import (
 
 // TestDeregisterJoinsAHeartbeatCancelledBeforeRollback ends a heartbeat's lifetime at the entry of
 // the rollback of its refused transaction, which holds the registry's lock (Registration.renew),
-// before pgx sends it (storetest.RollbackGate), by the stop Deregister makes first
+// before pgx sends it (storetest.StatementGate), by the stop Deregister makes first
 // (Registration.stop); Deregister then joins the heartbeat. The row runs with the registration's
 // link frozen at the rollback (storetest.LinkedStore), as a database that stops answering while a
 // shutdown deregisters, and with it carrying bytes. The heartbeat ticks on a fake clock the test
@@ -36,7 +36,7 @@ func TestDeregisterJoinsAHeartbeatCancelledBeforeRollback(t *testing.T) {
 		t.Run(transport, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
-			gate := storetest.NewRollbackGate()
+			gate := storetest.NewStatementGate()
 			through, link := storetest.LinkedStore(t, database, gate)
 			start := time.Date(2026, time.December, 9, 9, 0, 0, 0, time.UTC)
 			fake := clocktest.New(start)
@@ -51,7 +51,7 @@ func TestDeregisterJoinsAHeartbeatCancelledBeforeRollback(t *testing.T) {
 			var held *pgx.Conn
 			var opened registryBackend
 			reached := make(chan struct{})
-			gate.Arm(func(conn *pgx.Conn) {
+			gate.Arm(storetest.IsRollback, func(_ context.Context, conn *pgx.Conn) {
 				if frozen {
 					link.Freeze()
 				}
@@ -63,7 +63,6 @@ func TestDeregisterJoinsAHeartbeatCancelledBeforeRollback(t *testing.T) {
 				held, opened = conn, readRegistryBackend(database, conn.PgConn().PID())
 				close(reached)
 			})
-			var deregistered chan error
 			var done chan struct{}
 			// Before the pools close (cleanups run last registered first): the restore lets a
 			// rollback still waiting at the freeze reach the database, so a heartbeat that never
@@ -90,7 +89,8 @@ func TestDeregisterJoinsAHeartbeatCancelledBeforeRollback(t *testing.T) {
 				end()
 				deregistering = ended
 			}
-			deregistered, done = make(chan error, 1), make(chan struct{})
+			deregistered := make(chan error, 1)
+			done = make(chan struct{})
 			go func() {
 				defer close(done)
 				deregistered <- registration.Deregister(deregistering)
@@ -139,7 +139,7 @@ type registryBackend struct {
 }
 
 // readRegistryBackend reads backend pid on database's own connection, which no link carries. It
-// takes no *testing.T, since it also runs on the goroutine of a rollback a storetest.RollbackGate
+// takes no *testing.T, since it also runs on the goroutine of a rollback a storetest.StatementGate
 // holds. A lock on one bigint key shows its high half as classid and its low half as objid, with
 // objsubid 1.
 func readRegistryBackend(database *store.Store, pid uint32) registryBackend {
