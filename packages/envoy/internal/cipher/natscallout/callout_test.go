@@ -464,7 +464,7 @@ func TestOneStoppedReplicaDelaysNoConnection(t *testing.T) {
 		received := make(chan struct{})
 		_, err = hung.QueueSubscribe(authSubject, queueGroup, func(*nats.Msg) { close(received) })
 		require.NoError(t, err)
-		require.NoError(t, hung.FlushWithContext(testwait.Context(t)))
+		require.NoError(t, hung.FlushWithContext(testnats.Context(t)))
 
 		result := connectSessionInBackground(t, url, sessions[0])
 		testwait.Receive(t, "the non-answering replica to receive the broker's authorization request", received)
