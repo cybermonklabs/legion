@@ -1,0 +1,72 @@
+# The lifecycle counts as cmd/listener serves them at 843acbaa181a3a27152f30c7c6799c7d97766d39,
+# the commit this branch starts from: the # HELP, # TYPE and sample lines of /metrics for
+# envoy_sends_unresponsive_total, envoy_fanout_unresponsive_skipped_total and
+# envoy_sessions_reaped_total, read once the listener had made one of each count's events, in the
+# order /metrics answers them. Their names and label names are what a reader holds the head to;
+# none of the three carries a label. At the ready line the three answered their # HELP and # TYPE
+# lines and no sample line, since an unlabelled counter at zero answers none at that commit.
+#
+# Captured with these commands, from the repository root, in bash:
+#   d=$(mktemp -d "$TMPDIR/keepbase.XXXXXX")
+#   jj workspace add --name "keepbase-${d##*.}" -r 843acbaa181a "$d/base"
+#   (cd "$d/base/packages/envoy" && go build -o "$d/envoy-listener" ./cmd/listener && go build -o "$d/natsd" ./internal/testnats/cmd/natsd)
+#   free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+#   nats_port=$(free_port); api_port=$(free_port); api_bearer=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+#   "$d/natsd" -p "$nats_port" -store_dir "$d/js" >"$d/natsd.log" 2>&1 &
+#   until (echo >/dev/tcp/127.0.0.1/$nats_port) 2>/dev/null; do sleep 0.2; done
+#   PORT=$api_port ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=capture-base NATS_URLS=nats://127.0.0.1:$nats_port ENVOY_API_TOKEN="$api_bearer" \
+#     ENVOY_SESSION_LIVE_WINDOW=5s ENVOY_SESSION_GONE_HORIZON=30s ENVOY_SESSION_REAP_INTERVAL=1s "$d/envoy-listener" >"$d/listener.log" 2>&1 &
+#   until grep -q 'envoy-listener ready (NATS connected)' "$d/listener.log"; do sleep 0.2; done
+#   api() { curl -s -H "Authorization: Bearer $api_bearer" -H 'Content-Type: application/json' "$@"; echo; }
+#   metrics() { curl -s "http://127.0.0.1:$api_port/metrics" | grep -E '^(# (HELP|TYPE) )?envoy_(sends_unresponsive|fanout_unresponsive_skipped|sessions_reaped)_total'; }
+#   metrics
+#   # One accepted send to an unresponsive session: ses_capture_stalled registers on consumer
+#   # delivery and then sends nothing for longer than the 5 s live window. The send's answer is
+#   # 200 with recipient_state unresponsive.
+#   api -X POST "http://127.0.0.1:$api_port/v1/interests/subscribe" -d '{"session_id":"ses_capture_stalled","self_subscribed":true,"topics":[],"delivery":{"consumer":true,"epoch":"capture"}}'
+#   sleep 6
+#   api -X POST "http://127.0.0.1:$api_port/v1/messages/send" -d '{"target_session":"ses_capture_stalled","source":"agent","source_session":"ses_capture_sender","message":"stored for a stalled session"}'
+#   # One fan-out skip: ses_capture_legacy holds the record an earlier build left, with no
+#   # consumer of its own, last registered 6 s ago, and follows notifications.team.capture. Both
+#   # values are put on their buckets' KV subjects over the NATS protocol. The listener logs
+#   # "listener skip unresponsive session" for it.
+#   python3 -c '
+#   import json, socket, sys, time
+#   port, machine, session, topic = sys.argv[1:5]
+#   seen = int(time.time() * 1000) - 6000
+#   values = {
+#       "$KV.envoy_sessions." + session: {"session_id": session, "port": 0, "machine_id": machine, "dir": "/capture", "updated_at": seen, "projects": None, "self_subscribed": True},
+#       "$KV.envoy_interests." + session: {"session_id": session, "machine_id": machine, "dir": "/capture", "topics": [topic], "updated_at": seen},
+#   }
+#   conn = socket.create_connection(("127.0.0.1", int(port)))
+#   conn.recv(4096)
+#   out = b"CONNECT {\"verbose\":false}\r\n"
+#   for subject, value in values.items():
+#       body = json.dumps(value).encode()
+#       out += b"PUB %s %d\r\n%s\r\n" % (subject.encode(), len(body), body)
+#   conn.sendall(out + b"PING\r\n")
+#   print(conn.recv(4096))
+#   ' "$nats_port" capture-base ses_capture_legacy notifications.team.capture
+#   until api "http://127.0.0.1:$api_port/v1/registry/ses_capture_legacy?include=unresponsive" | grep -q '"state":"unresponsive"'; do sleep 0.2; done
+#   api -X POST "http://127.0.0.1:$api_port/v1/messages/publish" -d '{"topic":"notifications.team.capture","source":"agent","source_session":"ses_capture_sender","message":"for every follower of the topic"}'
+#   until metrics | grep -q '^envoy_fanout_unresponsive_skipped_total 1'; do sleep 0.2; done
+#   # The legacy session stops cleanly, so the reaper's count is ses_capture_stalled's alone.
+#   api -X DELETE "http://127.0.0.1:$api_port/v1/sessions/ses_capture_legacy"
+#   # One reap: ses_capture_stalled passes the 30 s gone horizon, and the reaper runs every second.
+#   # The listener logs one "session reaper deleted the record" line, naming ses_capture_stalled.
+#   until grep -q 'session reaper deleted the record' "$d/listener.log"; do sleep 0.5; done
+#   sleep 2
+#   metrics
+#   kill %2; wait %2; kill %1; wait %1
+#   jj workspace forget "keepbase-${d##*.}" && rm -rf "$d"
+#
+# The last metrics call answered:
+# HELP envoy_sessions_reaped_total Session records deleted at the gone horizon with no clean stop
+# TYPE envoy_sessions_reaped_total counter
+envoy_sessions_reaped_total 1
+# HELP envoy_sends_unresponsive_total Sends accepted and stored for a recipient past the live window
+# TYPE envoy_sends_unresponsive_total counter
+envoy_sends_unresponsive_total 1
+# HELP envoy_fanout_unresponsive_skipped_total Topic deliveries to a session past the live window that were not made: a push not sent, or an ad-hoc topic send's receipt not waited for; the message is stored for the session either way
+# TYPE envoy_fanout_unresponsive_skipped_total counter
+envoy_fanout_unresponsive_skipped_total 1
