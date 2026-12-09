@@ -64,7 +64,7 @@ Their `x86-64-two-builds-browser` configuration sets `--local_test_jobs=1` so on
 
 A value a target reads that is no file is a fixed `--test_env` of its configuration in `.github/ci/configurations.json`, the same string in every run, so it keeps the target's key:
 
-- `DISPATCH_E2E_PG_CONNECTIONS=1012`, the connections each stack's Postgres must allow beyond its superuser reserve: `testlimits.ServerConnections`, 8 processes at once times `store.ConnectionsPerProcess` (124) plus 20, which `internal/dispatch/store/cmd/connections` prints.
+- `DISPATCH_E2E_PG_CONNECTIONS=1020`, the connections each stack's Postgres must allow beyond its superuser reserve: `testlimits.FullSizeServerConnections`, 8 processes at once times `store.ConnectionsPerTestProcess` (125) plus 20, which `internal/dispatch/store/cmd/connections` prints.
   The wrapper runs that binary, which the target holds, and refuses another value, naming the one to write, so a change to the store's pools fails the targets by name rather than starving a stack.
 
 - `DISPATCH_E2E_FILE_STORE_ENDPOINT=http://127.0.0.1:18333` and `DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files`, the address and the bucket of the store a shard leg starts (#the-file-store-the-shard-job-starts-and-the-flags-it-needs).
