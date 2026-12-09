@@ -18,6 +18,10 @@ export interface ShellWord {
   // may name a list) in quotes or not, an expansion read in another scan, an open quote or the
   // nesting cutoff.
   split?: true;
+  // The word is unquoted expansions alone, none an arithmetic expansion or a process
+  // substitution, so the shell can expand it to no word at all and run the next word as the
+  // command instead.
+  expansionsOnly?: true;
   alternatives?: readonly WordAlternative[];
   expansions?: readonly ShellExpansion[];
 }
@@ -274,47 +278,47 @@ function reservedPrefix(words: readonly ShellWord[]): boolean {
   return true;
 }
 
-// A word after which `case` stands at a command position (caseCommandAt).
-const CASE_PREFIX = /^(?:!|\{|if|then|elif|else|while|until|do|time)$/;
-
-// Whether the word `case` starts at `at`, in the text from `from` to `to`, at a command position:
-// after the start of the text, a command separator or a parenthesis, or after a word of
-// CASE_PREFIX, with blanks between.
-function caseCommandAt(source: string, from: number, to: number, at: number): boolean {
-  if (at + 4 > to || !source.startsWith("case", at)) return false;
-  if (at + 4 < to && !WORD_END.test(source.charAt(at + 4))) return false;
-  let end = at;
-  while (end > from && /[ \t]/.test(source.charAt(end - 1))) end--;
-  if (end === from || /[;&|()\n]/.test(source.charAt(end - 1))) return true;
-  let start = end;
-  while (start > from && !WORD_END.test(source.charAt(start - 1))) start--;
-  return CASE_PREFIX.test(source.slice(start, end));
+// Whether the unquoted word that starts at `at`, in a text that ends at `to`, is `case`, with each
+// backslash-newline in it removed as bash's reader removes it.
+function caseWordAt(source: string, at: number, to: number): boolean {
+  let i = at;
+  for (const letter of "case") {
+    while (source.startsWith("\\\n", i)) i += 2;
+    if (i >= to || source.charAt(i) !== letter) return false;
+    i++;
+  }
+  while (source.startsWith("\\\n", i)) i += 2;
+  return i >= to || WORD_END.test(source.charAt(i));
 }
 
 // What bash reads of a `$(( ... ))` body, the source text from `from` to `to`, to choose between
 // arithmetic and a command substitution (chk_arithsub): `balanced`, whether its count of the
 // body's parentheses never goes below 0 and ends at 0, and `ambiguous`, whether the body holds a
-// comment or a `case` command where that count reads commands. Outside double quotes, `\` skips
-// the next character, `'` skips to the next `'`, an ANSI-C `$'...'`, which bash's parser turns
-// into a single-quoted string, skips to its closing `'` past each `\` escape, and every other
-// parenthesis counts, also inside a backtick span or a `$(...)`. A double-quoted string is stepped
+// form whose parentheses bash may count otherwise. Outside double quotes, `\` skips the next
+// character, `'` skips to the next `'`, an ANSI-C `$'...'` skips to its closing `'` past each `\`
+// escape, and every other parenthesis counts, also inside a backtick span or a `$(...)`. A
+// backtick span starts only at a backtick where this scanner's parse read a substitution
+// (substitutionEnds) and ends where that substitution ends. A double-quoted string is stepped
 // over as skip_double_quoted steps over it: `\` skips the next character, a `$(...)` or a
-// backtick span in it is one unit, a `${...}` runs to its matching `}`, and the string ends at the
-// first `"` outside them. A unit ends where this scanner's own parse of that substitution ended
-// (substitutionEnds); a unit the parse did not read, such as one in here-document text, ends at
-// its matching `)` or closing backtick, with its own quotes, and that match reads no
-// here-document inside it. A quote still open at `to` ends the count there, and nesting deeper
-// than MAX_NESTING counts as unbalanced.
+// backtick substitution in it is one unit, a `${...}` runs to its matching `}` with its own
+// quotes, and the string ends at the first `"` outside them. A unit ends where the parse's
+// substitution that starts there ended; a unit the parse did not read, such as one in
+// here-document text, ends at its matching `)`, with its own quotes and no here-document, or, for
+// a backtick, at the next unescaped backtick, with no quotes. A quote still open at `to` ends the
+// count there, and nesting deeper than MAX_NESTING counts as unbalanced.
 //
-// Bash counts the body as it re-prints it after parsing, which differs from the source in two
-// places: a comment is dropped, and so is a `case` pattern's optional leading `(`. So a `#` that
-// starts a word, or `case` at a command position (caseCommandAt), outside quotes and backtick
-// spans, at the top level of the body or in a `$(...)` this count matches by its own parentheses,
-// makes the body ambiguous. Inside double quotes bash steps over a substitution whole, so the
-// comments and patterns of a parsed unit reach no count. The scanner reads a body that is
-// unbalanced or ambiguous as commands too (#commandReading). These rules are inferred from bash's
-// source (chk_arithsub and skip_double_quoted in subst.c, parse_matched_pair in parse.y) for bash
-// 5.2.37, and they err toward that second reading.
+// Bash counts the body as it re-prints it after parsing, which differs from the source in three
+// places: a comment is dropped, a `case` pattern's optional leading `(` is dropped, and a
+// `$'...'` becomes a single-quoted string, except in a backtick span and in here-document text,
+// where it stays as written and a `\'` in it ends the quote. So the body is ambiguous where this
+// count reads commands (its top level outside backtick spans, or a `$(...)` it matches by its own
+// parentheses) and meets a `#` that starts a word or the word `case`, both read with each
+// backslash-newline removed; and where a `$'...'` holding `\'` stands in a backtick span, inside a
+// parenthesis of the body or in such a `$(...)`, the places where a here-document can hold it.
+// Inside double quotes bash steps over a substitution whole, so the comments and patterns of a
+// parsed unit reach no count. The scanner reads a body that is unbalanced or ambiguous as
+// commands too (#commandReading). These rules are inferred from bash's source (chk_arithsub and
+// skip_double_quoted in subst.c, parse_matched_pair in parse.y) for bash 5.2.37.
 function countArithmeticBody(
   source: string,
   from: number,
@@ -324,8 +328,11 @@ function countArithmeticBody(
   let count = 0;
   let negative = false;
   let ambiguous = false;
-  // Whether the top level is inside a backtick span, whose parentheses still count.
-  let backtick = false;
+  // Where the top-level backtick span that the count reads ends, or -1.
+  let backtickEnd = -1;
+  // The character read before this one, a backslash for an escaped one and none for a
+  // backslash-newline, or "" at the start.
+  let previous = "";
   // What is open below the top level, innermost last: `"` for a double-quoted string, `(` for a
   // `$(` or a parenthesis inside one, `{` for a `${`, and "`" for a backtick span.
   const open: string[] = [];
@@ -333,14 +340,19 @@ function countArithmeticBody(
     const char = source.charAt(i);
     const next = source.charAt(i + 1);
     const frame = open.at(-1);
+    const backtick = i < backtickEnd;
     // Where this count reads commands: the top level outside a backtick span, or a `$(` that it
     // matches by its own parentheses.
     const commands = frame === undefined ? !backtick : frame === "(";
-    if (commands && (i === from || WORD_END.test(source.charAt(i - 1))))
-      ambiguous ||= char === "#" || caseCommandAt(source, from, to, i);
+    if (commands && (previous === "" || WORD_END.test(previous)))
+      ambiguous ||= char === "#" || caseWordAt(source, i, to);
+    if (char === "\\") {
+      i++;
+      if (next !== "\n") previous = char;
+      continue;
+    }
     let inner: string | undefined;
-    if (char === "\\") i++;
-    else if (frame === "`") {
+    if (frame === "`") {
       if (char === "`") open.pop();
     } else if (frame !== undefined && (char === "`" || (char === "$" && next === "("))) {
       const end = substitutionEnds.get(i);
@@ -352,13 +364,16 @@ function countArithmeticBody(
       if (char === '"') open.pop();
     } else if (char === "'" || (char === "$" && next === "'")) {
       let end = char === "'" ? source.indexOf("'", i + 1) : i + 2;
-      while (char === "$" && end < to && source.charAt(end) !== "'")
+      while (char === "$" && end < to && source.charAt(end) !== "'") {
+        if (source.startsWith("\\'", end) && (backtick || count > 0 || frame !== undefined))
+          ambiguous = true;
         end += source.charAt(end) === "\\" ? 2 : 1;
+      }
       if (end === -1 || end >= to) break;
       i = end;
     } else if (char === '"') inner = char;
     else if (frame === undefined) {
-      if (char === "`") backtick = !backtick;
+      if (char === "`" && !backtick) backtickEnd = substitutionEnds.get(i) ?? backtickEnd;
       else if (char === "(") count++;
       else if (char === ")") {
         count--;
@@ -370,26 +385,34 @@ function countArithmeticBody(
       if (open.length === MAX_NESTING) return { balanced: false, ambiguous };
       open.push(inner);
     }
+    previous = source.charAt(i);
   }
   return { balanced: !negative && count === 0, ambiguous };
+}
+
+// What the scanners that read one text share. `readings` holds, for each `$((` body decided so
+// far, keyed `body:close`, whether bash may run it as commands (#commandReading), and `order`
+// the same keys in the order they came, so that a failed arithmetic read forgets the ones it
+// decided. `ends` holds where each substitution and arithmetic expansion read so far ends, keyed
+// by where it starts: its `$`, its backtick, or the `<` or `>` of a process substitution
+// (countArithmeticBody).
+interface ScanState {
+  readings: Map<string, boolean>;
+  order: string[];
+  ends: Map<number, number>;
 }
 
 class Scanner {
   #at = 0;
   #spellingSpans?: SpellingSpan[];
-  // The arithmetic reads that failed, each keyed `start:close`: the position where its body
-  // started and the closing backtick ("`", or "" outside backticks). A start in it is not read as
-  // arithmetic again, so a failed read inside another failed read is not read again.
-  #notArithmetic = new Set<string>();
-  // Where each substitution this scanner read ends, by where it starts (its `$` or backtick), for
-  // countArithmeticBody's units.
-  #substitutionEnds = new Map<number, number>();
+  // The arithmetic reads that failed, each by the position where its body started. A start in it
+  // is not read as arithmetic again, so a failed read inside another failed read is not read
+  // again.
+  #notArithmetic = new Set<number>();
   constructor(
     private readonly source: string,
     private readonly expandedSpellings?: ReadonlyMap<number, ShellExpansion>,
-    // Whether a `$((` body that bash may run as commands is read as them too (#commandReading).
-    // The child scanner that reads such a body is built with false.
-    private readonly secondReadings = true
+    private readonly state: ScanState = { readings: new Map(), order: [], ends: new Map() }
   ) {}
 
   #spelling(start: number, end: number, from: number): () => string {
@@ -490,29 +513,31 @@ class Scanner {
   }
 
   // Read an arithmetic body with the scanner's own word reader so ANSI-C quotes, comments inside
-  // `$(...)`, and quotes inside expansions match the rest of the scanner. Outside quotes, bash
-  // still counts parentheses inside `${...}` before deciding where `(( ... ))` or `$(( ... ))`
-  // ends, so unquoted `${...}` stays flat here. On mismatch, roll back and let the caller fall
-  // back to the subshell or command-substitution path.
-  #arithmetic(script: ShellScript, depth: number, close?: "`"): ShellExpansion[] | undefined {
-    const { source } = this;
+  // `$(...)`, and quotes inside expansions match the rest of the scanner, and a backtick
+  // substitution runs to its closing backtick (#backtick), so a `))` or a quote inside it ends
+  // nothing. Outside quotes, bash still counts parentheses inside `${...}` before deciding where
+  // `(( ... ))` or `$(( ... ))` ends, so unquoted `${...}` stays flat here. On mismatch, roll back
+  // and let the caller fall back to the subshell or command-substitution path.
+  #arithmetic(script: ShellScript, depth: number): ShellExpansion[] | undefined {
+    const { source, state } = this;
     const start = this.#at;
-    const key = `${start}:${close ?? ""}`;
-    if (depth >= MAX_NESTING || this.#notArithmetic.has(key)) return undefined;
+    if (depth >= MAX_NESTING || this.#notArithmetic.has(start)) return undefined;
     const spanStart = this.#spellingSpans?.length ?? 0;
     const opaqueStart = script.opaque.length;
+    const readingStart = state.order.length;
     const fail = (): undefined => {
       this.#at = start;
       if (this.#spellingSpans !== undefined) this.#spellingSpans.length = spanStart;
       script.opaque.length = opaqueStart;
-      this.#notArithmetic.add(key);
+      // The command readings decided in this read leave the scan with it.
+      for (const key of state.order.splice(readingStart)) state.readings.delete(key);
+      this.#notArithmetic.add(start);
       return undefined;
     };
     let parenDepth = 0;
     const expansions: ShellExpansion[] = [];
     while (this.#at < source.length) {
       const char = source.charAt(this.#at);
-      if (char === close) return fail();
       if (char === "(") {
         parenDepth++;
         this.#at++;
@@ -536,30 +561,58 @@ class Scanner {
         continue;
       }
       const before = this.#at;
-      const word = this.#word(script, depth, close, false, false, true);
+      const word = this.#word(script, depth, undefined, false, false, true);
       if (word.expansions !== undefined) expansions.push(...word.expansions);
       if (this.#at === before) this.#at++;
     }
     return fail();
   }
 
-  // The command list bash may run for a `$((` body (countArithmeticBody): the text from `body`
-  // to the `))` that #arithmetic found and #at is past. A child scanner reads it over the source
-  // cut at that `))`, at the same offsets, so expandedSpellings still apply and a here-document
-  // operator in the body reads no line after the word. The child makes no second reading of a
-  // `$((` word it meets (secondReadings): this scanner's #arithmetic walked the same text, so such
-  // a word is also a word of this scanner's walk and gets its second reading there. So no command
-  // reading holds another, and the time grows polynomially with nested bodies, not exponentially.
-  // Where the walk and the command list quote the text differently, as with a `'` in a comment, a
-  // `$((` word that the walk never met gets its arithmetic reading alone: a known limit.
-  #commandReading(body: number, depth: number): ShellScript | undefined {
-    if (!this.secondReadings) return undefined;
+  // Whether bash may run a `$((` body as commands (countArithmeticBody), and the command list it
+  // then runs: the text from `body` to the `))` that #arithmetic found and #at is past. A child
+  // scanner reads it over the source cut at that `))`, at the same offsets, so expandedSpellings
+  // still apply and a here-document operator in the body reads no line after the word. Each body
+  // is decided once in the whole scan (ScanState's readings): the scanner that meets a `$((` first
+  // reads its body as commands, and one that meets it again gets the decision with no script.
+  // This scanner's walk meets each `$((` in a body before the body's child does, so a child reads
+  // as commands only a `$((` that the walk never met, such as one after a `'` in a comment. So no
+  // body's command reading stands twice in the scan, and the time grows polynomially with nested
+  // bodies.
+  #commandReading(body: number, depth: number): { runs: boolean; script?: ShellScript } {
     const close = this.#at - 2;
-    const counted = countArithmeticBody(this.source, body, close, this.#substitutionEnds);
-    if (counted.balanced && !counted.ambiguous) return undefined;
-    const child = new Scanner(this.source.slice(0, close), this.expandedSpellings, false);
+    const key = `${body}:${close}`;
+    const { readings, order, ends } = this.state;
+    const decided = readings.get(key);
+    if (decided !== undefined) return { runs: decided };
+    const counted = countArithmeticBody(this.source, body, close, ends);
+    const runs = !counted.balanced || counted.ambiguous;
+    readings.set(key, runs);
+    order.push(key);
+    if (!runs) return { runs };
+    const child = new Scanner(this.source.slice(0, close), this.expandedSpellings, this.state);
     child.#at = body;
-    return child.read(depth + 1);
+    return { runs, script: child.read(depth + 1) };
+  }
+
+  // A backtick substitution, from #at just past its opening backtick. Bash ends it at the next
+  // unescaped backtick, whatever quote stands before that, and reads the text up to there as
+  // commands. A child scanner reads that text over the source cut at the closing backtick, at the
+  // same offsets, and its spellings join this scanner's.
+  #backtick(depth: number): ShellScript {
+    const { source } = this;
+    let end = this.#at;
+    while (end < source.length && source.charAt(end) !== "`")
+      end += source.charAt(end) === "\\" ? 2 : 1;
+    end = Math.min(end, source.length);
+    const child = new Scanner(source.slice(0, end), this.expandedSpellings, this.state);
+    child.#at = this.#at;
+    const script = child.read(depth + 1);
+    if (child.#spellingSpans !== undefined) {
+      this.#spellingSpans ??= [];
+      this.#spellingSpans.push(...child.#spellingSpans);
+    }
+    this.#at = Math.min(end + 1, source.length);
+    return script;
   }
 
   #word(
@@ -579,6 +632,9 @@ class Scanner {
     let dynamic = false;
     let glob = false;
     let split = false;
+    // Whether an expansion of the word always gives text: an arithmetic expansion or a process
+    // substitution.
+    let filled = false;
     let alternatives: WordAlternative[] | undefined;
     let expansions: ShellExpansion[] | undefined;
     const parameterArm = end === "}" || end === "/";
@@ -588,14 +644,15 @@ class Scanner {
     const fieldSplit = () => quote === undefined && !globQuoted;
     const substitute = (close: ")" | "`", start: number, process?: Substitution["process"]) => {
       const from = this.#spellingSpans?.length ?? 0;
-      // The object reads #at for its end after this.read has moved it past the close.
+      // The object reads #at for its end after the read has moved it past the close.
       const substitution: Substitution = {
-        script: this.read(depth + 1, close),
+        script: close === ")" ? this.read(depth + 1, close) : this.#backtick(depth),
         ...(process !== undefined && { process }),
         start,
         end: this.#at,
       };
-      this.#substitutionEnds.set(start, substitution.end);
+      this.state.ends.set(start, substitution.end);
+      filled ||= process !== undefined;
       expansions ??= [];
       expansions.push({
         at: value.length,
@@ -707,22 +764,23 @@ class Scanner {
         if (char === "$" && source.charAt(this.#at) === "(") {
           const from = this.#spellingSpans?.length ?? 0;
           const body = ++this.#at;
-          const nested = this.#arithmetic(script, depth + 1, end === "`" ? end : undefined);
+          const nested = this.#arithmetic(script, depth + 1);
           if (nested !== undefined) {
             // Bash's parser ends the `$((` word here, where #arithmetic ended. The arithmetic
             // reading stays, the reading bash takes where the body is arithmetic. Where bash may
             // run the body as a command substitution instead (countArithmeticBody),
             // #commandReading also reads it as that command list, in an entry before the
             // arithmetic one at the same `at` (ShellExpansion).
-            this.#substitutionEnds.set(expansionStart, this.#at);
+            this.state.ends.set(expansionStart, this.#at);
             const spelling = this.#spelling(expansionStart, this.#at, from);
-            const commands = this.#commandReading(body, depth);
+            const reading = this.#commandReading(body, depth);
+            filled ||= !reading.runs;
             expansions ??= [];
-            if (commands !== undefined) {
+            if (reading.script !== undefined) {
               expansions.push({
                 at: value.length,
                 spelling,
-                substitution: { script: commands, start: expansionStart, end: this.#at },
+                substitution: { script: reading.script, start: expansionStart, end: this.#at },
               });
             }
             expansions.push({
@@ -796,6 +854,8 @@ class Scanner {
       }
     }
     const raw = source.slice(start, this.#at);
+    const expansionsOnly =
+      !quoted && !filled && expansions !== undefined && value.replaceAll(UNKNOWN_WORD, "") === "";
     const word: ShellWord & { delimiterQuoted?: boolean } = {
       value,
       raw,
@@ -803,6 +863,7 @@ class Scanner {
       ...((dynamic || quote !== undefined || value.includes(UNKNOWN_WORD)) && { dynamic: true }),
       ...(glob && { glob: true }),
       ...((split || quote !== undefined) && { split: true }),
+      ...(expansionsOnly && { expansionsOnly: true }),
       ...(expansions !== undefined && { expansions }),
       ...(delimiter && quoted && { delimiterQuoted: true }),
       ...(alternatives !== undefined && { alternatives }),
@@ -812,7 +873,7 @@ class Scanner {
     return word;
   }
 
-  read(depth = 0, close?: ")" | "`"): ShellScript {
+  read(depth = 0, close?: ")"): ShellScript {
     const { source } = this;
     const script = emptyScript();
     if (depth > MAX_NESTING) {
@@ -883,8 +944,8 @@ class Scanner {
     while (this.#at < source.length) {
       const char = source.charAt(this.#at);
       const next = source.charAt(this.#at + 1);
-      // A conditional or compound can contain `)`, but not a closing backtick.
-      if (char === close && (close === "`" || (!conditionalTest && blocks.length === 0))) {
+      // A conditional or compound can contain `)`.
+      if (char === close && !conditionalTest && blocks.length === 0) {
         this.#at++;
         break;
       }
@@ -907,7 +968,7 @@ class Scanner {
         break;
       }
       if (conditionalTest && char !== "\n") {
-        const word = this.#word(currentScript(), depth, close === "`" ? close : undefined);
+        const word = this.#word(currentScript(), depth);
         if (word.raw === "]]") conditionalTest = false;
         if (word.raw === "") this.#at++;
         else command.words.push(word);
@@ -923,7 +984,7 @@ class Scanner {
         while (/[ \t]/.test(source.charAt(this.#at))) this.#at++;
         const [, fd = "", op = ""] = /^(\d*)(.*)$/.exec(redirect) ?? [];
         const doc = op === "<<" || op === "<<-";
-        const word = this.#word(currentScript(), depth, close === "`" ? close : undefined, doc);
+        const word = this.#word(currentScript(), depth, undefined, doc);
         let input: HereInput | undefined;
         let preservesStdin = false;
         if (doc) {
@@ -987,11 +1048,7 @@ class Scanner {
           const arithmetic = emptyScript();
           const bodyStart = this.#at + 1;
           this.#at = bodyStart;
-          const expansions = this.#arithmetic(
-            arithmetic,
-            depth + blocks.length,
-            close === "`" ? close : undefined
-          );
+          const expansions = this.#arithmetic(arithmetic, depth + blocks.length);
           if (expansions !== undefined) {
             detachedExpansions({ expansions }, arithmetic.expansions);
             command.group = arithmetic;
@@ -1033,7 +1090,7 @@ class Scanner {
         }
         continue;
       }
-      const word = this.#word(currentScript(), depth, close === "`" ? close : undefined);
+      const word = this.#word(currentScript(), depth);
       if (block !== undefined && phase === "selector") {
         detachedExpansions(word, currentScript().expansions);
         block.casePhase = "in";
@@ -1100,9 +1157,9 @@ class Scanner {
       if ((char === "$" && next === "(") || char === "`") {
         const from = this.#spellingSpans?.length ?? 0;
         if (char === "$") this.#at++;
-        // The object reads #at for its end after this.read has moved it past the close.
+        // The object reads #at for its end after the read has moved it past the close.
         const substitution = {
-          script: this.read(depth + 1, char === "$" ? ")" : "`"),
+          script: char === "$" ? this.read(depth + 1, ")") : this.#backtick(depth),
           start,
           end: this.#at,
         };

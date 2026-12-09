@@ -797,35 +797,64 @@ function withoutHereBodies(text: string, kept = text): string {
 const HERE_DOCUMENT = /<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1[^\n]*\n[\s\S]*?^[ \t]*\2[ \t]*$/gm;
 
 /** The simple commands of a shell text (its here-documents' bodies left out), each as its words,
- * their quotes taken off, from its command word on (commandAt). The words are read from `kept`, a
- * text of `text`'s length with blanks in some of its places, and the bodies are found in `text`
- * (withoutHereBodies). */
+ * their quotes taken off, from its command word on (commandAt, and a later one: commandSegments).
+ * The words are read from `kept`, a text of `text`'s length with blanks in some of its places, and
+ * the bodies are found in `text` (withoutHereBodies). */
 function simpleCommands(text: string, kept = text): string[][] {
   return commandSegments(withoutHereBodies(text, kept));
 }
 /** The existing flat command reading, also used for unread fragments at the scanner's nesting
- * bound. Those fragments keep their bodies because their readers are unknown. */
+ * bound. Those fragments keep their bodies because their readers are unknown. A command whose
+ * command word is unquoted parameter expansions alone (PARAMETERS_ONLY) is also read from the
+ * next command word on, since that word can expand to no word and the shell then runs the next
+ * one, for at most EMPTY_WORDS such words; a command substitution is already a segment of its
+ * own. */
 function commandSegments(text: string): string[][] {
-  return text
-    .split(/\n|;|&&|\|\||\||&|\$\(|`|\(|\)/)
-    .map((segment) => {
-      const words = segment
-        .trim()
-        .split(/\s+/)
-        .filter((word) => word !== "")
-        .map((word) => word.replace(/^['"]+|['"]+$/g, ""));
-      return words.slice(commandAt(words));
-    })
-    .filter((words) => words.length > 0);
+  return text.split(/\n|;|&&|\|\||\||&|\$\(|`|\(|\)/).flatMap((segment) => {
+    const spelled = segment.split(/\s+/).filter((word) => word !== "");
+    const words = spelled.map((word) => word.replace(/^['"]+|['"]+$/g, ""));
+    const commands: string[][] = [];
+    let at = commandAt(words);
+    while (at < words.length) {
+      commands.push(words.slice(at));
+      if (commands.length > EMPTY_WORDS || !PARAMETERS_ONLY.test(spelled[at] ?? "")) break;
+      at += 1 + commandAt(words.slice(at + 1));
+    }
+    return commands;
+  });
+}
+/** An unquoted word of parameter expansions alone, as the flat reading spells it. */
+const PARAMETERS_ONLY = /^(?:\$(?:[A-Za-z_]\w*|[0-9@*#?$!-]|\{[^{}]*\}))+$/;
+/** How many words in a row a command's reading takes to expand to no word. */
+const EMPTY_WORDS = 8;
+/** The later places of a command word: an unquoted word of expansions alone (ShellWord's
+ * expansionsOnly) at `at`, and each such word after it, can expand to no word, and the shell then
+ * runs the next word as the command, past its assignments and runners (commandAt). At most
+ * EMPTY_WORDS words are taken to expand to none. */
+function laterCommandAts(words: readonly ShellWord[], at: number): number[] {
+  const ats: number[] = [];
+  if (words[at]?.expansionsOnly !== true) return ats;
+  const values = words.map((word) => word.value);
+  let next = at;
+  while (ats.length < EMPTY_WORDS && words[next]?.expansionsOnly === true) {
+    next += 1 + commandAt(values.slice(next + 1));
+    if (next >= words.length) break;
+    ats.push(next);
+  }
+  return ats;
 }
 /** Where the command word of a simple command's words is: after the environment assignments and
- * the commands that run the next word as a command (`sudo`, `env`, `timeout <n>`, …). */
+ * the commands that run the next word as a command (`sudo`, `env`, `timeout <n>`, …), and after
+ * `time`'s POSIX option `-p` and the `--` that ends its options. */
 function commandAt(words: readonly string[]): number {
   let at = 0;
   while (at < words.length) {
     const word = words[at] ?? "";
-    if (/^[A-Za-z_]\w*=/.test(word) || COMMAND_RUNNERS[word] === true) at += 1;
-    else if (word === "timeout") at += 2;
+    if (/^[A-Za-z_]\w*=/.test(word) || COMMAND_RUNNERS[word] === true) {
+      at += 1;
+      if (word === "time" && words[at] === "-p") at += 1;
+      if (word === "time" && words[at] === "--") at += 1;
+    } else if (word === "timeout") at += 2;
     else break;
   }
   return at;
@@ -1250,11 +1279,12 @@ const WRITES =
  * starts none.
  */
 
-/** A command a shell text runs (shellRuns): where its command word is (commandAt); whether its
- * output reaches no command (`silent`): the next stage of its pipe is a text command, or it ends a
- * pipe whose output reaches none, and its redirections send nothing on (plainTargets); and whether
- * it is a text command (`text`): silent, and its words from its command word on are text that
- * sends no request (textCommand). */
+/** A command a shell text runs (shellRuns): where its command word is (commandAt, or a later word
+ * after words that can expand to no word: laterCommandAts); whether its output reaches no command
+ * (`silent`): the next stage of its pipe is a text command, or it ends a pipe whose output reaches
+ * none, and its redirections send nothing on (plainTargets); and whether it is a text command
+ * (`text`): silent, and its words from its command word on are text that sends no request
+ * (textCommand). */
 interface ShellRun {
   command: ShellCommand;
   at: number;
@@ -1374,6 +1404,39 @@ function* shellRuns(
             destination.stderr,
             input
           );
+      // A word of unquoted expansions alone can expand to no word, and the shell then runs the
+      // next word as the command (laterCommandAts): each such later command word is a run too,
+      // with the -c/eval operands that its command word gives and the script it reads on stdin.
+      const laterRuns: ShellRun[] = [];
+      for (const later of laterCommandAts(command.words, at)) {
+        const laterText = run.silent && textCommand(command.words, later);
+        const laterRun: ShellRun = {
+          ...run,
+          at: later,
+          text: laterText,
+          snippets: laterText ? undefined : shellOperands(command.words, later),
+          data: [],
+        };
+        laterRuns.push(laterRun);
+        yield laterRun;
+        if (!laterText && input !== undefined && shellReadsStdin(command.words, later))
+          yield* shellRuns(
+            scanShellInput(input, depth + 1),
+            depth + 1,
+            run.silent,
+            destination.stderr
+          );
+        for (const snippet of laterRun.snippets ?? []) {
+          if (snippets?.some(({ start }) => start === snippet.start) === true) continue;
+          yield* shellRuns(
+            scanShellOperands(command.words, snippet, depth + 1, undefined),
+            depth + 1,
+            run.silent,
+            destination.stderr,
+            input
+          );
+        }
+      }
       // With no program to replace the shell, exec's redirections persist beyond this command.
       // An exec in a pipeline runs in that stage, not in the shell reading the next pipeline.
       if (
@@ -1383,7 +1446,9 @@ function* shellRuns(
       )
         plainTargets(command, output);
       // Pipe input is replaced by the next stage's own redirects, if it has any.
-      piped = index + 1 < runs.length ? emittedInput(run, input) : undefined;
+      piped = undefined;
+      if (index + 1 < runs.length)
+        for (const each of [run, ...laterRuns]) piped ??= emittedInput(each, input);
     }
   }
   return output;

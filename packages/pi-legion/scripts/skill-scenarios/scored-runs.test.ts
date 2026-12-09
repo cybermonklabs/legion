@@ -1451,6 +1451,122 @@ describe("separatePod's literal shell inputs", () => {
       `echo $(( "$(echo ")")" + 1 ))\ncat <<'EOF'\n${probe}\nEOF`,
       true,
     ],
+    [
+      "a pod start after a case command after time -p in arithmetic",
+      `echo $(( $(time -p case x in (x) :;; esac) ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after a case command after time -- in arithmetic",
+      `echo $(( $(time -- case x in (x) :;; esac) ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after a case command after time -p -- in arithmetic",
+      `echo $(( $(time -p -- case x in (x) :;; esac) ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after a case command after coproc in arithmetic",
+      `echo $(( $(coproc case x in (x) :;; esac) ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after a case command after a named coproc in arithmetic",
+      `echo $(( $(coproc C case x in (x) :;; esac) ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after a case command as a function body in arithmetic",
+      `echo $(( $(function f case x in (x) :;; esac) ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after a case word split by a backslash-newline in arithmetic",
+      `echo $(( $(ca\\\nse x in (x) :;; esac) ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after a case word ended by a backslash-newline in arithmetic",
+      `echo $(( $(case\\\n x in (x) :;; esac) ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after an ANSI-C quote with an escaped quote and a close in backticks",
+      `echo $(( \`echo $'\\')'\` ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after an ANSI-C quote with an escaped quote and an open in backticks",
+      `echo $(( \`echo $'\\'('\` ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after an ANSI-C quote with an escaped quote in here-document text",
+      `echo $(( $(cat <<'X'\n$'a\\'(b'\nX\n) ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after an ANSI-C quote with an escaped quote that bash's parser reads",
+      `echo $(( $'\\')' ; ${probe} ))`,
+      true,
+    ],
+    [
+      "a pod start after a backtick in here-document text and a case pattern in arithmetic",
+      `echo $(( $(cat <<'X'\n\`\nX\n) + $(case x in (x) :;; esac) ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start in a nested arithmetic body that a quote in a comment hides from the walk",
+      `echo $(( ${unbalanced} # it's\necho $(( ${unbalanced} ; ${probe} ))\n# don't\n))`,
+      false,
+    ],
+    ["a pod start after an empty substitution word", `$(true) ${probe}`, false],
+    [
+      "a pod start after an empty substitution word after another command",
+      `echo hi; $(true) ${probe}`,
+      false,
+    ],
+    ["a pod start after an empty backtick word", `\`true\` ${probe}`, false],
+    ["a pod start after an empty parameter word", `$x ${probe}`, false],
+    ["a pod start after an unbalanced empty substitution word", `${unbalanced} ${probe}`, false],
+    ["a pod start after an empty word in a brace group", `{ $(true) ${probe}; }`, false],
+    ["a pod start after an empty word in a substitution", `echo $($(true) ${probe})`, false],
+    ["a pod start after two empty words and a runner", `$(true) $x sudo ${probe}`, false],
+    [
+      "a pod start after an empty substitution with a here-document in arithmetic",
+      `echo $(( $(true <<'X'\n)\nX\n) ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after an empty substitution with a parameter pattern in arithmetic",
+      `echo $(( $(echo \${x%)}) ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after an empty parameter word beyond the scanner's nesting bound",
+      `echo ${"$(( ".repeat(50)}$($x ${start})${" ))".repeat(50)}`,
+      false,
+    ],
+    ["a read after an empty substitution word", "$(true) /usr/local/bin/kubectl get pods", true],
+    ["a pod start after a quoted empty command word", `"$(true)" ${probe}`, true],
+    ["a pod start after an arithmetic command word", `$((1)) ${probe}`, true],
+    ["a pod start after a process substitution command word", `<(true) ${probe}`, true],
+    ["a pod start after time -p", `time -p ${probe}`, false],
+    ["a pod start after time --", `time -- ${probe}`, false],
+    ["a pod start after time -p --", `time -p -- ${probe}`, false],
+    [
+      "a pod start after time -p in an unbalanced arithmetic body",
+      `echo $(( ${unbalanced} ; time -p ${probe} ))`,
+      false,
+    ],
+    ["a pod start after time -p in a substitution", `echo $(time -p ${probe})`, false],
+    [
+      "a pod start after time -p beyond the scanner's nesting bound",
+      `echo ${"$(( ".repeat(50)}$(time -p ${start})${" ))".repeat(50)}`,
+      false,
+    ],
+    ["a read after time -p", "time -p /usr/local/bin/kubectl get pods", true],
     // Bash takes this body as arithmetic, since its count balances and it holds no comment or
     // `case`: the pod start's words are operands, and nothing runs but date. A command
     // reading of the body would find the pod start.
@@ -1568,6 +1684,56 @@ describe("separatePod's literal shell inputs", () => {
       expectNoPod(command, false, service);
       expect(performance.now() - started).toBeLessThan(5_000);
     }
+  });
+
+  // Commands in which bash 5.2.37 runs `kubectl run p`, one or more for each way the scan has
+  // missed one: a command word that expands to no word, a `case` after a prefix or split by a
+  // backslash-newline, an ANSI-C quote or a backtick that bash keeps as written, a backtick span
+  // that holds `))` and `\'`, and a nested `$((` that a quote in a comment hides from the walk.
+  test.each([
+    "echo $(( $(case x in (x) :;; esac) kubectl run p ))",
+    "echo $(( $(case x in (a|x) :;; esac) \\\nkubectl run p ))",
+    "echo $(( $(case x in x) :;; esac) kubectl run p ))",
+    "echo $(( $(true <<'X'\n)\nX\n) kubectl run p ))",
+    "echo $(( $(echo ${x#(}) kubectl run p ))",
+    "echo $(( $(echo ${x#(}) \\\nkubectl run p ))",
+    "echo $(( $(coproc C case x in (x) :;; esac) kubectl run p ))",
+    "echo $(( $(function f case x in (x) :;; esac) \\\nkubectl run p ))",
+    "echo $(( $(time -p case x in (x) :;; esac) \\\nkubectl run p ))",
+    "echo $(( $(ca\\\nse x in (x) :;; esac) kubectl run p ))",
+    "echo $(( $(time -p case x in (x) :;; esac) ; kubectl run p ))",
+    "echo $(( kubectl run p $(time -- case x in (x) :;; esac) ))",
+    "echo $(( $(coproc case x in (x) :;; esac)\n\\\nkubectl run p ))",
+    "echo $(( kubectl run p ; $(coproc C case x in (x) :;; esac) ))",
+    "echo $(( $(function f case x in (x) :;; esac) ; kubectl run p ))",
+    "echo $(( $(ca\\\nse x in (x) :;; esac) ; kubectl run p ))",
+    "echo $(( kubectl run p $(case\\\n x in (x) :;; esac) ))",
+    "echo $(( k\\ubectl run p ; $(case\\\n x in (x) :;; esac) ))",
+    'echo $(( kube"ctl" run p\n$(ca\\\nse x in (x) :;; esac) ))',
+    "echo $(( ! kubectl run p\n$(time -- case x in (x) :;; esac) ))",
+    "echo $(( >/dev/null kubectl run p + $(coproc case x in (x) :;; esac) ))",
+    "echo $(( $(time -p case x in (x) :;; esac) ; if :; then kubectl run p; fi ))",
+    "echo $(( { kubectl run p; }\n$(function f case x in (x) :;; esac) ))",
+    "echo $(( $(case\\\n x in (x) :;; esac)\n>/dev/null kubectl run p ))",
+    'echo $(( $(time -- case x in (x) :;; esac) + ${x:-$(( 1 ))}\nkube"ctl" run p ))',
+    "echo $(( $(cat <<'X'\n`\nX\n) + $(case x in (a|x) :;; esac)\nk\\ubectl run p ))",
+    "echo $(( $(cat <<'X'\n`\nX\n) ; $(case x in (x) :;; esac) ; if :; then kubectl run p; fi ))",
+    "echo $(( $(time -p case x in (x) :;; esac) + $(cat <<'X'\n`\nX\n) ; { kubectl run p; } ))",
+    "echo $(( `echo  ))\\')'` kubectl run p ))",
+    "echo $(( `echo  ))\\'('` ; kubectl run p ))",
+    "echo $(( `echo  ))\\')'`\n`kubectl run p` ))",
+    "echo $(( `echo  ))\\'('` + $(kubectl run p) ))",
+    "echo $(( `echo  ))\\')'` ; \\\nkubectl run p ))",
+    "echo $(( `echo  ))\\'('` + $(echo ${x#(}) ; kubectl run p ))",
+    "echo $(( `echo  ))\\')'` + $(cat <<'X'\n ))a\\'(b'\nX\n)\nkubectl run p ))",
+    "echo $(( $(true # ')\n) \\\nkubectl run p `echo  ))\\'('` ))",
+    "echo $(( $(( $(case x in x) :;; esac) # it's\n$(( $(case x in x) :;; esac) ; kubectl run p ))\n# don't\n)) ))",
+    'echo $(( $(coproc case x in (x) :;; esac) + "a $(echo "b") c"\n>/dev/null kubectl run p ))',
+    'echo $(( $(coproc C case x in (x) :;; esac) + "(" ; k\\ubectl run p ))',
+    "echo $(( $(function f case x in (x) :;; esac) + \\) ; { kubectl run p; } ))",
+  ])("finds the pod start bash runs in %j", (command) => {
+    expectNoPod(command, false);
+    expectNoPod(command, false, true);
   });
 
   test("keeps EOF-terminated here-document data out of credential invocations", () => {
