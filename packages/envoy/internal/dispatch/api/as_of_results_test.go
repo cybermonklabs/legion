@@ -627,7 +627,7 @@ func TestChecksAtACutReadTheStoredVersionsGrammar(t *testing.T) {
 		formula  bool
 	}{
 		{"CUTA", new(pmdoc.MathRendererVersion), false, true},
-		{"CUTB", new(4), true, false},
+		{"CUTB", new(pmdoc.RendererVersion), true, false},
 		{"CUTC", nil, true, false},
 	} {
 		issue := createInteractionIssue(t, handler, row.project, "Check grammar", "The spec.\n")

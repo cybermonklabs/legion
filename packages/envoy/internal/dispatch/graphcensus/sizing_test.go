@@ -1388,7 +1388,7 @@ func TestTheSizingReplayReadsEachVersionsRendererStamp(t *testing.T) {
 		creating   bool
 		unreadable int64
 	}{
-		{"base stamp on a creating build", new(4), true, 1},
+		{"base stamp on a creating build", new(pmdoc.RendererVersion), true, 1},
 		{"no stamp on a creating build", nil, true, 1},
 		{"math stamp on a reading build", new(100), false, 0},
 	} {
@@ -1429,14 +1429,14 @@ func TestTheSizingReplayKeepsBaseDollarBlocksNamedOnACreatingBuild(t *testing.T)
 	database := storetest.Open(t)
 	document := seedIssueDocument(t, database, "CORE", "6984c617-ed12-49a8-adfc-e327ccf885b9", first)
 	if _, err := database.Pool.Exec(ctx, `
-		update artifact_versions set renderer_version = 4 where artifact_id = $1
-	`, document.artifactID); err != nil {
+		update artifact_versions set renderer_version = $2 where artifact_id = $1
+	`, document.artifactID, pmdoc.RendererVersion); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, renderer_version, authors)
-		values ($1::uuid, 2, $2, 4, '[{"kind":"user","id":"alice"}]')
-	`, document.artifactID, second); err != nil {
+		values ($1::uuid, 2, $2, $3, '[{"kind":"user","id":"alice"}]')
+	`, document.artifactID, second, pmdoc.RendererVersion); err != nil {
 		t.Fatal(err)
 	}
 	for index, texts := range []map[string]string{before, after} {
@@ -1465,11 +1465,11 @@ func TestTheSizingReplayKeepsBaseDollarBlocksNamedOnACreatingBuild(t *testing.T)
 		t.Fatalf("sizing replay read %d versions, %d unreadable, and counted %d moves, want two readable versions and no move\n%s",
 			got.read, got.unreadable, got.writes, printed)
 	}
-	placed := placeVersion(document.refKey, &first, new(4))
+	placed := placeVersion(document.refKey, &first, new(pmdoc.RendererVersion))
 	if placed == nil {
 		t.Fatal("the first base-stamped version did not render")
 	}
-	key, ok := replayedBlockText(new(before["p-$x$"]), new(4), placed.math)
+	key, ok := replayedBlockText(new(before["p-$x$"]), new(pmdoc.RendererVersion), placed.math)
 	if !ok {
 		t.Fatal("the stored dollar paragraph did not render")
 	}

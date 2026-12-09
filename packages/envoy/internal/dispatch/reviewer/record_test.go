@@ -320,7 +320,7 @@ func TestHistoricalDecisionWordingAndPreservationUseTheVersionsRendererStamp(t *
 		stamp                                *int
 		creating, refuse                     bool
 	}{
-		{"base stamp on a creating build", "Pay $x$ now?", "Pay \\$x\\$ now?", "Pay $x$ now", new(4), true, false},
+		{"base stamp on a creating build", "Pay $x$ now?", "Pay \\$x\\$ now?", "Pay $x$ now", new(pmdoc.RendererVersion), true, false},
 		{"no stamp on a creating build", "Pay $x$ now?", "Pay \\$x\\$ now?", "Pay $x$ now", nil, true, false},
 		{"math stamp on a reading build", "Pay $x$ beside \\$y\\$ now?", "Pay $x$ beside \\$y\\$ now?", "Pay x now", new(100), false, true},
 	} {
@@ -337,7 +337,7 @@ func TestHistoricalDecisionWordingAndPreservationUseTheVersionsRendererStamp(t *
 			}
 			laterStamp := 100
 			if row.refuse {
-				laterStamp = 4
+				laterStamp = pmdoc.RendererVersion
 			}
 			if _, err := database.Pool.Exec(ctx, `
 				insert into artifact_versions (artifact_id, number, markdown, renderer_version, created_at)

@@ -488,7 +488,7 @@ func TestAVersionDisplayAndBlocksReadByTheStoredStampDespiteACachedInputTree(t *
 		formula  bool
 	}{
 		{new(pmdoc.MathRendererVersion), false, true},
-		{new(4), true, false},
+		{new(pmdoc.RendererVersion), true, false},
 		{nil, true, false},
 	} {
 		markdown := unshownText("A stamped reading.") + "\n\n:::requirement{#r1}\n$x$\n:::\n"

@@ -209,7 +209,7 @@ func TestMathVersionComparisonStoresAFormulaReplacedWithLiteralDollarsAcrossBuil
 	}
 }
 
-func TestMathVersionComparisonKeepsStampFourDollarsAsText(t *testing.T) {
+func TestMathVersionComparisonKeepsBaseStampDollarsAsText(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	for _, reader := range mathBuilds {
 		t.Run(reader.name, func(t *testing.T) {
@@ -218,8 +218,8 @@ func TestMathVersionComparisonKeepsStampFourDollarsAsText(t *testing.T) {
 			seedServiceText(t, service, artifactID, "Literal $x$.\n")
 			snapshotAndCommitVersion(t, service, artifactID, model.Actor{Kind: "user", ID: "alice"})
 			if _, err := service.store.Pool.Exec(context.Background(), `
-				update artifact_versions set renderer_version = 4 where artifact_id = $1
-			`, artifactID); err != nil {
+				update artifact_versions set renderer_version = $2 where artifact_id = $1
+			`, artifactID, pmdoc.RendererVersion); err != nil {
 				t.Fatal(err)
 			}
 			leaveTheWritersBuild(t, service, artifactID)
@@ -229,7 +229,7 @@ func TestMathVersionComparisonKeepsStampFourDollarsAsText(t *testing.T) {
 				saved, err = service.SnapshotVersion(ctx, artifactID, model.Actor{Kind: "user", ID: "alice"})
 				return err
 			}); err != nil || saved.Wrote {
-				t.Fatalf("an unchanged stamp-4 text version was read as a formula: wrote=%t, error=%v", saved.Wrote, err)
+				t.Fatalf("an unchanged base-stamped text version was read as a formula: wrote=%t, error=%v", saved.Wrote, err)
 			}
 		})
 	}

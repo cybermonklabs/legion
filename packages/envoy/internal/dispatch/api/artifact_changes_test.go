@@ -819,7 +819,7 @@ func TestAVersionChangeSetComparesTheGrammarOfEachStoredTextAndCut(t *testing.T)
 				before, after string
 				stamp         *int
 			}{
-				{formula, formula, new(4)},
+				{formula, formula, new(pmdoc.RendererVersion)},
 				{formula, formula, nil},
 				{literal, formula, new(pmdoc.MathRendererVersion)},
 			} {

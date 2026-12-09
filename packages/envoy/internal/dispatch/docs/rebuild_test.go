@@ -549,7 +549,7 @@ func TestARebuildChecksIntroducedBlocksAgainstThePriorVersionsRendererStamp(t *t
 		creating bool
 		refused  bool
 	}{
-		{"base stamp on a creating build", new(4), true, false},
+		{"base stamp on a creating build", new(pmdoc.RendererVersion), true, false},
 		{"no stamp on a creating build", nil, true, false},
 		{"math stamp on a reading build", new(100), false, true},
 	} {

@@ -462,8 +462,8 @@ func TestHistoricalSourceViewUsesTheStoredStampOnEitherBuild(t *testing.T) {
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into artifact_versions (artifact_id, number, markdown, renderer_version, authors)
-		values ($1, 2, $2, 4, '[]'), ($1, 3, $2, null, '[]')
-	`, artifactID, markdown); err != nil {
+		values ($1, 2, $2, $3, '[]'), ($1, 3, $2, null, '[]')
+	`, artifactID, markdown, pmdoc.RendererVersion); err != nil {
 		t.Fatal(err)
 	}
 	for _, build := range mathBuilds {

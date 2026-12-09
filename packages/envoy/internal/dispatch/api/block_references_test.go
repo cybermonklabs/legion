@@ -1530,7 +1530,7 @@ func TestAPinsFootnoteParseCacheSeparatesStoredGrammars(t *testing.T) {
 			if creating {
 				defer pmdoc.CreateStagedForTest()()
 			}
-			for _, stamp := range []*int{new(4), new(pmdoc.MathRendererVersion), nil, new(4)} {
+			for _, stamp := range []*int{new(pmdoc.RendererVersion), new(pmdoc.MathRendererVersion), nil, new(pmdoc.RendererVersion)} {
 				storeVersionAs(t, database, document.ID, 1, markdown, stamp)
 				response := treesRequest(t, handler, target, true)
 				if response.Code != http.StatusOK {

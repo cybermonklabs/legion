@@ -367,7 +367,7 @@ func TestDecisionReadUsesEachStoredVersionsGrammar(t *testing.T) {
 		creating bool
 		heading  string
 	}{
-		{"base stamp on a creating build", new(4), true, "Pay $x$ now."},
+		{"base stamp on a creating build", new(pmdoc.RendererVersion), true, "Pay $x$ now."},
 		{"no stamp on a creating build", nil, true, "Pay $x$ now."},
 		{"math stamp on a reading build", new(100), false, "Pay x now."},
 	} {
@@ -412,8 +412,8 @@ func TestDecisionReadDatesEqualWordBytesByTheirRenderGrammar(t *testing.T) {
 	ctx := context.Background()
 	issue := newRestoreIssue(t, ":::decision{#d1}\nPay $x$ now.\n:::\n\n:::decision{#d2}\nPlain words.\n:::\n")
 	if _, err := issue.database.Pool.Exec(ctx, `
-		update artifact_versions set renderer_version = 4 where artifact_id = $1
-	`, issue.spec); err != nil {
+		update artifact_versions set renderer_version = $2 where artifact_id = $1
+	`, issue.spec, pmdoc.RendererVersion); err != nil {
 		t.Fatal(err)
 	}
 	before := latestVersionNumber(t, issue.service, issue.spec)

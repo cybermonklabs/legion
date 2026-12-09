@@ -477,14 +477,14 @@ func TestClosedVersionBlocksRejectsDollarTextInAnotherGrammarInEveryPass(t *test
 
 // A version is matched in the grammar of this build's render of it, not in its stamp's. Version 1
 // holds the text `$x$`, no formula, written and indexed on a build that only reads math and
-// stamped 4, the base grammar. On a build that creates math, an edit no settlement has versioned
+// stamped RendererVersion, the base grammar. On a build that creates math, an edit no settlement has versioned
 // yet adds the paragraph "Later." after it. That build writes both the version's `$x$` and the
 // live one as `\$x\$`, in the math grammar, so the version's paragraph is the live one byte for
 // byte in one grammar: it is held under its live id, and the windows written from the version
 // cover it.
 func TestHeldVersionBlocksMatchesABaseVersionsLiteralDollarsOnACreatingBuild(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
-	const base = 4
+	const base = pmdoc.RendererVersion
 	database, service := blockIndexService(t)
 	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", "$x$\n", "")
 	if _, err := database.Pool.Exec(context.Background(), `

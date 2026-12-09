@@ -887,7 +887,7 @@ func TestADocumentReadAtACutUsesItsVersionsStampForTextBlocksAndTree(t *testing.
 		formula  bool
 	}{
 		{new(pmdoc.MathRendererVersion), false, true},
-		{new(4), true, false},
+		{new(pmdoc.RendererVersion), true, false},
 		{nil, true, false},
 	} {
 		markdown := unshownText("A version at the cut.") + "\n\n:::requirement{#r1}\n$x$\n:::\n\n" + waveAsk

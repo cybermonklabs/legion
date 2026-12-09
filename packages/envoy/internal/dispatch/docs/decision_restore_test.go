@@ -77,7 +77,7 @@ func TestTheDecisionsCensusReadsSectionsByTheStoredRendererStamp(t *testing.T) {
 		creating bool
 		sections int64
 	}{
-		{"base stamp on a creating build", new(4), true, 1},
+		{"base stamp on a creating build", new(pmdoc.RendererVersion), true, 1},
 		{"no stamp on a creating build", nil, true, 1},
 		{"math stamp on a reading build", new(100), false, 0},
 	} {

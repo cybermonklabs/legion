@@ -238,9 +238,9 @@ func TestStoredAskBlockWordingReadsItsRendererStamp(t *testing.T) {
 		stamp                                    *int
 		creating, wantMath                       bool
 	}{
-		{"base stamp on a creating build", "Pay $x$ now?", "Pay \\$x\\$ now?", "Pay $y$ now", new(4), true, true},
+		{"base stamp on a creating build", "Pay $x$ now?", "Pay \\$x\\$ now?", "Pay $y$ now", new(pmdoc.RendererVersion), true, true},
 		{"no stamp on a creating build", "Pay $x$ now?", "Pay \\$x\\$ now?", "Pay $y$ now", nil, true, true},
-		{"base stamp on a reading build", "Pay $x$ now?", "Pay $x$ now?", "Pay $y$ now", new(4), false, false},
+		{"base stamp on a reading build", "Pay $x$ now?", "Pay $x$ now?", "Pay $y$ now", new(pmdoc.RendererVersion), false, false},
 		{"math stamp on a reading build", "Pay $x$ beside \\$z\\$ now?", "Pay $x$ beside \\$z\\$ now?", "Pay y now", new(100), false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {

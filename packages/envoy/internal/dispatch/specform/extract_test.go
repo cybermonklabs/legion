@@ -466,7 +466,7 @@ func TestATermLineIsReadInTheGrammarOfItsVersionsStamp(t *testing.T) {
 		}
 		return got.Terms[0].Definition
 	}
-	baseStamp, mathStamp := 4, pmdoc.MathRendererVersion
+	baseStamp, mathStamp := pmdoc.RendererVersion, pmdoc.MathRendererVersion
 	if got, want := definition("stamped in the math grammar", &mathStamp), "The price  of one run."; got != want {
 		t.Errorf("stamped %d, read on a build that does not create math: the definition is %q, want %q, $x$ read as a formula, which is no word", mathStamp, got, want)
 	}
@@ -475,7 +475,7 @@ func TestATermLineIsReadInTheGrammarOfItsVersionsStamp(t *testing.T) {
 		name  string
 		stamp *int
 	}{
-		{"stamped 4", &baseStamp},
+		{"stamped RendererVersion", &baseStamp},
 		{"unstamped", nil},
 	} {
 		if got, want := definition(row.name, row.stamp), "The price $x$ of one run."; got != want {
