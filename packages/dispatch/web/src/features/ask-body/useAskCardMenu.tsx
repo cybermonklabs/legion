@@ -36,6 +36,9 @@ export interface AskCardMenu {
   /** What the menu opens over the card: Decline to answer's dialog, Hand this question to…'s
    *  picker, and Define. */
   readonly overlays: ReactNode;
+  /** The line's own Ask back, beside Answer: sends the box as a question back and keeps the box
+   *  answering, so the pressed button stays drawn while its write is out. */
+  readonly sendAskBack: () => void;
   /** The open ask's action, Answer, or Ask back while the reader asks a question back, and the
    *  menu of the card's other actions, wired to `AskAnswerArea`'s refusal state. */
   readonly splitButton: (state: {
@@ -97,6 +100,7 @@ export function useAskCardMenu({
     questionBackOut,
     refusedWhileOut,
     refusing,
+    sendClarification,
     setQuestionChoice,
   } = form;
   const actionsRef = useRef<HTMLDivElement>(null);
@@ -107,9 +111,10 @@ export function useAskCardMenu({
   const [handOnOpen, setHandOnOpen] = useState(false);
   const [declineOpen, setDeclineOpen] = useState(false);
   // Whether the box asks a question back: the reader's own choice (`startAskBack`,
-  // `stopAskingBack`), and until they make one, whether a question back of the ask is out - a kept
-  // one's Retry, or the Inbox's question back of a card drawn before this one - so a card drawn
-  // for the ask again reads Ask back, and "Sending…", while it is.
+  // `stopAskingBack`, and `sendAskBack`, which keeps the box answering), and until they make one,
+  // whether a question back of the ask is out - a kept one's Retry, or the Inbox's question back
+  // of a card drawn before this one - so a card drawn for the ask again reads Ask back, and
+  // "Sending…", while it is.
   const [askingBackChosen, setAskingBack] = useState<boolean | null>(null);
   const askingBack = askingBackChosen ?? questionBackOut;
   const [definition, setDefinition] = useState<SelectedWords | null>(null);
@@ -137,6 +142,14 @@ export function useAskCardMenu({
     if (!askingBack) return false;
     setAskingBack(false);
     return true;
+  };
+  // A press of the line's own Ask back (`AskBody`'s `questionSends`) sends the box as it stands
+  // and keeps the box answering, so the question back it puts out is not read as one from
+  // elsewhere: the action stays Answer, and the pressed Ask back, which holds the focus, stays on
+  // the line and says "Sending…" while the write is out.
+  const sendAskBack = () => {
+    setAskingBack(false);
+    sendClarification();
   };
   useEffect(() => {
     if (askingBackChosen === true) answerFieldRef.current?.textarea()?.focus();
@@ -359,6 +372,7 @@ export function useAskCardMenu({
     declineControl,
     handOn,
     overlays,
+    sendAskBack,
     splitButton,
     stopAskingBack,
   };

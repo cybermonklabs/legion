@@ -531,6 +531,10 @@ export function AskBody({
       </fieldset>
     ) : (
       <div className="flex items-center gap-2">
+        {/* While the box asks a question back the action is Ask back, so the line draws no second
+            one. The line's own Ask back sends beside Answer and keeps the box answering
+            (`useAskCardMenu`'s `sendAskBack`), so it stays drawn, with the focus its press gave
+            it, while its question back is out. */}
         {changing ? (
           <button
             aria-disabled={refusedWhileOut}
@@ -556,7 +560,7 @@ export function AskBody({
             form={answerFormId}
             held={refusing}
             look="card-secondary"
-            onPress={sendClarification}
+            onPress={menu.sendAskBack}
             onRefusedPress={refusedPress.askBack}
             refusal={clarificationRefusal}
             refusalShownBy={reasonId.askBack}
