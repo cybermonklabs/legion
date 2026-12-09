@@ -271,11 +271,12 @@ func declaresPoolSize(databaseURL string) (bool, error) {
 // version record in one transaction; marked concurrent index builds and drops run outside a
 // transaction under the same advisory key until their version is recorded. Every wait for that key
 // polls, for the reason lockMigrations gives. It refuses a set pgmigrate.LoadBuilt refuses before
-// touching the database, refuses a database whose schema_migrations records a version under
-// another file's identity before applying anything (prepareVersionTable), and bounds every
-// migration's lock waits by the store's lock discipline (locking): each of a transactional
-// migration by pgmigrate.LockTimeout and each of a concurrent build or drop and of the drop of a
-// build's leftover by pgmigrate.IndexBuildLockTimeout, in every deployment. A marked migration
+// touching the database, refuses a connection whose migrations would be created in a schema other
+// than public before creating or changing schema_migrations (refuseAnotherSchema), refuses a
+// database whose schema_migrations records a version under another file's identity before applying
+// anything (prepareVersionTable). The store's lock discipline (locking) bounds each transactional
+// migration's lock waits by pgmigrate.LockTimeout, and each concurrent build or drop and the drop
+// of a build's leftover by pgmigrate.IndexBuildLockTimeout, in every deployment. A marked migration
 // whose statement is not one idempotent concurrent index build or drop is refused at its turn,
 // after the pending migrations before it have been applied (pgmigrate.LoadBuilt says why the
 // start reads the set that way).
@@ -356,6 +357,36 @@ func MigrationsDigest() (string, error) {
 
 // versionTable is the table this runner records each applied migration in.
 const versionTable = "schema_migrations"
+
+// migrationSchema is the schema Dispatch's migrations are written for. The owner-lock migration
+// 20261115200014_owner_lock_legacy_gate.up.sql names public explicitly so another schema cannot
+// shadow its objects. Unqualified objects must be created there too, or the set can leave another
+// schema partially migrated before a public-qualified statement fails.
+const migrationSchema = "public"
+
+// refuseAnotherSchema reads current_schema(), the schema the runner creates schema_migrations and
+// every migration's unqualified objects in, and refuses one that is not migrationSchema, a null
+// one included, so that nothing is applied in a schema where the set cannot be applied whole.
+// tx must be pinned (pgmigrate.Pin) first, so that it reads the schema under the values every
+// migration is applied under: the values that RESET gives session_authorization, role and
+// search_path. A connection option, the login's default or the database's default can name
+// another schema there, and so can a schema named for the login that stands first under "$user";
+// a session SET cannot, so a read on an unpinned pooled connection could answer another schema
+// than the one the migrations would be created in.
+func refuseAnotherSchema(ctx context.Context, tx pgx.Tx) error {
+	var schema *string
+	if err := tx.QueryRow(ctx, "select current_schema()").Scan(&schema); err != nil {
+		return fmt.Errorf("read the schema the migrations would be created in: %w", err)
+	}
+	const remedy = "give the connection a search_path whose first schema that exists is public, as search_path=public in " + DSNSetting + " does"
+	if schema == nil {
+		return fmt.Errorf("migrations refused, none applied: the connection's search_path names no schema that exists, so current_schema() is null and no schema was found to create the migrations in, and Dispatch's migrations name schema %s; %s", migrationSchema, remedy)
+	}
+	if *schema != migrationSchema {
+		return fmt.Errorf("migrations refused, none applied: the migrations would be created in schema %q, the connection's current_schema(), and Dispatch's migrations name schema %s; %s", *schema, migrationSchema, remedy)
+	}
+	return nil
+}
 
 func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 	return s.migrateThrough(ctx, fsys, math.MaxInt)
@@ -648,6 +679,9 @@ func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.
 		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			if err := s.locking.Pin(ctx, tx); err != nil {
 				return fmt.Errorf("pin the runner's settings: %w", err)
+			}
+			if err := refuseAnotherSchema(ctx, tx); err != nil {
+				return err
 			}
 			if _, err := tx.Exec(ctx, `
 				create table if not exists schema_migrations (

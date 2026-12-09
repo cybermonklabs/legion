@@ -823,23 +823,24 @@ func SessionDispatchScopes(extra map[string]any) (*[]string, error) {
 	return &scopes, nil
 }
 
-// logSessionTaken writes the warning for a session name claimSession took from another principal
-// (taken, "" for none), once the claim has committed: the two ways a principal loses a name it used
-// within the retention. exchangeGrant writes it for each of its answers, the access token and
-// the proxy placeholder of a result grant or of the approve capability, since each claims the
-// name the same way.
-func logSessionTaken(session *oauthstore.ExchangeSession, taken string, fixed bool) {
+// logSessionTaken logs a name claimSession took from another principal, once the claim has
+// committed: an INFO line for a declared handover and a WARN line for a fixed claim or an
+// account pair. exchangeGrant writes it for each of its answers, the access token and the proxy
+// placeholder of a result grant or of the approve capability, since each claims the name the
+// same way.
+func logSessionTaken(session *oauthstore.ExchangeSession, take oauthstore.SessionTake, fixed bool) {
 	switch {
-	case taken != "" && fixed:
+	case take.HandedOver:
+		slog.Info("broker: the token exchange handed a session name over as BROKER_SESSION_HANDOVERS declares",
+			"session", session.Extra[ClaimSession], "from", take.From, "to", session.Principal, "registrar", session.Registrar)
+	case take.From != "" && fixed:
 		// The configuration now fixes the name for an entry.
 		slog.Warn("broker: the token exchange took a session name the configuration fixes from its holder",
-			"session", session.Extra[ClaimSession], "from", taken, "to", session.Principal)
-	case taken != "":
-		// A claim the configuration does not fix takes a live name only from an account paired
-		// with its own (oauthstore.Store.SetSessionPairs), as an operator moving a deployment's
-		// pods to another account does.
+			"session", session.Extra[ClaimSession], "from", take.From, "to", session.Principal)
+	case take.From != "":
+		// No declared handover admitted this take, so the claimant's account pair did.
 		slog.Warn("broker: the token exchange took a session name from the account paired with its own",
-			"session", session.Extra[ClaimSession], "from", taken, "to", session.Principal)
+			"session", session.Extra[ClaimSession], "from", take.From, "to", session.Principal)
 	}
 }
 
@@ -1514,39 +1515,46 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, s
 // until oauthstore.SessionRetention past the expiry the library has just set on the issued token,
 // or grantApprove on the approve grant it wrote, in the transaction that stores that token or
 // grant: the claim can never end before what it was made for, and a token or grant whose claim is
-// refused is never stored. It answers the principal it took the name from ("" for none) and
-// whether the configuration fixed the claim, which is what tells exchangeGrant's log a fixed
-// claim's take from a pair's.
+// refused is never stored. It answers what the claim took, including whether a declared
+// handover admitted it, and whether the configuration fixed the claim, so exchangeGrant logs
+// the take only after the transaction commits.
 //
 // It is where the configuration decides who a fixed name belongs to: when this provider's
 // configuration fixes the name for the principal asking (the entry's own caller), the claim holds
 // it for that principal with no expiry and takes it from any other holder, answering whom it took
 // it from, so an entry is never refused its own name, whatever a replica started with another
 // configuration reserved. Every other claim is the ordinary one, which a name another principal
-// holds refuses unless that principal is an account paired with the claimant's
-// (oauthstore.Store.SetSessionPairs): such a claim takes the name, answering whom it took it
-// from, though never a name the configuration fixes, and a pair does not chain.
-// oauthstore.Store.BindSession makes both claims, and its refusal is the only refusal of a claim.
+// holds refuses unless an account pair or a declared handover admits it
+// (oauthstore.Store.SetSessionPairs, SetSessionHandovers). A handover reads the registrar the
+// registration check proved, and neither it nor a pair takes a fixed or reserved name. A pair
+// does not chain. oauthstore.Store.BindExchangeSession makes the claim, and its refusal is the
+// only refusal of a claim. A declared handover refused for another holder logs that holder for
+// the operator alone before returning the same invalid_grant as any held name.
 //
 // A name another principal holds and the claimant may not take is invalid_grant, because the
 // subject token is sound and it is the broker's state that refuses.
-func (p *Provider) claimSession(ctx context.Context, session *oauthstore.ExchangeSession) (taken string, fixed bool, err error) {
+func (p *Provider) claimSession(ctx context.Context, session *oauthstore.ExchangeSession) (take oauthstore.SessionTake, fixed bool, err error) {
 	name, _ := session.Extra[ClaimSession].(string)
 	expires := session.GetExpiresAt(oauth2.AccessToken)
 	if name == "" || session.Principal == "" || expires.IsZero() {
-		return "", false, oauth2.ErrServerError.WithDebugf("the exchange issued a token without deciding its session name (%t), principal (%t) and expiry (%t)",
+		return take, false, oauth2.ErrServerError.WithDebugf("the exchange issued a token without deciding its session name (%t), principal (%t) and expiry (%t)",
 			name != "", session.Principal != "", !expires.IsZero())
 	}
 	fixed = p.reservations[name] == session.Principal
-	taken, err = p.store.BindSession(ctx, name, session.Principal, fixed, expires)
+	take, err = p.store.BindExchangeSession(ctx, name, session.Principal, session.Registrar, fixed, expires)
 	if err != nil {
+		var refused *oauthstore.HandoverRefusedError
+		if errors.As(err, &refused) {
+			slog.Warn("broker: the token exchange refused a declared session handover: the name's holder is not the one BROKER_SESSION_HANDOVERS declares",
+				"session", name, "declared_from", refused.From, "holder", refused.Holder, "to", session.Principal, "registrar", session.Registrar)
+		}
 		if errors.Is(err, oauthstore.ErrSessionHeld) {
-			return "", false, oauth2.ErrInvalidGrant.WithHintf("The session name '%s' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last %d days. Ask under a name of your own.",
+			return take, false, oauth2.ErrInvalidGrant.WithHintf("The session name '%s' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last %d days. Ask under a name of your own.",
 				name, int(oauthstore.SessionRetention/(24*time.Hour))).WithWrap(err).WithDebugError(err)
 		}
-		return "", false, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		return take, false, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
-	return taken, fixed, nil
+	return take, fixed, nil
 }
 
 // liveCredential holds the launcher credential a machine access token names
@@ -2004,10 +2012,12 @@ func expiryOf(token map[string]any) (time.Time, bool) {
 // carry a name their configuration or their person decides, and nothing of theirs is registered.
 //
 // It is the second, independent rule beside the claim on the session name: the claim refuses
-// another principal the name, an account paired with the holder's excepted
-// (oauthstore.Store.SetSessionPairs), and this refuses another pod of the same principal, which
-// the claim cannot tell apart because the name belongs to the account; a pod of a paired account
-// is held to it too. It runs here rather than inside decide because a refusal raised through the
+// another principal the name, an account pair or a declared handover excepted
+// (oauthstore.Store.SetSessionPairs, SetSessionHandovers), and this refuses another pod of the
+// same principal, which the claim cannot tell apart because the name belongs to the account.
+// A pod of a paired account or of a handover's target is held to it too. On admission it records
+// the proved registrar on session, which a declared handover must match. It runs here rather
+// than inside decide because a refusal raised through the
 // library's store hook arrives as invalid_request, and this one is invalid_grant: the subject
 // token is sound and it is the broker's state that refuses it, exactly as the claim refuses a
 // session name another principal holds and the caller may not take.
@@ -2088,10 +2098,11 @@ func (p *Provider) registeredPodSession(ctx context.Context, session *oauthstore
 	case err != nil:
 		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
-	if !registered {
+	if registered == "" {
 		return oauth2.ErrInvalidGrant.WithDescription(oauthwire.PodSessionNotRegistered+":").
 			WithHintf("No registration says this pod may write under the session name '%s'. A pod writes under a session name its deployment registered for it.", name)
 	}
+	session.Registrar = registered
 	return nil
 }
 

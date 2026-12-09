@@ -46,11 +46,19 @@ type Server struct {
 	// bound, the renew cadence, a drain's bound, a broker-call op's bound and the timer that
 	// answers it (brokerCall), and each connection's deadline (connDeadline). Nil is clock.Real,
 	// and production (cmd/cipher-helper) leaves it nil: a fake set there holds every one of those
-	// still until something moves it, the 5 s read deadline and the first confirming renew's bound
-	// among them, which then never end a stuck read or a broker that does not answer. A test hands
-	// it a clocktest.Fake and moves it rather than waiting a cadence out. The Broker's own timers
-	// take the clock the Broker is given.
+	// still until something moves it, the exchange bound (ExchangeBound) and the first confirming
+	// renew's bound among them, which then never end a stuck read or a broker that does not
+	// answer. A test hands it a clocktest.Fake and moves it rather than waiting a cadence out.
+	// The Broker's own timers take the clock the Broker is given.
 	Clock clock.Clock
+	// ExchangeBound replaces DefaultExchangeBound for each connection's exchange (see
+	// DefaultExchangeBound for what it covers); zero, which cmd/cipher-helper leaves it, means
+	// DefaultExchangeBound (5 s). A broker-call op's connection takes the deadline brokerCall
+	// sets once its request is read, whatever this field is. A wall-clock test rig sets it to
+	// the shared test give-up span before serving, so a client held between connect and write
+	// does not lose its call. A rig on a fake leaves it zero, since no stall of the host moves
+	// the fake.
+	ExchangeBound time.Duration
 	// calls counts the connections Serve accepted that may still owe a broker call's answer, and
 	// pending is the same count as a number, for the "connections" attribute of the line Serve
 	// logs while it waits on calls: each connection counts from its accept until its handler has
@@ -60,7 +68,7 @@ type Server struct {
 	// dormantGraceNS is DefaultDormantGrace unless SetDormantGrace names another: how long a
 	// named session's identity is kept for it to come back to before SweepDormant revokes it.
 	// Atomic, because a test sets it while the Server's own goroutines (retire, Recover's log
-	// line) read it — a plain field there is a data race, and `go test -race` caught it.
+	// line) read it; a plain field there would be a data race.
 	dormantGraceNS atomic.Int64
 	// drainBoundNS is DefaultDrainBound unless SetDrainBound names another: how long a drain
 	// holds before the helper ends it by itself (drain). Atomic for the reason dormantGraceNS is.
@@ -94,6 +102,13 @@ func (s *Server) clock() clock.Clock {
 	return s.Clock
 }
 
+func (s *Server) exchangeBound() time.Duration {
+	if s.ExchangeBound > 0 {
+		return s.ExchangeBound
+	}
+	return DefaultExchangeBound
+}
+
 // Serve accepts until ctx ends. Each connection carries one request.
 //
 // It returns only once every broker-call op it accepted has written its answer, so a helper that
@@ -104,8 +119,8 @@ func (s *Server) clock() clock.Clock {
 // an Add that moves a WaitGroup's count up from zero must come before the Wait it would hold, and
 // the handler gives the count back as soon as it has read a request that is not a broker call: no
 // other op holds the stop, whatever it waits on (a register's wait_seconds does not watch ctx). A
-// connection whose request is still being read holds it for at most that read's 5 s deadline, on
-// the server's clock (connDeadline).
+// connection whose request is still being read holds it for at most the Server's exchange bound
+// (ExchangeBound, DefaultExchangeBound's 5 s in a deployment), on the server's clock (connDeadline).
 //
 // It then waits for the revokes it fired off (awaitRevokes), the one piece of work that outlives
 // the answer it belongs to (retire). A helper whose process exits when Serve returns would
@@ -180,7 +195,7 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 	defer conn.Close()
 	deadline := &connDeadline{clock: s.clock(), conn: conn}
 	defer deadline.stop()
-	deadline.set(5 * time.Second)
+	deadline.set(s.exchangeBound())
 	line, err := bufio.NewReaderSize(conn, maxLine).ReadBytes('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return
@@ -212,7 +227,7 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 		// A new session keeps its pidfd; every other path closes it before returning.
 		wait := time.Duration(req.WaitSeconds) * time.Second
 		if wait > 0 {
-			deadline.set(wait + 5*time.Second)
+			deadline.set(wait + s.exchangeBound())
 		}
 		sessionID := ""
 		if req.SessionID != nil {
@@ -356,15 +371,14 @@ func (c *connDeadline) stop() {
 var brokerCallOps = map[string]func(cause string) Response{"login": loginUnknown, "enroll-session-key": enrollUnknown, "unenroll-session-key": unenrollUnknown}
 
 // brokerCallConnSpare is how long past brokerCall's timer (the bound plus DefaultBrokerCallSlack)
-// the connection of a broker-call op stays open: with the slack, the 5 s every op has for its read
-// and its write past the bound, so a late answer is still written before the connection's deadline
-// (connDeadline) ends it.
-const brokerCallConnSpare = 4 * time.Second
+// the connection of a broker-call op stays open, so that with the slack the connection outlives
+// the bound by DefaultExchangeBound and a late answer is still written before connDeadline ends it.
+const brokerCallConnSpare = DefaultExchangeBound - DefaultBrokerCallSlack
 
 // brokerCall runs call, the broker-call op named op, under the bound B (DefaultBrokerCallBound),
 // and answers by B + S, S the timer's slack (DefaultBrokerCallSlack), whatever the op is doing. It
-// sets the connection's deadline at B + S + brokerCallConnSpare, which is B + 5 s, the 5 s every
-// op has for its read and its write, so the connection stays open past the latest answer. call
+// sets the connection's deadline at B + S + brokerCallConnSpare, which is B + DefaultExchangeBound,
+// so the connection stays open past the latest answer. call
 // runs on a goroutine of its own, under ctx (Serve's) ended at B, and the answer is the first of
 // its result and a timer at B + S. The bound, the timer and the connection's deadline all run on
 // the server's clock (Clock, connDeadline), so a test moves its fake past them and the host's own
@@ -1866,11 +1880,10 @@ func (s *Server) watchExit(ctx context.Context, sess *Session) {
 // the moment its process goes, exactly as before, since nothing could claim it.
 //
 // Three minutes is well under the broker's own 15-minute lease, so a session that never comes
-// back has its enrollment ended here rather than left to lapse (dispatch://INFRA-1167).
+// back has its enrollment ended here rather than left to lapse.
 //
 // It belongs to the Server, not to a package variable, so a test can choose it without writing
-// a global that the Server's own goroutines read — which is a data race, and was one: `go test
-// -race` caught it in TestANamedSessionThatEndsIsKeptForTheGraceThenRevoked.
+// a global that the Server's own goroutines read, which would be a data race.
 const DefaultDormantGrace = 3 * time.Minute
 
 // SetDormantGrace chooses this Server's grace; zero restores DefaultDormantGrace. Safe to call

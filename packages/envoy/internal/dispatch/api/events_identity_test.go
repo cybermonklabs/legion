@@ -304,7 +304,7 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 	rig.database = database
 	rig.people = store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	rig.sessions = store.NewPgSessionStore(database.Pool)
-	if err := rig.people.SignIn(ctx, rig.email, signIn.RefreshToken); err != nil {
+	if err := rig.people.SignIn(ctx, rig.email, signIn.RefreshToken, signIn.Claims.Name); err != nil {
 		t.Fatalf("record the sign-in: %v", err)
 	}
 	if rig.generation, err = rig.sessions.EnsureSession(ctx, rig.email); err != nil {
