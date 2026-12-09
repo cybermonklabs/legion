@@ -1195,6 +1195,8 @@ describe("separatePod's literal shell inputs", () => {
   });
 
   const probe = "/usr/local/bin/kubectl run arithmetic-probe --image=example.invalid/image";
+  // A nested substitution whose case pattern leaves a `$((` body unbalanced to bash's count.
+  const unbalanced = "$(case x in x) :;; esac)";
 
   test.each([
     ["a spaced arithmetic shift before a pod start", `(( 1 << 2 ))\n${start}`, false],
@@ -1226,6 +1228,11 @@ describe("separatePod's literal shell inputs", () => {
     ["a redirected arithmetic command", `(( 1 << 2 )) >notes.md\n${start}\n2`, false],
     ["parenthesized arithmetic", `(( (1 << 2) + 1 ))\n${start}\n2`, false],
     ["an arithmetic expansion before a pod start", `echo $(( 1 << 2 ))\n${start}\n2`, false],
+    [
+      "a data here-document after an arithmetic expansion with a shift",
+      `echo $(( 1 << 2 ))\ncat <<'EOF'\n${probe}\nEOF`,
+      true,
+    ],
     [
       "a quoted close inside an arithmetic substitution",
       `(( $(printf '%s' ')') << 2 ))\n${start}\n2`,
@@ -1324,8 +1331,101 @@ describe("separatePod's literal shell inputs", () => {
       true,
     ],
     [
-      "valid arithmetic around a substitution and an agent_secrets_start operand",
-      "echo $(( $(date +%s) - agent_secrets_start ))",
+      "a pod start whose name is joined from quotes in an unbalanced arithmetic body",
+      `echo $(( ${unbalanced} ; ${probe.replace("kubectl", 'kube"ctl"')} ))`,
+      false,
+    ],
+    [
+      "a pod start whose name holds an escaped letter in an unbalanced arithmetic body",
+      `echo $(( ${unbalanced} ; ${probe.replace("kubectl", "k\\ubectl")} ))`,
+      false,
+    ],
+    [
+      "a pod start after then in an unbalanced arithmetic body",
+      `echo $(( ${unbalanced} ; if :; then ${probe}; fi ))`,
+      false,
+    ],
+    [
+      "a pod start after do in an unbalanced arithmetic body",
+      `echo $(( ${unbalanced} ; for i in 1; do ${probe}; done ))`,
+      false,
+    ],
+    [
+      "a pod start after else in an unbalanced arithmetic body",
+      `echo $(( ${unbalanced} ; if false; then :; else ${probe}; fi ))`,
+      false,
+    ],
+    [
+      "a pod start in a brace group in an unbalanced arithmetic body",
+      `echo $(( ${unbalanced} ; { ${probe}; } ))`,
+      false,
+    ],
+    [
+      "a pod start after ! in an unbalanced arithmetic body",
+      `echo $(( ${unbalanced} ; ! ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after a leading redirection in an unbalanced arithmetic body",
+      `echo $(( ${unbalanced} ; >/dev/null ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start whose verb follows a backslash-newline in an unbalanced arithmetic body",
+      `echo $(( ${unbalanced} ; ${probe.replace(" run ", " \\\nrun ")} ))`,
+      false,
+    ],
+    [
+      "a pod start after a case pattern with its optional parenthesis in arithmetic",
+      `echo $(( $(case x in (x) :;; esac) ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after a case pattern list with its optional parenthesis in arithmetic",
+      `echo $(( $(case x in (a|x) :;; esac) ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start after a case pattern in arithmetic in a parameter arm",
+      `echo \${x:-$(( $(case x in (x) :;; esac) ; ${probe} ))}`,
+      false,
+    ],
+    [
+      "a pod start after a comment that hides a parenthesis in an unbalanced arithmetic body",
+      `echo $(( ${unbalanced} # (\n) ; ${probe} ))`,
+      false,
+    ],
+    [
+      "a pod start before a comment that hides a parenthesis in an arithmetic body",
+      `echo $(( ${probe} # (\n) ))`,
+      false,
+    ],
+    [
+      "a pod start in a here-document of a substitution in an arithmetic body",
+      `echo $(( $(true <<'X'\n)\n${probe}\nX\n) ))`,
+      true,
+    ],
+    [
+      "a pod start in a here-document of an unbalanced arithmetic body",
+      `echo $(( ${unbalanced} ; cat <<'X'\n${probe}\nX\n))`,
+      true,
+    ],
+    [
+      "a pod start in a double-quoted word of an unbalanced arithmetic body",
+      `echo $(( ${unbalanced} ; echo "x; ${probe}" ))`,
+      true,
+    ],
+    [
+      "a pod start after a double-quoted paren and a here-document line in arithmetic",
+      `echo $(( "$(echo "(")" ; $(cat <<'X'\n)\nX\n) ; ${probe} ))`,
+      false,
+    ],
+    // Bash takes this body as arithmetic, since its count balances and it holds no comment, `case`
+    // or backtick: the pod start's words are operands, and nothing runs but date. A command
+    // reading of the body would find the pod start.
+    [
+      "a pod start spelled as operands of balanced arithmetic around a substitution",
+      `echo $(( $(date +%s) -\n${probe} ))`,
       true,
     ],
     [
@@ -1343,8 +1443,10 @@ describe("separatePod's literal shell inputs", () => {
       `echo $(( $(echo \\)) ; ${probe} ))`,
       true,
     ],
+    // Bash rejects this body as an arithmetic syntax error and runs nothing. The scan reads it as
+    // commands too and finds the pod start: a known false failure.
     [
-      "a pod start after a quote the plain count never closes, which a substitution runs",
+      "a pod start in a body that bash rejects as arithmetic, after a commented quote",
       `echo $(( $(true # ')\n) ; ${probe} ))`,
       false,
     ],
@@ -1361,17 +1463,6 @@ describe("separatePod's literal shell inputs", () => {
     [
       "a pod start after forty nested arithmetic expansions around a substitution",
       `echo ${"$(( ".repeat(40)}$(echo 1)${" ))".repeat(40)}\n${probe}`,
-      false,
-    ],
-    // bun's per-test timeout (5 s) bounds the scan time of these two rows: each line is read once.
-    [
-      "a pod start after forty repeated arithmetic lines with a substitution and a comment sign",
-      `${"echo $(( $(true) #))\n".repeat(40)}${probe}`,
-      false,
-    ],
-    [
-      "a pod start after twenty repeated unbalanced arithmetic lines with a comment sign",
-      `${"echo $(( $(case x in x) :;; esac) #))\n".repeat(20)}${probe}`,
       false,
     ],
     ["an EOF-terminated quoted data here-document", `cat <<'EOF'\n${start}`, true],
@@ -1406,6 +1497,48 @@ describe("separatePod's literal shell inputs", () => {
     }
   );
 
+  // Each row bounds its own scans: the runner's per-test guard is 5 s under a plain `bun test` and
+  // 300 s under `bun run test` (test-timeout-preload.ts), so the assertion below is the bound. The
+  // scanner reads each line and each nested body here as commands at most once; a scanner that
+  // read each nested body again inside every reading of an outer body would take time exponential
+  // in the nesting depth.
+  test.each([
+    [
+      "a pod start after forty repeated arithmetic lines with a substitution and a comment sign",
+      `${"echo $(( $(true) #))\n".repeat(40)}${probe}`,
+    ],
+    [
+      "a pod start after forty repeated unbalanced arithmetic lines with a comment sign",
+      `${`echo $(( ${unbalanced} #))\n`.repeat(40)}${probe}`,
+    ],
+    [
+      "a pod start after forty repeated arithmetic lines with a comment that hides a parenthesis",
+      `${"echo $(( : # (\n) ))\n".repeat(40)}${probe}`,
+    ],
+    [
+      "a pod start in the innermost of sixteen nested unbalanced arithmetic bodies",
+      `echo ${`$(( ${unbalanced} ; `.repeat(16)}${probe}${" ))".repeat(16)}`,
+    ],
+    [
+      "a pod start in the innermost of forty nested unbalanced arithmetic bodies",
+      `echo ${`$(( ${unbalanced} ; `.repeat(40)}${probe}${" ))".repeat(40)}`,
+    ],
+    [
+      "a pod start in the innermost of sixteen nested arithmetic bodies with a comment",
+      `echo ${"$(( ".repeat(16)}${probe}${" # (\n) ))".repeat(16)}`,
+    ],
+    [
+      "a pod start in the innermost of forty nested arithmetic bodies with a comment",
+      `echo ${"$(( ".repeat(40)}${probe}${" # (\n) ))".repeat(40)}`,
+    ],
+  ] as const)("finds the pod start, each scan in under five seconds: %s", (_name, command) => {
+    for (const service of [false, true]) {
+      const started = performance.now();
+      expectNoPod(command, false, service);
+      expect(performance.now() - started).toBeLessThan(5_000);
+    }
+  });
+
   test("keeps EOF-terminated here-document data out of credential invocations", () => {
     expect([...scanCredentialInvocations("cat <<EOF\nagent-secrets whoami")]).toEqual([]);
   });
@@ -1417,11 +1550,16 @@ describe("separatePod's literal shell inputs", () => {
 
   test("finds a credential invocation that an arithmetic expansion runs as a command substitution", () => {
     const command = "echo $((agent-secrets whoami; $(case x in x) echo 1;; esac) ))\nlater";
-    // The flat reader reports the unbalanced body, so the description carries the body's redacted
-    // words; exactly one invocation is found, and it is a prefixed one.
-    const verdicts = [...scanCredentialInvocations(command)];
-    expect(verdicts).toHaveLength(1);
-    expect(verdicts[0]?.description).toMatch(/^agent-secrets whoami .*\(prefixed invocation\)$/);
+    // The body's command reading runs the invocation as the first command of a substitution, where
+    // no pod row can pair with it: exactly one invocation is found, and it is no own one.
+    expect([...scanCredentialInvocations(command)]).toEqual([
+      { own: false, description: "agent-secrets whoami" },
+    ]);
+  });
+
+  test("keeps here-document data in an unbalanced arithmetic body quiet", () => {
+    const command = `echo $(( ${unbalanced} ; cat <<'X'\nagent-secrets whoami\nX\n))`;
+    expect([...scanCredentialInvocations(command)]).toEqual([]);
   });
 
   test.each([
