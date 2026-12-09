@@ -1,7 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
-# The rows whose bound is on time, which the envoy-go-alone job runs on a runner nothing else loads.
+# The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
 # keep
 ALONE = [
     "TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown",
@@ -10,7 +10,7 @@ ALONE = [
     "TestIdentity",
 ]
 
-# The store-form rows whose passes the envoy-go-skips job counts on each backend (backend-count.sh).
+# The store-form rows whose passes envoy-go's skips unit counts on each backend (backend-count.sh).
 # keep
 BACKEND_COUNT = [
     "TestEverySecretFormNamesTheSourceItUses",
@@ -380,7 +380,7 @@ go_test(
         "//packages/envoy/internal/cipher/api:all_files",  # keep
     ],
     embed = [":cipher_lib"],
-    # Its tests run the host go, with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -428,6 +428,7 @@ go_test(
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/tlsalert/tlsalerttest",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",

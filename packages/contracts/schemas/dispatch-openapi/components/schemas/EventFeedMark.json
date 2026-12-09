@@ -1,0 +1,50 @@
+{
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "artifact_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "issue_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "payload": {
+      "$ref": "#/components/schemas/EventFeedMarkPayload"
+    },
+    "project": {
+      "type": "string"
+    },
+    "seq": {
+      "type": "integer"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "issue_key",
+    "artifact_id",
+    "project",
+    "seq",
+    "type",
+    "actor",
+    "created_at"
+  ],
+  "type": "object"
+}

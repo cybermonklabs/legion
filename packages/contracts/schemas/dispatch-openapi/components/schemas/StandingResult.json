@@ -1,0 +1,68 @@
+{
+  "properties": {
+    "check_artifact_id": {
+      "type": "string"
+    },
+    "check_block_id": {
+      "type": "string"
+    },
+    "check_issue_key": {
+      "type": "string"
+    },
+    "check_sha256": {
+      "type": "string"
+    },
+    "check_version": {
+      "type": "integer"
+    },
+    "check_words_moved": {
+      "type": "boolean"
+    },
+    "commit_sha": {
+      "type": "string"
+    },
+    "commit_stands": {
+      "$ref": "#/components/schemas/ResultCommitStands"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "event_seq": {
+      "type": "integer"
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "not_counted": {
+      "type": "string"
+    },
+    "retracted": {
+      "$ref": "#/components/schemas/CheckResultRetracted"
+    },
+    "standing_only": {
+      "const": true,
+      "type": "boolean"
+    },
+    "verdict": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "issue_key",
+    "check_issue_key",
+    "check_artifact_id",
+    "check_block_id",
+    "check_version",
+    "check_sha256",
+    "commit_sha",
+    "verdict",
+    "created_at",
+    "standing_only"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,77 @@
+{
+  "properties": {
+    "approval": {
+      "$ref": "#/components/schemas/ArtifactApprovalWithTrees"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kind": {
+      "enum": [
+        "doc"
+      ],
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "primary": {
+      "type": "boolean"
+    },
+    "project": {
+      "type": "string"
+    },
+    "ref_key": {
+      "type": "string"
+    },
+    "role": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "slug": {
+      "type": "string"
+    },
+    "version_count": {
+      "type": "integer"
+    },
+    "versions": {
+      "items": {
+        "$ref": "#/components/schemas/VersionBrief"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "issue_key",
+    "project",
+    "session_id",
+    "ref_key",
+    "slug",
+    "name",
+    "kind",
+    "primary",
+    "created_at",
+    "versions",
+    "version_count"
+  ],
+  "type": "object"
+}

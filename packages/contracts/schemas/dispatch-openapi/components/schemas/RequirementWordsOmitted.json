@@ -1,0 +1,48 @@
+{
+  "properties": {
+    "block_id": {
+      "type": "string"
+    },
+    "checks": {
+      "type": "integer"
+    },
+    "gaps": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "plan_tasks": {
+      "type": "integer"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "live",
+        "gone",
+        "proposed",
+        "settled",
+        "overtaken"
+      ],
+      "type": "string"
+    },
+    "words_omitted": {
+      "const": true,
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "block_id",
+    "ref",
+    "checks",
+    "plan_tasks",
+    "gaps",
+    "words_omitted"
+  ],
+  "type": "object"
+}

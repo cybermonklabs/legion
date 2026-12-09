@@ -1,0 +1,10 @@
+{
+  "anyOf": [
+    {
+      "$ref": "#/components/schemas/CommentWithTrees"
+    },
+    {
+      "$ref": "#/components/schemas/CommentHead"
+    }
+  ]
+}
