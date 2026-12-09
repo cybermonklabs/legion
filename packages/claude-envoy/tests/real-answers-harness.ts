@@ -91,7 +91,8 @@ export function recordedReferenceScenario(session: string): RecordedReferenceSce
     }
     return item
   }
-  const direct = named("a direct message")
+  // The case names are those `TestSessionAnswersMarksTheMessagesTargetedAtTheSession` writes.
+  const direct = named("a direct Send")
   const issue = named("a message on the routed issue sent to the session")
   const cardIssue = issue.owner?.issue?.key
   if (cardIssue === undefined) throw new Error("recorded issue-message fixture has no issue owner")
