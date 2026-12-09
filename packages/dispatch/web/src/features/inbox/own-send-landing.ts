@@ -171,7 +171,10 @@ function askOfRow(id: string): string {
  *  threads read again, and the ask is absent or closed, or the reply's returned comment ID is in
  *  its thread. A frame before the write's answer already counts. A missing or refused read also
  *  ends the wait, which `holdReadThrough` bounds. A composer's Send on a thread is kept through
- *  the threads read alone. */
+ *  the threads read alone. The rows of both stay kept after that read settles, as a Decline's or
+ *  a pane-head review's row does from its write's answer (`markOtherAnswer`), until the list
+ *  draws the newest read (`readsAdopted`) or `afterSelection` drops the row's mark in `sentHere`
+ *  once the mark keeps its Send no longer (`keepsSend`). */
 export function useInboxOwnSend({
   inInbox,
   presented,

@@ -2719,7 +2719,7 @@ interface FirstScreenLoad {
 async function onFirstScreenOfLoad<T>(
   key: string,
   route: string,
-  ready: (queryClient: QueryClient) => Promise<T>,
+  ready: () => Promise<T>,
   timed: (loaded: T, load: FirstScreenLoad) => Promise<void>
 ): Promise<void> {
   // A static import would share the page-lifetime observer across rows.
@@ -2733,7 +2733,7 @@ async function onFirstScreenOfLoad<T>(
   const originalURL = location.href;
   const { queryClient, unmount } = renderInbox(route, { main: true });
   try {
-    const loaded = await ready(queryClient);
+    const loaded = await ready();
     // The held clock starts at 0, so the watcher's bound counts no real time.
     await onFakeClock(async () => {
       try {
