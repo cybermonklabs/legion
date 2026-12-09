@@ -535,10 +535,13 @@ func (r *admissionSignalsLive) endByPerson(issue scratchIssue) {
 	}
 }
 
+// launchChanged says whether the daemon's latest launch of c's claim carries a boot token c's pane
+// does not: a launch since the pane last came up (attach).
 func (r *admissionSignalsLive) launchChanged(c *stepClaimant) bool {
-	for _, call := range r.rt.Calls() {
-		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == c.token && call.Spec.BootToken != c.bootToken {
-			return true
+	calls := r.rt.Calls()
+	for i := len(calls) - 1; i >= 0; i-- {
+		if call := calls[i]; (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == c.token {
+			return call.Spec.BootToken != c.bootToken
 		}
 	}
 	return false
@@ -597,11 +600,52 @@ func (r *admissionSignalsLive) resumeReleased(c *stepClaimant) {
 		if code != http.StatusOK && code != http.StatusAccepted {
 			r.t.Fatalf("resume released claim: %d %s", code, body)
 		}
-		admissionWait(r.t, "a new runtime launch for "+string(c.token), func() bool { return r.launchChanged(c) })
+		admissionWait(r.t, "a new runtime launch for "+string(c.token), func() bool {
+			r.panesComeUp(c.issue, c.token)
+			return r.launchChanged(c)
+		})
 	}
 	if r.launchChanged(c) {
 		c.attach(lastLaunch(r.t, r.rt, c.token))
 	}
+}
+
+// panesComeUp is each pane of issue the rig holds, but except's, coming up on the daemon's own
+// relaunch of it, as the process a real issue pod starts registers at once. The daemon resumes a
+// role an idle release suspended by rule once it owes that role a delivery, as an implementer's
+// completion owes its architect a notice, and the pod starts no other role until the one it
+// started last has loaded (supervise's pod-start gate: podLoadSettle after its registration,
+// podLoadBound without one). So every wait for a launch in the pod brings such panes up, whichever
+// role the pod starts first.
+func (r *admissionSignalsLive) panesComeUp(issue string, except claim.Token) {
+	r.t.Helper()
+	for token, c := range r.claims {
+		if c.issue == issue && token != except && r.launchChanged(c) {
+			c.attach(lastLaunch(r.t, r.rt, token))
+		}
+	}
+}
+
+// launchedBeside waits for the daemon's launch of role's claim on the walk's issue while the
+// issue's other panes come up (panesComeUp).
+func (r *admissionSignalsLive) launchedBeside(role claim.Role) {
+	r.t.Helper()
+	token := r.tokenOf(r.key, role)
+	admissionWait(r.t, "the daemon's launch of "+string(token), func() bool {
+		r.panesComeUp(r.key, token)
+		return slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
+			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token
+		})
+	})
+}
+
+// cameBack waits until c's pane is up on the daemon's own latest launch of it (panesComeUp).
+func (r *admissionSignalsLive) cameBack(c *stepClaimant) {
+	r.t.Helper()
+	admissionWait(r.t, "the daemon's own relaunch of "+string(c.token)+" up", func() bool {
+		r.panesComeUp(c.issue, "")
+		return !r.launchChanged(c) && supervise.SaidReady(supervise.ClaimState(r.d.claim(c.token).State))
+	})
 }
 
 func (r *admissionSignalsLive) assertHeld(keys ...string) {
@@ -766,14 +810,17 @@ func (r *admissionSignalsLive) continuedTransition() {
 	r.keepsPermit(r.returning.Key, r.returnPermit)
 	r.github.open(claim.IssueBranch(r.returning.Key), r.number)
 	r.finish(imp, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
+	r.launchedBeside(claim.RoleTester)
 	tester := r.takeTask(claim.RoleTester)
 	r.finish(tester, "test", testCompletion, phase.Reviewing)
+	r.launchedBeside(claim.RoleReviewer)
 	reviewer := r.takeTask(claim.RoleReviewer)
 	reviewer.endTurn()
 	r.approve(reviewer, r.number)
 	r.waitPhase(phase.Accepting)
-	// The architect's claim was idle-released too; wake its real session before its API act.
-	r.resumeReleased(r.architectClaim)
+	// The idle release suspended the architect too, and the implementer's completion owed it a
+	// notice, so the daemon resumed it by rule; its API act waits for its pane on that launch.
+	r.cameBack(r.architectClaim)
 	code, body := r.d.request(http.MethodPost, "/legion/v1/phase/backward", api.PhaseBackwardRequest{GrantID: r.architectClaim.grant(), Issue: r.returning.Key, To: phase.Implementing, Reason: "Acceptance requires a second invariant."}, false)
 	if code != http.StatusOK {
 		r.t.Fatalf("send-back: %d %s", code, body)
