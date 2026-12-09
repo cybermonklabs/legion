@@ -3,6 +3,7 @@
  * preserves native insertText undo and focus. */
 import { fromMarkdown } from "mdast-util-from-markdown";
 import {
+  type GfmItem,
   gfmItems,
   type MarkdownNode,
   markdownItems,
@@ -458,9 +459,11 @@ for (const box of [...boxes, "issue page composer"] as const) {
       // blank line parts the line from the list.
       await continueList(empty, lifted);
       await continueList(lifted, ended);
-      // The words typed there are a paragraph after the list, which keeps its three items.
+      // The words written there are a paragraph after the list, which keeps its three items. React
+      // writes a controlled box's defaultValue on each change, which ends the browser's run of
+      // typing, so each typed character would be an undo step of its own: one insertText is one.
       const four = `${ended}Four`;
-      await field.pressSequentially("Four");
+      await page.keyboard.insertText("Four");
       await expect(field).toHaveValue(four);
       const items = [
         ["One", null, 1, list.box],
@@ -470,7 +473,7 @@ for (const box of [...boxes, "issue page composer"] as const) {
       expect(gfmItems(three)).toEqual(items);
       expect(gfmItems(four)).toEqual(items);
       expect(markdownBlocks(four)).toEqual(["list", "Four"]);
-      // Each key is an undo step of its own, after the typing and before the step of the key that
+      // Each key is an undo step of its own, after the words and before the step of the key that
       // made the empty item.
       for (const step of [ended, lifted, empty, three]) {
         await field.press("ControlOrMeta+z");
@@ -667,7 +670,7 @@ test("comment: the newline key on the empty last task of a sublist moves it out 
   await page.keyboard.press("Enter");
   await page.keyboard.type("Zed");
   // The document stores the edit a moment after the keys, and GFM then reads an item Zed.
-  let editorItems = gfmItems(await stored());
+  let editorItems: readonly GfmItem[] = [];
   await expect
     .poll(async () => {
       editorItems = gfmItems(await stored());
@@ -1333,9 +1336,9 @@ for (const { before, last, word } of [
 }
 
 // SLOW(>=2s): Opens a real spec and a real comment, presses Enter at the end of a checked task's
-// words in each one, types the new item's words, and compares the items GFM reads in the box's
+// words in each one, writes the new item's words, and compares the items GFM reads in the box's
 // text and in the Markdown the document stores. The editor's Enter starts an unchecked task, as
-// the box's newline key does; the box keeps the focus, one undo takes back the typing, and one
+// the box's newline key does; the box keeps the focus, one undo takes back the words, and one
 // more takes back the key.
 test("comment: Enter at the end of a checked task's words starts an unchecked task, as the editor does", async ({
   page,
@@ -1359,7 +1362,7 @@ test("comment: Enter at the end of a checked task's words starts an unchecked ta
   await page.keyboard.press("Enter");
   await page.keyboard.type("Zed");
   // The document stores the edit a moment after the keys, and GFM then reads an item Zed.
-  let editorItems = gfmItems(await stored());
+  let editorItems: readonly GfmItem[] = [];
   await expect
     .poll(async () => {
       editorItems = gfmItems(await stored());
@@ -1378,7 +1381,9 @@ test("comment: Enter at the end of a checked task's words starts an unchecked ta
   await field.press("Enter");
   const split = "- [x] One\n- [ ] \n- [ ] Two";
   await expect(field).toHaveValue(split);
-  await field.pressSequentially("Zed");
+  // One insertText is one undo step, where React's write of the box's defaultValue would make
+  // each typed character a step of its own.
+  await page.keyboard.insertText("Zed");
   await expect(field).toHaveValue("- [x] One\n- [ ] Zed\n- [ ] Two");
   expect(gfmItems(await field.inputValue())).toEqual(editorItems);
   await expect(field).toBeFocused();
