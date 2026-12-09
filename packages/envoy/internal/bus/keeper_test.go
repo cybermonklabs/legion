@@ -498,9 +498,10 @@ func TestTheKeeperKeepsAnOperatorsRaiseOfTheByteLimitAndRaisesALowerOne(t *testi
 // for a feature it has not configured, is skipped: the keeper creates nothing, updates nothing and
 // logs nothing about it. The keeper keeps its period on a fake clock of its own (keptOnFake), which
 // the row moves to each period it arms (awaitKeptBy, heldFor).
-// The missing-bucket create and update count is read from synchronous subscriptions only after the
-// same watcher connection receives a marker the keeper's connection sends after its passes.
-// Every request those passes send is therefore in the count.
+// The missing-bucket watch is on the keeper's own connection, made and flushed before the row moves
+// its fake clock for the first pass, so no route stands between the requests and the watch. The
+// count is read only after a marker sent on that connection after the passes reaches the watch,
+// after every request those passes sent.
 func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
@@ -508,8 +509,8 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 	const listed, unlisted, missing = "envoy_keeper_listed", "envoy_keeper_unlisted", "envoy_keeper_missing"
 	const marker = "envoy.keeper.test.marker"
 
-	watcher := testnats.Connect(t, cluster.URL())
-	t.Cleanup(watcher.Close)
+	client := startOnCluster(t, cluster, WithReplicas(3), WithKeptBuckets(listed, missing), keptOnFake(), WithLogger(logs.logger))
+	watcher := client.Connection()
 	var missingRequests [2]*nats.Subscription
 	for i, subject := range []string{"$JS.API.STREAM.UPDATE.KV_" + missing, "$JS.API.STREAM.CREATE.KV_" + missing} {
 		sub, err := watcher.SubscribeSync(subject)
@@ -537,7 +538,6 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 		return total
 	}
 
-	client := startOnCluster(t, cluster, WithReplicas(3), WithKeptBuckets(listed, missing), keptOnFake(), WithLogger(logs.logger))
 	// Each lowering is read back (testnats.UpdateStream): a replica change on a loaded cluster may
 	// be answered after jetStreamWait, or never.
 	before := map[string]nats.StreamConfig{}
@@ -562,9 +562,9 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 	if read := answeredRead(t, js, "KV_"+missing); !errors.Is(read.err, nats.ErrStreamNotFound) {
 		t.Fatalf("read KV_%s = %v, want it still missing", missing, read)
 	}
-	// The watch's connection reads what the server sends it in order, and the server relays the
-	// messages of the keeper's connection in the order it sent them, so the marker reaches the
-	// watch after every create or update those passes sent.
+	// The watch was flushed on the keeper's connection before its first fake-clock pass, so no
+	// route carries its requests to the watch. A marker sent on that connection after the passes
+	// reaches the watch after every create or update those passes sent.
 	if err := client.Connection().Publish(marker, nil); err != nil {
 		t.Fatalf("send the marker: %v", err)
 	}
@@ -599,12 +599,12 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 
 // The keeper of a program with the default settings, one copy and no byte limit, on a stream that
 // has an id, sends no stream update over several passes, whatever the stream's copies and limit:
-// it never lowers either, and raises no bucket it names, at one copy as well. The update count is
-// read from the API subject itself, after the passes have ended (keeperPasses, which moves the
-// keeper's fake keep clock to each period it arms) and a marker the keeper's own connection sends
-// after them has reached the watch, so every update those passes sent is in the count. The keeper
-// of the start that raised the stream keeps its period on a fake clock nothing moves, so it runs
-// no pass and sends nothing the count could take for the default program's.
+// it never lowers either, and raises no bucket it names, at one copy as well. The watch is on the
+// keeper's own connection, made and flushed before keeperPasses moves its fake clock for the first
+// pass, so no route stands between its requests and the watch. The count is read after a marker
+// sent on that connection after the passes reaches the watch, after every update those passes
+// sent. The keeper of the start that raised the stream keeps its period on a fake clock nothing
+// moves, so it runs no pass and sends nothing the count could take for the default program's.
 func TestAKeeperWithTheDefaultSettingsSendsNoUpdate(t *testing.T) {
 	t.Parallel()
 	const marker = "envoy.keeper.test.marker"
@@ -612,8 +612,8 @@ func TestAKeeperWithTheDefaultSettingsSendsNoUpdate(t *testing.T) {
 	startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), keptOnFake())
 	testnats.AwaitSettledStream(t, js, Stream)
 
-	watcher := testnats.Connect(t, cluster.URL())
-	t.Cleanup(watcher.Close)
+	client := startOnCluster(t, cluster, WithKeptBuckets("envoy_keeper_default"), keptOnFake())
+	watcher := client.Connection()
 	updates, err := watcher.SubscribeSync("$JS.API.STREAM.UPDATE.>")
 	if err != nil {
 		t.Fatalf("watch stream updates: %v", err)
@@ -633,14 +633,13 @@ func TestAKeeperWithTheDefaultSettingsSendsNoUpdate(t *testing.T) {
 		return n
 	}
 
-	client := startOnCluster(t, cluster, WithKeptBuckets("envoy_keeper_default"), keptOnFake())
 	if _, err := EnsureKeyValue(t.Context(), client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: "envoy_keeper_default", Storage: nats.FileStorage}); err != nil {
 		t.Fatalf("open a bucket at the default copies: %v", err)
 	}
 	keeperPasses(t, []*Client{client}, 6)
-	// The watch's connection reads what the server sends it in order, and the server relays the
-	// messages of the keeper's connection in the order it sent them, so the marker reaches the
-	// watch after every update those passes sent.
+	// The watch was flushed on the keeper's connection before its first fake-clock pass, so no
+	// route carries its requests to the watch. A marker sent on that connection after the passes
+	// reaches the watch after every update those passes sent.
 	if err := client.Connection().Publish(marker, nil); err != nil {
 		t.Fatalf("send the marker: %v", err)
 	}
@@ -654,7 +653,7 @@ func TestAKeeperWithTheDefaultSettingsSendsNoUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}
-	testnats.UpdateStream(t, js, info.Config)
+	testnats.UpdateStream(t, client.JS(), info.Config)
 	testwait.Until(t, "the watch to see the update sent to the stream", func() (int, bool) {
 		n := sent()
 		return n, n > 0
