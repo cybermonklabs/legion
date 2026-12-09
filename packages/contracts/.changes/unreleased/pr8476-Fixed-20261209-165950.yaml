@@ -6,4 +6,4 @@ body: |-
   the line marks each run too.
 time: 2026-12-09T16:59:50Z
 custom:
-  Issue: result-line-drop-mark
+  Issue: pr8476
