@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/schemas/dispatch-openapi-v2.json newTourContract (the path built runtime-relative ../../../../.., then opened: the committed /api/v2 document the route tour's contract subtest holds every answer to)
-
 // routes_v2_tour_test.go is the route tour of dispatch://INFRA-4071: one step per /api/v2 route
 // the rules of /api/v2 bind - every route but the rows of the INFRA-979 tree and the test hooks -
 // each a request the route answers with a status the step names, on a server of its own
@@ -36,7 +34,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -341,11 +338,12 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("replays", func(t *testing.T) {
 		for _, step := range steps {
-			if step.Method == http.MethodGet {
+			route := tour.stepRoute(t, step)
+			// A route that does not accept an Idempotency-Key has no replay to check.
+			if !keyedMethod(route) {
 				continue
 			}
 			t.Run(step.name(), func(t *testing.T) {
-				route := tour.stepRoute(t, step)
 				request := step.Setup(t, tour)
 				key := uuid.NewString()
 				first := tour.send(t, route, request, key)
@@ -757,12 +755,7 @@ func newTourContract(t *testing.T) *tourContract {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.Open(location)
-	if err != nil {
-		t.Fatalf("open the committed /api/v2 document: %v", err)
-	}
-	defer file.Close()
-	read, err := jsonschema.UnmarshalJSON(file)
+	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(committedOpenAPIOf(t, apiV2)))
 	if err != nil {
 		t.Fatalf("read the committed /api/v2 document: %v", err)
 	}

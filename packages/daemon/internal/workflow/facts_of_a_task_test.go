@@ -120,8 +120,13 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
 			},
-			fact: func(*testing.T, *pgxpool.Pool, *Engine) intake.Fact {
-				return failedClaim("LEGION-208", claim.RoleReviewer)
+			// b's reviewer step runs on the claim of its agent, reviewer-2 (record.PlanStep.RunsAsAgent),
+			// and only the failure of the claim that runs the step holds it (Engine.claimFailed's
+			// claimWorks), so the failure names that claim.
+			fact: func(t *testing.T, _ *pgxpool.Pool, _ *Engine) intake.Fact {
+				failed := failedClaim("LEGION-208", claim.RoleReviewer)
+				failed.Claim = agentClaim(t, "LEGION-208", "reviewer-2")
+				return failed
 			}, state: record.TaskHeld, place: stepPlace(2)},
 		{name: "the operator's restart of a claim", at: phase.Implementing, a: aTesting, b: bImplementing,
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
