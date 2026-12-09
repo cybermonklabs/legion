@@ -102,22 +102,30 @@ interface FocusSight {
   whole: boolean;
 }
 
+/** Where an element stands as a place is kept by it, in viewport pixels (`placeRect`). */
+export type PlaceRect = Pick<DOMRect, "bottom" | "height" | "top">;
+
 /** The space `element` takes in its list, in pixels: from its own top to the top of the element
- *  after it, the gap between them included, else to its own bottom. What a row a press of the
- *  reader's takes away frees for the rows after it (`ViewportAnchor`'s `leaving`), and what a row
- *  such a press brings in takes from them (`arriving`). */
-function spaceTaken(element: Element): number {
-  const box = element.getBoundingClientRect();
+ *  after it, the gap between them included, else to its own bottom, each measured as a place is
+ *  (`placeOf`). What a row a press of the reader's takes away frees for the rows after it
+ *  (`ViewportAnchor`'s `leaving`), and what a row such a press brings in takes from them
+ *  (`arriving`). */
+function spaceTaken(element: Element, placeOf: (element: Element) => PlaceRect): number {
+  const box = placeOf(element);
   const after = element.nextElementSibling;
-  return (after === null ? box.bottom : after.getBoundingClientRect().top) - box.top;
+  return (after === null ? box.bottom : placeOf(after).top) - box.top;
 }
 
 /** `element`, right before or right after a row leaving, with the space it takes (`Beside`); null
  *  where there is no such element or it is a row itself (`selector`). */
-function beside(element: Element | null, selector: string): Beside | null {
+function beside(
+  element: Element | null,
+  selector: string,
+  placeOf: (element: Element) => PlaceRect
+): Beside | null {
   return element === null || element.matches(selector)
     ? null
-    : { by: spaceTaken(element), element };
+    : { by: spaceTaken(element, placeOf), element };
 }
 
 /** How far `side` lets the current row move up now the commit is in: its `by` where it went with
@@ -172,6 +180,9 @@ export interface ViewportAnchorProps {
    *  A windowed host can record its mounted rows' current sizes before the move removes them.
    *  The callback must not scroll or change the rows. */
   beforeCorrection?: () => void;
+  /** Runs immediately after this anchor moves and marks the scroll. The host can observe the
+   *  actual corrected offset, including any clamp shortfall, but must not scroll or change rows. */
+  afterCorrection?: () => void;
   /** When false at commit time, the commit is left to shift the view (the Conversation while it
    *  follows the latest turn). Defaults to always compensating. */
   enabled?: () => boolean;
@@ -217,6 +228,19 @@ export interface ViewportAnchorProps {
    *  handed the focus to far down a long turn, and the browser's move of the box for its own node
    *  took that control out of the view. */
   ownsScrollAnchoring?: boolean;
+  /** Where `element` stands in the rows' layout, in viewport pixels: what every place this anchor
+   *  keeps is recorded and put back by. That is the kept row and the element kept in it, which
+   *  row is in view to keep (`rowToKeep`), the row a commit holds and the row that stands in for
+   *  it, the space the rows a press takes away or brings in free or take (`spaceTaken`), and the
+   *  control row a press was made in (`pressedRow`). A host whose rows are painted away from
+   *  where they are laid out, as the Issues list translates the rows a drag carries and moves
+   *  aside (`sortableRowPlace`), measures them here without that translation: a translation then
+   *  moves no place and scrolls nothing, while a change of the layout around the place, a row
+   *  that grows or the reorder a drop commits, is made up for as any other is. What the reader
+   *  sees is measured as painted whatever the host gives: the bounds of the view, the row under
+   *  the pointer or at the view's middle, and the focus's sight. Defaults to the element's
+   *  bounding rectangle. */
+  placeRect?: (element: Element) => PlaceRect;
   /** Receives the rendered root element, for a host that also queries the rows itself. */
   rootRef?: RefObject<HTMLElement | null>;
   /** The element the rows scroll in, when they scroll in one rather than the document (the
@@ -561,6 +585,14 @@ export function claimBox(box: Element, end: () => void): () => void {
  * The document scrolls them unless the host names a `scroller`, in which case that element's
  * `scrollTop` is both what is read and what is moved, and the window's scroll is left alone.
  *
+ * Every place is recorded and put back in one measure, the host's (`placeRect`): the row kept
+ * and the element kept in it, which row is in view to keep, the place a commit holds and the row
+ * that stands in for it, and the space rows a press takes away or brings in free or take. What
+ * the reader sees stays as painted: the bounds of the view, the hit tests that find the row under
+ * the pointer or at the view's middle, and the focus's sight. A host that measures its rows
+ * without the translation a drag paints them by keeps a place through that drag, scrolling for
+ * no translation and for every change of the layout.
+ *
  * A class because `getSnapshotBeforeUpdate` has no hook equivalent, and the measurement must be
  * taken in the commit phase, immediately before React mutates the DOM: a render can complete and
  * then wait for its commit (React yields between the two for non-urgent updates), and anything
@@ -722,6 +754,11 @@ export class ViewportAnchor extends Component<
       top: Math.max(0, box?.top ?? 0),
     };
   }
+
+  /** Where `element` stands as a place is kept by it: as the host measures a place
+   *  (`placeRect`), else its bounding rectangle. */
+  private readonly placeOf = (element: Element): PlaceRect =>
+    this.props.placeRect?.(element) ?? element.getBoundingClientRect();
 
   /** Turns the browser's own scroll anchoring off on the box that scrolls the rows for the
    *  commit in flight: the box the host named, else the window, whose anchoring the document's
@@ -960,7 +997,7 @@ export class ViewportAnchor extends Component<
     if (row === null) return null;
     let inner: HeldPlace["inner"] = null;
     if (within !== null && keptIn(within, row, host)) {
-      const at = within.getBoundingClientRect();
+      const at = this.placeOf(within);
       if (overlaps(at, box)) inner = { element: within, top: at.top };
     }
     return {
@@ -970,7 +1007,7 @@ export class ViewportAnchor extends Component<
       id: this.idOf(row),
       inner,
       offset: scroller.scrollTop,
-      top: row.getBoundingClientRect().top,
+      top: this.placeOf(row).top,
     };
   }
 
@@ -994,10 +1031,10 @@ export class ViewportAnchor extends Component<
    * `interacted()`, which a parent may call on every render, leaves it to its callers.
    */
   private rowToKeep(place: HTMLElement, box: DOMRect): HTMLElement | null {
-    if (overlaps(place.getBoundingClientRect(), box)) return place;
+    if (overlaps(this.placeOf(place), box)) return place;
     let inPart: HTMLElement | null = null;
     for (const row of this.root?.querySelectorAll<HTMLElement>(`[${this.props.item}]`) ?? []) {
-      const rect = row.getBoundingClientRect();
+      const rect = this.placeOf(row);
       if (rect.top >= box.top && rect.bottom <= box.bottom) return row;
       // The rows stand down the list in document order: none after one below the view is in it.
       if (rect.top >= box.bottom) break;
@@ -1188,6 +1225,7 @@ export class ViewportAnchor extends Component<
     const before = whereTheReaderIs(scroller);
     moveTheBox(scroller, delta);
     this.ownScroll.move(before, whereTheReaderIs(scroller));
+    this.props.afterCorrection?.();
   }
 
   /** Moves the box the host named by `delta`, a scroll the host makes of that box itself, as the
@@ -1308,8 +1346,8 @@ export class ViewportAnchor extends Component<
     const offset = scroller.scrollTop;
     const holds = held.offset === offset || this.pulledBack(held.offset, scroller);
     if (!holds && !this.ownsBox) return;
-    const at = element.getBoundingClientRect();
-    const own = inner === null ? at : inner.element.getBoundingClientRect();
+    const at = this.placeOf(element);
+    const own = inner === null ? at : this.placeOf(inner.element);
     const keptAt = inner === null ? held.top : inner.top;
     let drift = own.top - keptAt;
     if (!holds) {
@@ -1340,7 +1378,7 @@ export class ViewportAnchor extends Component<
     if (inner !== null) inner.top += short;
     // A row the change left wholly outside the view is no place the reader sees: the place is
     // kept again by the rule `rowToKeep` states.
-    if (!overlaps(element.getBoundingClientRect(), scroller.getBoundingClientRect())) {
+    if (!overlaps(this.placeOf(element), scroller.getBoundingClientRect())) {
       this.rebaseHeld();
     }
   };
@@ -1669,7 +1707,7 @@ export class ViewportAnchor extends Component<
     }
     const hand = this.interacted();
     const view = scroller.getBoundingClientRect();
-    if (hand !== null && overlaps(hand.row.getBoundingClientRect(), view)) return;
+    if (hand !== null && overlaps(this.placeOf(hand.row), view)) return;
     this.keepPlace({ host: true, inner: element ?? null, row, via: "kept" });
   }
 
@@ -1706,11 +1744,11 @@ export class ViewportAnchor extends Component<
       if (!this.namedLeaving(id, previous)) continue;
       const lead = each.previousElementSibling;
       found.push({
-        by: spaceTaken(each),
+        by: spaceTaken(each, this.placeOf),
         id,
         // A heading between two named rows is the first one's trail: it is counted once.
-        lead: found.at(-1)?.trail?.element === lead ? null : beside(lead, selector),
-        trail: beside(each.nextElementSibling, selector),
+        lead: found.at(-1)?.trail?.element === lead ? null : beside(lead, selector, this.placeOf),
+        trail: beside(each.nextElementSibling, selector, this.placeOf),
       });
     }
     return found;
@@ -1752,7 +1790,7 @@ export class ViewportAnchor extends Component<
       group: this.groupOf(stands),
       id: this.idOf(stands),
       leaving: this.leavingAbove(stands, previous),
-      top: stands.getBoundingClientRect().top,
+      top: this.placeOf(stands).top,
     };
   }
 
@@ -1788,7 +1826,7 @@ export class ViewportAnchor extends Component<
     for (const each of root.querySelectorAll<HTMLElement>(selector)) {
       if (each === row) break;
       if (!arriving(this.idOf(each))) continue;
-      brought += spaceTaken(each);
+      brought += spaceTaken(each, this.placeOf);
       const trail = each.nextElementSibling;
       if (
         trail !== null &&
@@ -1797,7 +1835,7 @@ export class ViewportAnchor extends Component<
         !trail.matches(selector) &&
         !before.elements.has(trail)
       ) {
-        brought += spaceTaken(trail);
+        brought += spaceTaken(trail, this.placeOf);
       }
     }
     return brought;
@@ -1860,7 +1898,7 @@ export class ViewportAnchor extends Component<
     if (root === null || !pressArmed()) return null;
     const row = controlIn(this.scrollerElement() ?? document, CONTROL.controlRow);
     if (row === null || root.contains(row) || !pressMadeIn(row)) return null;
-    return { row, top: row.getBoundingClientRect().top };
+    return { row, top: this.placeOf(row).top };
   }
 
   /** The row the reader's hand is on and where it stands before the commit, with the rows a
@@ -1890,7 +1928,7 @@ export class ViewportAnchor extends Component<
     // moved the window from 437 px to 0 in Chromium, Firefox and WebKit, and the view held at 437
     // with the anchoring off.
     const selfLeaving = this.namedLeaving(current.id, previousProps);
-    const top = held ?? current.row.getBoundingClientRect().top;
+    const top = held ?? this.placeOf(current.row).top;
     const standIn = selfLeaving ? this.standInFor(current.row, previousProps) : null;
     const holding = leaving.length > 0 || selfLeaving;
     if (holding) this.holdNativeAnchoring();
@@ -1967,7 +2005,7 @@ export class ViewportAnchor extends Component<
     const freed = this.freedAbove(element, place.leaving);
     const brought = this.broughtAbove(root, element, snapshot.listBefore);
     const top = place.top - freed + brought;
-    const delta = element.getBoundingClientRect().top - top;
+    const delta = this.placeOf(element).top - top;
     // Whether the rows a press of the reader's took away or brought in moved this row.
     const pressMoved = freed > 0 || brought > 0;
     if (delta === 0 && !pressMoved) return;
@@ -2003,7 +2041,7 @@ export class ViewportAnchor extends Component<
   private keepPressedRow({ row, top }: PressedRow): void {
     this.keepPlace(null);
     if (!row.isConnected) return;
-    const delta = row.getBoundingClientRect().top - top;
+    const delta = this.placeOf(row).top - top;
     if (delta !== 0) this.moveBy(delta);
   }
 

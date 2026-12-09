@@ -43,7 +43,12 @@ import {
 } from "../../theme/shell-classes";
 import { controlSet, type ListGrouping } from "../issues-list/list-declaration";
 import { ISSUES_KEYS } from "../issues-list/list-keys";
-import { ListMoveRows, SortableListRow, useListMoves } from "../issues-list/list-moves";
+import {
+  ListMoveRows,
+  SortableListRow,
+  sortableRowPlace,
+  useListMoves,
+} from "../issues-list/list-moves";
 import { type ListIssue, listGroupValue } from "../issues-list/list-order";
 import { useIssueListPages } from "../issues-list/list-pages";
 import { useIssueListRanks } from "../issues-list/list-rank";
@@ -1049,6 +1054,7 @@ function AcrossIssuesTable({
   const ranks = useIssueListRanks(pages.pages);
   const openedRanks = useOpenedGroups();
   const text = useAgentText();
+  const rows = useMemo(() => buildItems(pages.items, text.label), [pages.items, text]);
   const openedLabels = useOpenedGroups();
   const columnsLayout = issueTableLayout(
     listingColumns(listing, false),
@@ -1077,7 +1083,7 @@ function AcrossIssuesTable({
     onGroupingChange: KEEP_NOTHING,
     onPaginationChange: KEEP_NOTHING,
     onSortingChange: KEEP_NOTHING,
-    rows: buildItems(pages.items, text.label),
+    rows,
     serverOrder: {
       group: grouping === "none" ? undefined : (item) => acrossGroup(item.issue, grouping),
     },
@@ -1095,7 +1101,7 @@ function AcrossIssuesTable({
     <section aria-label={name} className="space-y-3" {...TABLE_FRAME_MARK}>
       <div className="space-y-3" ref={layout.attachAbove}>
         {controls?.({ rows: pages.items, visibleProjects: pages.visibleProjects })}
-        {pages.isError ? (
+        {pages.state === "error" ? (
           <p className={dangerText} role="alert">
             {held ? "Could not load more issues." : ISSUES_NOT_LOADED}{" "}
             <button onClick={() => void pages.refetch()} type="button">
@@ -1127,6 +1133,9 @@ function AcrossIssuesTable({
                 onNearEnd={pages.loadNext}
                 onOpenFilterChange={KEEP_NOTHING}
                 openFilter={undefined}
+                // A drag only translates the rows it carries and moves aside, so the reader's
+                // place is kept where the list lays its rows out, not where a drag paints them.
+                placeRect={sortableRowPlace}
                 // The server groups the rows, and the table draws each group's name itself
                 // (`serverOrder`), so no line of it is a group of the client's.
                 renderGroup={() => null}

@@ -24,10 +24,18 @@ import {
   type Row as TableRow,
   useReactTable,
 } from "@tanstack/react-table";
-import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
-import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { observeElementOffset, useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
+import {
+  Fragment,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { putTheBoxAt } from "../features/doc/readers-place";
-import { ViewportAnchor } from "../features/shell/ViewportAnchor";
+import { type PlaceRect, ViewportAnchor } from "../features/shell/ViewportAnchor";
 import { tableResizeActive, tableResizeHover, textMutedOnCanvas } from "../theme/classes";
 import {
   borderDefault,
@@ -56,6 +64,7 @@ export const WINDOW_OVERSCAN = 12;
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};
 const NONE_UNLOADED: readonly string[] = [];
+const ANCHOR_COMPENSATES = () => false;
 
 /** The attribute that marks an element as a container of its own for a component's focus
  *  hand-off (`useFocusPlace`) where the caller's row attribute names no row: a group's heading
@@ -177,6 +186,8 @@ export interface DataTableModel<Row> {
   readonly viewKey: string;
   /** Whether `ViewportAnchor` may hold the row in hand across this commit. */
   readonly anchorEnabled: () => boolean;
+  /** Reports the box's corrected offset without scrolling it or changing its rows. */
+  readonly reportScrollOffset: () => void;
   /** Focuses a row or a control inside it, scrolling an undrawn row in first and focusing it once
    *  it lands. A `"nearest"` hand-off places the control whole, measured once drawn, rather than
    *  letting the row's approximate virtual offset decide where it ends up. */
@@ -343,9 +354,20 @@ export function useDataTable<Row>({
   useLayoutEffect(() => {
     setPageRows(pageRowIds === "" ? [] : pageRowIds.split("\n"));
   }, [pageRowIds, setPageRows]);
+  const reportOffset = useRef<((offset: number, isScrolling: boolean) => void) | undefined>(
+    undefined
+  );
   const virtualizer = useVirtualizer({
     count: displayRows.length,
     getScrollElement: () => layout.scrollRef.current,
+    observeElementOffset: (instance, report) => {
+      reportOffset.current = report;
+      const unsubscribe = observeElementOffset(instance, report);
+      return () => {
+        reportOffset.current = undefined;
+        unsubscribe?.();
+      };
+    },
     estimateSize: (index) =>
       displayRows[index]?.serverGroup !== undefined || displayRows[index]?.row.getIsGrouped()
         ? 48
@@ -387,6 +409,10 @@ export function useDataTable<Row>({
 
   return {
     anchorEnabled: () => previousView.current === viewKey,
+    reportScrollOffset: () => {
+      const box = virtualizer.scrollElement;
+      if (box !== null) reportOffset.current?.(box.scrollTop, false);
+    },
     displayRows,
     focusRow,
     layout,
@@ -530,6 +556,12 @@ export interface DataTableProps<Row> {
    *  hold the row in hand where it stood. A row no press names, taken away by a live update, is
    *  made up for, so the rows in view stay where they were. A table given none names no row. */
   readonly leaving?: (id: string) => boolean;
+  /** How the box's anchor measures where an element stands as it keeps the reader's place
+   *  (`ViewportAnchor`'s `placeRect`): a caller whose rows a drag translates measures them
+   *  without that translation (`sortableRowPlace`), so a carried row and the rows moved aside
+   *  for it scroll the box for nothing, while a row that grows still does. A table given none
+   *  measures each element's bounding rectangle. */
+  readonly placeRect?: (element: Element) => PlaceRect;
 }
 
 /** One header cell: its sort control, which doubles as the handle that drags the column
@@ -712,6 +744,10 @@ function headingAtPlace(
  * A focused row the box scrolls out of its drawn window is no case of a hand-off: it goes with
  * the focus, which is left on the page rather than pulling the box back to where the row was.
  *
+ * While a row's place is held, ViewportAnchor owns the box's scroll compensation and the
+ * virtualizer yields. Releasing the place restores the virtualizer's default resize rules.
+ * Each correction reports the actual offset so size updates draw the window at the corrected place.
+ *
  * The table says how many rows it has (`aria-rowcount`) and each drawn line where it sits among
  * them (`aria-rowindex`), so a screen reader hears the whole page's rows rather than the drawn
  * ones alone.
@@ -732,6 +768,7 @@ export function DataTable<Row>({
   onOpenFilterChange,
   openFilter,
   pager,
+  placeRect,
   renderFilter,
   renderGroup,
   renderRow,
@@ -743,6 +780,32 @@ export function DataTable<Row>({
 }: DataTableProps<Row>): ReactNode {
   const { displayRows, layout, names, table, virtualizer } = model;
   const body = useRef<HTMLTableSectionElement>(null);
+  const heldPlaceChanged = useCallback(
+    (held: boolean) => {
+      // Undefined restores TanStack's own first-measure and backward-scroll rules unchanged.
+      virtualizer.shouldAdjustScrollPositionOnItemSizeChange = held
+        ? ANCHOR_COMPENSATES
+        : undefined;
+    },
+    [virtualizer]
+  );
+  const recordMountedSizes = () => {
+    // The correction was measured from these rows. Record their actual heights before its
+    // scroll can unmount them: a ResizeObserver entry for a departed row is discarded.
+    const previous = virtualizer.shouldAdjustScrollPositionOnItemSizeChange;
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = ANCHOR_COMPENSATES;
+    try {
+      for (const line of body.current?.children ?? []) {
+        if (!line.matches("tr[data-index]")) continue;
+        virtualizer.resizeItem(
+          Number(line.getAttribute("data-index")),
+          Math.round(line.getBoundingClientRect().height)
+        );
+      }
+    } finally {
+      virtualizer.shouldAdjustScrollPositionOnItemSizeChange = previous;
+    }
+  };
   // A focus is counted in the row around it, or in the group's heading line around it, which the
   // caller's row attribute never names (`HAND_OFF_CONTAINER`). A heading line that has left the
   // table names the heading line now at its place, and the table's own stop past it.
@@ -845,10 +908,15 @@ export function DataTable<Row>({
         }}
       >
         <ViewportAnchor
+          afterCorrection={model.reportScrollOffset}
+          beforeCorrection={recordMountedSizes}
           item={names.rowAttribute}
           className="w-max min-w-full"
           group={names.groupAttribute}
           leaving={leaving}
+          onHeldPlaceChange={heldPlaceChanged}
+          ownsScrollAnchoring
+          placeRect={placeRect}
           scroller={layout.scrollRef}
           enabled={model.anchorEnabled}
         >

@@ -2,6 +2,7 @@ import {
   closestCenter,
   DndContext,
   type DragEndEvent,
+  getClientRect,
   type Modifier,
   MouseSensor,
   TouchSensor,
@@ -32,6 +33,7 @@ import { type RankMoveAdapter, type RankMovePlan, useRankMove } from "../issue/r
 import { ISSUE_ROW_ATTRIBUTE } from "../project/issues-table-model";
 import { closeRefPreview } from "../refs/RefPreview";
 import { useKeymap } from "../shell/keymap";
+import type { PlaceRect } from "../shell/ViewportAnchor";
 import { issuesListQueryKey, type ListAddress, listParameters } from "./list-declaration";
 import { ISSUES_KEYS } from "./list-keys";
 import { type ListIssue, listGroupValue } from "./list-order";
@@ -125,7 +127,7 @@ export function useListMoves(
   const [error, setError] = useState<string>();
   const [announcement, setAnnouncement] = useState("");
   const enabled = address.sort === "rank";
-  const projects = [...new Set(rows.map((row) => issueProject(row.key)))];
+  const projects = useMemo(() => [...new Set(rows.map((row) => issueProject(row.key)))], [rows]);
   const adapter = useMemo<RankMoveAdapter<Pages>>(
     () => ({
       read: () =>
@@ -288,6 +290,7 @@ export function ListMoveRows({
     useSensor(MouseSensor, { activationConstraint: { distance: 8 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } })
   );
+  const keys = useMemo(() => moves.rows.map((row) => row.key), [moves.rows]);
   const dropped = useRef(false);
   useEffect(() => {
     const forget = () => {
@@ -334,12 +337,15 @@ export function ListMoveRows({
       },
       createElement(SortableContext, {
         children,
-        items: moves.rows.map((row) => row.key),
+        items: keys,
         strategy: verticalListSortingStrategy,
       })
     )
   );
 }
+
+/** The attribute that marks a sortable row, valued with the issue it moves (`SortableListRow`). */
+const DRAG_HANDLE = "data-list-drag-handle";
 
 /** A sortable table row keeps its native role, tab stop and measurement. */
 export function SortableListRow({
@@ -368,12 +374,34 @@ export function SortableListRow({
     ...attributes,
     ...listeners,
     ref,
-    "data-list-drag-handle": issueKey,
+    [DRAG_HANDLE]: issueKey,
     style: {
       transform:
         transform === null ? undefined : `translate3d(${transform.x}px, ${transform.y}px, 0)`,
       transition,
     },
   };
-  return createElement(Fragment, null, children(drag));
+  return children(drag);
+}
+
+/**
+ * Where `element` stands in the list's layout, for the anchor that keeps the reader's place
+ * (`DataTable`'s `placeRect`): its bounding rectangle, less the translation its sortable row
+ * (`SortableListRow`) is painted by, where it is that row or inside one. A drag translates the
+ * row it carries and the rows it moves aside, which moves no row in the layout, so the reader's
+ * place holds through it, while a row that grows still moves the rows after it. What is taken
+ * off is the row's computed transform (`getClientRect`), which a transition reads at the value
+ * it paints now, not the one the drag aims at. `getClientRect` undoes an element's own transform
+ * and never an ancestor's, so an element inside the row is moved back by as far as the row is
+ * painted from where it is laid out. The rows translate and never scale, so the height is the
+ * painted one. An element outside every sortable row is measured as painted.
+ */
+export function sortableRowPlace(element: Element): PlaceRect {
+  const row = element.closest(`[${DRAG_HANDLE}]`);
+  if (row === null) return element.getBoundingClientRect();
+  const laid = getClientRect(row, { ignoreTransform: true });
+  if (row === element) return laid;
+  const painted = element.getBoundingClientRect();
+  const by = row.getBoundingClientRect().top - laid.top;
+  return { bottom: painted.bottom - by, height: painted.height, top: painted.top - by };
 }

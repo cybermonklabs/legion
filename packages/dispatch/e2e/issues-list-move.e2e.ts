@@ -2,13 +2,12 @@
  *  view all, in the one board order with no grouping, R moves a1 of A between b1 and b2 of B by
  *  Shift+J and Shift+K and by drag, sees it there while the PATCH is held 2 s, and finds it there
  *  in the server's list with each board keeping its own project's order; a drag onto neighbours
- *  another session has reordered under held live events is refused, put back and said. Beside the
- *  check's steps, the plan's rows (plan v15, `t-browser-rows`): a move in the order by priority
- *  and across a status group sends no PATCH, and Shift+J on a page's last row places the row in
- *  the next page. The seed and the page's hooks are `e2e/issues-list-seed.ts`'s.
+ *  another session has reordered under held live events is refused, put back and said. A move
+ *  in the order by priority or across a status group sends no PATCH, and Shift+J on a page's
+ *  last row places it in the next page. The seed and page hooks are `e2e/issues-list-seed.ts`'s.
  *  @stack real the server takes a move across projects from the rank neighbours the list sends,
  *  refuses neighbours out of order, and each board reads the order the server keeps */
-import { staleBoardMessage } from "../web/src/features/project/board-moves";
+import { staleBoardMessage } from "../web/src/features/issue/rank-moves";
 import { listIssues, listIssuesV2, patchIssue } from "./api";
 import { centerInView, viewAtRest } from "./board-drag";
 import {
@@ -18,6 +17,7 @@ import {
   LIST_READER,
   listQuery,
   listRow,
+  listRows,
   pickListControl,
   readList,
   rowKeys,
@@ -37,6 +37,8 @@ const MOVE_HOLD_MS = 2_000;
 
 /** The keys of the first `count` rows the list draws, read once two reads a poll apart agree. */
 async function topRows(page: Page, count: number): Promise<string[]> {
+  // Readiness comes before stability: two empty samples can agree while the list still loads.
+  await expect(listRows(page).first()).toBeVisible();
   return rowKeys(await settledValue("the list's first rows", () => drawnEntries(page))).slice(
     0,
     count
@@ -118,7 +120,7 @@ async function dragRow(page: Page, source: Locator, target: Locator): Promise<vo
   await page.mouse.move(x, from.y + from.height / 2);
   await page.mouse.move(x, y, { steps: 24 });
   // viewAtRest already waits for stable offsets; compare these with the settled aim.
-  const releasedAt = await viewAtRest(target);
+  const releasedAt = await viewAtRest(target, aimedAt);
   if (releasedAt !== aimedAt) {
     const releasedScrollers = await scrollersAround(target);
     throw new Error(
@@ -319,6 +321,8 @@ test("grouped by status, Shift+J on a group's last row and a drag onto another g
   // Tall enough to draw the whole triage group, its last row and the next group's first.
   await page.setViewportSize({ height: 1800, width: 1440 });
   await page.goto("/issues?group=status");
+  // A real row must be ready before the same drawn-order stability check can mean anything.
+  await expect(listRows(page).first()).toBeVisible();
   const entries = await settledValue("the list's drawn rows", () => drawnEntries(page));
   const second = entries.findIndex((entry, at) => at > 0 && entry.startsWith("group:"));
   const last = entries[second - 1];

@@ -5,6 +5,8 @@
 
 import type { Locator, Page } from "@playwright/test";
 
+import { nextFrames } from "./frames";
+
 /**
  * Waits until no card is mid-flight. dnd-kit lands every reorder it did not animate itself - the
  * rollback and refetch after a rejected rank included - with a 200 ms transform transition, and a
@@ -55,30 +57,90 @@ async function clicksDelivered(page: Page): Promise<void> {
 
 /**
  * Waits until `element`, every element around it and the window have held their scroll offsets
- * across two animation frames, and returns those offsets. dnd-kit scrolls a scroller a step every
- * 5 ms while the pointer or finger of a carried card is in an edge zone of it, and stops once it
- * leaves; a card in flight takes the snapping off the board's scrollers (`IssueBoard.tsx`), so no
- * fling and no snap follows that scrolling: one unchanged pair of frames is the view at rest.
+ * across two animation frames, and returns those offsets with the scroll owners' identities.
+ * `sameViewAs` pins those owners to an earlier read, without pinning a replaceable row.
+ * dnd-kit scrolls a scroller a step every 5 ms while the pointer or finger of a carried card is in
+ * an edge zone of it, and stops once it leaves; a card in flight takes the snapping off the board's
+ * scrollers (`IssueBoard.tsx`), so no fling and no snap follows that scrolling: one unchanged pair
+ * of frames is the view at rest.
  */
-export async function viewAtRest(element: Locator): Promise<string> {
-  return element.evaluate(async (start) => {
-    const offsets = (): string => {
-      const read = [`window ${window.scrollX},${window.scrollY}`];
+export async function viewAtRest(element: Locator, sameViewAs?: string): Promise<string> {
+  let owners = sameViewAs?.split("; ", 1)[0];
+  let last: string | undefined;
+  for (;;) {
+    // A row can be replaced between frames. Resolve its Locator for each synchronous sample,
+    // but never accept a detached row's shortened ancestry as the view.
+    const sample = await element.evaluateAll((matches, expectedOwners) => {
+      const ownerDocument = document as Document & {
+        __dragScrollOwners?: {
+          next: number;
+          ids: WeakMap<Element, number>;
+          nodes: Map<number, WeakRef<Element>>;
+        };
+      };
+      let identities = ownerDocument.__dragScrollOwners;
+      if (identities === undefined) {
+        identities = {
+          next: 0,
+          ids: new WeakMap<Element, number>(),
+          nodes: new Map<number, WeakRef<Element>>(),
+        };
+        ownerDocument.__dragScrollOwners = identities;
+      }
+      for (const [id, node] of identities.nodes) {
+        const owner = node.deref();
+        if (!owner?.isConnected || owner.ownerDocument !== document) identities.nodes.delete(id);
+      }
+      // Check the original boxes even while their row is absent, rather than waiting on a
+      // replacement row in a replacement box and silently taking that box as the baseline.
+      for (const match of expectedOwners?.matchAll(/#(\d+)/g) ?? []) {
+        if (!identities.nodes.get(Number(match[1]))?.deref()?.isConnected) {
+          throw new Error(`the view's scroll owner ${match[0]} disconnected`);
+        }
+      }
+      if (matches.length > 1) throw new Error("the view's locator matched more than one element");
+      const [start] = matches;
+      if (!start?.isConnected || start.getRootNode() !== document) return null;
+      const owners = [`document ${performance.timeOrigin}`];
+      const offsets = [`window ${window.scrollX},${window.scrollY}`];
       for (let node: Element | null = start; node !== null; node = node.parentElement) {
-        read.push(`${node.tagName.toLowerCase()} ${node.scrollLeft},${node.scrollTop}`);
+        offsets.push(`${node.tagName.toLowerCase()} ${node.scrollLeft},${node.scrollTop}`);
+        const style = getComputedStyle(node);
+        if (
+          node === document.scrollingElement ||
+          node.scrollLeft !== 0 ||
+          node.scrollTop !== 0 ||
+          [style.overflowX, style.overflowY].some(
+            (overflow) => overflow === "auto" || overflow === "scroll" || overflow === "hidden"
+          )
+        ) {
+          let id = identities.ids.get(node);
+          if (id === undefined) {
+            id = identities.next++;
+            identities.ids.set(node, id);
+          }
+          if (!identities.nodes.has(id)) identities.nodes.set(id, new WeakRef(node));
+          owners.push(`${node.tagName.toLowerCase()}#${id}`);
+        }
       }
-      return read.join("; ");
-    };
-    for (;;) {
-      const was = offsets();
-      const frame = Promise.withResolvers<void>();
-      requestAnimationFrame(() => requestAnimationFrame(() => frame.resolve()));
-      await frame.promise;
-      if (offsets() === was) {
-        return was;
+      return { owners: owners.join(", "), offsets: offsets.join("; ") };
+    }, owners);
+    if (sample === null) {
+      last = undefined;
+    } else {
+      // Row identity is transient; the connected boxes that own its view are not.
+      if (owners !== undefined && sample.owners !== owners) {
+        throw new Error(
+          `the view's scroll owners changed or disconnected: was ${owners}, now ${sample.owners}`
+        );
       }
+      owners = sample.owners;
+      const current = `${sample.owners}; ${sample.offsets}`;
+      if (current === last) return current;
+      last = current;
     }
-  });
+    await nextFrames(element.page());
+  }
 }
 
 /** Brings `element` to the middle of every scroller around it, and returns the view's offsets
@@ -127,7 +189,7 @@ export async function mouseDrag(page: Page, source: Locator, target: Locator, yO
     { steps: 24 }
   );
   // Read once the view has held still again: any change from the aim is a real scroll.
-  const releasedAt = await viewAtRest(target);
+  const releasedAt = await viewAtRest(target, aimedAt);
   if (releasedAt !== aimedAt) {
     throw new Error(
       `the view scrolled under the drop: aimed at ${aimedAt}, released at ${releasedAt}`

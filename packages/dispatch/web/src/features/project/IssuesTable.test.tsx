@@ -1303,35 +1303,62 @@ test("after a selection that marked a row has ended, a select-all from the table
   const order = [...document.querySelectorAll("[data-issue-row]")].map(
     (row) => row.getAttribute("data-issue-row") ?? ""
   );
-  // The first selection, in happy-dom's own boxes, where every row reads as in sight.
+  // Both selections use the same row geometry, moved by the box's actual scroll offset.
+  const box = tableBox();
+  if (box === null) throw new Error("The List drew no scroll box");
+  box.style.overflowX = "auto";
+  box.style.overflowY = "auto";
+  Object.defineProperty(box, "scrollHeight", { configurable: true, value: 20 * TABLE_ROW_PX });
+  // Absolute line indices keep the geometry unchanged when virtualization drops an earlier row.
+  const realRect = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this === box) return new DOMRect(0, 0, 1000, 600);
+    const row = this.closest<HTMLElement>("[data-issue-row]");
+    if (row !== null) {
+      return new DOMRect(
+        0,
+        Number(row.dataset.index) * TABLE_ROW_PX - box.scrollTop,
+        1000,
+        TABLE_ROW_PX
+      );
+    }
+    if (this === box.firstElementChild) {
+      return new DOMRect(0, -box.scrollTop, 1000, 20 * TABLE_ROW_PX);
+    }
+    return realRect.call(this);
+  });
+  const point = spyOn(document, "elementFromPoint").mockImplementation((x, y) => {
+    if (x < 0 || x >= 1000 || y < 0 || y >= 600) return null;
+    const index = Math.floor((y + box.scrollTop) / TABLE_ROW_PX);
+    return box.querySelector(`[data-issue-row][data-index="${index}"]`);
+  });
+  restores.push(() => {
+    point.mockRestore();
+    rect.mockRestore();
+  });
   const earlier = screen.getByRole("checkbox", { name: `Select ${order[2]}` });
   await user.click(earlier);
   act(() => screen.getByRole("button", { name: "Clear selection" }).focus());
   await user.keyboard("{Enter}");
   await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
   await waitFor(() => expect(earlier).toHaveFocus());
-  // Deep in the List: the table's box clips what overflows it, as its `overflow-auto` makes it do
-  // in a browser, and its scroll is only noted. happy-dom lays nothing out and does not expand
-  // the `overflow` shorthand, so the case gives the box its place and the two values the browser
-  // computes, before the rows' boxes below, whose stub of every element's box this one must not
-  // take the place of. Each row's checkbox is drawn where its row stands now, 100 px a row, with
-  // the tenth row at the window's top.
-  const box = tableBox();
-  if (box === null) throw new Error("The List drew no scroll box");
-  const boxRect = spyOn(box, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1000, 600));
-  restores.push(() => boxRect.mockRestore());
-  box.style.overflowX = "auto";
-  box.style.overflowY = "auto";
-  // Its scroll is only noted: down, a write of its `scrollTop`, and across, a write of its
-  // `scrollLeft` (readers-place.ts's moveTheBox).
-  const { moved } = scrollBoxBy(box, () => undefined);
-  restores.push(layRowsOut("[data-issue-row]", 9));
+  // The reader wheels nine rows down. The scroll event reports the new offset before the
+  // next selection, rather than a content change moving the row the first selection focused.
+  const { moved, place } = scrollBoxBy(box, () => undefined);
+  act(() => {
+    box.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 9 * TABLE_ROW_PX }));
+    place(9 * TABLE_ROW_PX);
+    box.dispatchEvent(new Event("scroll"));
+  });
   await user.click(screen.getByRole("checkbox", { name: "Select every row on this page" }));
   expect(readSelectedIssues()).toHaveLength(20);
   // The table's head, 60 px tall, over the top of the tenth row, which stands from 0 to 100 px.
   const head = screen.getByRole("table", { name: "Project issues table" }).querySelector("thead");
   if (head === null) throw new Error("The List drew no table head");
-  restores.push(drawOver(head, 60, "[data-issue-row]", 9));
+  const firstDrawn = Number(drawnRows()[0]?.getAttribute("data-index") ?? 0);
+  restores.push(drawOver(head, 60, "[data-issue-row]", 9 - firstDrawn));
   act(() => screen.getByRole("button", { name: "Clear selection" }).focus());
   const moves = watchMoves();
   restores.push(moves.restore);

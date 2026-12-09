@@ -17,12 +17,12 @@ import { staleBoardMessage } from "../issue/rank-moves";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import rankFixture from "./fixtures/list-rank.json";
 import { IssuesListPage } from "./IssuesListPage";
 import { defaultListAddress, issuesListQueryKey, type ListAddress } from "./list-declaration";
 import { ListMoveRows, type ListMoves, useListMoves } from "./list-moves";
 import type { ListIssue } from "./list-order";
 import { issueListPageQuery } from "./list-pages";
-import rankFixture from "./testdata/list-rank.json";
 
 const restores: (() => void)[] = [];
 afterEach(() => {
