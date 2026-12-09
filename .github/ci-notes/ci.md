@@ -2646,15 +2646,18 @@ message asks for a `RendererVersion` increase.
 It hashes no other rendering: not Go's rendering of the engine's tree, and not
 `testdata/corpus-display`.
 
-## envoy-go-checks: envoy's script tests, in the merge queue only
+<a id="envoy-go-checks-envoys-script-tests-in-the-merge-queue-only"></a>
+
+## envoy-go-checks: envoy's script tests and Dispatch acceptance checks
 
 envoy's script tests: the bash harnesses of packages/envoy (scripts/, loadtest/, deploy/scripts/
-and infra/scripts/), over fakes. They are a slow suite the merge queue runs, and envoy-go-build's
-build and checks run on the pull request.
-The job sets up what they read (Bun, the workspace install, Go and the go-envoy restore), so no
-harness lacks a tool it reads. Each harness is a Bazel target of the job's one unit
-(`envoy-go-checks/envoy-go-checks`), and its step "Run the reached envoy script harnesses with
-Bazel" runs the reached ones beside each other and is their verdict. The minter check's harness
+and infra/scripts/), over fakes. The job also runs the Dispatch acceptance tests and typecheck
+declared in packages/envoy/scripts/BUILD.bazel. It runs in the merge queue, and on a pull request
+under `lane:envoy_go_checks`; envoy-go-build's build and checks run on the pull request.
+The job installs zsh and sets up what they read (Bun, the workspace install, Go and the go-envoy
+restore), so no harness lacks a tool it reads. Each harness and acceptance check is a Bazel target
+of the job's one unit (`envoy-go-checks/envoy-go-checks`), which runs the reached targets in parallel.
+The minter check's harness
 (packages/envoy/infra/scripts/operator-token-minters.test.sh) is one target in eight shards, each
 of which runs its share of the row files the harness's own list names (`--parts`), one after
 another. Each part runs under OPERATOR_MINTERS_TEST_SLOTS=1, one row file and one item at a time,

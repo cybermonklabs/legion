@@ -35,7 +35,7 @@ So the work is split over two runners, balanced by those medians: dispatch-ui ru
 editor's typecheck and tests, the web lane, the build and the asset checks, and since
 dispatch://INFRA-7675 the clone gate, which reads its files in under a second;
 dispatch-ui-harness runs the contracts build the harness's Playwright spawn reads, the
-dashboard's typecheck, zsh's install and the harness lane. Both lanes still run on a runner of
+dashboard's typecheck and the harness lane. Both lanes still run on a runner of
 their own with the package's `test` script's commands and its `--parallel=8`, so no row runs
 under more load than it did.
 

@@ -112,8 +112,8 @@ of each bazel-test step that runs it). A target holds, by its rule:
   bun_test             (bazel/bun/runner.sh with --junit) the test files of its data its `bun test`
                        picks, as bun does: the words after `bun test`, through the package.json
                        script `bun run <script>` runs, are path filters from its directory;
-  bun_script_test      (the runner without --junit: a build, typecheck or lint, which runs no test
-                       file) each *.sh of its data its command or script runs, a harness;
+  bun_script_test      (the runner without --junit) the test files a bounded `bun test` command
+                       runs, or each *.sh of its data its command or script runs, a harness;
   python-unittest.sh   each module its args name, in the directory they name;
   harness.sh,          the harness its args name (a *.test.ts there is a Bun file), and as `go-run`
   checkout.sh          each Go package its args name (`-C <module> ./<dir>/`, forced-order.sh's
@@ -951,10 +951,14 @@ def holds(label, rule, modes, checkout):
         if "--junit" in args[3:split]:
             held |= {("bun", path) for path in bun_tests(directory, bun_words(checkout, directory, command), files)}
         else:
-            for word in script_words(checkout, directory, command):
-                path = os.path.normpath(os.path.join(directory, word))
-                if path.endswith(".sh") and path in files:
-                    held.add(("harness", path))
+            bounded = bounded_bun_words(command)
+            if bounded is not None:
+                held |= {("bun", path) for path in bun_tests(directory, bounded, files)}
+            else:
+                for word in script_words(checkout, directory, command):
+                    path = os.path.normpath(os.path.join(directory, word))
+                    if path.endswith(".sh") and path in files:
+                        held.add(("harness", path))
     elif srcs == [PYTHON_UNITTEST]:
         if args:
             held |= {("python", module) for module in args[1:]}
@@ -1012,6 +1016,40 @@ def bun_words(checkout, directory, command):
         if words[at] == "bun" and words[at + 1] == "test":
             return words[at + 2:]
     return None
+
+
+def bounded_bun_words(command):
+    """The words after a leading `bun test`, optionally wrapped in a shell, exec and timeout."""
+    try:
+        if command[:2] in (["bash", "-c"], ["sh", "-c"]) and len(command) == 3:
+            words = shlex.split(command[2])
+            if len(words) == 1:
+                words = shlex.split(words[0])
+        else:
+            words = list(command)
+    except ValueError:
+        return None
+    for at, word in enumerate(words):
+        if word in SHELL_OPERATORS:
+            words = words[:at]
+            break
+    if words[:1] == ["exec"]:
+        words = words[1:]
+    if words[:1] == ["timeout"]:
+        words = words[1:]
+        while words and words[0].startswith("-"):
+            option, equals, _ = words[0].partition("=")
+            if option in ("-s", "--signal", "-k", "--kill-after"):
+                words = words[1 if equals else 2:]
+            elif words[0] in ("--preserve-status", "--foreground", "-v", "--verbose"):
+                words = words[1:]
+            elif words[0] == "--":
+                words = words[1:]
+                break
+            else:
+                return None
+        words = words[1:]  # timeout's duration
+    return words[2:] if words[:2] == ["bun", "test"] else None
 
 
 def bun_tests(directory, words, files):
