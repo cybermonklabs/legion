@@ -730,13 +730,16 @@ func databaseClock(t *testing.T, database *store.Store) time.Time {
 
 // awaitDatabasePast waits until the database's clock_timestamp() is past at, so every write that
 // starts once it returns is stamped later than at: a write the test sends after a cut is stamped
-// after the cut.
+// after the cut. The clock is no row a viewer decides, so the read runs as the server's own work
+// (store.WithSystemWork): handed a request store, its pool runs it on the system pool it holds,
+// and handed the system store, the read is the owner's as before.
 func awaitDatabasePast(t *testing.T, database *store.Store, at time.Time) {
 	t.Helper()
+	ctx := store.WithSystemWork(t.Context())
 	testwait.Until(t, "the database's clock to pass "+at.Format(time.RFC3339Nano)+" (the clock it read)", func() (time.Time, bool) {
 		var clock time.Time
 		var past bool
-		if err := database.Pool.QueryRow(t.Context(), `select clock, clock > $1 from clock_timestamp() as database_clock(clock)`, at).Scan(&clock, &past); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select clock, clock > $1 from clock_timestamp() as database_clock(clock)`, at).Scan(&clock, &past); err != nil {
 			t.Fatalf("read the database's clock: %v", err)
 		}
 		return clock, past
@@ -1022,13 +1025,15 @@ var (
 )
 
 // asOfReadWrites names each write of statements that an as_of read may not make: every write but
-// the DPoP proof's replay row, a personal token's last_used_at, the caches Dispatch rebuilds
-// (text_trees, route_roster) and a search's record (search_records), which a search at a cut
-// stores at the present, outside the cut (storeSearchRecord), since each search runSearch handles
-// stores one. Every read spends a proof, so a trace that holds no insert into
-// dpop_proofs did not see the read, and says so.
+// the DPoP proof's replay row, the tie of a broker token's session to its person, the project
+// list that token carries for its session and the private projects of that list as ones the
+// session reached, a personal token's last_used_at, the caches Dispatch rebuilds (text_trees,
+// route_roster) and a search's record (search_records), which a search at a cut stores at the
+// present, outside the cut (storeSearchRecord), since each search runSearch handles stores one.
+// Every read spends a proof, so a trace that holds no insert into dpop_proofs did not see the
+// read, and says so.
 func asOfReadWrites(statements []string) []string {
-	allowed := map[string]bool{"dpop_proofs": true, "text_trees": true, "route_roster": true, "search_records": true}
+	allowed := map[string]bool{"dpop_proofs": true, "session_owners": true, "session_token_projects": true, "session_reached_projects": true, "text_trees": true, "route_roster": true, "search_records": true}
 	var problems []string
 	proofSpent := false
 	for _, statement := range statements {
@@ -1819,6 +1824,8 @@ func TestAPastTimeThreadListRefusesAPageOfThreads(t *testing.T) {
 		// The caller's identity is resolved on the untraced pool, so the count is the request's
 		// own statements and not the sign-in lookup every request makes.
 		identity: headerIdentity(database),
+		// The request's viewer is resolved on the untraced system store too (access.Resolve).
+		system: database,
 	})
 	const project = "ASOP"
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The thread pages"}, "alice")

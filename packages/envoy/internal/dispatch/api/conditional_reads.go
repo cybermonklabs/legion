@@ -28,7 +28,9 @@ import (
 // that keep a validator of their own are the five lists that answer their own 304
 // (answerNotModified) and a file version. The comment lists of an issue and of a document and an
 // issue's event feed read theirs from metadata before they read their rows, so their 304 saves the
-// read as well; an issue's references and reference-targets hash their own answer once they have
+// read as well, for a reader that sees every project; any other reader's list sets no ETag and is
+// tagged here, since its sight decides what it holds and moves with no write its metadata records
+// (sightBound). An issue's references and reference-targets hash their own answer once they have
 // read it, so theirs saves no read. On /api/v2 a file version's bytes and a document's Markdown
 // download carry a quoted tag of the stored hash, or of the Markdown, the file name and the type
 // the answer sends, and answer their own 304 (versionETag); on /api/v1 a file version keeps its

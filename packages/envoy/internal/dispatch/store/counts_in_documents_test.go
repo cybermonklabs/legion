@@ -73,10 +73,17 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 		// site page's enumeration of the same pools in prose, where four of the counts are
 		// spelled. One sentence each way for every pool, so a raise that moves one and not the
 		// other fails here rather than in a person's reading.
-		{File: readme, Pattern: `\| Shared \(` + "`sharedPoolSize`" + `\) \| ` + number + ` \|`,
-			Number: sharedPoolSize, Says: "the shared pool's row of the pool table"},
+		{File: readme, Pattern: `\| Request \(` + "`requestPoolSize`" + `\) \| ` + number + ` \|`,
+			Number: requestPoolSize, Says: "the request pool's row of the pool table"},
+		{File: readme, Pattern: `it keeps ` + number + ` of them open while idle \(` + "`requestPoolMinConns`" + `\)`,
+			Number: requestPoolMinConns, Says: "the request pool's idle floor in its row of the pool table"},
+		{File: readme, Pattern: `\| System \(` + "`systemPoolSize`" + `\) \| ` + number + ` \|`,
+			Number: systemPoolSize, Says: "the system pool's row of the pool table"},
+		// The site page counts the request pool and the system pool together as what a server
+		// opens for requests: the system pool serves each request's reads before it has a viewer
+		// beside the background work, and the page names no pool.
 		{File: site, Pattern: `up\s+to ` + number + ` connections for requests`,
-			Number: sharedPoolSize, Says: "the connections one server opens for requests"},
+			Number: requestPoolSize + systemPoolSize, Says: "the connections one server opens for requests and its own work"},
 		{File: readme, Pattern: `\| Room appends \(` + "`roomAppendsPoolSize`" + `\) \| ` + number + ` \|`,
 			Number: roomAppendsPoolSize, Says: "the room-appends pool's row of the pool table"},
 		{File: site, Pattern: `up to ` + number + ` for saving what people type in documents`,
@@ -143,7 +150,8 @@ func sumTerms(t *testing.T, root, readme, number string) []docnumbers.Stated {
 		value int
 		says  string
 	}{
-		{sharedPoolSize, "the shared pool"},
+		{requestPoolSize, "the request pool"},
+		{systemPoolSize, "the system pool"},
 		{LeasePoolSize, "the lease pool"},
 		{roomAppendsPoolSize, "the room-appends pool"},
 		{RoomsPoolSize, "the rooms pool"},

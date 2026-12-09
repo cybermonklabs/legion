@@ -9,12 +9,15 @@ import (
 
 // AccessChangedChannel is the Postgres channel each write that can move what someone sees
 // notifies inside its own transaction, so every Dispatch process hears it once the write commits
-// and none hears a write that did not: a project's owner, visibility or access list, or a group
-// (the access package's writes); a later slice adds a person's member kind. It carries no payload:
-// a listener reads what it needs afresh. Later slices add its listeners: the document service,
-// which closes each socket whose person no longer reads its room and moves the access epoch on
-// which its sockets ask their rule again, as it does on events.SessionAccessChannel, and the live
-// delivery hub, which resolves each subscriber's reader again.
+// and none hears a write that did not: a project's owner, visibility or access list, a group, or
+// a person's member kind (the access package's writes, access.SetMemberKind among them, and the
+// projects table's trigger record_project_made_private for a switch to private by SQL alone). It
+// carries no payload: a listener reads what it needs afresh. cmd/dispatch hears it, beside
+// events.SessionAccessChannel, on the process's shared listener: the document service reads each
+// open socket's room again under its person's viewer and closes one its person no longer reads
+// (docs.Service.AccessChanged), every live socket resolves its caller's viewer again and ends each
+// subscription of one whose caller came to see otherwise (api.Background.AccessChanged), and the
+// API forgets every session's reach memory (api.Background.ForgetSessionReach).
 const AccessChangedChannel = "dispatch_access_changed"
 
 // AnnounceAccessChange notifies AccessChangedChannel in tx, which Postgres delivers if tx commits.

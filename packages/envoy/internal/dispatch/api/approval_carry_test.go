@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // A human's approval is what a request to approve again follows. A request opened on a document
@@ -60,7 +61,7 @@ func settlingCarryDocuments(t *testing.T, settle time.Duration) (http.Handler, *
 	t.Helper()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		service := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle})
+		service := docs.New(docs.Deps{Store: database, Request: storetest.Request(t, database), Identity: headerIdentity(database), Settle: settle})
 		t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
 		documentService = service
 		return service

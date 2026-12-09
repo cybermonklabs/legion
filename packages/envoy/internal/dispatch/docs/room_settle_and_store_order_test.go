@@ -231,6 +231,7 @@ func newGatedServiceInstanceOnClock(t *testing.T, database *store.Store, logger 
 	t.Helper()
 	gated := newGatedAppends(database, logger)
 	deps := testServiceDeps(database)
+	deps.Request = storetest.Request(t, database)
 	deps.Persistence = gated
 	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
 	service := New(deps)

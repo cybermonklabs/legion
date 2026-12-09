@@ -151,10 +151,11 @@ func TestAWatchStillStartingAtEndsDeadlineIsAnError(t *testing.T) {
 }
 
 // failingStopKV is heldWatchKV whose watcher's Stop stops the real watcher, so the test leaves no
-// consumer behind, and then answers stopErr: nats.go's ErrConnectionDraining, as its Unsubscribe
-// answers once the connection's drain has begun (nats.go v1.55.0, nats.go:5492-5494), or its
-// ErrDisconnected, as a consumer delete answers when a token renewal's ForceReconnect cuts the
-// request (nats.go v1.55.0, nats.go:2667, context.go:68-74).
+// consumer behind, and then answers stopErr, the error each test gives the stop: among them
+// nats.go's ErrConnectionDraining, as its Unsubscribe answers once the connection's drain has begun
+// (nats.go v1.55.0, nats.go:5492-5494), and its ErrDisconnected, as a consumer delete answers when
+// a token renewal's ForceReconnect cuts the request (nats.go v1.55.0, nats.go:2667,
+// context.go:68-74).
 type failingStopKV struct {
 	*heldWatchKV
 	stopErr error
@@ -277,25 +278,54 @@ func TestEndCalledTwiceAtOnceReturnsForBoth(t *testing.T) {
 	}
 }
 
-// A delete that fails for any reason but its consumer being gone stays an ERROR: here the bucket's
-// stream was deleted under the watcher, so the server answers "stream not found".
-func TestAFailedConsumerDeleteAtTheEndIsAnError(t *testing.T) {
-	uri := testnats.URL(t)
-	conn, kv := bucket(t, uri)
-	logger, records := jsonLogger(t)
-	w := kvwatch.New("test cache", kv, newSeen(), kvwatch.WithLogger(logger))
-	w.Start()
-	eventually(t, "the first scan", w.Ready)
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	if err := js.DeleteKeyValue("kvwatch-test"); err != nil {
-		t.Fatalf("delete bucket: %v", err)
-	}
-	w.End(testContext(t))
-	if got, want := strings.Join(warnings(records()), ", "), "ERROR test cache watcher end failed: nats: stream not found"; got != want {
-		t.Fatalf("End logged %q, want %q", got, want)
+// A delete that fails because the watcher's stream is gone is a WARN: the bucket was deleted under
+// the watcher, which took its stream and every consumer of it, so the delete has nothing left to
+// delete, whether the server answers "stream not found" (bucket_deleted) or the jetstream package
+// names it (jetstream_stream_not_found). A delete that fails for any other reason but its consumer
+// being gone stays an ERROR (other_failure).
+func TestAFailedConsumerDeleteAtTheEndIsAnErrorUnlessItsStreamIsGone(t *testing.T) {
+	failed := errors.New("nats: the test's failure of the delete")
+	for _, row := range []struct {
+		name string
+		// stopErr is what the watcher's stop answers (failingStopKV); nil deletes the bucket under
+		// the watcher instead, so the server answers the delete itself.
+		stopErr error
+		want    string
+	}{
+		{name: "bucket_deleted", want: "WARN test cache watcher's stream was already gone at its end: nats: stream not found"},
+		{name: "jetstream_stream_not_found", stopErr: jetstream.ErrStreamNotFound,
+			want: "WARN test cache watcher's stream was already gone at its end: " + jetstream.ErrStreamNotFound.Error()},
+		{name: "other_failure", stopErr: failed, want: "ERROR test cache watcher end failed: " + failed.Error()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			uri := testnats.URL(t)
+			conn, kv := bucket(t, uri)
+			logger, records := jsonLogger(t)
+			var w *kvwatch.Watcher
+			if row.stopErr == nil {
+				w = kvwatch.New("test cache", kv, newSeen(), kvwatch.WithLogger(logger))
+				w.Start()
+				eventually(t, "the first scan", w.Ready)
+				js, err := conn.JetStream(testnats.MaxWait(t))
+				if err != nil {
+					t.Fatalf("jetstream: %v", err)
+				}
+				if err := js.DeleteKeyValue("kvwatch-test"); err != nil {
+					t.Fatalf("delete bucket: %v", err)
+				}
+			} else {
+				held := failingStopKV{heldWatchKV: holdWatch(kv), stopErr: row.stopErr}
+				w = kvwatch.New("test cache", held.handle(), newSeen(), kvwatch.WithLogger(logger))
+				w.Start()
+				armedWatch(t, held.heldWatchKV, "the watch to arm its watcher")
+				close(held.release)
+				eventually(t, "the first read to follow", w.Following)
+			}
+			w.End(testContext(t))
+			if got := strings.Join(warnings(records()), ", "); got != row.want {
+				t.Fatalf("End logged %q, want %q", got, row.want)
+			}
+		})
 	}
 }
 

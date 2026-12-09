@@ -721,7 +721,9 @@ func (s *server) artifactCommentsV2ETag(artifactID string, basis commentListBasi
 
 // listArtifactCommentsV2 answers GET /api/v2/artifacts/{id}/comments: one page of the comment list
 // GET /api/v1/artifacts/{id}/comments answers (answerCommentList), under a validator of its own and
-// kept under the /api/v2 route's own key.
+// kept under the /api/v2 route's own key. A reader that does not see every project takes neither
+// (sightBound): its page is read whole and tagged by the conditional-read layer
+// (writeSightBoundListAnswer).
 func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -732,19 +734,25 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := v2Query[artifactCommentsV2Query](r).pageQuery
-	basis, err := s.readCommentListBasis(r.Context(), owner)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	trees := wantsDisplayTrees(r)
-	etag := s.artifactCommentsV2ETag(artifact.ID, basis, query, trees)
-	if answerNotModified(w, r, etag) {
-		return
-	}
-	kept := listAnswerKeyFor(r, artifactCommentsV2Route, artifact.ID, etag)
-	if s.listAnswers.answer(w, kept) {
-		return
+	bound := sightBound(r)
+	var kept listAnswerKey
+	ownerHeld := false
+	if !bound {
+		basis, err := s.readCommentListBasis(r.Context(), owner)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		etag := s.artifactCommentsV2ETag(artifact.ID, basis, query, trees)
+		if answerNotModified(w, r, etag) {
+			return
+		}
+		kept = listAnswerKeyFor(r, artifactCommentsV2Route, artifact.ID, etag)
+		if s.listAnswers.answer(w, kept) {
+			return
+		}
+		ownerHeld = basis.ownerHeld
 	}
 	listed, err := s.commentPageV2(r.Context(), everyReader, owner, "", query)
 	if err != nil {
@@ -759,7 +767,11 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeListAnswer(w, kept, encoded, basis.ownerHeld)
+	if bound {
+		s.writeSightBoundListAnswer(w, r, encoded, trees)
+		return
+	}
+	s.writeListAnswer(w, kept, encoded, ownerHeld)
 }
 
 // createArtifactCommentV2 answers POST /api/v2/artifacts/{id}/comments: the comment POST

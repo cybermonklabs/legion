@@ -3,10 +3,11 @@ package main
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (state *startupState) startLateBackgroundLoops() {
-	ctx, database, boot := state.ctx, state.database, state.boot
+	ctx, database, boot := store.WithSystemWork(state.ctx), state.database, state.boot
 	background := state.background
 	wakes, leases := state.wakes, state.leases
 	eventsWake := wakes.events

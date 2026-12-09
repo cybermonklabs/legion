@@ -147,7 +147,7 @@ func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 		t.Fatalf("the decision whose block the browser deleted reads %s before the close, want open: no settlement may have run yet", before.State)
 	}
 
-	run, err := directServer(deps).recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "alice"}, "", "Close the issue for me.")
+	run, err := directServer(deps).recordGoingRequest(store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: "alice"}, "", "Close the issue for me.")
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}

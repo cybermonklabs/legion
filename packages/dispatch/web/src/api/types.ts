@@ -1,4 +1,5 @@
 export type {
+  AccessGroup,
   Actor,
   ActorAct,
   ActorOrigin,
@@ -228,6 +229,7 @@ export type {
   LiveUnsubscribe,
   LiveView,
   MarkInboxReadPriority,
+  Member,
   Message,
   MessageDelivery,
   MessageDeliveryEventPayload,
@@ -258,6 +260,8 @@ export type {
   PriorityWorkParked,
   ProgressCount,
   Project,
+  ProjectAccess,
+  ProjectAgentToken,
   ProjectDefaultAssignee,
   ProjectDefaultRepository,
   RecordResponse,

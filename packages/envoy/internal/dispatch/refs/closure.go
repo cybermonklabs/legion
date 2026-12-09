@@ -86,9 +86,9 @@ func movedTarget(toID string) string {
 				select coalesce(probe.node_id, case when moved.kind = 'block' then moved.id end) as node_id,
 				       case when moved.kind = 'ask' then moved.id end as ask_id,
 				       case when moved.kind = 'ask' then (
-				           select asked_in.ref_key from asks moved_ask
-				           join artifacts asked_in on asked_in.id = moved_ask.block_artifact_id
-				           where moved_ask.id = moved.id::uuid) end as ask_document
+				           select asked_in.ref_key from (select moved.id::uuid as id offset 0) ask_address
+				           join asks moved_ask on moved_ask.id = ask_address.id
+				           join artifacts asked_in on asked_in.id = moved_ask.block_artifact_id) end as ask_document
 				from (select (select d.node_id from document_blocks d where d.node_id = ` + toID + ` limit 1) as node_id) probe
 				left join lateral (
 					select reach.kind, reach.id from moved_to_reach(` + toID + `) reach where probe.node_id is null offset 0
@@ -329,28 +329,20 @@ var linksOutQuery = sync.OnceValue(func() string {
 		)` + oneRowPerNode(`own`, movedDocument)
 })
 
-// linksInQuery is the in statement of the references read of the issue whose key is $1: every
-// node that links to the issue or to its own content, read from the links into them by their
-// target. It reads the issue's own targets once (targets): the issue node by its key, its
-// documents by ref_key and their current blocks (document_blocks, by its primary key's document),
-// and its asks, comments and messages by the issue's key and their current blocks
-// (itemBlockCurrent). Then it reads each link table once for each kind of target, `to_kind =
-// <kind> and to_id = any(<the ids of that kind>)` (keys), through the table's index of targets
-// (refs_to, block_refs_to_source, ask_block_refs_to, comment_block_refs_to,
-// message_block_refs_to), in a lateral that `offset 0` keeps a nested loop keyed by the kind, as
-// the out statement keeps its reads: a source block of an item while it is current
-// (itemBlockLinks, itemBlockCurrent), a block's mention and its declared pointer while
-// block_ref_listed lists it (blockRefLinked), and an item's own mention of a target
-// that a block of that item holds as that block's link alone (heldByABlock).
+// linksInQuery reads links into the issue $1 and its content under viewer $2 (VisibilityArg).
+// It reads own targets once, then each link table by target kind and ids in an offset-0 lateral.
+// The indexes are refs_to, block_refs_to_source and the typed item indexes
+// ask_block_refs_to_ask_id, comment_block_refs_to_comment_id and message_block_refs_to_message_id.
+// Only current item blocks and mentions or pointers block_ref_listed holds contribute links
+// (blockRefLinked); a mention held by a block counts as that block's alone (heldByABlock).
 //
 // Each link's source is reduced to its node: a document's block to its document and a block of
 // an item to the item. A source document, or a source block's document, is named by its ref_key,
 // read from artifacts by its id in a lateral that stops at its first row, as the out statement
-// names a document, so one naming pass serves both. Each link's target is reduced to the node it
-// counts as (targetNode, heldDocumentOfTarget), its via: the id a link to that node stores, the
-// issue's key, a document's ref_key or an item's uuid. The issue and its own content are left out
-// (targets). Its rows are one for each node, with the kinds of its links and its lowest via
-// (oneRowPerNode).
+// names a document. Canonical uuids compare to artifacts.id itself, keeping its primary-key
+// index under row security; uuid_out is not leakproof. Each target reduces to its counted node
+// (targetNode, heldDocumentOfTarget), with its issue key, document ref_key or item uuid as via.
+// The issue's own targets are excluded. Each node has one row with its kinds and lowest via.
 //
 // A target is read only where the acting person, whose credential is bound at $2 (closureSeen),
 // may see it and the node it counts as: the issue itself where they may see it, a document or an
@@ -394,7 +386,7 @@ var linksInQuery = sync.OnceValue(func() string {
 		byTarget(`r.from_kind, case when r.from_kind = 'artifact' then src.ref_key else r.from_id end, r.kind, r.to_kind, r.to_id`,
 			`refs r
 				left join lateral (
-					select a.ref_key from artifacts a where r.from_kind = 'artifact' and a.id::text = r.from_id limit 1
+					select a.ref_key from artifacts a where r.from_kind = 'artifact' and a.id = `+uuidParam(`r.from_id`)+` limit 1
 				) src on true`,
 			`not `+heldByABlock("r")),
 		byTarget(`'artifact', src.ref_key, r.kind, r.to_kind, r.to_id`,

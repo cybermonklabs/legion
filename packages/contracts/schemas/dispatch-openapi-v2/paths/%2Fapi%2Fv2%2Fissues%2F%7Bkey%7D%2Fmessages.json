@@ -115,7 +115,7 @@
     }
   },
   "post": {
-    "description": "Post a message on an issue, a bearer naming its session in actor: a reply names the message of this issue it answers in in_reply_to and one block of it in in_reply_to_block; target (role:\u003cname\u003e or session:\u003cid\u003e) with delivery (btw, aside or steer) delivers it, and a person's reply that names no target is delivered as its thread was; urgency is low, med, high or blocking. A closed issue takes it; a reply to a deleted message is 409 POST_DELETED, a withdrawn post taking no new text. Answers 201 the message once a targeted one's first attempt has settled, with advice beside it; a repeat under its Idempotency-Key answers the message as it stands, its owed attempt sent first. 400 INVALID_MESSAGE or MESSAGE_INPUT for a message it refuses, 404 ISSUE_NOT_FOUND. Beside in_reply_to_block, quote and occurrence name the words of that block the reply quotes: quote is a run of characters of the block's plain text, its text runs joined with no markdown marks and no heading marker, and occurrence is which match of quote in that one block it is, counted from 0 with overlapping matches counted (0 where none is sent and the block holds quote once); the reply stores both. An occurrence without quote, a quote without in_reply_to_block, an empty quote and an occurrence below 0 are each 400 INVALID_MESSAGE, naming the field. A quote the block's text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more than once with no occurrence is 409 TARGET_AMBIGUOUS.",
+    "description": "Post a message on an issue, a bearer naming its session in actor: a reply names the message of this issue it answers in in_reply_to and one block of it in in_reply_to_block; target (role:\u003cname\u003e or session:\u003cid\u003e) with delivery (btw, aside or steer) delivers it, and a person's reply that names no target is delivered as its thread was; urgency is low, med, high or blocking. A closed issue takes it; a reply to a deleted message is 409 POST_DELETED, a withdrawn post taking no new text. Answers 201 the message once a targeted one's first attempt has settled, with advice beside it; a repeat under its Idempotency-Key answers the message as it stands, its owed attempt sent first. 400 INVALID_MESSAGE or MESSAGE_INPUT for a message it refuses, 404 ISSUE_NOT_FOUND. Beside in_reply_to_block, quote and occurrence name the words of that block the reply quotes: quote is a run of characters of the block's plain text, its text runs joined with no markdown marks and no heading marker, and occurrence is which match of quote in that one block it is, counted from 0 with overlapping matches counted (0 where none is sent and the block holds quote once); the reply stores both. An occurrence without quote, a quote without in_reply_to_block, an empty quote and an occurrence below 0 are each 400 INVALID_MESSAGE, naming the field. A quote the block's text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more than once with no occurrence is 409 TARGET_AMBIGUOUS. A target that is a session, a role whose holder is a session, or the session a person's reply inherits from its thread, that does not see the issue's project is 403 SESSION_OUTSIDE_PROJECT, naming the session and the project, and 503 ENVOY_UNAVAILABLE where that verdict rests on the session's token list and the listener does not answer a read of it; either writes and sends nothing.",
     "operationId": "postApiV2IssuesByKeyMessages",
     "parameters": [
       {
@@ -198,6 +198,7 @@
       "BROKER_UNAVAILABLE": 503,
       "CAP_EXCEEDED": 400,
       "DECISION_BLOCK_IN_BODY": 400,
+      "ENVOY_UNAVAILABLE": 503,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
@@ -225,6 +226,7 @@
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
+      "SESSION_OUTSIDE_PROJECT": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "TARGET_AMBIGUOUS": 409,

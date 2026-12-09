@@ -1033,7 +1033,9 @@ func issueReferencesV2ETag(relation string, answer page[referenceRowV2]) (string
 
 // listIssueReferencesV2 answers GET /api/v2/issues/{key}/references: one page of the list the
 // relation names of the read GET /api/v1/issues/{key}/references makes (issueReferenceRowsV2),
-// each document of links carrying its row (referenceRowsV2), under a validator of its own.
+// each document of links carrying its row (referenceRowsV2), under a validator of its own. Each
+// actor of a session the reader does not see is reduced before the page is hashed (maskedRead),
+// so the validator moves with that sight too.
 func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1054,7 +1056,12 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := page[referenceRowV2]{Items: rows, Total: listed.Total, Limit: listed.Limit, Offset: listed.Offset}
+	answer, err := maskedRead(r.Context(), s.maskPool(),
+		page[referenceRowV2]{Items: rows, Total: listed.Total, Limit: listed.Limit, Offset: listed.Offset})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	etag, err := issueReferencesV2ETag(query.Relation, answer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

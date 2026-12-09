@@ -1,0 +1,127 @@
+kind: Added
+body: |-
+  Postgres row security enforces who sees a project. Every API route now reads and writes as
+  `dispatch_app`, a role that owns nothing and does not bypass row security, under its caller's
+  viewer: a project the caller may not see, and its issues, documents, asks, comments, messages,
+  events, Legion controller and search results, are absent from every API read, and a write that
+  would reach one answers as for a missing object. A search's record and its opened hits are read
+  back under the request role only by the caller who made the search, within the projects it
+  sees. The live socket's events and agent subscriptions and the document socket's room read
+  under the caller's viewer too. A delivery or Legion view of the live
+  socket is shared by its subscribers: it reads under the viewer of the subscriber who opened it,
+  and every later subscriber is sent the same frames. While no project is private and no member is
+  limited, every caller reads and writes what it did, and every subscriber of a view sees what its
+  own viewer would. A group admits a limited member as a direct listing does, and a personal
+  token's list of projects now applies to what it reads. A deploy needs a migrating login with
+  `CREATEROLE`, since the migrations make the role and the server refuses to serve unless its
+  request pool runs as that role; `GET /api/v1/search/coverage` answers
+  `503 SEARCH_COVERAGE_NOT_FILLED` until its counts, now kept by project, are filled once after the
+  deploy.
+  CI-results refusal reasons that can name projects are rebuilt at read time from the code and
+  the reader's visible projects, including refusals stored earlier; an open viewer with no
+  private project keeps the exact stored response.
+  While a project is private or the reader is a limited member, an issue's comment list, a
+  document's comment list and an issue's activity feed are read whole on every request and kept
+  by no server, since what they show of a session's deliveries and an ask's backlinks follows what
+  the reader sees now. `/api/v2` tags each with the hash of its bytes, and `/api/v1`'s `ETag` is
+  the hash of the answer it sends, so a `304` answers only a tag that matches the masked answer
+  just read for that reader: a reader whose sight changed what the list shows is sent the new
+  answer, and no reader is sent an answer kept from before.
+  An issue's parent, blocked_by entries, ancestors and the issue its priority comes from, and the
+  references a write moved, name no issue the reader does not see, in reads, listings, write
+  answers, graph reads, event feeds and the live socket: each reads as for an issue that does
+  not exist, and the listing's `parent=` filter answers such a parent as a key no issue holds. A
+  write that sends `parent` null on an issue whose parent its writer does not see keeps that
+  parent. The stored event of an issue's create, update or close records the issue as the owner
+  reads it, whoever wrote it, so a writer who does not see its parent, a blocker or the issue its
+  priority comes from still records them; each reader's event feed names only what it sees.
+  An issue's collaborators, on both API versions, list no session the reader may not see: such a
+  session has no row, no title and no Legion entry, and no other session's entry names it as the
+  session that took its role.
+  Bus copies use the API's issue-reference mask. A session copy names only issues that session
+  sees. Topic copies keep the event's own project and public projects. Kept-role copies also
+  respect each listed limited member. Topic and kept-role payloads list shortened or omitted
+  fields in optional `withheld`, which a kept copy retains at handover. Stored events stay whole.
+  Event feeds, live frames and every bus copy give `advances` as the reader's issue read does: a
+  reader who is not open reads none, and an open reader keeps an inherited entry only where its
+  visible chain reached a live priority at the event's own time, under its present sight. Shortened
+  shared copies list `advances` in `withheld`.
+  A session the reader does not see reads as a session id that does not exist in every API
+  answer, event feed and live frame, and in the frames Dispatch sends a session itself: a stored
+  actor of such a session reads as its kind and id alone, with no origin (title, host, machine,
+  directory, tmux, pane), owner, service, project, act or proven mark, and an act that names one
+  names its session alone. The object, event or claim stays readable, and every other field
+  stays. An issue's role-holder reads and every `issue.role_holders_changed` event leave such a
+  session out of each holder list, while the stored set and the role-holder writes stay whole. A
+  claim refusal names such a holder by its id alone. Both API versions keep a hidden session's
+  persisted subscriber interest, without registry or heartbeat-cache enrichment. Its `last_seen`
+  falls back to the interest's `updated_at`, not a heartbeat, before sorting. Its title is empty,
+  `live` is false and `state` is absent. Its topics, removability and `via` stay unchanged.
+  A keyed write keeps the unreduced answer
+  within its 1 MiB limit and sends a reduced copy; above that limit it sends the reduced bytes
+  and keeps only the status. A replay reduces its answer for its own reader without changing
+  the key's row. A restricted reader's reference-target answers go out under a tag of their reduced
+  bytes, and an issue's references hash their reduced answer, so a held tag stops matching once
+  the reader's sight of a session the answer names changes. While no project is private and no
+  member is limited, every answer, tag and `304` is as before.
+  Every outbox copy applies the same session-actor, act and role-holder reductions through its
+  existing delivery reader, including role forwards, kept lanes, handover, held fallbacks and
+  expiry retries. Shared copies name reduced payload fields beside those fields in
+  `payload.withheld`; an event-level `withheld` names only `actor`. Actor reductions on new
+  known-session copies add neither list, and handover preserves earlier markers. The opaque actor
+  id in `SourceSession`, every other envelope member and every stored event remain unchanged.
+  Each API delivery try reads the paired private-project and limited-member facts in its existing
+  claim statement through a read-only owner-run function with a pinned search_path, and passes
+  them only to that try's frame reader. Retries and unknown-session queued copies read fresh
+  pairs. A failed fact read sends nothing and takes the existing sight-read retry. With no
+  private project and no limited member, masking adds no statement, including for a
+  session-authored issue mention or direct message; stored events, attempts and frame bytes stay
+  as before.
+  When a session creates a lens, risk, constraint or finding, or converts a pre-mortem, the write
+  records who made it even while another project is private: the session's node, the person node
+  of the owner a credential proved for that session where there is one, each new node's
+  `authored_by` and the session's `alias_of` that owner. These attribution rows use the existing
+  owner-write path. The new nodes, their content and their other relations stay under the
+  caller's request role.
+  Reads at a past time find a document's retirement events through owner-run lookups keyed by
+  the document and retirement rows the viewer can read. They keep the role before the first
+  retirement, null roles after it, and each cut's retirement time and version mark across rollback
+  edits and repeated retirements. The first-retirement lookup keeps the bounded owner-index read
+  for both issue-owned and project-owned documents. The blocked-by candidate lookup gives its
+  JSON containment parameter an explicit text type, so its body plans independently too.
+  Pre-mortem conversion creates the destination lens before it appends the document-to-lens
+  `moved_to` relation.
+  While any project is private, a person's new Going question of a missing project and one of a
+  hidden project both answer `404 NOT_FOUND`. A run of a missing project recorded while all
+  projects were public becomes unreadable after a private turn: its stream and a write under its
+  `Dispatch-Going-Run` header both answer `404 GOING_REQUEST_NOT_FOUND`, as for a run nobody
+  recorded. Before each emitted frame, including an ending, the answerer resolves the original
+  caller's viewer again on the system pool and stores the frame under that viewer on the request
+  pool. A refused frame stores nothing. Empty-project runs remain author-only, and all-public
+  answers, including creation of a question of a missing key, stay as before.
+  Block-index marking rule 2 versions the comment row-name update's fenced UUID-key input.
+  Rule 1's digest remains recorded, and each rule keeps its own cursors, horizons and marks.
+  Private-project bucket reads now log their start before reading the stream or subscribing, and
+  their completion after applying the copy, with matching generation and stream-read identities.
+  The completion count survives watcher replacement.
+  Rewrite and Define side questions now enforce the source project's recipient admission and
+  current public/private transport even without an issue key. Rewrite keeps its conversation-only
+  message's source privately through replies and every retry; Define still stores no message or
+  event. Stored messages, their blocks, graph nodes, references and message events retain both
+  conversation-party restrictions and source-project visibility, including at a past time.
+  Definition replies and exact keyed repeats require the caller to see the source still.
+  Ordinary direct messages and all-public wire shapes stay unchanged.
+  The new rewrite, definition, recorded-word and marked-event tables have source-bound row
+  security. Writing audit, cursor and merge-group cancellation bookkeeping stay owner-only.
+  Rewrite-request actors and marked status-write answers use the existing hidden-session masks.
+  A Definition deleted after a reply's preflight keeps the existing `NOT_FOUND` answer, while a
+  Definition whose source becomes hidden answers as an unknown message and stores no answer.
+  Meaning search at a cut reads each issue's primary document by its issue key under the request
+  role.
+  Once the embeddings project-label fill is complete, a project-scoped meaning search at a cut
+  uses the window's project label for issue-owned comments. It does not read each issue again for
+  the same project filter. Status filters still read the issue at the cut, and document-owned
+  comments keep their owner test at the cut.
+time: 2026-11-30T00:45:58Z
+custom:
+  Issue: INFRA-6168

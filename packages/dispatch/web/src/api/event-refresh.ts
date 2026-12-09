@@ -8,11 +8,14 @@ import { routeItem } from "../features/refs/block-reference";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import {
+  accessGroupsQuery,
   agentMessagesQuery,
   architectureSourcesQuery,
   inboxQuery,
   inboxThreadsKey,
   myRepliesKey,
+  projectAccessQuery,
+  projectAccessTokensQuery,
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
   projectsQuery,
@@ -1133,11 +1136,13 @@ function priorityWriteTargets(
  *   follower's arrival or departure, a hand-on to another person (`ask.asked_of`) and a
  *   Rewrite starting or failing (`ask.rewriting`, `ask.rewrite_failed`), which move no block -
  *   can change the map of its document and of each document whose copied block carries it.
- * - `access`: a change of who may see a project can change every map the reader holds, and which
- *   document a source's text belongs to for that reader.
+ * - `access`: a change of who may see a project - its own access list, or the members of a group
+ *   a list names - can change every map the reader holds, and which document a source's text
+ *   belongs to for that reader.
  * - `none`: every other event moves no question block.
  */
 export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | "access"> = {
+  "access_group.changed": "access",
   "architecture.sync_failed": "none",
   "architecture.synced": "none",
   "artifact.approved": "none",
@@ -1528,10 +1533,22 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return priorityWriteTargets(event);
   }
   if (event.type === "project.access_changed") {
-    // An owner given, or another change of who may see the project: no read of the dashboard
-    // carries a project's owner, visibility or access list yet, so nothing is refreshed here.
     // What the reader may see of each question map is read again by `questionMapTargets`.
-    return [];
+    // A project the reader gains shows here. A project they lose leaves the list at its next read
+    // (on refocus or navigation) because they cannot read the event that took it away.
+    return [
+      { exact: true, queryKey: projectAccessQuery(event.payload.project).queryKey },
+      { exact: true, queryKey: projectAccessTokensQuery(event.payload.project).queryKey },
+      { exact: true, queryKey: projectsKey },
+    ];
+  }
+  if (event.type === "access_group.changed") {
+    // A change of a group's members changes who may see each project that lists the group,
+    // so the projects list and, through `questionMapTargets`, every question map are read again.
+    return [
+      { exact: true, queryKey: accessGroupsQuery().queryKey },
+      { exact: true, queryKey: projectsKey },
+    ];
   }
   if (event.type === "project.controller_changed") {
     // No dashboard read includes the controller binding.

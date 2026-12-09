@@ -110,7 +110,13 @@ type lensKindSourceRead struct {
 // between the reads is read whole or not at all, and the store's types in one round trip
 // (schemanodes.StoreTypesIn). The catalogue is read through the predicate with no credential, as
 // the route takes none: a lens kind and its source are project-visible and in no project, so every
-// caller reads them. Nothing here is cached, so a type or a kind a migration or
+// caller reads them. The store's types and the catalogue are nodes of no project, which row
+// security (dispatch_node_visible, migration 20261207104632) shows to every viewer that is set;
+// an anonymous caller of this public route is served the viewer that sees nothing
+// (model.Viewer{}), for which the request store answers none of them. So both are read on the
+// system store, and the catalogue reads nodes of no project alone (refs.LensCatalogue), so the
+// route answers every caller what a signed-in viewer reads and no row of a project. Nothing here
+// is cached, so a type or a kind a migration or
 // `envoy-dispatch lens-kind-add` writes is answered by the next request of every process.
 func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 	var answer blockSchemaRead
@@ -119,7 +125,11 @@ func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	pool := s.deps.Store.Pool
+	if s.deps.System != nil && s.deps.System.Pool != nil {
+		pool = s.deps.System.Pool
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("begin the read of the store's types and the lens catalogue: %w", err))
 		return

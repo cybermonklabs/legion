@@ -77,6 +77,12 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // it goes out under an ETag over the cut and its own bytes, kept under no key
 // (writePastListAnswer). An issue's list at a cut answers no page of threads
 // (refuseThreadPageAtCut).
+//
+// Only a reader that sees every project is answered from the validator or the kept bytes. Any
+// other reader (sightBound) is shown each delivery to a session it does not see masked
+// (maskCommentDeliveryReads), which its sight decides and no counter of the list records. So such
+// a reader's list is read whole on every request, reads no basis and nothing kept, and goes out
+// under a validator of its own bytes (writeSightBoundListAnswer).
 func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner owner, artifactFilter, name string) {
 	var page *threadPage
 	if owner.IssueKey != nil {
@@ -93,9 +99,10 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 	}
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
+	bound := sightBound(r)
 	var key listAnswerKey
 	ownerHeld := false
-	if !atCut {
+	if !atCut && !bound {
 		basis, err := s.readCommentListBasis(r.Context(), owner)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -111,9 +118,10 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 		}
 		ownerHeld = basis.ownerHeld
 	}
-	// The answer is kept and handed to every reader whose request names this owner and ETag
-	// (listAnswers), so it is read as everyReader: one reader's view of a block reserved for its
-	// author must never be the answer kept for the next.
+	// A reader that sees every project is handed the answer kept for every reader whose request
+	// names this owner and ETag (listAnswers), so it is read as everyReader: one reader's view of a
+	// block reserved for its author must never be the answer kept for the next. A sight-bound
+	// reader's answer, kept for nobody, is read the same way.
 	var reads any
 	var err error
 	if page == nil {
@@ -141,6 +149,10 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 	}
 	if atCut {
 		s.writePastListAnswer(w, r, cut, encoded, trees)
+		return
+	}
+	if bound {
+		s.writeSightBoundListAnswer(w, r, encoded, trees)
 		return
 	}
 	s.writeListAnswer(w, key, encoded, ownerHeld)
@@ -515,9 +527,26 @@ func scanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	return comment, nil
 }
 
-// hydrateCommentSideTables reads a page's mentions and delivery attempts in one statement,
-// then loads the blocks its replies answer for who.
+// hydrateCommentSideTables reads a page's mentions and delivery attempts in one statement, then
+// loads the blocks its replies answer for who (hydrateStoredCommentSideTables). It is what a reader
+// is answered: a mention of a session the reader does not see reads as one of a session id that
+// does not exist (maskCommentDeliveryReads). A write that builds a stored payload or settles the
+// attempts from them reads them as stored (hydrateStoredCommentSideTables).
 func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who model.Actor, comments []model.Comment) ([]model.Comment, error) {
+	hydrated, err := s.hydrateStoredCommentSideTables(ctx, q, who, comments)
+	if err != nil {
+		return nil, err
+	}
+	if err := maskCommentDeliveryReads(ctx, q, pointersOf(hydrated)...); err != nil {
+		return nil, err
+	}
+	return hydrated, nil
+}
+
+// hydrateStoredCommentSideTables is hydrateCommentSideTables with every attempt and mention row as
+// stored, for a write that stores what it read (commentAnchorRefreshEvent's payload) or settles the
+// attempts it read (deleteCommentAs): the log and the rows keep the true state.
+func (s *server) hydrateStoredCommentSideTables(ctx context.Context, q queryer, who model.Actor, comments []model.Comment) ([]model.Comment, error) {
 	if len(comments) == 0 {
 		return comments, nil
 	}

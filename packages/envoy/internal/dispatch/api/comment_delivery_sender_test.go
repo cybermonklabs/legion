@@ -1090,7 +1090,7 @@ func TestTheSweepSendsAMentionAStoppedProcessLeftAndLeavesALiveClaimAlone(t *tes
 	ageAttempts(t, database, stranded.ID, held.ID)
 	next, stopNext := context.WithCancel(t.Context())
 	restarted := register(http.NewServeMux(), next, deps)
-	if err := restarted.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := restarted.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	settled := waitForCommentDeliveries(t, database, stranded.ID, "the owed attempt sent", allSent)
@@ -1143,7 +1143,7 @@ func TestARollingUpdatesSuccessorSendsTheMentionTheOldProcessAcceptedWhileDraini
 	// one has waited that long once the test moves its creation back a lease.
 	ageAttempts(t, database, drained.ID)
 
-	if err := successor.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := successor.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	settled := waitForCommentDeliveries(t, database, drained.ID, "the attempt sent by the successor", allSent)
@@ -1195,7 +1195,7 @@ func TestTheSweepLeavesABusySendersUnstartedSendsToIt(t *testing.T) {
 	}
 	comments := append([]string{sending}, queued...)
 	ageAttempts(t, database, comments...)
-	owed, err := served.owedDeliveries(context.Background())
+	owed, err := served.owedDeliveries(store.WithSystemWork(context.Background()))
 	if err != nil {
 		t.Fatalf("read the owed deliveries: %v", err)
 	}
@@ -1207,7 +1207,7 @@ func TestTheSweepLeavesABusySendersUnstartedSendsToIt(t *testing.T) {
 	}
 	var resumed error
 	testwait.Returns(t, "the sweep pass to return while the lane's first send is held: it takes none of the busy sender's sends, so it waits on none of them",
-		func() { resumed = served.resumeOwedDeliveries(context.Background()) })
+		func() { resumed = served.resumeOwedDeliveries(store.WithSystemWork(context.Background())) })
 	if resumed != nil {
 		t.Fatalf("resume the owed deliveries: %v", resumed)
 	}
@@ -1268,7 +1268,7 @@ func TestAMentionPastTheQueueBoundIsSentOnceTheQueueDrains(t *testing.T) {
 		t.Fatal("the attempt past the bound was taken before it waited a claim lease")
 	}
 	ageAttempts(t, database, refused)
-	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	if settled := settledCommentDeliveries(t, database, refused); !allSent(settled) {
@@ -1323,7 +1323,7 @@ func TestAQueueOfOneRefusesASecondSendWhileTheFirstIsInFlight(t *testing.T) {
 		t.Fatal("the attempt past the bound was taken before it waited a claim lease")
 	}
 	ageAttempts(t, database, refused)
-	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	if settled := settledCommentDeliveries(t, database, refused); !allSent(settled) {
@@ -1343,8 +1343,8 @@ func runOutboxBeside(t *testing.T, deps Deps, publisher outbox.Publisher) {
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: deps.Store, Publisher: publisher, Broker: events.NewBroker(),
-			Listen: deps.Store.Pool.Listener,
+			Store: deps.System, Publisher: publisher, Broker: events.NewBroker(),
+			Listen: deps.System.Pool.Listener,
 		}).Run(ctx)
 	}()
 	t.Cleanup(func() {
@@ -1578,7 +1578,7 @@ func TestAHeldLaneKeepsItsQueuedCommentsInOrderThroughASweep(t *testing.T) {
 	}
 	refreshes.Set(refresh[0])
 	awaitRefreshedClaims(t, database, queued, "session:s1", since)
-	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 
@@ -1620,7 +1620,7 @@ func TestASweepTakesTheQueuedMentionsOfALaneWhoseClaimsLapsed(t *testing.T) {
 	}
 	ageAttempts(t, database, append([]string{sending}, queued...)...)
 	ageQueuedClaims(t, database, served.mentions, model.DeliveryClaimLapse+time.Second)
-	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 
@@ -1690,7 +1690,8 @@ func TestAKeyedRepeatOfAQueuedMentionLeavesTheSenderHoldingTheNewClaim(t *testin
 	}
 	claimed := attemptClaimedAt(t, database, queued, "session:s1")
 
-	served.mentions.refreshHeldClaims(context.Background())
+	// The refresh the sender's own loop runs (keepClaims), on its system-work mark.
+	served.mentions.refreshHeldClaims(store.WithSystemWork(context.Background()))
 	if again := attemptClaimedAt(t, database, queued, "session:s1"); !again.After(claimed) {
 		t.Fatalf("the claim on the queued attempt is %v, want it written again past the repeat's %v: "+
 			"the sender is holding a claim the repeat replaced", again, claimed)

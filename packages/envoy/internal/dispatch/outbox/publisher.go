@@ -169,6 +169,18 @@ type Deps struct {
 	// A batch run with none - one by itself, as this package's tests run it - holds no owner,
 	// leaves none out of its read and takes no lock.
 	lanes *lanes
+	// RefreshListenerRecord renews the stored listener record (route_roster) where a read of a
+	// session's sight found its verdict rested on a list of a record that had expired, before the
+	// sight is read again (settle): the batch's read (lookups.settleSight), a role forward's holder
+	// (withholdUnseenHolders, withholdFromUnseenHolder) and the fallback pass (fallbackSight). It
+	// answers whether it asked the listener. cmd/dispatch builds the outbox before it registers
+	// the API, and passes one that runs the API's own refresh (api.Background's
+	// RefreshListenerRecord) once the API is registered and answers false, refreshing nothing,
+	// before that: a pair whose verdict rests on a list of an expired record is then not judged,
+	// so that destination is sent nothing and its event backs off, as when the listener does not
+	// answer. Nil, as this package's tests leave it, refreshes nothing and judges each pair by the
+	// record as it stands.
+	RefreshListenerRecord func(context.Context) bool
 }
 
 // now reads the role-forward clock, or time.Now unless a test set one.
@@ -229,9 +241,10 @@ func lostToContextEnd(ctx context.Context, err error) bool {
 }
 
 // scanBatch reads a batch (readBatch) and publishes it (publishBatch): it resolves its events'
-// destinations with the batch's followers, authors, recipients and mention deliveries read
-// in at most eight statements (loadLookups) and its role routes' holders read once per role
-// (resolveRoleHolders), and sends it through one window (Publisher.WindowUntil) as
+// destinations with the batch's followers, authors, recipients and mention deliveries read in at
+// most nine statements (loadLookups) and the sight of the sessions they reach in one more
+// (lookups.loadSight), and its role routes' holders read once per role and their sight in one
+// statement (resolveRoleHolders), and sends it through one window (Publisher.WindowUntil) as
 // chains: the sends of one owner's events to one destination key go one at a time, in id order,
 // each once the one before it reached its destination or was refused for good, and each send of
 // the owner to a key other than its topic family once the owner's earlier topic sends reached that
@@ -349,6 +362,11 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	}
 	resolveRoleHolders(ctx, deps, events, resolvedRoles)
 	chains := planChains(events)
+	// Each copy carries what its reader may learn of the deliveries its event names
+	// (delivery_subjects.go).
+	if err := maskChains(ctx, deps, chains); err != nil {
+		return batchResult{}, err
+	}
 
 	changed := deps.Publisher.ConnectionChanged()
 	window := deps.Publisher.WindowUntil(hold.Deadline)
@@ -1081,12 +1099,16 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 
 // resolveDestinations gives every event of a batch that has an owner and can be read its envelope
 // and destinations (eventDestinations), reading the followers, authors, recipients and mention
-// deliveries all of them need at once (loadLookups), a not-due event's as a due one's: its
-// destinations are what it holds its owner's later events back from (planChains). An event whose
-// envelope cannot be built has no destination, and the error backs it off. A lookup that failed
-// because ctx ended - a recipient read the process's stop cancelled (loadLookups) - marks its event
-// resolveLost, which releases it as a send the stop cut off does (settleEvent). An event whose list
-// ends at a recipient read that failed is incomplete (unansweredRecipients, batchEvent.incomplete).
+// deliveries all of them need at once, and then, under the same gate, whether each session those
+// reads and the events' routes name may be shown each event's project (readLookups), a not-due
+// event's as a due one's: its destinations are what it holds its owner's later events back from
+// (planChains). The sight is judged once the gate is given back (lookups.settleSight), so a wait
+// on the listener holds no other batch's statement back. A read of the sight that fails fails the
+// batch, as a read of the lookups does. An event whose envelope cannot be built has no
+// destination, and the error backs it off. A lookup that failed because ctx ended - a recipient
+// read the process's stop cancelled (loadLookups) - marks its event resolveLost, which releases it
+// as a send the stop cut off does (settleEvent). An event whose list ends at a recipient read that
+// failed is incomplete (unansweredRecipients, batchEvent.incomplete).
 //
 // The second pass is the one that acts on a mention: a copy held back for a mention past its
 // lease is written as a fallback row, and an attempt the outbox finds abandoned is settled failed
@@ -1121,20 +1143,18 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		resolvable = append(resolvable, event)
 		_, _ = eventDestinations(ctx, deps, event, want)
 	}
-	// The lookups' statements run one after another, and the gate is held from the first to the
-	// last (lanes.statement), so no other batch's statement is run between two of them.
-	var found *lookups
-	if err := deps.lanes.statement(func() error {
-		var err error
-		found, err = loadLookups(ctx, deps.Store.Pool, want)
-		return err
-	}); err != nil {
+	if err := prepareBatchIssueScope(ctx, deps, resolvable, want); err != nil {
+		return nil, err
+	}
+	found, err := readLookups(ctx, deps, want)
+	if err != nil {
 		return nil, err
 	}
 	// What the attempts that name no session yet hold back, which the destinations below read
 	// of every session they would send a copy to (unpinnedRoleMentions, mentionHolds).
 	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
 	for _, event := range resolvable {
+		event.copySight = found.sight
 		to, err := eventDestinations(ctx, deps, event, found)
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
@@ -1151,8 +1171,11 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 // through, and delivered the destinations the event reached, or NATS refused for good, before
 // this read (batchEvent.delivered). mentions is what the event's mentions did (a new comment's
 // alone), and mentionPending whether a session's copy was held back for a mention still being
-// sent (leftTo). failed holds the settles and the holds of held-back copies that failed, which
-// end no list: each backs the event off once the destinations the list does name are sent (err).
+// sent (leftTo). failed holds the settles and the holds of held-back copies that failed, and the
+// sessions whose sight the batch could not judge, which end no list: each backs the event off once
+// the destinations the list does name are sent (err). look, project and eventID are what a
+// session's copy is judged by (withheld): the batch's lookup, the event's project and its id; and
+// withheldFrom the sessions withheld already, each logged once.
 type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
@@ -1161,6 +1184,10 @@ type destinations struct {
 	mentions       mentionDeliveries
 	mentionPending bool
 	failed         []error
+	look           lookup
+	project        string
+	eventID        int64
+	withheldFrom   map[string]struct{}
 }
 
 func (d *destinations) add(subject, label, id string) {
@@ -1178,12 +1205,13 @@ func (d *destinations) addDestination(dest destination) {
 	d.list = append(d.list, dest)
 }
 
-// addSession adds sessionID's own subject, named by label and id, unless the comment's mention
-// attempts leave that session's copy to the mention (destinations.leftToMention). This is where
-// every copy of a new comment bound for a session's own topic asks that one rule - the session
-// route, the claimant, a primary document's or a thread's author, a follower - so a session the
-// attempts name is left to its mention whatever the payload's mentions say, which an unanswered
-// @role: mention's session is named by alone.
+// addSession adds sessionID's own subject, named by label and id, unless the session may not be
+// shown the event's project (destinations.withheld) or the comment's mention attempts leave that
+// session's copy to the mention (destinations.leftToMention). This is where every copy of a new
+// comment bound for a session's own topic asks that one rule - the session route, the claimant, a
+// primary document's or a thread's author, a follower - so a session the attempts name is left to
+// its mention whatever the payload's mentions say, which an unanswered @role: mention's session is
+// named by alone.
 //
 // The copy carries the event's own dedupe key, except the copy of a new comment to a session one
 // of whose mention attempts failed: that one carries the dedupe key the failed attempt's send
@@ -1197,7 +1225,7 @@ func (d *destinations) addDestination(dest destination) {
 // publishFallbackCopies). What reaches this keying is a session whose mentions have settled, or
 // one no attempt of the comment names, which is published to under the event's own key.
 func (d *destinations) addSession(sessionID, label, id string) {
-	if d.leftToMention(sessionID) {
+	if d.withheld(sessionID, label) || d.leftToMention(sessionID) {
 		return
 	}
 	d.addDestination(destination{
@@ -1235,6 +1263,9 @@ func (d *destinations) addSession(sessionID, label, id string) {
 // row of the role's own topic, so the holder's later events flow again and the comment reaches
 // it once, by that row (holdsTheForwardAsARow, unnamedForwardBound).
 func (d *destinations) addWorkingSession(sessionID, label, id string) {
+	if d.withheld(sessionID, label) {
+		return
+	}
 	hold := d.workingSessionHold(sessionID)
 	if hold == copyLeftToTheMention {
 		return
@@ -1254,9 +1285,61 @@ func (d *destinations) addSessions(sessionIDs []string, label string) {
 	}
 }
 
+// withheld reports whether sessionID's own subject is no destination of the event because the
+// session may not be shown the event's project: a person it is tied to, or the credential its
+// listener lists, does not see that project (lookup.sees, access.SessionSeesProjectClause). It is
+// the one check every copy bound for a session's own subject asks, before the mention rule is
+// asked of it (addSession, addWorkingSession) - the route's session, the claimant, a primary
+// document's or a thread's or a document's author, a message's author, a follower, a session a
+// payload names, the previous claimant - so a copy it withholds is held back for no mention and
+// kept as no fallback row: nothing of the event reaches that subject, and nothing records it
+// anywhere a reader sees. A role route's holder is judged by the same rule once it is resolved
+// (withholdUnseenHolders), and the fallback pass judges its row's session again when it decides it
+// (decideFallbackCopy).
+//
+// Every event the outbox publishes of an issue, a document or a project names that project
+// (readBatchSQL's project column, which envelope requires of a document's event); an event that
+// names none is judged by nothing here and reaches every route as before. A sight the batch could
+// not judge - its read did not cover the pair, or the pair's verdict depends on a list of a
+// listener record that stayed expired (lookups.sees) - withholds the copy and backs the event off
+// once the destinations its list names are sent (failed), so a session it cannot judge is sent
+// nothing rather than everything, and the next read of the event judges it again.
+//
+// A withheld copy is logged once per event, with the event, the project, the session and the
+// route, at Info: nothing failed, and a session's id names no person.
+func (d *destinations) withheld(sessionID, label string) bool {
+	if d.project == "" {
+		return false
+	}
+	if _, already := d.withheldFrom[sessionID]; already {
+		return true
+	}
+	sees, err := d.look.sees(sessionID, d.project)
+	if err == nil && sees {
+		return false
+	}
+	if d.withheldFrom == nil {
+		d.withheldFrom = map[string]struct{}{}
+	}
+	d.withheldFrom[sessionID] = struct{}{}
+	if err != nil {
+		d.failed = append(d.failed, err)
+		return true
+	}
+	slog.Info(withheldLog,
+		"event", d.eventID, "project", d.project, "session", sessionID, "route", label)
+	return true
+}
+
+// withheldLog is the Info line of a destination withheld from a session that does not see the
+// event's project: a session's own copy (destinations.withheld), a role's holder
+// (roleForward.judgeHolderSight) and a fallback copy's session (fallbackSight).
+const withheldLog = "dispatch outbox: a destination is withheld: its session does not see the event's project"
+
 // err joins cause, the lookup or the route failure that ended the list, with the settles and the
-// holds of held-back copies that failed (destinations.failed): each of those backs the event off
-// once the destinations the list names are sent, and holds none of them back.
+// holds of held-back copies that failed and the sights the batch could not judge
+// (destinations.failed): each of those backs the event off once the destinations the list names
+// are sent, and holds none of them back.
 func (d *destinations) err(cause error) error {
 	if len(d.failed) == 0 {
 		return cause
@@ -1286,7 +1369,14 @@ func (d *destinations) err(cause error) error {
 // neither.
 func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
-	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
+	project := event.Project
+	if project == "" {
+		project = item.sourceProject
+	}
+	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered, look: look, project: project, eventID: event.ID}
+	if project != "" {
+		look.judgedBy(project)
+	}
 	var err error
 	if event.Type == "comment.created" && payloadHasMentions(event.Payload) {
 		commentID := payloadString(event.Payload, "id")

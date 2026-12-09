@@ -129,12 +129,27 @@ type SessionEntry struct {
 	ClientInstanceID string `json:"client_instance_id,omitempty"`
 	// Projects is the projects the token that wrote this registration lists: the broker
 	// token's own list, sorted, each once, and [] for a registration that presented none or
-	// whose token lists none. Every listener that verifies broker tokens writes it at each
-	// registration (cmd/listener's sessionEntryFromSubscribe), and an entry an earlier build
-	// wrote decodes it as nil, which every reader takes as none. The edge listener reads it to
-	// hold a send and a read to the target's projects (cmd/listener's project_scope.go). It is
-	// the registry's own record: no answer of the listener's API carries it.
+	// whose token lists none. Every listener writes it at each registration (cmd/listener's
+	// sessionEntryFromSubscribe), and an entry an earlier build wrote decodes it as nil, which
+	// cmd/listener's gainedKeys takes as a record that may list the project, restarting the
+	// session's consumer for it; that only hands the session again what it acknowledged since.
+	// The edge listener reads it to hold a send and a read to the target's projects, and takes
+	// nil as no project's (cmd/listener's project_scope.go). GET /v1/sessions and GET
+	// /v1/registry/<session_id> answer it (listenerwire.SessionInfo.Projects), [] included, and
+	// leave the key out for nil, so Dispatch tells a list that names nothing from no list.
 	Projects []string `json:"projects"`
+	// Person is the person the token that wrote this registration acts for, in the form
+	// ciphertoken.Caller.Person takes, and "" for a registration whose token names no person (a
+	// service's) or that presented no broker token. Every listener writes it with Projects at each
+	// registration and claim refresh (cmd/listener's sessionEntryFromSubscribe, and roleSetHandler
+	// through PutClearingGap), and an entry an earlier build wrote decodes it as "", which passes
+	// the person check of a closing or private project there. The send route, the fan-out, the
+	// publish route's recipient counts and the readers of a role's holder read it with Projects to
+	// judge whether the session sees such a project (cmd/listener's projectAnswer.seenBy); the
+	// relay never does, since any writer of the bucket can write it, and holds a session's frames
+	// to what its own replica admitted instead. It is the registry's own record: no answer of the
+	// listener's API carries it.
+	Person string `json:"person,omitempty"`
 	// RepositoryGap is the gap mark the session is owed, "" for none: an edge listener withheld a
 	// GitHub event of the session while no fresh repository answer stood, and no frame carrying
 	// the mark has been sent since (cmd/listener's sessionRelays). It lives on the entry so the
@@ -1206,19 +1221,19 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // the record before it. The record a pass reads decides what it writes:
 //   - the session's own writer's record (DecodeEntry binds it and its SessionID is the key): that
 //     record with machineID and selfSubscribed written, UpdatedAt stamped and Port written out, and
-//     every other field kept - its projects, the gap mark, the delivery set (Delivery, Epoch,
-//     ConsumerStart, read together so the record never reads as an earlier release's), the client
-//     instance, capabilities, display fields and the keys this build does not know - so a live
-//     session's own registration is never cleared by this write.
+//     every other field kept - its projects, its person, the gap mark, the delivery set (Delivery,
+//     Epoch, ConsumerStart, read together so the record never reads as an earlier release's), the
+//     client instance, capabilities, display fields and the keys this build does not know - so a
+//     live session's own registration is never cleared by this write.
 //   - a writer's record that names no key, one an earlier build wrote: the same, except its
-//     projects, which are projects, the claim token's, and the keys this build does not know,
-//     which it drops: a record naming no key may be another session's record the server copied
-//     under this one, so its projects would be bound to sessionID, and nothing says its unknown
-//     keys are this session's (a registration carries them only from a record naming its key
-//     and a machine, stampClaim).
+//     projects and person, which are projects and person, the claim token's, and the keys this
+//     build does not know, which it drops: a record naming no key may be another session's record
+//     the server copied under this one, so its projects would be bound to sessionID, and nothing
+//     says its unknown keys are this session's (a registration carries them only from a record
+//     naming its key and a machine, stampClaim).
 //   - any other - a RePublish, a copy of another key's record, a record naming another key, a
-//     marker, or no message at all: the session's key, machineID, selfSubscribed, projects and
-//     UpdatedAt, stamped, and nothing else, no gap mark, so a forged record is cleared at the
+//     marker, or no message at all: the session's key, machineID, selfSubscribed, projects, person
+//     and UpdatedAt, stamped, and nothing else, no gap mark, so a forged record is cleared at the
 //     sequence it is stored at.
 //
 // The entry is rebuilt on every pass, so a pass that reads a forged record after one that read the
@@ -1237,7 +1252,7 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // false, and so does an error. A caller that needs a field of the session's own registration as it
 // stood before the refresh takes it from here rather than reading the record again: cmd/listener's
 // roleSetHandler takes the claimant's registered client instance id from it.
-func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machineID string, selfSubscribed bool, projects []string) (prior SessionEntry, own bool, err error) {
+func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machineID string, selfSubscribed bool, projects []string, person string) (prior SessionEntry, own bool, err error) {
 	if machineID == "" {
 		return SessionEntry{}, false, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
 	}
@@ -1248,23 +1263,23 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 			return SessionEntry{}, false, fmt.Errorf("read session %s from the bucket's stream leader before writing it: %w", sessionID, err)
 		}
 		// Every record but the two the switch keeps - none at all, a marker, one the server wrote -
-		// is written bare: the machine, the self-subscription, the claim token's projects and the
-		// time stamped below, and no delivery set. Until the session's next heartbeat
-		// (contracts.SessionHeartbeat, 90 s) registers it again, its relay stops (cmd/listener's
-		// sessionRelays.wanted relays only a record on consumer delivery), and a message sent to it
-		// stays on its consumer - or, where a reap took that consumer, in the stream for the one the
-		// registration creates at its resume point; the registration writes the full record and the
-		// relay delivers the message then (cmd/listener's
+		// is written bare: the machine, the self-subscription, the claim token's projects and
+		// person and the time stamped below, and no delivery set. Until the session's next
+		// heartbeat (contracts.SessionHeartbeat, 90 s) registers it again, its relay stops
+		// (cmd/listener's sessionRelays.wanted relays only a record on consumer delivery), and a
+		// message sent to it stays on its consumer - or, where a reap took that consumer, in the
+		// stream for the one the registration creates at its resume point; the registration writes
+		// the full record and the relay delivers the message then (cmd/listener's
 		// TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat).
 		own = found && stored.SessionID == sessionID
-		entry := SessionEntry{MachineID: machineID, SelfSubscribed: selfSubscribed, Projects: projects}
+		entry := SessionEntry{MachineID: machineID, SelfSubscribed: selfSubscribed, Projects: projects, Person: person}
 		switch {
 		case own:
 			entry = stored
 			entry.MachineID, entry.SelfSubscribed, entry.Port = machineID, selfSubscribed, 0
 		case found && stored.SessionID == "":
 			entry = stored
-			entry.MachineID, entry.SelfSubscribed, entry.Projects, entry.Port, entry.unknown = machineID, selfSubscribed, projects, 0, nil
+			entry.MachineID, entry.SelfSubscribed, entry.Projects, entry.Person, entry.Port, entry.unknown = machineID, selfSubscribed, projects, person, 0, nil
 		}
 		entry.SessionID = sessionID
 		entry.UpdatedAt = r.now().UnixMilli()

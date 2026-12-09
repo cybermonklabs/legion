@@ -135,8 +135,9 @@ func timeoutSetting(name string) bool {
 //     SELECT … INTO is not on the list (selectInto): it creates a table and fills it with the rows
 //     its query reads, as CREATE TABLE … AS does, and the list holds neither form of a table that
 //     a query fills;
-//   - LOCK TABLE, CREATE TRIGGER and CREATE INDEX, none of which makes or changes a type or a
-//     function;
+//   - LOCK TABLE, CREATE TRIGGER, CREATE INDEX and CREATE POLICY, none of which makes or changes
+//     a type, a function or a setting: a policy names the role it applies to, and its expressions
+//     name the relations and the functions they read, which the walk below reads as a SELECT's;
 //   - CREATE TABLE and CREATE VIEW, with or without OR REPLACE, of a name that pg_catalog holds as
 //     the name of no type (catalogTypeName). The new row type can hide a type of its name in a
 //     later schema of the search_path, which the census then reads in its place. But no cast
@@ -149,8 +150,11 @@ func timeoutSetting(name string) bool {
 //     with no subcommand of CASCADE. DROP COLUMN … CASCADE and DROP CONSTRAINT … CASCADE drop
 //     objects the statement does not name, as a DROP … CASCADE does: a function with an
 //     SQL-standard body that reads the column, say, and with it a range type whose subtype_diff it
-//     is. ALTER TYPE, ALTER VIEW, ALTER MATERIALIZED VIEW, ALTER SEQUENCE and ALTER FOREIGN TABLE
-//     parse as this node too, and none of them is on the list;
+//     is. ALTER VIEW … SET (security_invoker = …) (setsViewSecurityInvoker) is on the list too: it
+//     sets an option of the view's pg_class row that decides whose privileges and row security
+//     its query is checked under, and changes no name. ALTER TYPE, every other ALTER VIEW, ALTER
+//     MATERIALIZED VIEW, ALTER SEQUENCE and ALTER FOREIGN TABLE parse as this node too, and none
+//     of them is on the list;
 //   - RENAME COLUMN of a table, which renames an attribute of the table's row type and no type.
 //     Every other rename is off the list. A rename of a table, a view, a materialized view or a
 //     foreign table renames the relation's row type, which keeps every cast that targets it, so a
@@ -225,17 +229,21 @@ func (c *classifier) keepsReadsOn(s statement, setConfig bool) (bool, error) {
 
 // listedKind says whether statement s is of a kind on the keep-on list (keepsReadsOn lists the
 // kinds), as its parse node shows with no catalog read: an INSERT, an UPDATE, a DELETE, a LOCK
-// TABLE, a CREATE TRIGGER, a CREATE INDEX, a CREATE TABLE and a CREATE VIEW, a SELECT without INTO,
-// an ALTER TABLE of a table or an index with no subcommand of CASCADE, a RENAME COLUMN of a table,
-// a DROP INDEX, DROP TRIGGER, DROP FUNCTION, DROP TABLE or DROP VIEW with RESTRICT, and a CREATE
-// FUNCTION or CREATE PROCEDURE in plpgsql or sql. A node it cannot read is off the list.
+// TABLE, a CREATE TRIGGER, a CREATE INDEX, a CREATE TABLE and a CREATE VIEW, a CREATE POLICY, a
+// SELECT without INTO, an ALTER TABLE of a table or an index with no subcommand of CASCADE, an
+// ALTER VIEW … SET (security_invoker = …), a RENAME COLUMN of a table, a DROP INDEX, DROP TRIGGER,
+// DROP FUNCTION, DROP TABLE or DROP VIEW with RESTRICT, and a CREATE FUNCTION or CREATE PROCEDURE
+// in plpgsql or sql. A node it cannot read is off the list.
 func (c *classifier) listedKind(s statement) bool {
 	switch s.node {
-	case "InsertStmt", "UpdateStmt", "DeleteStmt", "LockStmt", "CreateTrigStmt", "IndexStmt", "CreateStmt", "ViewStmt":
+	case "InsertStmt", "UpdateStmt", "DeleteStmt", "LockStmt", "CreateTrigStmt", "IndexStmt", "CreateStmt", "ViewStmt", "CreatePolicyStmt":
 		return true
 	case "SelectStmt":
 		return !selectInto(s.tree.GetSelectStmt())
 	case "AlterTableStmt":
+		if setsViewSecurityInvoker(s.tree) {
+			return true
+		}
 		alter := s.tree.GetAlterTableStmt()
 		if alter.GetObjtype() != pg_query.ObjectType_OBJECT_TABLE && alter.GetObjtype() != pg_query.ObjectType_OBJECT_INDEX {
 			return false

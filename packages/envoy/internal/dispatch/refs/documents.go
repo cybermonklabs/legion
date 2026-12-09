@@ -3,6 +3,10 @@ package refs
 import (
 	"context"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ForgetDocument deletes what the reference tables hold for the document artifactID, inside the
@@ -42,11 +46,18 @@ import (
 // sends rather than in statements of their own because the removal holds its transaction id for
 // every statement it runs, and its window is held to a count of them (api's TestXidWindowRouteTable
 // and route_xid_window_documents_test.go).
-func ForgetDocument(ctx context.Context, q Execer, artifactID string) error {
-	if _, err := q.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID); err != nil {
+//
+// Delete refs as owner, as Replacement.Queue writes them: a far end the remover cannot see is
+// still the document's backlink. Queues carry no project content; freshness and owed rows follow
+// the visible document's policy.
+func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID)
+		return err
+	}); err != nil {
 		return fmt.Errorf("delete the references of the removed document %s: %w", artifactID, err)
 	}
-	if _, err := q.Exec(ctx, `
+	if _, err := tx.Exec(ctx, `
 		with grammar as (delete from refs_grammar_owed where id = $1::uuid),
 		freshness as (delete from reference_excerpt_freshness where artifact_id = $1::uuid),
 		owed as (delete from reference_excerpt_owed where artifact_id = $1::uuid)
@@ -54,7 +65,7 @@ func ForgetDocument(ctx context.Context, q Execer, artifactID string) error {
 	`, artifactID); err != nil {
 		return fmt.Errorf("settle the index owed by the removed document %s and delete its excerpt freshness and owed row: %w", artifactID, err)
 	}
-	if _, err := q.Exec(ctx, `
+	if _, err := tx.Exec(ctx, `
 		-- kept for one release: store-forms-ref-repair
 		with store as (delete from refs_store_forms_owed where kind = 'artifact' and id = $1::uuid),
 		-- kept for one release: decisions-ref-repair
@@ -71,7 +82,9 @@ func ForgetDocument(ctx context.Context, q Execer, artifactID string) error {
 // DocumentIsCited answers whether any other node cites the document whose id is artifactID and
 // whose reference key is refKey, or a block of it. A removal reads it to refuse a document
 // somebody's text names (api.artifactIsUntouched), since the row it would delete is the row that
-// reference resolves to.
+// reference resolves to. The removal reads it as the owner (store.AsOwner, in its own
+// transaction): a citation the caller does not see still refuses the removal, and the `like` on
+// to_id keeps its index, which it would not under the request role's row security.
 //
 // Three tables hold a link by its target, and a citation of a document can be in any of them:
 // refs, where a document's, a comment's, a message's and an ask's question's own mentions are;

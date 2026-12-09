@@ -392,7 +392,15 @@ func (s *server) askRewriteSideQuestion(ctx context.Context, run askRewriteRun, 
 		return reviewer.Answer{}, ""
 	}
 	target, delivery := "session:"+subject.Writer, "btw"
+	project, err := readAskProject(ctx, s.deps.Store.Pool, run.askID)
+	if err != nil {
+		slog.Warn("dispatch: read a rewrite's source project", "ask", run.askID, "error", err)
+		return reviewer.Answer{}, ""
+	}
 	input := createMessageInput{Body: question, Target: &target, Delivery: &delivery}
+	if project != "" {
+		input.sourceProject = &project
+	}
 	if _, err := validateCreateMessage(&input); err != nil {
 		slog.Warn("dispatch: write a rewrite's side question", "ask", run.askID, "error", err)
 		return reviewer.Answer{}, ""

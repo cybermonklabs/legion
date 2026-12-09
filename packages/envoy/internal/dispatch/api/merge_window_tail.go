@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // getMergeWindowTail answers the one removal of the tail of a repository's merge queue that comes
@@ -28,6 +29,20 @@ func (s *server) getMergeWindowTail(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	// Match the GitHub proxy's repository gate, on the request pool under its viewer.
+	// An all-public viewer needs no extra read. The queue read below opens its request-role
+	// repeatable-read transaction; neither the configured cap nor any queue reaches a hidden repo.
+	if viewer, ok := store.ViewerFrom(r.Context()); !ok || !viewer.SeesEveryProject() {
+		var visible bool
+		if err := pool.QueryRow(r.Context(), `select dispatch_repo_visible($1)`, repo).Scan(&visible); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !visible {
+			writeError(w, r, apicode.NotFound, repo+" is not a repository the merge window serves in this process")
+			return
+		}
 	}
 	tail, err := delivery.ReadWindowTail(r.Context(), pool, repo, s.deps.MergeWindowQueueCaps, s.clock().Now())
 	if err != nil {

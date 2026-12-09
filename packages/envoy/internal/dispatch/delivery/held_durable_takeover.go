@@ -93,6 +93,9 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 		plan = createStart(d.recorded.start, ends)
 		create = startingAt(wanted, plan.start)
 	case err != nil:
+		if d.refused("look up NATS consumer", err) {
+			return
+		}
 		d.tuning.log.Error("dispatch delivery: look up NATS consumer", "name", name, "error", err)
 		return
 	case d.boundElsewhere(info):
@@ -329,6 +332,8 @@ var errHoldNotHeld = errors.New("the intake no longer holds its hold")
 // (bus.ErrRequestLostWithConnection) is tried again at once, on the connection that came back,
 // and leaves the wait where it was: the loss says nothing about the step. A try the connection's
 // grant refuses (bus.ErrPublishDenied) ends the step at once, since no later try gets past it.
+// A durable built WithRefusalWait logs a grant refusal at WARN and waits before its next
+// take-over attempt (refused), rather than logging that refusal at ERROR.
 // Each try runs on a context that ends takeOverCallTimeout after it starts on that clock, at the
 // hold's loss deadline, or when finish ends, whichever comes first, and no try starts once the loss
 // deadline has passed. A failed try the grant does not refuse is logged at WARN as doing what names
@@ -356,6 +361,9 @@ func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(
 			return nil
 		}
 		if errors.Is(err, bus.ErrPublishDenied) {
+			if d.refused(doing, err) {
+				return err
+			}
 			return d.failedStep(doing, err, attributes)
 		}
 		retryIn := wait

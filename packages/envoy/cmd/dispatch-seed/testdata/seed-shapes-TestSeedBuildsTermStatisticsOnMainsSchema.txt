@@ -7,6 +7,9 @@
 # formatShapes(seedShapes(t, database, run)) after its seed at 0.01, keeping the lines whose count is
 # above zero, by:
 #   DISPATCH_TEST_DATABASE_URL=… go test -count=1 -v -run '^TestSeedBuildsTermStatisticsOnMainsSchema$' ./cmd/dispatch-seed/
+# Every count is that capture's but search_coverage_project_deltas's: main's tree at that commit
+# holds no such table, so its count is the census of this test's own seed at oldSchemaScale,
+# 0.001, the scale CI runs the test at, logged as above. No test reads a count.
 # Arms 05 and 07 (an ask's anchored_to and owned_by) and 13 (an ask follower's followed_by) were
 # dropped from this list since: they answer only the rows that name no node, the seed names the
 # node of every asks and ask_followers row it writes, and arm 28, the store's own, answers those
@@ -92,8 +95,8 @@ table refs	1023
 table refs_forms_owed	4300
 table refs_grammar_owed	4700
 table schema_migrations	382
-table search_coverage_deltas	10955
 table search_coverage_issues	200
+table search_coverage_project_deltas	1263
 table search_term_queue	7524
 table search_term_stats	133034
 table search_term_totals	10

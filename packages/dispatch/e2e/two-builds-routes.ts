@@ -5,8 +5,9 @@
  *  holds one row for each path of each page entry, and `e2e/__tests__/two-builds-routes.test.ts`
  *  holds `walkRoutes` to `ROUTES`.
  *
- *  This module imports only `web/src/route-data.ts`, which imports nothing, so the bun tests and
- *  the visual review import it without Playwright or the app. */
+ *  This module holds data and one function over a build's script text, and imports only
+ *  `web/src/route-data.ts`, which imports nothing, so the bun tests and the visual review import
+ *  it without Playwright or the app. */
 import { ROUTES } from "../web/src/route-data";
 
 /** One page route of the router: its `path` as `ROUTES` writes it, and the component it renders. */
@@ -24,6 +25,21 @@ export const walkRoutes = ROUTES.flatMap((route) =>
 
 /** Every path of the router, the redirect's included, as a union of its literal paths. */
 export type WalkRoutePath = (typeof ROUTES)[number]["paths"][number];
+
+/** The walked routes that a build's router does not hold, read from `scripts`, the text of each
+ *  script the build emitted: a route is held where a script names its path as a quoted string, as
+ *  `ROUTES` writes it, or as a router built before `ROUTES` named it in `<Route path>` or through a
+ *  path constant: the minifier keeps each as a string. A release holds no route added after it,
+ *  and a tab of that release draws its not-found page at such an address
+ *  (e2e/two-builds.multiprocess.e2e.ts). */
+export function unroutedBy(scripts: readonly string[]): readonly WalkRoutePath[] {
+  return walkRoutes
+    .map((route) => route.path)
+    .filter((path) => {
+      const quoted = ['"', "'", "`"].map((quote) => `${quote}${path}${quote}`);
+      return !scripts.some((script) => quoted.some((text) => script.includes(text)));
+    });
+}
 
 /** The chunks a page loads only once it needs them, each named by what shows it has run. */
 export const lazyPieces = {

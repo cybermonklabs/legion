@@ -167,6 +167,10 @@ var entryFactKinds = []string{
 // own key, the present nodes of the `decision` supertag kept: a node at any state but gone, so a
 // proposed, settled or overtaken decision, ask or reading is drawn wherever its node is (the
 // spec's R5 and R12).
+// Keep the credential predicate for author-reserved nodes: refs.VisibleRow tests visibility and
+// made_by, which graph_nodes' project/party RLS policy does not. It is not a substitute for the
+// request transaction's project isolation; TestDecisionReadersKeepTheRequestRoleWithoutAuthorPredicates
+// removes that predicate and still reads no hidden document or node.
 func decisionEntriesRead() string {
 	return `
 		with documents as (
@@ -193,7 +197,7 @@ func decisionEntriesRead() string {
 			select node.kind, node.id, node.state from asks q
 			cross join lateral (
 				select g.kind, g.id, g.state from graph_nodes g
-				where g.kind = '` + graphstore.KindAsk + `' and g.id = q.id::text and g.state <> '` + graphstore.StateGone + `'
+				where g.kind = '` + graphstore.KindAsk + `' and g.id = q.node_address and g.state <> '` + graphstore.StateGone + `'
 				  and ` + refs.VisibleRow("g", "$2") + `
 				offset 0
 			) node
@@ -218,10 +222,13 @@ func decisionEntriesRead() string {
 		         or not exists (select 1 from document_block_versions v
 		                        where v.artifact_id = doc.id and v.version is not null offset 0)),
 		       (select coalesce(json_agg(json_build_object('kind', f.kind, 'to_kind', f.to_kind, 'to_id', f.to_id)), '[]'::json)
-		        from (` + graphstore.CurrentTupleRead(
+		        from ((` + graphstore.CurrentTupleRead(
 		`t.kind, t.to_kind, case when t.to_kind = '`+graphstore.KindValue+`' then '' else t.to_id end`,
 		`t.kind, t.to_kind, t.to_id, t.asserted`,
-		`t.from_kind = m.kind and t.from_id = m.id and t.kind = any($3::text[])`) + `) f
+		`t.from_kind = m.kind and t.from_id = m.id and t.kind = any($3::text[]) and t.kind <> '`+graphstore.TupleDecidedBy+`'`) + `)
+		          union all
+		          select '` + graphstore.TupleDecidedBy + `', actor.kind, actor.id, true
+		          from public.dispatch_decision_actor_relations(m.kind, m.id, '` + graphstore.TupleDecidedBy + `') actor) f
 		        where f.asserted),
 		       (select coalesce(json_agg(json_build_object(
 		                 'id', r.id, 'state', r.state, 'artifact_id', rd.artifact_id, 'block_id', rd.block_id,
@@ -240,20 +247,20 @@ func decisionEntriesRead() string {
 		        ) r
 		        left join document_blocks rd on rd.node_kind = r.kind and rd.node_address = r.id
 		        left join lateral (
-		        	select held.to_kind, held.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`,
-		`t.to_kind, t.to_id, t.seq, t.asserted`,
-		`t.from_kind = r.kind and t.from_id = r.id and t.kind = '`+graphstore.TupleAuthoredBy+`'`) + `) held
-		        	where held.asserted order by held.seq desc limit 1
+		        	select held.kind as to_kind, held.id as to_id
+		        	from public.dispatch_decision_actor_relations(r.kind, r.id, '` + graphstore.TupleAuthoredBy + `') held
 		        ) author on true
 		        where part.asserted)
 		from members m
-		left join asks q on m.kind = '` + graphstore.KindAsk + `' and q.id = case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end
+		left join lateral (select case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end as id offset 0) ask_address on true
+		left join asks q on m.kind = '` + graphstore.KindAsk + `' and q.id = ask_address.id
 		left join lateral (
 			select a.* from artifacts a
 			where m.kind = '` + graphstore.KindAsk + `' and a.id = q.block_artifact_id
 			union all
-			select a.* from artifacts a
-			where m.kind = '` + refs.BlockNodeKind + `' and a.ref_key = split_part(m.id, '#', 1)
+			select a.* from (select split_part(m.id, '#', 1) as ref_key offset 0) addressed
+			join artifacts a on a.ref_key = addressed.ref_key
+			where m.kind = '` + refs.BlockNodeKind + `'
 		) doc on true
 		order by m.kind, m.id`
 }

@@ -21,7 +21,7 @@ import (
 // the transport the route's send decides for it (bus.Client.PublishTakesJetStream).
 func countRecipientsOf(t *testing.T, d *listenerDeps, subject string) *int {
 	t.Helper()
-	recipients, _ := recipientCounts(t.Context(), d, subject, lostLaneSender, d.client.PublishTakesJetStream(t.Context(), subject))
+	recipients, _ := recipientCounts(t.Context(), d, subject, lostLaneSender, d.topicAnswer(subject), d.client.PublishTakesJetStream(t.Context(), subject))
 	return recipients
 }
 
@@ -147,7 +147,7 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 					// No stream subject captures the pair's subject, so its publish takes core NATS
 					// and carries no count (recipientCounts); the count's judgment of the session is
 					// read as it judges a publish the stream stores, where main counted it anyway.
-					recipients, _ = recipientCounts(t.Context(), rig.deps, row.subject, lostLaneSender, true)
+					recipients, _ = recipientCounts(t.Context(), rig.deps, row.subject, lostLaneSender, rig.deps.topicAnswer(row.subject), true)
 				}
 				if recipients == nil || *recipients != row.want {
 					t.Fatalf("a publish on %s counts %v recipients with %s's %s naming %v, want %d: the filter built from those topics is %v", row.subject, countOrNone(recipients), sessionID, store, row.topics, row.want, filter)
@@ -198,7 +198,7 @@ func TestAPublishOnATopicNoStreamSubjectCapturesLeavesBothCountsOut(t *testing.T
 	if jetStream {
 		t.Fatalf("UNKNOWN: the send's transport for %s is JetStream; the row needs a decision of core NATS", topic)
 	}
-	if recipients, connected := recipientCounts(t.Context(), rig.deps, topic, lostLaneSender, jetStream); recipients != nil || connected != nil {
+	if recipients, connected := recipientCounts(t.Context(), rig.deps, topic, lostLaneSender, rig.deps.topicAnswer(topic), jetStream); recipients != nil || connected != nil {
 		t.Fatalf("a publish on %s, which the send takes over core NATS, counts %v recipients and %v connected with %s's interest row and known-session record naming it, want both left out: whether a stream stores the message is unknown, and the filter built from that row is %v", topic, countOrNone(recipients), countOrNone(connected), sessionID, filter)
 	}
 }
@@ -294,12 +294,12 @@ func TestAPublishCountsItsRecipientsByTheTransportItsSendTakes(t *testing.T) {
 	}
 	retireStreamSubject(t, js, rollNewerSubject)
 
-	if recipients, connected := recipientCounts(ctx, rig.deps, topic, lostLaneSender, jetStream); recipients != nil || connected != nil {
+	if recipients, connected := recipientCounts(ctx, rig.deps, topic, lostLaneSender, rig.deps.topicAnswer(topic), jetStream); recipients != nil || connected != nil {
 		t.Fatalf("a publish on %s whose send takes core NATS, decided before a read of the subjects captured the topic, counts %v recipients and %v connected with %s following it, want both left out: the count did not take the send's decision",
 			topic, countOrNone(recipients), countOrNone(connected), sessionID)
 	}
 	ack, err := client.PublishAckOn(ctx, listenerTestEnvelope(topic, "transport-decided-once"), jetStream)
-	if err != nil || ack != (bus.StoredAck{}) {
+	if err != nil || ack != (contracts.StoredAck{}) {
 		t.Fatalf("the send on the transport decided, core NATS, answered %+v, %v; want no acknowledgement and no error", ack, err)
 	}
 	if _, err := js.GetLastMsg(bus.Stream, topic); !errors.Is(err, natsgo.ErrMsgNotFound) {
@@ -378,7 +378,7 @@ func TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport(t *testing.
 	}
 
 	relay.Arm(1)
-	answer := publishOn(rig.mux, topic)
+	answer := postPublish(rig.mux, topic)
 	switch {
 	case !decided.Load():
 		t.Fatalf("UNKNOWN: the publish route answered %d %s and never decided the transport of %s", answer.Code, answer.Body.String(), topic)

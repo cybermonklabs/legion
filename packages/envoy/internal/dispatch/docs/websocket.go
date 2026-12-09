@@ -900,7 +900,8 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 
 // refuseClosedSocket is the refusal of an update that arrives on a socket whose request context
 // has ended, and nil while that context is live. Dispatch ends the context only to close the
-// socket: a re-check cancels it with errSchemaRevoked, and a schema switch with
+// socket: a re-check cancels it with errSchemaRevoked, an access recheck with errAccessRevoked or
+// the error of the read that failed (recheckOnAccessChange), and a schema switch with
 // schemaSwitchClose. The /ws/doc/{room} route runs inside the API's whileCallerResolves, which
 // cancels it with errCredentialExpired once the credential the socket was admitted with expires.
 // whileCallerResolves cancels it with no cause once that credential stops resolving for any other

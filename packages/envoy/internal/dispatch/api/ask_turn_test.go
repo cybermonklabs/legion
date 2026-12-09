@@ -301,7 +301,12 @@ func TestCommentTurnRequiresAnAskReply(t *testing.T) {
 // that is not a route runs on directly; this is that store with deps' routes registered over it.
 func oneConnectionHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	t.Helper()
-	callStore, pid := oneConnectionStore(t, deps)
+	oneConnection, _ := oneConnectionStore(t, deps)
+	// The routes' request store over that one connection: one connection of its own too
+	// (storetest.Request opens it no larger than the pool beside it), whose backend is the one a
+	// request's statements wait on.
+	callStore := testDeps(t, oneConnection).Store
+	pid := requestBackend(t, callStore)
 	callDeps := deps
 	callDeps.Store = callStore
 	mux := http.NewServeMux()

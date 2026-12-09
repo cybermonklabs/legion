@@ -13,16 +13,22 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/subjectforms"
+
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// A separate allowance for each consumer prevents a busy consumer from using the others' sample.
-// The count caps fact lines at 3,000 per intake run. The window also ends a quiet sample without
-// waiting for a restart. The correction based on this temporary diagnostic removes it.
+// A separate allowance for each consumer of the table prevents a busy consumer from using the
+// others' sample. The allowances split one fixed budget, so the count caps fact lines at 3,000 per
+// intake run whatever the table's length (timingAllowance). The window also ends a quiet sample
+// without waiting for a restart. The correction based on this temporary diagnostic removes it.
 const (
-	intakeTimingFacts  = 1000
+	// intakeTimingFacts is the budget of fact lines of one intake run: three times 1,000, which
+	// the table's rows share in table order (timingAllowance).
+	intakeTimingFacts  = 3 * 1000
 	intakeTimingWindow = 10 * time.Minute
 	intakeTimingStart  = "intake: stage timing sample started"
 	intakeTimingFact   = "intake: fact stage timing"
@@ -131,16 +137,15 @@ func (t *factTiming) appendAttributes(attributes []any) []any {
 		"commit_observed", !t.ends[committedStage].IsZero())
 }
 
-// stageSample is one intake run's bounded diagnostic, shared by its three consumers. It keeps
-// counters, not event identities. Coverage counts only decoded facts that enter
-// handleMessage during the window. No-fact messages, replays and other ApplyFact callers are
-// outside this sample. A closing window waits for sampled handlings to return before its end
-// lines, so their sampled counts equal the number of timing lines actually written.
+// stageSample is one intake run's bounded diagnostic, shared by every consumer of the table, each
+// with an allowance of its own. It keeps counters, not event identities. Coverage counts only
+// decoded facts that enter handleMessage during the window. No-fact messages, replays and other
+// ApplyFact callers are outside this sample. A closing window waits for sampled handlings to return
+// before its end lines, so their sampled counts equal the number of timing lines actually written.
 type stageSample struct {
 	mu        sync.Mutex
 	clock     clock.Clock
 	log       *slog.Logger
-	limit     uint64
 	started   bool
 	closing   atomic.Bool
 	ended     bool
@@ -148,23 +153,56 @@ type stageSample struct {
 	timer     clock.Timer
 	reason    string
 	active    uint64
-	consumers [3]consumerSample
+	consumers []consumerSample
 }
 
+// consumerSample is one row's part of the sample: the row's durable name, the kind of fact its
+// consumer decodes (timingKind), its allowance (limit) and its counts.
 type consumerSample struct {
 	sample            *stageSample
 	name, kind        string
+	limit             uint64
 	sampled, excluded uint64
 }
 
-func newStageSample(project string, log *slog.Logger) *stageSample {
-	s := &stageSample{clock: clock.Real(), log: log, limit: intakeTimingFacts}
-	s.consumers = [3]consumerSample{
-		{sample: s, name: dispatchConsumerName(project), kind: "dispatch"},
-		{sample: s, name: githubConsumerName(project), kind: "github"},
-		{sample: s, name: wakeConsumerName(project), kind: "wake"},
+// newStageSample makes one consumerSample for each row of table, in table order, with that row's
+// share of total (timingAllowance), and binds it to its row (tableConsumer.timing).
+func newStageSample(table []*tableConsumer, total uint64, log *slog.Logger) *stageSample {
+	s := &stageSample{clock: clock.Real(), log: log, consumers: make([]consumerSample, len(table))}
+	for i, row := range table {
+		s.consumers[i] = consumerSample{sample: s, name: row.Name, kind: timingKind(row.DaemonConsumer),
+			limit: timingAllowance(total, len(table), i)}
+		row.timing = &s.consumers[i]
 	}
 	return s
+}
+
+// timingAllowance is the share of total for one row of a table of rows rows, the row at index row:
+// total divided by rows, plus one where row is below the remainder. The shares of a table sum to
+// total, so a longer table writes no more fact lines.
+func timingAllowance(total uint64, rows, row int) uint64 {
+	share := total / uint64(rows)
+	if uint64(row) < total%uint64(rows) {
+		share++
+	}
+	return share
+}
+
+// timingKind is the kind of fact the consumer of row decodes, read from the row's fields:
+// dispatch for a row that reads Dispatch's events, wake for a row whose filter is the wake
+// subject in its public or private form, and github for the table's one other row, GitHub's.
+func timingKind(row natsgrant.DaemonConsumer) string {
+	if row.Dispatch {
+		return "dispatch"
+	}
+	filter := row.Filter
+	if _, public, private := subjectforms.SplitPrivate(filter); private {
+		filter = public
+	}
+	if filter == legionWakeSubject {
+		return "wake"
+	}
+	return "github"
 }
 
 func (s *stageSample) start() {
@@ -177,7 +215,7 @@ func (s *stageSample) start() {
 	s.deadline = s.clock.Now().Add(intakeTimingWindow)
 	for i := range s.consumers {
 		s.log.Info(intakeTimingStart, "consumer", s.consumers[i].name,
-			"facts_per_consumer", s.limit, "window", intakeTimingWindow)
+			"facts_per_consumer", s.consumers[i].limit, "window", intakeTimingWindow)
 	}
 	s.timer = s.clock.AfterFunc(intakeTimingWindow, func() { s.close("window_elapsed") })
 }
@@ -212,7 +250,7 @@ func (c *consumerSample) take() *factTiming {
 		return nil
 	}
 	s := c.sample
-	// After the window closes, a take returns here without the mutex the three consumers share.
+	// After the window closes, a take returns here without the mutex the table's consumers share.
 	// The check under the mutex below still catches a close that races this take.
 	if s.closing.Load() {
 		return nil
@@ -227,7 +265,7 @@ func (c *consumerSample) take() *factTiming {
 		s.closeLocked("window_elapsed")
 		return nil
 	}
-	if c.sampled == s.limit {
+	if c.sampled == c.limit {
 		c.excluded++
 		return nil
 	}

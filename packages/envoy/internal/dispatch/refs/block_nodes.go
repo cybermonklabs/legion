@@ -218,15 +218,10 @@ type nodelessBlock struct {
 // of the blocks that join the document (membership), as the start of what the pass states
 // (BlockIndexing.stated), from what planBlockTexts found of the version's blocks (texts): a node
 // for each block whose row the pass writes, each block the version deleted and each block whose
-// row names no node, each tagged as version.Typed says (TypedFacts.supertag), with the
-// typed-node pass's own nodes of the version (TypedFacts.indexedFacts) and the nodes the caller
-// writes beside the pass (version.Beside) after them. Where the store's statement of the
-// document is stale it reads that statement (heldDocumentBlocks) and answers it, for the link
-// step to compare the version's pairs with (unheldLinks), and it answers nil elsewhere. Beside the
-// nodes it plans the retraction of the copied_from each block the version no longer holds states
-// (heldCopiedFrom). It answers the typed-node pass's own tuples of the version too, which
-// PlanBlocks appends after the links. now is the transaction's now(), the time a row the pass
-// inserts is dated by.
+// row names no node, each tagged as version.Typed says, with the typed pass's nodes and the
+// caller's Beside nodes. A stale statement supplies the block ids whose unheld links the owner
+// write retracts. Dropped blocks also retract copied_from. The second result is the typed pass's
+// tuples; now dates rows this transaction inserts.
 func (b *BlockIndexing) planBlockNodes(
 	ctx context.Context,
 	q Queryer,
@@ -235,7 +230,7 @@ func (b *BlockIndexing) planBlockNodes(
 	texts blockTexts,
 	version VersionBlocks,
 	now time.Time,
-) (map[string][]heldLink, []graphstore.Tuple, error) {
+) ([]string, []graphstore.Tuple, error) {
 	refKey, versionAt := b.refKey, b.versionAt
 	record, typed, writer := version.Record, version.Typed, version.Record.Writer
 	// The nodes this pass states are the blocks whose document_blocks row it writes - the new,
@@ -265,7 +260,7 @@ func (b *BlockIndexing) planBlockNodes(
 	// dropped has no row left for deleted to name, and its node stands: the store's own
 	// statement of the document names it (goneSinceStated), and it is stated gone by the rule
 	// below. Every address the store holds is inside the bound, since a block past it is no node.
-	var statement map[string][]heldLink
+	var statement []string
 	var sinceStated []string
 	if stale {
 		var err error
@@ -303,11 +298,7 @@ func (b *BlockIndexing) planBlockNodes(
 		goneNodes = append(goneNodes, blockNodeAddress(refKey, id))
 		blockNodes = append(blockNodes, blockNode(blockNodeAddress(refKey, id), record, versionAt, graphstore.StateGone, supertag, position < len(b.deleted)))
 	}
-	// A block the version no longer holds is no copy of an ask either, so the copied_from its node
-	// states (docs' claimCopies) is retracted at this version's time and by its writer, as the
-	// tuple of a link the version drops is (planBlockRefs). The settlement that claims copies reads
-	// which blocks hold one through the document's rows, and this write deletes the dropped block's
-	// row, so no later write would end the relation.
+	// A dropped block is no longer a copy of an ask; no later settlement sees its deleted row.
 	copies, err := heldCopiedFrom(ctx, q, refKey, gone)
 	if err != nil {
 		return nil, nil, err
@@ -599,7 +590,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q Queryer, index Bloc
 			FromKind: fromKind, FromID: address, Kind: link.kind,
 			ToKind: link.target.Kind, ToID: link.target.ID,
 			At: b.versionAt, Who: writer, Asserted: false,
-		}})
+		}, Cited: true})
 	}
 	// On the document's first indexing a new pair dates from the document's own refs row for its
 	// target, when one exists, as the insert dates its row: the read is of the rows that insert
@@ -741,11 +732,9 @@ func documentRefs(ctx context.Context, q Queryer, artifactID string) (map[Target
 }
 
 // assertedLink is the tuple a block_refs row the pass writes or names is the projection of: the
-// link out of the node the row names (blockPair.from) under the pair's own kind, dated from the
-// row's created_at and stated by the version's writer. Its legacy_source_seq is the row's
-// source_seq, and a row that holds none takes the cause's (LegacyFromCause): outside a first
-// indexing the insert leaves source_seq null and the version's event fills it in this same
-// transaction.
+// link out of the node the row names (blockPair.from), dated by the row and stated by the writer.
+// Its legacy source sequence is the row's, or the cause's for a new row. Cited keeps the target
+// the text named, for assertions and retractions alike.
 func assertedLink(refKey string, link indexedLink, writer model.Actor) graphstore.UncausedTuple {
 	fromKind, address := link.from(refKey)
 	return graphstore.UncausedTuple{
@@ -755,6 +744,7 @@ func assertedLink(refKey string, link indexedLink, writer model.Actor) graphstor
 			At: link.createdAt, Who: writer, LegacySourceSeq: link.sourceSeq, Asserted: true,
 		},
 		LegacyFromCause: true,
+		Cited:           true,
 	}
 }
 

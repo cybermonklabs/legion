@@ -17,8 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1461,6 +1463,59 @@ func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.
 					checkedAt, pending, now, row.pending)
 			}
 		})
+	}
+}
+
+// A results read's refresh runs under its caller's viewer, on the request pool (api's
+// refreshMerge, Attributor.FreshPullRequestHead). A refused read of an open row credited to
+// nobody stamps the row and owes the merge window a pending read of its pull request
+// (stampRefusedWindowHead): a row of pull_request_link_reads keyed by the canonical repository in
+// lower case. Here the row is kept under acme/old, the name its repository was renamed away from,
+// which bob, an open viewer, sees as a repository no issue resolves to, while acme/new, its
+// canonical name, is the repository of PRIV-1, an issue of the private project PRIV that bob does
+// not see: he passes the owed read's row by neither arm of the table's policy. The stamp and the
+// owed read run as the owner, so the read stamps the row and owes the read as with every project
+// public.
+func TestARequestsRefusedHeadReadOwesTheWindowItsPendingRead(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	pool, ctx := database.Pool, t.Context()
+	const oldRepo, newRepo, number = "acme/old", "acme/new", 535
+	if _, err := pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee, visibility) values ('PRIV', 'Private', 'alice', 'private');
+		insert into issues (key, project_key, number, title, status, created_by, rank, repo)
+		values ('PRIV-1', 'PRIV', 1, 'PRIV-1', 'todo', '{"kind":"system","id":"test"}'::jsonb, 'PRIV-1', 'acme/new')`); err != nil {
+		t.Fatalf("seed PRIV and PRIV-1: %v", err)
+	}
+	seedReadHead(t, ctx, pool, oldRepo, number, "open", "")
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/new/pulls/535", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		mustEncode(t, w, map[string]any{"message": "Not Found"})
+	})
+	request := storetest.Request(t, database)
+	asBob := store.WithViewer(ctx, model.Viewer{Person: "bob@example.com", Open: true, AnyPrivate: true})
+	var oldSeen, newSeen bool
+	var heads int
+	if err := request.Pool.QueryRow(asBob, `
+		select dispatch_repo_visible($1), dispatch_repo_visible($2),
+			(select count(*) from pull_request_heads where repo = $1 and number = $3)`, oldRepo, newRepo, number).Scan(&oldSeen, &newSeen, &heads); err != nil {
+		t.Fatal(err)
+	}
+	if !oldSeen || newSeen || heads != 1 {
+		t.Fatalf("bob sees %s by the repository rule: %t (want true), and %s: %t (want false), and reads the head of %s#%d %d times (want 1), so his read proves nothing",
+			oldRepo, oldSeen, newRepo, newSeen, oldRepo, number, heads)
+	}
+	attributor := NewAttributor(refs.NewRenames([]store.RepoRename{{From: oldRepo, To: newRepo}})).WithMergeWindow([]string{newRepo})
+	now := time.Now().Truncate(time.Microsecond)
+	if _, answered, err := attributor.FreshPullRequestHead(asBob, request.Pool, fake.newTestClient(), nil, oldRepo, number, now); err != nil || answered {
+		t.Fatalf("bob's read of %s#%d: answered = %t, error = %v; want a refused read stamped and no refusal of the read it owes the window", oldRepo, number, answered, err)
+	}
+	if stamped := readHead(t, ctx, pool, oldRepo, number).CheckedAt; stamped == nil || !stamped.Equal(now) {
+		t.Fatalf("the head of %s#%d after a refused read is stamped %v, want %v", oldRepo, number, stamped, now)
+	}
+	if !linkReadOwed(t, ctx, pool, newRepo, number) {
+		t.Fatalf("the refused read of %s#%d owes the merge window no read, where with every project public it owes one", newRepo, number)
 	}
 }
 

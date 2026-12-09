@@ -42,6 +42,74 @@ type tourRefusal struct {
 // tourRefusals are the refusals of tourRefusal by the route their step calls, "<method>
 // /api/v2<pattern>". Each is listed in its operation's x-refusal-codes at its status, with a declared response body.
 var tourRefusals = map[string][]tourRefusal{
+	"GET /api/v2/access-groups": {
+		{Name: "a limited member", Change: accessTourLimited, Code: apicode.FullMemberRequired},
+	},
+	"PUT /api/v2/access-groups/{name}": {
+		{Name: "a limited member", Change: accessTourLimited, Code: apicode.FullMemberRequired},
+		{Name: "an invalid group name", Change: refusalPath("name", "UPPER"), Code: apicode.ProjectAccessInput},
+		{Name: "omitted members", Change: refusalBody("members", nil), Code: apicode.ProjectAccessInput},
+		{Name: "a group owned by another person", Change: accessTourOtherGroupOwner, Code: apicode.GroupOwnerRequired},
+		{Name: "too many members", Change: accessTourTooManyMembers, Code: apicode.GroupFull},
+		{Name: "new owner is not a signed-in full member", Change: accessTourDisallowedGroupOwner, Code: apicode.OwnerNotAllowed},
+	},
+	"DELETE /api/v2/access-groups/{name}": {
+		{Name: "a limited member", Change: accessTourLimited, Code: apicode.FullMemberRequired},
+		{Name: "a group owned by another person", Change: accessTourOtherPerson, Code: apicode.GroupOwnerRequired},
+		{Name: "an invalid group name", Change: refusalPath("name", "UPPER"), Code: apicode.ProjectAccessInput},
+	},
+	"GET /api/v2/access/person": {
+		{Name: "a bearer that is not a service account", Change: accessTourPersonalToken, Code: apicode.AccessAccountRequired},
+		{Name: "a blank person", Change: refusalQuery("person", " "), Code: apicode.InvalidQuery},
+	},
+	"GET /api/v2/access-answers/{key}": {
+		{Name: "a bearer that is not a service account", Change: accessTourPersonalToken, Code: apicode.AccessAccountRequired},
+	},
+	"GET /api/v2/members": {
+		{Name: "not an administrator", Change: accessTourOtherPerson, Code: apicode.AdminRequired},
+	},
+	"PUT /api/v2/members/{email}": {
+		{Name: "not an administrator", Change: accessTourOtherPerson, Code: apicode.AdminRequired},
+		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.MemberInput},
+		{Name: "a member who still owns a project", Change: accessTourMemberOwner, Code: apicode.MemberOwns},
+	},
+	"PUT /api/v2/projects/{key}/access": {
+		{Name: "not the owner", Change: accessTourOtherPerson, Code: apicode.ProjectOwnerRequired},
+		{Name: "private visibility", Change: refusalBody("visibility", "private"), Code: apicode.PrivateProjectsOff},
+		{Name: "no change requested", Change: refusalBody("visibility", nil), Code: apicode.ProjectAccessInput},
+		{Name: "owner is not a signed-in full member", Change: refusalBody("owner", "unregistered@example.com"), Code: apicode.OwnerNotAllowed},
+	},
+	"PUT /api/v2/projects/{key}/access/groups/{name}": {
+		{Name: "not the owner", Change: accessTourOtherPerson, Code: apicode.ProjectOwnerRequired},
+		{Name: "an invalid group name", Change: refusalPath("name", "UPPER"), Code: apicode.ProjectAccessInput},
+		{Name: "a full access list", Change: accessTourFullProjectList, Code: apicode.AccessListFull},
+	},
+	"DELETE /api/v2/projects/{key}/access/groups/{name}": {
+		{Name: "not the owner", Change: accessTourOtherPerson, Code: apicode.ProjectOwnerRequired},
+		{Name: "an invalid group name", Change: refusalPath("name", "UPPER"), Code: apicode.ProjectAccessInput},
+	},
+	"PUT /api/v2/projects/{key}/access/persons/{email}": {
+		{Name: "not the owner", Change: accessTourOtherPerson, Code: apicode.ProjectOwnerRequired},
+		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.ProjectAccessInput},
+		{Name: "a full access list", Change: accessTourFullProjectList, Code: apicode.AccessListFull},
+	},
+	"DELETE /api/v2/projects/{key}/access/persons/{email}": {
+		{Name: "not the owner", Change: accessTourOtherPerson, Code: apicode.ProjectOwnerRequired},
+		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.ProjectAccessInput},
+	},
+	"GET /api/v2/projects/{key}/access/tokens": {
+		{Name: "not the owner", Change: accessTourOtherPerson, Code: apicode.ProjectOwnerRequired},
+	},
+	"DELETE /api/v2/projects/{key}/access/tokens/{id}": {
+		{Name: "not the owner", Change: accessTourOtherPerson, Code: apicode.ProjectOwnerRequired},
+		{Name: "a malformed token id", Change: refusalPath("id", "bad-id"), Code: apicode.TokenIDInput},
+	},
+	"POST /api/v2/me/agent-tokens": {
+		{Name: "an unseen project", Change: refusalBody("projects", []string{"NO-ACCESS-PROJECT"}), Code: apicode.TokenProjectsInput},
+	},
+	"PATCH /api/v2/me/agent-tokens/{id}": {
+		{Name: "an unseen project", Change: refusalBody("projects", []string{"NO-ACCESS-PROJECT"}), Code: apicode.TokenProjectsInput},
+	},
 	"GET /api/v2/deploy-runs/{id}": {
 		{Name: "an id that is not a positive integer", Change: refusalPath("id", "0"), Code: apicode.RunIDInput},
 		{Name: "no delivery settings", Change: withoutDeliverySettings, Code: apicode.DeliveryNotConfigured},
@@ -112,6 +180,7 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"POST /api/v2/projects": {
 		{Name: "a key that is no project key", Change: refusalBody("key", "lower"), Code: apicode.InvalidProject},
+		{Name: "a limited default assignee", Change: accessTourLimitedAssignee, Code: apicode.OwnerNotAllowed},
 	},
 	"POST /api/v2/going-requests": {
 		{Name: "a token that names another project, asking of a private project it does not name", Change: refusalGoingInAPrivateProject, Code: apicode.ProjectNotFound},
@@ -431,14 +500,14 @@ func refusalAnotherSession(t *testing.T, tour *routeTour, request tourRequest) t
 // other project of the tour's own (liveNamedToken, its project replaced). #4682's rule refuses it
 // as a project that does not exist, the 404 NOT_FOUND of pgx.ErrNoRows (issue_create.go,
 // projectVisibility), which /api/v1 answers too; force keeps the near-copy gate out of the way.
+// The project is public again once the row ends (madePrivateForTheRow), so the rows after it run
+// in a deployment that holds no private project.
 func refusalCreateInAPrivateProject(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
 	body := maps.Clone(request.Body.(map[string]any))
 	body["force"] = true
 	request.Body = body
-	seedExec(t, tour.database, "the step's project made private", `
-		update projects set owner = 'alice', visibility = 'private' where key = $1
-	`, body["project"])
+	madePrivateForTheRow(t, tour, "the step's project", body["project"].(string))
 	caller := newBrokerCaller(t)
 	token := "a-tour-token-naming-another-project-" + uuid.NewString()
 	answer := liveNamedToken(caller.jkt)
@@ -452,13 +521,12 @@ func refusalCreateInAPrivateProject(t *testing.T, tour *routeTour, request tourR
 // project of the tour's own made private, owned by alice, on a broker token that names one other
 // project (liveNamedToken, its project replaced): such a credential gets 404 PROJECT_NOT_FOUND and
 // records nothing, as the route's description says and /api/v1 answers since #4682
-// (going_routes.go, errProjectNotFound).
+// (going_routes.go, errProjectNotFound). The project is public again once the row ends
+// (madePrivateForTheRow).
 func refusalGoingInAPrivateProject(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
 	private := tour.project(t)
-	seedExec(t, tour.database, "a project of the tour made private", `
-		update projects set owner = 'alice', visibility = 'private' where key = $1
-	`, private)
+	madePrivateForTheRow(t, tour, "a project of the tour", private)
 	body := maps.Clone(request.Body.(map[string]any))
 	body["project"] = private
 	request.Body = body
@@ -469,6 +537,22 @@ func refusalGoingInAPrivateProject(t *testing.T, tour *routeTour, request tourRe
 	tour.brokerTokens.Says(token, answer)
 	request.As = tourCaller{Token: token, Broker: caller}
 	return request
+}
+
+// madePrivateForTheRow makes the tour's project key private, owned by alice, and public again once
+// the row t runs ends. A deployment that holds a private project reads every row under its policy
+// (the R5 fast path is an open viewer's only while no project is private), so a later row run while
+// this one's project stayed private would meet row security the tour does not drive: the opened hit
+// another person sends for alice's search would answer as one for a record no search has, not
+// SEARCH_RECORD_NOT_YOURS (TestDispatchRLSReadsWritesAndSearch holds that answer).
+func madePrivateForTheRow(t *testing.T, tour *routeTour, what, key string) {
+	t.Helper()
+	seedExec(t, tour.database, what+" made private", `
+		update projects set owner = 'alice', visibility = 'private' where key = $1
+	`, key)
+	t.Cleanup(func() {
+		seedExec(t, tour.database, what+" made public again", `update projects set visibility = 'public' where key = $1`, key)
+	})
 }
 
 // tourNewerContentVersion is the markdown of a version holding an element no manifest of this

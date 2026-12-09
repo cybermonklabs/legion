@@ -325,7 +325,7 @@ func (d *retryDispatch) EventsAfter(ctx context.Context, key string, after int64
 }
 
 // retried runs the refresher (refreshRepositories) over w until the retry after the boot, its
-// eighth job (retryListedWritesOnce), owes no issue a read. The refresher's first job prepares
+// seventh job (retryListedWritesOnce), owes no issue a read. The refresher's first job prepares
 // acme/widgets, on which both Apps are installed. The retry runs 10 ms doubling to 40 ms, and each
 // wait the refresher asks for goes through its clock (recheckAfter): the first must be the retry's
 // first 10 ms, since the boot left an issue owed and nothing else of the board is due, so the pass

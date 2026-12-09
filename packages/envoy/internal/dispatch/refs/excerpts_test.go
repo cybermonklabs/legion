@@ -565,6 +565,378 @@ func TestQueuedExcerptsKeepAnExcerptOfTheSameVersion(t *testing.T) {
 	requireFreshness(t, tx, "the queued record of version 2", document, 2)
 }
 
+// ClearExcerpts runs as the owner inside the write's transaction, as QueueRecordExcerpts does, so
+// a version with no rendering clears the excerpt of a document's reference whose far end the
+// writer does not see.
+func TestClearExcerptsClearsAReferenceWhoseFarEndTheWriterDoesNotSee(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "OPEN")
+	createReferenceProject(t, tx, "HUSH")
+	if _, err := tx.Exec(ctx, `update projects set visibility = 'private' where key = 'HUSH'`); err != nil {
+		t.Fatalf("make HUSH private: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('OPEN-1', 'OPEN', 1, 'Open', '{"kind":"user","id":"alice"}', 'U1'),
+			('HUSH-1', 'HUSH', 1, 'Hush', '{"kind":"user","id":"alice"}', 'U1')
+	`); err != nil {
+		t.Fatalf("seed issues: %v", err)
+	}
+	document, _ := createReferenceArtifact(t, tx, "OPEN-1", "OPEN", "spec")
+	if _, err := tx.Exec(ctx, `
+		insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version, excerpt_block_id, excerpt_text) values
+			('artifact', $1, 'issue', 'OPEN-1', 1, 'b1', 'open cut'),
+			('artifact', $1, 'issue', 'HUSH-1', 1, 'b2', 'hush cut')
+	`, document); err != nil {
+		t.Fatalf("seed refs with excerpts: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Bob sees OPEN alone while HUSH is private: under the request role, refs' policy hides the
+	// row to HUSH-1, so ClearExcerpts must clear it as the owner.
+	bobCtx := store.WithViewer(ctx, model.Viewer{Person: "bob", Open: true, Sees: []string{"OPEN"}, AnyPrivate: true})
+	request := storetest.Request(t, database)
+	reqTx, err := request.Pool.Begin(bobCtx)
+	if err != nil {
+		t.Fatalf("begin as bob: %v", err)
+	}
+	defer reqTx.Rollback(bobCtx)
+	// The premise: bob's transaction reads the row to OPEN-1 alone, so the clear below reaches
+	// the row to HUSH-1 only as the owner.
+	var seen int
+	if err := reqTx.QueryRow(bobCtx, `select count(*) from refs where from_kind = 'artifact' and from_id = $1`, document).Scan(&seen); err != nil || seen != 1 {
+		t.Fatalf("bob reads %d of the document's refs under the request role (%v), want 1, OPEN-1's alone", seen, err)
+	}
+	if err := store.RunWrite(bobCtx, reqTx, func(b *store.WriteBatch) error {
+		ClearExcerpts(b, document)
+		return nil
+	}); err != nil {
+		t.Fatalf("clear excerpts as bob: %v", err)
+	}
+	if err := reqTx.Commit(bobCtx); err != nil {
+		t.Fatalf("commit bob's clear: %v", err)
+	}
+
+	rows, err := database.Pool.Query(ctx, `
+		select to_id, excerpt_version from refs
+		where from_kind = 'artifact' and from_id = $1 order by to_id
+	`, document)
+	if err != nil {
+		t.Fatalf("read refs: %v", err)
+	}
+	defer rows.Close()
+	var left []string
+	for rows.Next() {
+		var toID string
+		var version *int
+		if err := rows.Scan(&toID, &version); err != nil {
+			t.Fatalf("scan ref: %v", err)
+		}
+		if version != nil {
+			left = append(left, toID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows: %v", err)
+	}
+	if len(left) != 0 {
+		t.Errorf("ClearExcerpts left excerpt_version set on %v, want every mention of the document cleared", left)
+	}
+}
+
+// OweExcerpts runs as the owner inside the write's transaction, as ClearExcerpts does, so a
+// version that owes a document whose one mention's far end the writer does not see stores the
+// document's owed row and wakes the reconciliation on dispatch_excerpts_owed at its commit: the
+// statement's probe of the document's mention rows (documentHoldsMention) finds the row that refs'
+// policy hides from the writer. The probe sent after that commit arrives after the owe's
+// notification, so the row waits for an event and not for a stretch of clock.
+func TestOweExcerptsWakesTheReconciliationForAMentionWhoseFarEndTheWriterDoesNotSee(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "OPEN")
+	createReferenceProject(t, tx, "HUSH")
+	if _, err := tx.Exec(ctx, `update projects set visibility = 'private' where key = 'HUSH'`); err != nil {
+		t.Fatalf("make HUSH private: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('OPEN-1', 'OPEN', 1, 'Open', '{"kind":"user","id":"alice"}', 'U1'),
+			('HUSH-1', 'HUSH', 1, 'Hush', '{"kind":"user","id":"alice"}', 'U1')
+	`); err != nil {
+		t.Fatalf("seed issues: %v", err)
+	}
+	document, _ := createReferenceArtifact(t, tx, "OPEN-1", "OPEN", "spec")
+	if _, err := tx.Exec(ctx, `
+		insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version, excerpt_block_id, excerpt_text) values
+			('artifact', $1, 'issue', 'HUSH-1', 1, 'b1', 'hush cut')
+	`, document); err != nil {
+		t.Fatalf("seed the document's one mention, of HUSH-1: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := database.Pool.Listener(ctx)
+	if err != nil {
+		t.Fatalf("open a listener: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close(context.Background()) })
+	for _, channel := range []string{owedChannel, probeChannel} {
+		if _, err := listener.Exec(ctx, "listen "+channel); err != nil {
+			t.Fatalf("listen on %s: %v", channel, err)
+		}
+	}
+
+	// Bob sees OPEN alone while HUSH is private: under the request role, refs' policy hides the
+	// document's one row, to HUSH-1.
+	bobCtx := store.WithViewer(ctx, model.Viewer{Person: "bob", Open: true, Sees: []string{"OPEN"}, AnyPrivate: true})
+	request := storetest.Request(t, database)
+	reqTx, err := request.Pool.Begin(bobCtx)
+	if err != nil {
+		t.Fatalf("begin as bob: %v", err)
+	}
+	defer reqTx.Rollback(bobCtx)
+	var seen int
+	if err := reqTx.QueryRow(bobCtx, `select count(*) from refs where from_kind = 'artifact' and from_id = $1`, document).Scan(&seen); err != nil || seen != 0 {
+		t.Fatalf("bob reads %d of the document's refs under the request role (%v), want 0", seen, err)
+	}
+	if err := store.RunWrite(bobCtx, reqTx, func(b *store.WriteBatch) error {
+		OweExcerpts(b, document, 2)
+		return nil
+	}); err != nil {
+		t.Fatalf("owe the document's excerpts as bob: %v", err)
+	}
+	if err := reqTx.Commit(bobCtx); err != nil {
+		t.Fatalf("commit bob's owe: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `select pg_notify($1, '')`, probeChannel); err != nil {
+		t.Fatalf("send the probe after bob's owe: %v", err)
+	}
+	notification, err := listener.WaitForNotification(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("wait for the next notification: %v", err)
+	}
+	if notification.Channel != owedChannel {
+		t.Errorf("after bob's owe the next notification is on %s, want %s: the owe found no mention row of the document", notification.Channel, owedChannel)
+	}
+	if owed := owedVersionOf(t, database.Pool, document); owed != 2 {
+		t.Errorf("after bob's owe the document's owed row holds version %d, want 2", owed)
+	}
+}
+
+// StoredExcerpts, read under the request role by a viewer who sees a document, leaves out every
+// mention of that document while it is owed whole, as it does on the system pool, and as it left
+// out the mention rows a version too large to cut set null (ClearExcerpts) before the owed row
+// (reference_excerpt_owed) held that owe: the owed row's policy (class D) passes the row of each
+// document whose mention rows the viewer reads, so no mention the viewer reads is served from a
+// document whose owed row is hidden from that viewer. OPEN's two documents and the private HUSH's
+// one each cite OPEN-2 with an excerpt recorded at version 1, and OPEN's "owed" document is owed
+// whole at version 2. bob, who sees OPEN alone, is served the "recorded" document's excerpt; the
+// owner is served that one and the hidden document's; neither is served the owed document's.
+func TestStoredExcerptsUnderTheRequestRoleLeaveOutADocumentOwedWhole(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "OPEN")
+	createReferenceProject(t, tx, "HUSH")
+	if _, err := tx.Exec(ctx, `update projects set visibility = 'private' where key = 'HUSH'`); err != nil {
+		t.Fatalf("make HUSH private: %v", err)
+	}
+	createReferenceIssue(t, tx, "OPEN-2", "OPEN")
+	documents := map[string]string{}
+	for _, document := range []struct{ name, project string }{{"owed", "OPEN"}, {"recorded", "OPEN"}, {"hidden", "HUSH"}} {
+		documents[document.name], _ = createReferenceArtifact(t, tx, "", document.project, document.name)
+		if _, err := tx.Exec(ctx, `
+			insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version, excerpt_block_id, excerpt_text)
+			values ('artifact', $1, 'issue', 'OPEN-2', 1, 'b1', $2)
+		`, documents[document.name], document.name+" cut"); err != nil {
+			t.Fatalf("seed the %s document's mention of OPEN-2: %v", document.name, err)
+		}
+		if _, err := tx.Exec(ctx, `insert into reference_excerpt_freshness (artifact_id, version) values ($1, 1)`, documents[document.name]); err != nil {
+			t.Fatalf("seed the %s document's freshness: %v", document.name, err)
+		}
+	}
+	writeOwedRow(t, tx, documents["owed"], 2)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	served := func(ctx context.Context, q Queryer, reader string) []string {
+		t.Helper()
+		stored, err := StoredExcerpts(ctx, q, model.Actor{}, "issue", "OPEN-2")
+		if err != nil {
+			t.Fatalf("read OPEN-2's stored excerpts as %s: %v", reader, err)
+		}
+		texts := []string{}
+		for _, excerpt := range stored {
+			texts = append(texts, excerpt.Text)
+		}
+		slices.Sort(texts)
+		return texts
+	}
+	if got, want := served(ctx, database.Pool, "the owner"), []string{"hidden cut", "recorded cut"}; !slices.Equal(got, want) {
+		t.Errorf("the owner is served %q of OPEN-2's mentions, want %q", got, want)
+	}
+
+	bobCtx := store.WithViewer(ctx, model.Viewer{Person: "bob", Open: true, Sees: []string{"OPEN"}, AnyPrivate: true})
+	request := storetest.Request(t, database)
+	if got, want := served(bobCtx, request.Pool, "bob"), []string{"recorded cut"}; !slices.Equal(got, want) {
+		t.Errorf("bob is served %q of OPEN-2's mentions under the request role, want %q", got, want)
+	}
+	for _, read := range []struct {
+		what, sql string
+		want      int
+	}{
+		{"the owed document's mention rows", `select count(*) from refs where from_kind = 'artifact' and from_id = $1`, 1},
+		{"the owed document's owed row", `select count(*) from reference_excerpt_owed where artifact_id = $1::uuid`, 1},
+	} {
+		var found int
+		if err := request.Pool.QueryRow(bobCtx, read.sql, documents["owed"]).Scan(&found); err != nil || found != read.want {
+			t.Errorf("bob reads %d of %s under the request role (%v), want %d", found, read.what, err, read.want)
+		}
+	}
+}
+
+// A version recorded under the request role by a writer who sees the document records as the
+// owner does: ExcerptsMoved reads the document's freshness through reference_excerpt_freshness'
+// policy, which passes it through the document, and QueueRecordExcerpts writes, as the owner, every
+// mention row the rule writes, the one whose far end the writer does not see included, and moves
+// the freshness. A viewer who does not see a document reads no freshness of it, and one who sees it
+// does.
+func TestAVersionRecordedUnderTheRequestRoleMovesTheFreshnessOnlyItsViewersRead(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "OPEN")
+	createReferenceProject(t, tx, "HUSH")
+	if _, err := tx.Exec(ctx, `update projects set visibility = 'private' where key = 'HUSH'`); err != nil {
+		t.Fatalf("make HUSH private: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('OPEN-1', 'OPEN', 1, 'Open', '{"kind":"user","id":"alice"}', 'U1'),
+			('HUSH-1', 'HUSH', 1, 'Hush', '{"kind":"user","id":"alice"}', 'U1')
+	`); err != nil {
+		t.Fatalf("seed issues: %v", err)
+	}
+	open, _ := createReferenceArtifact(t, tx, "OPEN-1", "OPEN", "spec")
+	hush, _ := createReferenceArtifact(t, tx, "HUSH-1", "HUSH", "spec")
+	if _, err := tx.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors) values
+			($1, 1, 'v1', '[]'), ($1, 2, 'v2', '[]'), ($2, 1, 'v1', '[]')
+	`, open, hush); err != nil {
+		t.Fatalf("write the documents' versions: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version, excerpt_block_id, excerpt_text) values
+			('artifact', $1, 'issue', 'OPEN-1', 1, 'b1', 'open cut 1'),
+			('artifact', $1, 'issue', 'HUSH-1', 1, 'b2', 'hush cut 1')
+	`, open); err != nil {
+		t.Fatalf("seed the open document's mentions: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into reference_excerpt_freshness (artifact_id, version) values ($1, 1), ($2, 1)
+	`, open, hush); err != nil {
+		t.Fatalf("seed the documents' freshness: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	request := storetest.Request(t, database)
+
+	// Bob sees OPEN alone while HUSH is private: he writes version 2 of OPEN-1's spec, which
+	// cites HUSH-1, whose row refs' policy hides from him.
+	bobCtx := store.WithViewer(ctx, model.Viewer{Person: "bob", Open: true, Sees: []string{"OPEN"}, AnyPrivate: true})
+	held := []Target{{Kind: "issue", ID: "HUSH-1"}, {Kind: "issue", ID: "OPEN-1"}}
+	excerpts := map[Target]model.GraphExcerpt{
+		held[0]: {BlockID: "b2", Text: "hush cut 2"},
+		held[1]: {BlockID: "b1", Text: "open cut 2"},
+	}
+	bobTx, err := request.Pool.Begin(bobCtx)
+	if err != nil {
+		t.Fatalf("begin as bob: %v", err)
+	}
+	defer bobTx.Rollback(bobCtx)
+	moved, err := ExcerptsMoved(bobCtx, bobTx, open, 2, held, excerpts)
+	if err != nil {
+		t.Fatalf("work out what bob's version 2 moves: %v", err)
+	}
+	if !slices.Equal(moved, held) {
+		t.Errorf("bob's version 2 moves %#v, want both mentions, whose cuts changed, %#v", moved, held)
+	}
+	if err := store.RunWrite(bobCtx, bobTx, func(b *store.WriteBatch) error {
+		QueueRecordExcerpts(b, open, 2, excerpts)
+		return nil
+	}); err != nil {
+		t.Fatalf("record bob's version 2: %v", err)
+	}
+	if err := bobTx.Commit(bobCtx); err != nil {
+		t.Fatalf("commit bob's version 2: %v", err)
+	}
+	rows, err := database.Pool.Query(ctx, `
+		select to_id || ' v' || excerpt_version || ' ' || excerpt_text from refs
+		where from_kind = 'artifact' and from_id = $1 order by to_id
+	`, open)
+	if err != nil {
+		t.Fatalf("read the excerpts: %v", err)
+	}
+	stored, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("scan the excerpts: %v", err)
+	}
+	if want := []string{"HUSH-1 v2 hush cut 2", "OPEN-1 v2 open cut 2"}; !slices.Equal(stored, want) {
+		t.Errorf("after bob's version 2 the excerpts are %q, want %q, every mention recorded as the owner records it", stored, want)
+	}
+	requireFreshness(t, database.Pool, "bob's version 2", open, 2)
+
+	// What each viewer reads of the two documents' freshness under the request role.
+	carolCtx := store.WithViewer(ctx, model.Viewer{Person: "carol", Open: true, Sees: []string{"OPEN", "HUSH"}, AnyPrivate: true})
+	for _, read := range []struct {
+		viewer   string
+		ctx      context.Context
+		document string
+		want     int
+	}{
+		{"bob", bobCtx, open, 1},
+		{"bob", bobCtx, hush, 0},
+		{"carol", carolCtx, open, 1},
+		{"carol", carolCtx, hush, 1},
+	} {
+		var found int
+		if err := request.Pool.QueryRow(read.ctx, `
+			select count(*) from reference_excerpt_freshness where artifact_id = $1::uuid
+		`, read.document).Scan(&found); err != nil {
+			t.Fatalf("read the freshness of %s as %s: %v", read.document, read.viewer, err)
+		}
+		if found != read.want {
+			t.Errorf("%s reads %d freshness rows of %s under the request role, want %d", read.viewer, found, read.document, read.want)
+		}
+	}
+}
+
 // clearExcerptsOnPool marks fromID's excerpts owed from a transaction of its own, as a caller
 // holding no write phase would: ClearExcerpts puts its statement on a batch, which a transaction
 // sends.

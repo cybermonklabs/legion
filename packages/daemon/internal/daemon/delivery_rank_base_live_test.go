@@ -364,6 +364,14 @@ func (p *deliveryRankProof) baseGitHub(gitRoot, head string) (string, string) {
 	return proxy.URL, ca
 }
 
+// upgrade boots the branch daemon over a pre-reader base's Dispatch durable. The durable keeps
+// its creation time and its acknowledgement floor, and its filter narrows to Dispatch's issue
+// events alone. The new project consumer hears every project's update and starts just after the
+// durable's floor as the base left it once stopped, which the branch daemon reads at its boot, so
+// no update the base left pending is lost. That floor is read once the base has stopped: the
+// pulse issue and its patch each publish an event, and the base may still deliver and acknowledge
+// one of them after the first read, which gives only the creation time and the floor the durable
+// must not fall below.
 func (p *deliveryRankProof) upgrade() {
 	a := p.board().project("A", rankPriority, 1)
 	stop := p.startBase(a)
@@ -386,8 +394,28 @@ func (p *deliveryRankProof) upgrade() {
 	}
 	p.note("base durable %s created %s, ack floor %+v", name, before.Created, before.AckFloor)
 	stop()
+	stopped, err := consumer.Info(p.t.Context())
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	p.note("base stopped with durable %s's ack floor %+v", name, stopped.AckFloor)
 	a.boot()
-	p.waitProjectSubject(js, a, a.cfg.Project)
+	const issues, updates = "notifications.dispatch.issue.>", "notifications.dispatch.project.*.project.updated"
+	projectName := "legion-go-" + a.cfg.Project + "-project"
+	var project *jetstream.ConsumerInfo
+	testwait.WithinPolling(p.t, 15*time.Second, 50*time.Millisecond, "project consumer "+projectName+" to exist", func() bool {
+		projectConsumer, err := js.Consumer(p.t.Context(), "ENVOY_NOTIFICATIONS", projectName)
+		if err != nil {
+			return false
+		}
+		project = projectConsumer.CachedInfo()
+		return true
+	})
+	if start := stopped.AckFloor.Stream + 1; project.Config.FilterSubject != updates || len(project.Config.FilterSubjects) != 0 ||
+		project.Config.DeliverPolicy != jetstream.DeliverByStartSequencePolicy || project.Config.OptStartSeq != start {
+		p.t.Fatalf("project consumer %s filters %q %v from %v at %d, want %s alone from stream sequence %d, just after %s's floor once the base stopped",
+			projectName, project.Config.FilterSubject, project.Config.FilterSubjects, project.Config.DeliverPolicy, project.Config.OptStartSeq, updates, start, name)
+	}
 	after, err := consumer.Info(p.t.Context())
 	if err != nil {
 		p.t.Fatal(err)
@@ -395,7 +423,11 @@ func (p *deliveryRankProof) upgrade() {
 	if !after.Created.Equal(before.Created) || after.AckFloor.Stream < before.AckFloor.Stream || after.AckFloor.Consumer < before.AckFloor.Consumer {
 		p.t.Fatalf("durable %s was replaced or rewound: before %s %+v, after %s %+v", name, before.Created, before.AckFloor, after.Created, after.AckFloor)
 	}
-	p.note("branch daemon uses the same durable, with ack floor %+v and project subject", after.AckFloor)
+	if after.Config.FilterSubject != issues || len(after.Config.FilterSubjects) != 0 {
+		p.t.Fatalf("durable %s filters %q %v after the upgrade, want %s alone", name, after.Config.FilterSubject, after.Config.FilterSubjects, issues)
+	}
+	p.note("branch daemon keeps durable %s, created %s, with ack floor %+v and the filter %s alone; %s hears %s from stream sequence %d",
+		name, after.Created, after.AckFloor, issues, projectName, updates, project.Config.OptStartSeq)
 }
 
 func (p *deliveryRankProof) cliRank(r *rankProject) json.RawMessage {

@@ -1,6 +1,9 @@
 package asof
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // The shadows of an issue and of the tables its own write keeps beside it: issue_links
 // (blocked_by), issue_external_links and issue_components (its own attachment). Each reads the
@@ -8,14 +11,20 @@ import "slices"
 // by seq: the payload holds the issue row as that write left it (model.IssueEventPayload, built
 // from the issue the write read back). An issue whose first such event is later than the cut did
 // not exist at the cut and is in no shadow.
+//
+// Each shadow reads the issue's present row under the viewer's row security and finds the row's
+// events at the cut through an owner-run function given the issue's key alone (plan D6, form F2,
+// migration 20261129182417): the events of an issue the viewer reads are that issue's own, so the
+// key reveals nothing hidden, and the read of the event log meets no policy of its own, which
+// would run the events rule for each event it read.
 
 // issueStateTypes are the events whose payload is the whole issue. The predicate of the partial
 // index events_issue_state (migration 20261120004315) names exactly these types, in this order,
 // so that the planner can prove that the index serves the shadow's read, and so do the predicates
 // of events_issue_parent and events_issue_blocked_by (20261205233000, 20261205233001), which
 // serve the candidate reads IssuesNamingParent and IssuesNamingBlocker; the predicate of
-// events_issue_activity names every other type as not these (issueActivityAt): a change here
-// needs new indexes.
+// events_issue_activity names every other type as not these (dispatch_issue_changed_at and
+// dispatch_issue_activity_seq_at): a change here needs new indexes and new owner lookups.
 var issueStateTypes = []string{"issue.created", "issue.updated", "issue.closed"}
 
 // IssueStateTypes are the event types the issues shadow reads an issue's state from, in the order
@@ -26,69 +35,52 @@ func IssueStateTypes() []string { return slices.Clone(issueStateTypes) }
 // issueClaimTypes are the events whose payload is the issue's claim alone
 // (model.IssueClaimEventPayload). The predicate of the partial index events_issue_claim names
 // exactly these types, in this order, so that the planner can prove that the index serves the
-// claim's read (issueClaimAt): a change here needs a new index.
+// claim's read (dispatch_issue_claim_at): a change here needs a new index.
 var issueClaimTypes = []string{"issue.claimed", "issue.released"}
 
 // IssueClaimTypes are the event types the issues shadow reads an issue's claim from, in the order
 // of the predicate of events_issue_claim.
 func IssueClaimTypes() []string { return slices.Clone(issueClaimTypes) }
 
-// The type lists of the issues' shadows as SQL lists (sqlList), each quoted once.
-var (
-	issueStateList = sqlList(issueStateTypes)
-	issueClaimList = sqlList(issueClaimTypes)
-)
-
 // IssueStateList is the literal SQL list named in the partial index events_issue_state's predicate.
-func IssueStateList() string { return issueStateList }
+func IssueStateList() string {
+	quoted := make([]string, len(issueStateTypes))
+	for index, value := range issueStateTypes {
+		quoted[index] = "'" + strings.ReplaceAll(value, "'", "''") + "'"
+	}
+	return "(" + strings.Join(quoted, ", ") + ")"
+}
 
 // issueStateAt is the newest whole-issue event of the issue aliased issue at the cut, by seq:
-// its seq, its created_at and its payload. One owner's seq is its events' commit order, which
-// created_at, each transaction's start, is not.
+// its seq, its created_at and its payload, read by dispatch_issue_state_at. One owner's seq is its
+// events' commit order, which created_at, each transaction's start, is not.
 //
-// The seq is found first from events_issue_state alone, which includes created_at, and only the
-// one event that holds it is read from the table (an issue's seq is unique, events_issue_key_seq_key).
-// A read that compared each event's created_at from the table fetched every event of an issue made
-// after the cut and found none: at an early cut most issues are such issues, and an issue read,
-// whose children's progress reads every issue, spent 1.2 to 1.6 s in those fetches on a copy of
-// production's event log. The outer LIMIT keeps the read a subquery of one row; without it the
-// planner flattens it into the statement, counts a fraction of a row for each issue, and plans
-// the issue listing as if it held a few dozen issues (87 s on the copy).
+// The function finds the seq first from events_issue_state alone, which includes created_at, and
+// reads only the one event that holds it from the table (an issue's seq is unique,
+// events_issue_key_seq_key). A read that compared each event's created_at from the table fetched
+// every event of an issue made after the cut and found none: at an early cut most issues are such
+// issues, and an issue read, whose children's progress reads every issue, spent 1.2 to 1.6 s in
+// those fetches on a copy of production's event log. The function is declared at rows 1, which
+// keeps the planner from counting a fraction of a row for each issue and planning the issue
+// listing as if it held a few dozen issues (87 s on the copy, when the read was a subquery the
+// planner flattened into the statement).
 func issueStateAt(issue, cut string) string {
-	return `select e.seq, e.created_at, e.payload from public.events e
-			where e.issue_key = ` + issue + `.key and e.type in ` + issueStateList + `
-				and e.seq = (
-					select sx.seq from public.events sx
-					where sx.issue_key = ` + issue + `.key and sx.type in ` + issueStateList + `
-						and sx.created_at <= ` + cut + `
-					order by sx.seq desc limit 1)
-			limit 1`
+	return `select s.seq, s.created_at, s.payload from public.dispatch_issue_state_at(` + issue + `.key, ` + cut + `) s`
 }
 
 // issueClaimAt is the claim of the issue aliased issue at the cut, its newest state at the cut
 // being state: the claim of whichever is newer by seq, that state's payload or the issue's newest
-// issue.claimed or issue.released at the cut, which carries the claim alone; SQL null for no
-// claim. It is a scalar subquery of the shadow's select list, one for each claim column, so a
-// statement that reads neither column reads no claim: PostgreSQL drops a select-list column of an
-// inlined WITH member that the statement does not read, and a lateral join it cannot drop.
+// issue.claimed or issue.released at the cut (dispatch_issue_claim_at), which carries the claim
+// alone; SQL null for no claim. It is a scalar subquery of the shadow's select list, one for each
+// claim column, so a statement that reads neither column reads no claim: PostgreSQL drops a
+// select-list column of an inlined WITH member that the statement does not read, and a lateral
+// join it cannot drop.
 func issueClaimAt(issue, state, cut string) string {
 	return `(select ` + jsonValue("x.claim") + ` from (
 			select ` + state + `.seq, ` + state + `.payload->'claim' as claim
 			union all
-			(select e.seq, e.payload->'claim' from public.events e
-				where e.issue_key = ` + issue + `.key and e.type in ` + issueClaimList + `
-					and e.created_at <= ` + cut + `
-				order by e.seq desc limit 1)
+			select c.seq, c.claim from public.dispatch_issue_claim_at(` + issue + `.key, ` + cut + `) c
 		) x order by x.seq desc limit 1)`
-}
-
-// issueActivityAt is aggregate, over e, of the events at the cut of the issue aliased i that are
-// not whole-issue events, as a scalar subquery. Its predicate names the type list of
-// events_issue_activity, so that the read reads that index alone; that index's predicate also
-// holds issue_key is not null, which e.issue_key = i.key implies.
-func issueActivityAt(aggregate, cut string) string {
-	return `(select ` + aggregate + ` from public.events e
-				where e.issue_key = i.key and e.type not in ` + issueStateList + ` and e.created_at <= ` + cut + `)`
 }
 
 // issuesShadow is decision 2's issues. Columns that no write changes after the insert (key,
@@ -107,10 +99,11 @@ func issueActivityAt(aggregate, cut string) string {
 //
 //     Each of the two is the greater of what the issue's whole-issue events at the cut give, read
 //     from events_issue_state (the newest of them is the state's own seq), and what its other
-//     events at the cut give, read from events_issue_activity (issueActivityAt), each from the
-//     index alone. One index of every event of the issue would serve the newest state's read too,
-//     and the planner, which takes an issue to hold a few events at an early cut, then read the
-//     state of a busy issue from it and sorted its events.
+//     events at the cut give, read from events_issue_activity (dispatch_issue_changed_at and
+//     dispatch_issue_activity_seq_at), each from the index alone. One index of every event of the
+//     issue would serve the newest state's read too, and the planner, which takes an issue to hold
+//     a few events at an early cut, then read the state of a busy issue from it and sorted its
+//     events.
 //
 //   - closed_at: the newest payload's alone, never the row's. The payload is the record of the
 //     close: a close's issue.closed carries the stamp that the row keeps, which the close takes
@@ -153,12 +146,10 @@ func issuesShadow(cut string) string {
 		i.created_by as created_by,
 		i.created_at as created_at,
 		greatest(
-			` + issueActivityAt("max(e.created_at)", cut) + `,
-			(select max(e.created_at) from public.events e
-				where e.issue_key = i.key and e.type in ` + issueStateList + ` and e.created_at <= ` + cut + `),
+			(select c.changed_at from public.dispatch_issue_changed_at(i.key, ` + cut + `) c),
 			(s.payload->>'updated_at')::timestamptz) as updated_at,
 		(s.payload->>'closed_at')::timestamptz as closed_at,
-		greatest(s.seq, ` + issueActivityAt("max(e.seq)", cut) + `) as last_seq,
+		greatest(s.seq, (select a.seq from public.dispatch_issue_activity_seq_at(i.key, ` + cut + `) a)) as last_seq,
 		public.issue_search_vector(i.key, ` + title + `, (
 			select v.markdown from public.artifacts a join public.artifact_versions v on v.artifact_id = a.id
 			where a.issue_key = i.key and a.is_primary and v.created_at <= ` + cut + `
@@ -219,45 +210,31 @@ func IssueUnchangedAfter(issue, cut string) string {
 	return `(` + issue + `.updated_at <= ` + cut + `)`
 }
 
-// IssueAtCut is the SQL test that a read at the cut cut (a timestamptz literal) holds the issue
-// whose key the text expression key gives, where that read takes the issue's present row while
-// IssueUnchangedAfter holds of it and the issues shadow's row where it does not, as api's
-// searchAsOfIssueThen does: a whole-issue event of the issue is at or before the cut, or the
-// issue's present row is unchanged after the cut. It is false for a key that names no issue, a
-// null key included. The test names key twice, so key is an expression that is cheap to read
-// again, such as a column or a member of a jsonb value; the second time is inside the read of the
-// present row, aliased present_issue as api's reads of a present issue row are, so key names no
-// alias present_issue of the statement around it.
-//
-// The first half is the shadow's own rule. issuesShadow holds an issue of public.issues where
-// issueStateAt, the read of the issue's newest event of issueStateTypes at or before the cut,
-// gives a row, and that read gives one exactly where such an event exists. This test names the
-// same types, so that the planner can read it from the same partial index, events_issue_state, by
-// the issue's key, testing created_at, which the index includes, on the index's entries. It names
-// events bare, so in a statement bound to a cut it reads the events shadow, the events at or
-// before the cut, which tests created_at as issueStateAt does: it is for a statement at a cut
-// alone. The shadow reads the present row beside the event, and this half needs no such read:
-// events.issue_key references issues(key) (0001_init), so the present row exists wherever such
-// an event does. The second half is the present row's read: it holds at each cut at or after the
-// row's updated_at, of a row with a whole-issue event or without one (IssueUnchangedAfter names
-// the writers that leave a row with none). So the test holds exactly where searchAsOfIssueThen
-// gives the issue a row. The first half comes first because it holds for every issue that a
-// route created before the cut, so such an issue costs one probe of events_issue_state and no
-// read of its row.
+// IssueAtCut tests whether searchAsOfIssueThen gives the issue a row at cut:
+// a whole-issue event exists at or before cut, or the present row is unchanged.
+// Events is unqualified so Bind reads its shadow at cut, under the viewer's row security.
+// The event types imply events_issue_state's predicate; its included created_at answers the cut.
+// The key is computed behind offset 0 before either lookup, keeping both comparisons leakproof
+// even when the caller passes a JSON member of a post window's map entry (plan D6, form F1).
 func IssueAtCut(key, cut string) string {
-	return `(exists (select 1 from events state_event
-                            where state_event.issue_key = ` + key + ` and state_event.type in ` + issueStateList + `)
+	return `(select
+                    exists (select 1 from events state_event
+                            where state_event.issue_key = issue_address.key and state_event.type in ` + IssueStateList() + `)
                     or exists (select 1 from public.issues present_issue
-                                where present_issue.key = ` + key + ` and ` + IssueUnchangedAfter("present_issue", cut) + `))`
+                                where present_issue.key = issue_address.key and ` + IssueUnchangedAfter("present_issue", cut) + `)
+                  from (select ` + key + ` as key offset 0) issue_address)`
 }
 
-// IssuesNamingParent is the select of the key of each issue that a whole-issue event names under
-// parent, the payload's parent: one row for each such event, so an issue that several of them
-// name reads once for each. parent is a SQL expression, such as $1 or a column of the statement
-// around it (i.key, s.key). It names events bare, so in a statement bound to a cut it reads the
-// events shadow, the events at or before the cut, and the planner reads it from
-// events_issue_parent (migration 20261205233000), keyed by the parent and by created_at at or
-// before the cut. It is for a statement at a cut alone: a present read by parent_key keeps the
+// IssuesNamingParent is the select of the key of each issue that a whole-issue event at or before
+// the cut names under parent, the payload's parent: one row for each such event, so an issue that
+// several of them name reads once for each. parent is a SQL expression, such as $1 or a column of
+// the statement around it (i.key, s.key), and cut one of the cut, such as a parameter
+// ($2::timestamptz). It reads them through dispatch_issues_naming_parent (migration
+// 20261206113010, plan D6 form F3), which reads events_issue_parent (migration 20261205233000) as
+// the owner, keyed by the parent and by created_at at or before the cut: the payload's ->> is not
+// leakproof, so under row security the request role would read no index for it. The function
+// applies events' own policy to each event and answers keys alone, which the statement reads under
+// row security. It is for a statement at a cut alone: a present read by parent_key keeps the
 // table's own index, issues_parent_key.
 //
 // At a cut parent_key is a value the issues shadow takes from a payload, and PostgreSQL pushes no
@@ -273,23 +250,25 @@ func IssueAtCut(key, cut string) string {
 // so that event names the parent here. An issue moved away from the parent before the cut is
 // named too, by its earlier events, so a reader keeps its own filter on parent_key beside this
 // one, and that filter decides the answer.
-func IssuesNamingParent(parent string) string {
-	return `select e.issue_key from events e where e.type in ` + issueStateList + ` and e.payload->>'parent' = ` + parent
+func IssuesNamingParent(parent, cut string) string {
+	return `select f.issue_key from public.dispatch_issues_naming_parent(` + parent + `, ` + cut + `) f`
 }
 
-// IssuesNamingBlocker is the select of the key of each issue that a whole-issue event names as
-// blocked by target, an element of the payload's blocked_by array: one row for each such event,
-// so an issue that several of them name reads once for each. target is a SQL expression, such as
-// $1, which the select casts to text. It names events bare, so in a statement bound to a cut it
-// reads the events shadow, and the planner reads it from the GIN index events_issue_blocked_by
-// (migration 20261205233001) by the containment test. Its type test is the index's whole
-// predicate, so it tests the payload by containment alone, and a bitmap heap scan's recheck of
-// each match reads the payload once: a test of the payload that the predicate needed repeated here
-// would be rechecked as well, and would read a payload out of its row once more for each match
-// (the migration's header gives the measurement). A GIN index has no order by time, so that read
-// takes every whole-issue event that names target and drops those after the cut by created_at. It
-// is for a statement at a cut alone: a present read by target_key keeps the table's own index,
-// issue_links_target.
+// IssuesNamingBlocker is the select of the key of each issue that a whole-issue event at or before
+// the cut names as blocked by target, an element of the payload's blocked_by array: one row for
+// each such event, so an issue that several of them name reads once for each. target is a SQL
+// expression, such as $1, which the select casts to text, and cut one of the cut, as
+// IssuesNamingParent takes it. It reads them through dispatch_issues_naming_blocker (migration
+// 20261206113010, plan D6 form F3), which reads the GIN index events_issue_blocked_by (migration
+// 20261205233001) as the owner by the containment test, since the payload's -> is not leakproof,
+// applies events' own policy to each event and answers keys alone, which the statement reads
+// under row security. The function's type test is the index's whole predicate, so it tests the
+// payload by containment alone, and a bitmap heap scan's recheck of each match reads the payload
+// once: a test of the payload that the predicate needed repeated there would be rechecked as well,
+// and would read a payload out of its row once more for each match (the index migration's header
+// gives the measurement). A GIN index has no order by time, so that read takes every whole-issue
+// event that names target and drops those after the cut by created_at. It is for a statement at a
+// cut alone: a present read by target_key keeps the table's own index, issue_links_target.
 //
 // At a cut target_key is a value the issue_links shadow takes from a payload, and PostgreSQL
 // pushes no filter on it into the shadow, so a read by target_key builds the state of every
@@ -304,16 +283,19 @@ func IssuesNamingParent(parent string) string {
 // and so contains the one-string array this select tests it with. An issue that dropped target
 // before the cut is named too, by its earlier events, so a reader keeps its own filter on
 // target_key beside this one, and that filter decides the answer.
-func IssuesNamingBlocker(target string) string {
-	return `select e.issue_key from events e where e.type in ` + issueStateList +
-		` and e.payload->'blocked_by' @> jsonb_build_array((` + target + `)::text)`
+func IssuesNamingBlocker(target, cut string) string {
+	return `select f.issue_key from public.dispatch_issues_naming_blocker((` + target + `)::text, ` + cut + `) f`
 }
 
 // issueLinksShadow is each blocked_by link the issue's newest payload at the cut names (the
 // table's one kind, issue_links_kind_check). A write of blocked_by deletes the issue's links and
 // inserts the new set (writeBlockedBy, api/issue_parent.go), each with the write's now(); so a
 // present row whose created_at is at or before the cut is the row as it stood, and a link whose
-// row was written again since takes the time of the payload's own event, at which it stood.
+// row was written again since takes the time of the payload's own event, at which it stood. As
+// the table's policy reads a link through both its issues, the shadow reads the target's present
+// row too, under the viewer's row security: a link to an issue the viewer does not see is no
+// link of the shadow, as it is no row of the table. Every target a payload names is an issue,
+// which a write refuses otherwise, so the owner reads every link the payload names.
 func issueLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		'blocked_by'::text as kind,
@@ -322,6 +304,7 @@ func issueLinksShadow(cut string) string {
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	cross join lateral jsonb_array_elements_text(` + jsonArray(`s.payload->'blocked_by'`) + `) as b(target_key)
+	join public.issues target on target.key = b.target_key
 	left join public.issue_links l on l.issue_key = i.key and l.kind = 'blocked_by'
 		and l.target_key = b.target_key and l.created_at <= ` + cut
 }

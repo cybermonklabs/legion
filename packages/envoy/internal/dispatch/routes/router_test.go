@@ -57,15 +57,16 @@ func sharedAgentTokens(t *testing.T, setting string) *auth.SharedAgentTokens {
 }
 
 // withDocuments is options with a document service of the test's own, which BuildAppContext
-// requires: one over the options' store, event broker, identity and server URL, shut down once
-// the test ends. Options with no broker get one, which the router and the service then share.
+// requires: one over the options' system and request stores, event broker, identity and server URL,
+// shut down once the test ends. Options with no broker get one, which the router and the service
+// then share.
 func withDocuments(t testing.TB, options AppContextOptions) AppContextOptions {
 	t.Helper()
 	if options.Events == nil {
 		options.Events = events.NewBroker()
 	}
 	origins := text.ServerOrigins(options.ServerURL, options.ServedOrigins, options.FormerOrigins)
-	documents := docs.New(docs.Deps{Store: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins})
+	documents := docs.New(docs.Deps{Store: options.System, Request: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins})
 	t.Cleanup(func() {
 		if err := docstest.Shutdown(t, context.Background(), documents); err != nil {
 			t.Errorf("shut the document service down: %v", err)

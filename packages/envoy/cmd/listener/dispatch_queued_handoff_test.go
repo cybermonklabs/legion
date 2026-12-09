@@ -80,11 +80,8 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 
 	cfg := harness.config
 	cfg.unplaceableRetryWindow = aloneWindow
-	cfg.handoff = &legionHandoff{
-		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
-		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
-		clock: heldToTheGiveUp(t),
-	}
+	cfg.handoff = newLegionHandoff(cfg.client, cfg.registry, cfg.sessions, newLegionAgentRegistry(agents), logging.NewWithWriter("test", harness.logs), cfg.privateProjects)
+	cfg.handoff.clock = heldToTheGiveUp(t)
 	cfg.handoffGiveUpClock = heldToTheGiveUp(t)
 	wakes := subscribeWakes(t, harness.client.Conn)
 	acks := watchHarnessAcks(t)

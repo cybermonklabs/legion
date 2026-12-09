@@ -306,7 +306,11 @@ export const ArchitectureSourceSchema = z
  *  now. The events an earlier build stored stay as history, so the type stays for them.
  *  `deleted` is true for a write that removed the mapping, and false for one that set it. */
 export const RepoProjectUpdatedEventPayloadSchema = z
-  .strictObject({ mapping: RepoProjectSchema, deleted: z.boolean() })
+  .strictObject({
+    mapping: RepoProjectSchema,
+    deleted: z.boolean(),
+    withheld: z.array(z.string()).optional(),
+  })
   .readonly();
 
 export type RepoProjectUpdatedEventPayload = z.output<typeof RepoProjectUpdatedEventPayloadSchema>;
@@ -331,7 +335,11 @@ export type ProjectDefaultAssigneeUpdatedEventPayload = z.output<
 >;
 
 export const ArchitectureSourceUpdatedEventPayloadSchema = z
-  .strictObject({ source: ArchitectureSourceSchema, deleted: z.boolean() })
+  .strictObject({
+    source: ArchitectureSourceSchema,
+    deleted: z.boolean(),
+    withheld: z.array(z.string()).optional(),
+  })
   .readonly();
 
 export type ArchitectureSourceUpdatedEventPayload = z.output<
@@ -356,7 +364,11 @@ export const SpecSourceSchema = z
 /** `settings.spec_source.updated`: a write of one spec source of a project. `deleted` is true
  *  for the removal, whose `source` is the row as it stood, and false for a save. */
 export const SpecSourceUpdatedEventPayloadSchema = z
-  .strictObject({ source: SpecSourceSchema, deleted: z.boolean() })
+  .strictObject({
+    source: SpecSourceSchema,
+    deleted: z.boolean(),
+    withheld: z.array(z.string()).optional(),
+  })
   .readonly();
 
 export type SpecSourceUpdatedEventPayload = z.output<typeof SpecSourceUpdatedEventPayloadSchema>;
@@ -404,10 +416,10 @@ export const PriorityUpdatedEventPayloadSchema = z
 
 export type PriorityUpdatedEventPayload = z.output<typeof PriorityUpdatedEventPayloadSchema>;
 
-/** `project.access_changed`: one write of a project's owner, visibility, access list or Slack
- *  channels committed. It names the project and which change it was, and nothing else: no email,
- *  group name or channel id, since every reader of the project's events reads it. It is owned by
- *  the project and wakes nobody. */
+/** `project.access_changed`: a project's owner, visibility, access list or Slack channels
+ *  changed, or a group on its access list changed members. It names the project and the kind
+ *  of change, not an email, group name or channel id, since every reader of the project's
+ *  events reads it. It is owned by the project and wakes nobody. */
 export const ProjectAccessChangedEventPayloadSchema = z
   .strictObject({
     project: z.string(),
@@ -418,6 +430,7 @@ export const ProjectAccessChangedEventPayloadSchema = z
       "person_removed",
       "group_added",
       "group_removed",
+      "group_members",
       "slack_channels",
     ]),
   })

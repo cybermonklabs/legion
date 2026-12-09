@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -696,7 +697,7 @@ func (j *specFormJudge) baseContext(ctx context.Context) (specform.Context, erro
 		if err != nil {
 			return specform.Context{}, fmt.Errorf("read the project keys: %w", err)
 		}
-		people, err := specFormStrings(ctx, j.q, `select email from people`)
+		people, err := specFormStrings(ctx, j.q, `select email from people where `+store.PersonSignedInFilterSQL)
 		if err != nil {
 			return specform.Context{}, fmt.Errorf("read the people: %w", err)
 		}

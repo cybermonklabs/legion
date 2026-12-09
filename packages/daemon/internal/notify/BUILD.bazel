@@ -13,6 +13,7 @@ go_library(
     ],
     deps = [
         "//packages/daemon/internal/redact",
+        "//packages/envoy/fileerr",
         "//packages/envoy/listenerwire",
         "//packages/envoy/roleholder",
     ],
@@ -23,6 +24,7 @@ go_test(
     srcs = [
         "credential_tail_test.go",
         "cut_answer_test.go",
+        "daemon_token_test.go",
         "envelope_role_field_test.go",
         "notify_test.go",
         "publish_answers_test.go",

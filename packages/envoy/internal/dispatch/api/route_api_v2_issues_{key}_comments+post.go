@@ -18,13 +18,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"201 the comment with ask_waiting_on and advice beside it; a repeat under its Idempotency-Key answers the " +
 			"comment as it stands, its owed mentions sent again. 400 INVALID_COMMENT, MENTION_INPUT or TURN_REQUIRES_ASK " +
 			"for a comment it refuses, 400 CAP_EXCEEDED past a bound, 409 ROUTE_CHANGED when the issue's route moves under " +
-			"the write, 404 ISSUE_NOT_FOUND. " + replyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
+			"the write, 404 ISSUE_NOT_FOUND. " + replyQuoteDescription("reply_to_block", "INVALID_COMMENT") + " " +
+			sessionSightDescription("A mention of a session, or of a role whose holder is a session,", "the issue's"),
 		Handler:  s.createIssueCommentV2,
 		Resource: "comments", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: commentInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: commentWriteResponse{}, Advice: writeAdvice{}, Refusals: anchorRefusalAnswers()},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		Replay:   replayRecovered(s, s.replayComment),
-		Refusals: commentWriteRefusals(issueMissingRefusal, issueClosedRefusal, anchorDocumentMissingRefusal),
+		Replay: replayRecovered(s, s.replayComment),
+		Refusals: commentWriteRefusals(issueMissingRefusal, issueClosedRefusal, anchorDocumentMissingRefusal,
+			sessionOutsideProjectRefusal, envoyUnreachableRefusal),
 	}
 })

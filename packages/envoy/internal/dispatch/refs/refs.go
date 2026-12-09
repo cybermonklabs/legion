@@ -192,23 +192,33 @@ func (r Replacement) SettlingForms() Replacement {
 // Queue queues the replacement's writes on a write phase's batch: the delete of the edges found no
 // longer names, the insert of the new ones, and the settlement of what the source owes the
 // re-index queues (queueSettleSourceOwed). A surviving edge keeps its created_at and source_seq.
+//
+// The delete and the insert run as the owner (store.QueueAsOwner): the rows are what the source's
+// own text derives, and refs' policy passes a row to the request role only where the viewer sees
+// both its ends, so as the request role a write whose text cites a key nobody holds or an object
+// the writer does not see would be refused (CountedChanges: a write never fails because of what
+// its body cites), and an edit that drops such a citation would leave its row behind for the
+// viewers of that object. Neither statement returns a row: the writer reads its references through
+// that policy, which names nothing it does not see.
 func (r Replacement) Queue(b *store.WriteBatch) {
-	b.Queue("clear references", `
-		delete from refs
-		where from_kind = $1 and from_id = $2 and to_kind = any($5)
-		  and not exists (
-		    select 1 from unnest($3::text[], $4::text[]) as target(kind, id)
-		    where target.kind = refs.to_kind and target.id = refs.to_id
-		  )
-	`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
-	if len(r.kinds) > 0 {
-		b.Queue("write reference", `
-			insert into refs (from_kind, from_id, to_kind, to_id, created_at)
-			select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
-			from unnest($3::text[], $4::text[]) as target(kind, id)
-			on conflict (from_kind, from_id, to_kind, to_id) do nothing
-		`, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
-	}
+	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		b.Queue("clear references", `
+			delete from refs
+			where from_kind = $1 and from_id = $2 and to_kind = any($5)
+			  and not exists (
+			    select 1 from unnest($3::text[], $4::text[]) as target(kind, id)
+			    where target.kind = refs.to_kind and target.id = refs.to_id
+			  )
+		`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
+		if len(r.kinds) > 0 {
+			b.Queue("write reference", `
+				insert into refs (from_kind, from_id, to_kind, to_id, created_at)
+				select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
+				from unnest($3::text[], $4::text[]) as target(kind, id)
+				on conflict (from_kind, from_id, to_kind, to_id) do nothing
+			`, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
+		}
+	})
 	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
 }
 
@@ -332,6 +342,9 @@ func QueueStamp(b *store.WriteBatch, fromKind, fromID string) {
 }
 
 // queueStamp queues Stamp's statements with eventID, or with store.LatestEventID when it is nil.
+// The stamp of the source's refs rows runs as the owner (store.QueueAsOwner), as Replacement.Queue
+// writes them: a row whose far end the writer does not see is the source's too, and its viewers
+// read it with the event that wrote it. It returns no row.
 func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 	refsID, refsArgs := store.LatestEventID, []any{fromKind, fromID}
 	blocksID, blocksArgs := store.LatestEventID, []any{fromID}
@@ -339,10 +352,12 @@ func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 		refsID, refsArgs = "$3", append(refsArgs, *eventID)
 		blocksID, blocksArgs = "$2", append(blocksArgs, *eventID)
 	}
-	b.Queue("stamp references", `
-		update refs set source_seq = `+refsID+`
-		where from_kind = $1 and from_id = $2 and source_seq is null
-	`, refsArgs...)
+	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		b.Queue("stamp references", `
+			update refs set source_seq = `+refsID+`
+			where from_kind = $1 and from_id = $2 and source_seq is null
+		`, refsArgs...)
+	})
 	var blockRefs string
 	switch fromKind {
 	case "artifact":
@@ -440,8 +455,10 @@ func CountedChanges(ctx context.Context, q Queryer, changed []Target) (model.Ref
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	// resolveIssueTargets answers which keys name an issue, the set Reader.Issues reads as well;
-	// an issue is named as itself, and is no issue's content.
+	// resolveIssueTargets resolves issues under q's reader. Reader.Issues instead reads existence
+	// as the owner (resolveIssueExistenceAsOwner). Issue records count as the owner too, including
+	// the new issue's spec, and event feeds mask each reader's copy.
+	// An issue is named as itself, and is no issue's content.
 	issues := make(map[string]resolvedTarget, len(issueKeys))
 	for key := range issueKeys {
 		issues[key] = resolvedTarget{reference: &model.ChangedReference{Kind: "issue", ID: key}}
@@ -579,9 +596,9 @@ func MergeChanges(first, second model.ReferenceChanges) model.ReferenceChanges {
 	return merged
 }
 
-// resolveIssueTargets is which of keys names an issue: one whose row is stored, and one whose
-// row the reading transaction has queued and not written yet (Pending), which a new issue's
-// spec writing its own key bare names.
+// resolveIssueTargets is which of keys names an issue the caller may see: one whose row is stored
+// and readable under q, and one whose row the reading transaction has queued and not written yet
+// (Pending), which a new issue's spec writing its own key bare names.
 func resolveIssueTargets(ctx context.Context, q Queryer, keys []string) (map[string]struct{}, error) {
 	found := map[string]struct{}{}
 	if len(keys) == 0 {
@@ -605,6 +622,27 @@ func resolveIssueTargets(ctx context.Context, q Queryer, keys []string) (map[str
 	mergePending(ctx, found, keys, func(pending Pending, key string) (struct{}, bool) {
 		return struct{}{}, pending.PendingIssue(key)
 	})
+	return found, nil
+}
+
+// resolveIssueExistenceAsOwner is which of keys names an issue that exists, read as the table
+// owner (store.AsOwnerIn) so a bare issue key resolves identically on request transactions and on
+// re-index paths (ReindexOwed, RebuildAll), matching the dispatch:// form. Only Reader.Issues
+// calls it to decide whether to store derived reference rows; CountedChanges reads through
+// resolveIssueTargets under the request role, and refs' read policy hides any row whose far end
+// the viewer cannot see, so nothing of a hidden issue reaches the writer's answer or later reads.
+func resolveIssueExistenceAsOwner(ctx context.Context, q Queryer, keys []string) (map[string]struct{}, error) {
+	if len(keys) == 0 {
+		return map[string]struct{}{}, nil
+	}
+	var found map[string]struct{}
+	if err := store.AsOwnerIn(ctx, q, func(ownerQ store.Queryer) error {
+		var err error
+		found, err = resolveIssueTargets(ctx, ownerQ, keys)
+		return err
+	}); err != nil {
+		return nil, err
+	}
 	return found, nil
 }
 
@@ -847,22 +885,35 @@ func ReferencedBy(ctx context.Context, q Queryer, who model.Actor, refKey string
 // block nor the document it carries (VisibleKind, VisibleEnd). The document is read by its uuid
 // through artifacts' primary key, since the store keys it by ref_key and the registry's own
 // rewrite compares the uuid as text, which no index serves.
+//
+// A mention is an arm whose kind is a column, so the mentions are read from graph_edge_links, the
+// arms of graph_edges that are (migration 20261129152640), whose from end is keyed by text through
+// refs' primary key. The ref_key of the document each target is or belongs to is worked out in a
+// sub-select run with offset 0, so the join to artifacts compares artifacts_ref_key_key's column
+// with a plain column: under row security a join condition that calls split_part on another
+// table's column is held to be leaky, and the request role read artifacts whole (form F1, plan
+// D6).
 func Outgoing(ctx context.Context, q Queryer, who model.Actor, artifactID string) ([]model.OutgoingReference, error) {
 	rows, err := q.Query(ctx, `
 		select e.to_kind, e.to_id,
 		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, coalesce(a.ref_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), coalesce(a.kind, ''), coalesce(a.is_primary, false),
 		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch'),
 		       coalesce(v.number, 0), coalesce(v.named, false), v.summary, coalesce(v.authors, '[]'::jsonb), coalesce(v.created_at, timestamptz 'epoch'), `+model.VersionSize+`, v.mime, v.sha256
-		from graph_edges e
-		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
-		left join artifacts a on a.ref_key = case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end
+		from (
+			select e.to_kind, e.to_id,
+			       case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end as document_ref
+			from graph_edge_links e
+			left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
+			where e.from_kind = 'artifact' and e.from_id = $1 and e.kind = 'mentions' and e.to_kind = any($2)
+			  and e.to_kind not in `+itemBlockKinds+`
+			  and (e.to_kind <> 'block' or d.node_id is not null)
+			  and `+VisibleKind("artifact", `(select s.ref_key from artifacts s where s.id = $1::text::uuid)`, "$3")+`
+			  and `+VisibleEnd(AnyKind, "e.to_kind", "e.to_id", true, "$3")+`
+			offset 0
+		) e
+		left join artifacts a on a.ref_key = e.document_ref
 		left join artifact_versions v on v.artifact_id = a.id
-		where e.from_kind = 'artifact' and e.from_id = $1 and e.kind = 'mentions' and e.to_kind = any($2)
-		  and e.to_kind not in `+itemBlockKinds+`
-		  and (e.to_kind <> 'block' or d.node_id is not null)
-		  and `+VisibleKind("artifact", `(select s.ref_key from artifacts s where s.id = $1::text::uuid)`, "$3")+`
-		  and `+VisibleEnd(AnyKind, "e.to_kind", "e.to_id", true, "$3")+`
-		  and (e.to_kind <> 'block' or `+VisibleKind("artifact", "a.ref_key", "$3")+`)
+		where e.to_kind <> 'block' or `+VisibleKind("artifact", "a.ref_key", "$3")+`
 		order by e.to_kind, e.to_id, v.number
 	`, artifactID, nodeKinds, VisibilityArg(who))
 	if err != nil {

@@ -25,7 +25,8 @@ const stateMaxWaiting = 16
 
 // crowdedKeyPrefix begins each project's crowded key (crowdedKey). Its first byte is not UTF-8, so
 // no project and no subject is a key that begins with it: messageKey decodes a project from JSON,
-// which gives UTF-8 alone, and every subject of the durable begins with "notifications.".
+// which gives UTF-8 alone, and every subject of the durables begins with "notifications." or
+// "private.".
 const crowdedKeyPrefix = "\xffcrowded:"
 
 // crowdedKey is the runner key of each message of project that arrives while stateMaxWaiting of its
@@ -35,19 +36,19 @@ func crowdedKey(project string) string {
 	return crowdedKeyPrefix + project
 }
 
-// waitingCounts is, for one subscription of the durable, how many messages of each project are
-// keyed to the project's runner and not yet finished (projects), the project of each such message
-// (keyed), and each project for which a message of a store its cursor drops has queued a call for
-// the owed read on the project's runner, until that call has run (calling), so a burst of such
-// messages queues one call (Intake.callRead). messageKey counts a message up as it keys it to its
-// project's runner, and deliver counts it down as it returns for it (finished). A message the stop
-// of a subscription hands back never reaches deliver, and a call that still waited at the stop is
-// dropped and never runs (delivery.HeldDurable.Queue), so each subscription starts new counts at 0,
-// with no call, in one assignment, before the server can deliver it a message (subscribing). A
-// message keyed under the counts before is counted down in none, and a call queued under them
-// takes its mark out of their calling alone (callRead). A connection the bus client replaces binds
-// the same subscription again with no new subscribe, so the counts and the calls go on: every
-// message and call of it still waits on its runner.
+// waitingCounts is, for one subscription of one of the intake's durables, how many messages of
+// each project are keyed to the project's runner and not yet finished (projects), the project of
+// each such message (keyed), and each project for which a message of a store its cursor drops has
+// queued a call for the owed read on the project's runner, until that call has run (calling), so a
+// burst of such messages queues one call (Intake.callRead). messageKey counts a message up as it
+// keys it to its project's runner, and deliver counts it down as it returns for it (finished). A
+// message the stop of a subscription hands back never reaches deliver, and a call that still
+// waited at the stop is dropped and never runs (delivery.HeldDurable.Queue), so each subscription
+// of the durable starts new counts at 0, with no call, in one assignment, before the server can
+// deliver it a message (subscribing). A message keyed under the counts before is counted down in
+// none, and a call queued under them takes its mark out of their calling alone (callRead). A
+// connection the bus client replaces binds the same subscription again with no new subscribe, so
+// the counts and the calls go on: every message and call of it still waits on its runner.
 type waitingCounts struct {
 	projects map[string]int
 	keyed    map[*natsgo.Msg]string
@@ -60,20 +61,21 @@ func newWaitingCounts() waitingCounts {
 	return waitingCounts{projects: map[string]int{}, keyed: map[*natsgo.Msg]string{}, calling: map[string]bool{}}
 }
 
-// finished counts msg down among the messages that wait on its project's runner, where messageKey
-// counted it under the counts of the subscription the durable delivers on now (waiting); a message
-// keyed under the counts of an earlier subscription is counted down in none. deliver calls it as
-// it returns for msg.
+// finished counts msg down among the messages that wait on its project's runner of the durable it
+// arrived on (Intake.durableOf), where messageKey counted it under the counts of the subscription
+// that durable delivers on now (formDurable.waiting); a message keyed under the counts of an
+// earlier subscription is counted down in none. deliver calls it as it returns for msg.
 func (in *Intake) finished(msg *natsgo.Msg) {
+	on := in.durableOf(msg)
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	project, keyed := in.waiting.keyed[msg]
+	project, keyed := on.waiting.keyed[msg]
 	if !keyed {
 		return
 	}
-	delete(in.waiting.keyed, msg)
-	if in.waiting.projects[project]--; in.waiting.projects[project] <= 0 {
-		delete(in.waiting.projects, project)
+	delete(on.waiting.keyed, msg)
+	if on.waiting.projects[project]--; on.waiting.projects[project] <= 0 {
+		delete(on.waiting.projects, project)
 	}
 }
 

@@ -8,7 +8,8 @@ import (
 )
 
 func (startup *startupState) startStoreLoops() {
-	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
+	// These loops are the server's own work, including API loops given its request store.
+	ctx, database, documentService := store.WithSystemWork(startup.ctx), startup.database, startup.documentService
 	boot, decisionStep, appCtx := startup.boot, startup.decisionStep, startup.appCtx
 	listenerHub, wakes, leases := startup.listenerHub, startup.wakes, startup.leases
 	schemaWake := wakes.schema

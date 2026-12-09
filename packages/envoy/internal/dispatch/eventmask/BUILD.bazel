@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "eventmask",
+    srcs = [
+        "advances.go",
+        "issues.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/eventmask",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/deliverymask",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/prioritystore",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "eventmask_test",
+    srcs = ["advances_test.go"],
+    embed = [":eventmask"],
+    deps = ["//packages/envoy/internal/dispatch/model"],
+)

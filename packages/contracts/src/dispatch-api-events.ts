@@ -100,6 +100,14 @@ export const DispatchServerStartedPayloadSchema = z.strictObject({
 
 export type DispatchServerStartedPayload = z.output<typeof DispatchServerStartedPayloadSchema>;
 
+/** `access_group.changed` names the group and what changed, without its owner or members. */
+export const AccessGroupEventPayloadSchema = z.strictObject({
+  name: z.string(),
+  change: z.enum(["created", "updated", "deleted"]),
+});
+
+export type AccessGroupEventPayload = z.output<typeof AccessGroupEventPayloadSchema>;
+
 interface DispatchEventBase {
   readonly id: number;
   readonly issue_key: string | null;
@@ -177,6 +185,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "project.access_changed";
       readonly payload: ProjectAccessChangedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "access_group.changed";
+      readonly payload: AccessGroupEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "project.controller_changed";
@@ -440,7 +452,8 @@ export type DispatchEvent =
 export type EventType = DispatchEvent["type"];
 
 /**
- * One event as Dispatch's outbox publishes it to NATS: the event this API serves, plus `quiet`.
+ * One event as Dispatch's outbox publishes it to NATS: the event this API serves, plus `quiet`
+ * and, on a shared copy, `withheld`.
  *
  * `quiet` is whether the event carries nothing for a reader following its owner topic
  * (`events.Quiet` in envoy): a delivery receipt, an anchor refresh, settings or per-viewer
@@ -451,8 +464,16 @@ export type EventType = DispatchEvent["type"];
  * for. It is optional because a frame published before Dispatch stated it carries none, and such a
  * frame is judged by `notify` instead. The API's own event shape carries no `quiet`: the outbox
  * adds it to the copy it publishes.
+ *
+ * `withheld` names the top-level event fields a shared bus copy reduced, today only `actor`;
+ * reduced payload fields are named in `payload.withheld` instead.
+ * Actor reductions on new known-session copies and API answers add neither list.
+ * A kept copy retains its lists at handover because no field is restored.
  */
-export type PublishedDispatchEvent = DispatchEvent & { readonly quiet?: boolean };
+export type PublishedDispatchEvent = DispatchEvent & {
+  readonly quiet?: boolean;
+  readonly withheld?: readonly string[];
+};
 
 /**
  * Tolerantly validates the Dispatch event framing delivered by Envoy. Payload

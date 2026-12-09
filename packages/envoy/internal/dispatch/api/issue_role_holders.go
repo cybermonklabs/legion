@@ -815,21 +815,26 @@ func roleHoldersToStore(entries []issueRoleHolderSetEntry, before []issueRoleHol
 
 // getIssueRoleHolders answers the fold of an issue's stored set, one session per role: GET
 // /api/v1/issues/{key}/role-holders and GET /api/v2/issues/{key}/role-holder-set. A closed issue
-// reads as an open one does.
+// reads as an open one does. A pair whose session the reader does not see is left out
+// (forgetHiddenHolders); the stored set and the answer of every write stay whole.
 func (s *server) getIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 	getRoleHolders(s, w, r, readIssueRoleHolders)
 }
 
 // getIssueRoleHolderSessionSet answers the stored by-session set of an issue: GET
 // /api/v2/issues/{key}/role-holder-session-set, each session that holds a role with its claim and
-// works_step. A closed issue reads as an open one does.
+// works_step. A closed issue reads as an open one does. A session the reader does not see is left
+// out (forgetHiddenHolders), as getIssueRoleHolders leaves it out.
 func (s *server) getIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
 	getRoleHolders(s, w, r, readIssueRoleHolderSet)
 }
 
 // getRoleHolders is the shared body of the role-holder GET handlers: it reads the stored set that
-// read answers and writes it, 404 ISSUE_NOT_FOUND for a key no issue carries.
-func getRoleHolders[A any](s *server, w http.ResponseWriter, r *http.Request, read func(ctx context.Context, q queryer, key string) (A, bool, error)) {
+// read answers and writes it less each holder whose session the reader does not see
+// (withoutHidden), 404 ISSUE_NOT_FOUND for a key no issue carries.
+func getRoleHolders[A interface {
+	withoutHidden(ctx context.Context, q queryer) (A, error)
+}](s *server, w http.ResponseWriter, r *http.Request, read func(ctx context.Context, q queryer, key string) (A, bool, error)) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -843,5 +848,50 @@ func getRoleHolders[A any](s *server, w http.ResponseWriter, r *http.Request, re
 		writeRoleHoldersIssueNotFound(w, r, key)
 		return
 	}
+	if set, err = set.withoutHidden(r.Context(), s.maskPool()); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, set)
+}
+
+// withoutHidden is the fold set with each pair whose session the request's viewer does not see
+// left out (forgetHiddenHolders).
+func (set issueRoleHolders) withoutHidden(ctx context.Context, q queryer) (issueRoleHolders, error) {
+	holders, err := forgetHiddenHolders(ctx, q, set.Holders, func(holder issueRoleHolderRecord) string { return holder.Session })
+	set.Holders = holders
+	return set, err
+}
+
+// withoutHidden is the by-session set with each session the request's viewer does not see left
+// out (forgetHiddenHolders).
+func (set issueRoleHolderSet) withoutHidden(ctx context.Context, q queryer) (issueRoleHolderSet, error) {
+	holders, err := forgetHiddenHolders(ctx, q, set.Holders, func(holder issueRoleHolderSetRecord) string { return holder.Session })
+	set.Holders = holders
+	return set, err
+}
+
+// forgetHiddenHolders is holders, a stored set in the order its route answers it, with each holder
+// whose session (sessionOf) the request's viewer does not see left out (hiddenDeliverySessions:
+// the session rule access.SessionClause, read through q under that viewer), the rest in the order
+// they stand, so the answer reads as one where that session does not exist. Row security passes
+// the stored sets by their issue alone, whatever session they name. The sets readIssueRoleHolders
+// and readIssueRoleHolderSet read, which the publications compare and a write answers, are never
+// written: a holder left out leaves a new list. A viewer that sees every project keeps the set
+// whole, and nothing is read.
+func forgetHiddenHolders[R any](ctx context.Context, q queryer, holders []R, sessionOf func(R) string) ([]R, error) {
+	sessions := make([]string, 0, len(holders))
+	for _, holder := range holders {
+		sessions = append(sessions, sessionOf(holder))
+	}
+	hidden, err := hiddenDeliverySessions(ctx, q, sessions)
+	if err != nil {
+		return nil, fmt.Errorf("read the role holders the viewer sees: %w", err)
+	}
+	if len(hidden) == 0 {
+		return holders, nil
+	}
+	return slices.DeleteFunc(slices.Clone(holders), func(holder R) bool {
+		return hidden[sessionOf(holder)]
+	}), nil
 }

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ActorSchema, InboundBySchema } from "./dispatch-api-core";
+import { referenceChangesFields } from "./dispatch-api-refs";
 
 /**
  * The sessions Dispatch knows: the registry rows the Agents page lists, who is subscribed to an
@@ -12,6 +13,7 @@ import { ActorSchema, InboundBySchema } from "./dispatch-api-core";
 // this record is both the audit trail and the direct notice routed to that
 // session's own agent topic regardless of the issue's route.
 export const subscriptionRemovedEventPayloadFields = {
+  withheld: referenceChangesFields.withheld,
   session_id: z.string(),
   by: ActorSchema,
   topics: z.array(z.string()).readonly(),

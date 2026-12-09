@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -205,7 +206,13 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		t.Fatalf("ask under alice's personal token: status=%d body=%s", asked.Code, asked.Body.String())
 	}
 	run := decodeBody[askedRun](t, asked).ID
-	goingRoutesRig{handler: handler, server: server, database: database}.awaitTerminal(t, run)
+	// The rig reads the run's frames on the request store, under the viewer of the credential that
+	// asked it, alice's personal token: a run about no project is read by its own credential alone.
+	asker, err := access.ResolveCaller(ctx, database.Pool, alice.actor)
+	if err != nil {
+		t.Fatalf("resolve the viewer of alice's personal token: %v", err)
+	}
+	goingRoutesRig{handler: handler, server: server, asker: store.WithViewer(ctx, asker), database: database}.awaitTerminal(t, run)
 	runWindowAhead(t, database, run)
 	requireTheRowProjectsTheNode(t, database, "the run alice's token recorded", run, alice.actor)
 	// A personal token proves no session, so a bearer's write names the one it acts for in its body
@@ -458,7 +465,9 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 // and reads it as each credential: the store holds its node, and no credential reads it.
 func requireARunOfNobodyIsReadByNobody(t *testing.T, handler http.Handler, server *server, database *store.Store, readers []interactionCredential) {
 	ctx := context.Background()
-	nobodys, err := server.recordGoingRequest(ctx, model.Actor{}, "", "Whose run is this one?")
+	// No request records a run for model.Actor{} (createGoingRequest refuses an asker who proves
+	// nobody), so the direct call is the server's own work (store.WithSystemWork).
+	nobodys, err := server.recordGoingRequest(store.WithSystemWork(ctx), model.Actor{}, "", "Whose run is this one?")
 	if err != nil {
 		t.Fatalf("record a run for model.Actor{}: %v", err)
 	}

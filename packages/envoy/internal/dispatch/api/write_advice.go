@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -120,6 +121,23 @@ type adviceAsks struct {
 	opened   []string
 }
 
+// yourOpenAsksStatement is computeWriteAdvice's read of the calling session's open asks on the
+// issue $1: the asks session $2 wrote, open and not among $3 (the asks the write closes), or among
+// $5 (the asks it opens), oldest first, at most $4. An ask is open as its node holds it
+// (askNodeStateOf), as every read of an answer reads it (R3): the read takes one issue's asks, so
+// it picks by the node alone. asks' index of its issue keys it, which the request role keeps under
+// row security, since issue_key = $1 calls only texteq, which is leakproof; the tests of the ids
+// as text are filters of the issue's few asks.
+var yourOpenAsksStatement = `
+		select id::text, question from asks a
+		where issue_key = $1
+		  and author->>'kind' = 'session' and author->>'id' = $2
+		  and (id::text = any(coalesce($5::text[], '{}'))
+		    or (id::text <> all(coalesce($3::text[], '{}')) and ` + asks.NodeStateOf("a") + ` = 'open'))
+		order by created_at, id
+		limit $4
+	`
+
 // computeWriteAdvice runs the issue-scoped advice queries for a session's write. Two of them are
 // about the calling session itself - its own writes since the last human event, its own open
 // asks - so writeAdvice calls this only for a session actor. The third, the asks of the issue a
@@ -150,13 +168,23 @@ func (s *server) computeWriteAdvice(
 	if err := s.runAdviceQueryHook(ctx, tx, "session_writes_since_human"); err != nil {
 		return nil, &adviceQueryError{query: "session_writes_since_human", err: err}
 	}
+	// issue_events reads the issue's events once, by issue_key = $1 through
+	// events_issue_key_seq_key: text equality is leakproof, so the index keeps that condition
+	// under row security. The actor's fields are filtered on that term and never on events itself:
+	// actor->>'id' is not leakproof, so a statement that sets issue_key beside actor->>'kind' =
+	// 'session' on events can plan an unkeyed scan of events_session_actor_created_at_idx, over
+	// every session's events in the log, and last_human can walk events_pkey backward past the
+	// events of other issues.
 	if err := tx.QueryRow(ctx, `
-		with last_human as materialized (
-			select coalesce(max(id), 0) as last_id from events
-			where issue_key = $1 and actor->>'kind' = 'user'
+		with issue_events as materialized (
+			select id, actor, type from events
+			where issue_key = $1
+		), last_human as (
+			select coalesce(max(id), 0) as last_id from issue_events
+			where actor->>'kind' = 'user'
 		)
-		select count(*) from events, last_human
-		where issue_key = $1 and actor->>'kind' = 'session' and actor->>'id' = $2
+		select count(*) from issue_events, last_human
+		where actor->>'kind' = 'session' and actor->>'id' = $2
 		  and type = any($3::text[])
 		  and id > last_human.last_id
 	`, issueKey, actor.ID, sessionWriteTypes).Scan(&advice.SessionWritesSinceHuman); err != nil {
@@ -171,17 +199,7 @@ func (s *server) computeWriteAdvice(
 	if err := s.runAdviceQueryHook(ctx, tx, "your_open_asks"); err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
-	// An ask is open as its node holds it (asks.NodeStateOf), as every read of an answer reads it
-	// (R3): the read takes one issue's asks, so it picks by the node alone.
-	rows, err := tx.Query(ctx, `
-		select id::text, question from asks a
-		where issue_key = $1
-		  and author->>'kind' = 'session' and author->>'id' = $2
-		  and ((`+asks.NodeStateOf("a")+` = 'open' and id::text <> all(coalesce($3::text[], '{}')))
-		    or id::text = any(coalesce($5::text[], '{}')))
-		order by created_at, id
-		limit $4
-	`, issueKey, actor.ID, moved.excluded, adviceOpenAskLimit, moved.opened)
+	rows, err := tx.Query(ctx, yourOpenAsksStatement, issueKey, actor.ID, moved.excluded, adviceOpenAskLimit, moved.opened)
 	if err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
@@ -884,13 +902,16 @@ func movedApprovalArtifacts(
 	for index, document := range documents {
 		ids[index] = document.ArtifactID
 	}
-	// The ids are compared as text, as the graph's own artifact read compares them
-	// (refs.loadArtifactNodes): an approval's stored id that is not a uuid would fail the cast
-	// and cost the whole report, where this read simply returns no row for it.
+	// An id is compared as the uuid its canonical spelling names, the one spelling id::text has:
+	// refs.CanonicalUUIDs keeps only those, so a stored id in any other spelling, or one that is
+	// no uuid, reads no row, as in the graph's own artifact read (refs.loadArtifactNodes), rather
+	// than fail the cast and cost the whole report; and the column itself is compared, so
+	// artifacts' primary key serves the read under row security (plan D6, form F1), which a cast
+	// of the column to text, calling uuid_out, would not.
 	rows, err := q.Query(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts where id::text = any($1::text[])
-	`, ids)
+		from artifacts where id = any($1::text[]::uuid[])
+	`, refs.CanonicalUUIDs(ids))
 	if err != nil {
 		return nil, fmt.Errorf("read the documents an approval request names: %w", err)
 	}

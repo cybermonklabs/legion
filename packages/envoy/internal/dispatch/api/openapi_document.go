@@ -40,6 +40,12 @@ func openAPIDocuments() (map[apiVersion]openAPIEmit, error) {
 				"any type either document describes: drop the row or name the field it meant", key))
 		}
 	}
+	for key := range unservedFields {
+		if !v1.unservedSeen[key] && !v2.unservedSeen[key] {
+			failures = append(failures, fmt.Sprintf("unservedFields names %s, which is no field of "+
+				"any type either document describes: drop the row or name the field it meant", key))
+		}
+	}
 	for goType, name := range schemaNames {
 		if v1.schemaOwners[name] != goType && v2.schemaOwners[name] != goType {
 			failures = append(failures, fmt.Sprintf("schemaNames gives %s the name %s, and neither "+

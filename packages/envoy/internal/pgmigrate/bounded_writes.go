@@ -37,9 +37,15 @@ type writeReading struct {
 	voided string
 	// changedBy names, by table, the first earlier pending migration that touches the table with
 	// anything but bounded writes or a concurrent index build, where that migration is not a
-	// catalog-only one that only adds plain columns to the table or only references it by its
-	// primary key (Census keeps it).
+	// catalog-only one that only adds plain columns to the table, only references it by its
+	// primary key, or only enables row security on it and creates policies on it (Census keeps
+	// it).
 	changedBy map[string]string
+	// rowSecuredBy names, by table, the first earlier pending migration that enables row security
+	// on the table, of those changedBy leaves out (rowSecurityOnly; Census keeps it): the census
+	// reads relrowsecurity as it stands before that migration applies, and the writes meet the
+	// table with row security.
+	rowSecuredBy map[string]string
 	// reviewed are the enabled triggers a table may be admitted beside
 	// (CensusOptions.reviewedTriggers).
 	reviewed []reviewedTrigger
@@ -95,8 +101,13 @@ type boundedVerdict struct {
 // read the whole table:
 //
 //   - no rule (pg_rewrite): a rule can run any statement in place of the write or beside it;
-//   - no row-level security (relrowsecurity): a policy's expression can read any table for each
-//     row the write meets;
+//   - no row-level security the write meets (relrowsecurity): a policy's expression can read any
+//     table for each row the write meets. A table with row security is admitted where the
+//     migrating login owns it (relowner, the login itself and not a role it is a member of) and
+//     the table does not force row security (relforcerowsecurity): Postgres applies no policy to
+//     the owner's write then, so the write reads what it would read with row security off. A
+//     table an earlier pending migration enables row security on (rowSecuredBy) is judged as
+//     having it, though the census reads relrowsecurity as it stands before that migration;
 //   - for an update without ONLY, no child table (pg_inherits): Postgres updates every child too,
 //     whose size and keys the census does not read;
 //   - the census reads the table's keys, rules and triggers as they stand before any pending
@@ -113,7 +124,11 @@ type boundedVerdict struct {
 //     reference, each by columns of its primary key (referencedByItsPrimaryKey): like a
 //     concurrent index build, neither changes what the verdict reads of the table
 //     (boundedTableQuery: the primary key and its types, the columns foreign keys reference,
-//     rules, row-level security, child tables and enabled triggers) in a way that moves it.
+//     rules, row-level security, child tables and enabled triggers) in a way that moves it. Nor
+//     does one whose every statement that touches the table only enables row security on it,
+//     without forcing it, or creates a policy on it (rowSecurityOnly): it changes none of the
+//     keys, rules, child tables and triggers, and the verdict reads the row security it enables
+//     as set (rowSecuredBy), so the write is admitted only where Postgres applies no policy to it.
 //
 // An enabled trigger of the table runs for each row the writes write, and it can read any table,
 // while the census does not read its body, as it reads no function's. So the table is admitted
@@ -147,28 +162,14 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 	if w.statements == nil {
 		return boundedVerdict{}, nil
 	}
-	if w.touched == nil {
-		w.touched = make([][]string, len(w.statements))
-		for i, s := range w.statements {
-			text := readMigration(s.text)
-			tables, err := censusTables(ctx, w.c.census, text, matchedTouches(text.code), nil)
-			if err != nil {
-				return boundedVerdict{}, err
-			}
-			for _, touched := range tables {
-				w.touched[i] = append(w.touched[i], touched.Name)
-			}
-		}
+	touching, err := w.touching(ctx, table)
+	if err != nil {
+		return boundedVerdict{}, err
 	}
-	// touching holds the indexes in w.statements of the statements that touch the table, so that a
-	// refusal can name a statement by its place in the migration.
-	var touching []int
 	writes := false
-	for i, s := range w.statements {
-		if slices.Contains(w.touched[i], table) {
-			touching = append(touching, i)
-			writes = writes || s.node == "InsertStmt" || s.node == "UpdateStmt"
-		}
+	for _, i := range touching {
+		s := w.statements[i]
+		writes = writes || s.node == "InsertStmt" || s.node == "UpdateStmt"
 	}
 	switch {
 	case !writes:
@@ -189,6 +190,12 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 	if !found {
 		return boundedVerdict{why: "the census could not read the table's keys, rules and row-level security"}, nil
 	}
+	// The writes meet the row security an earlier pending migration enables, which the census
+	// reads as unset, since it reads the catalog as it stands before any pending migration applies.
+	secured := ""
+	if by := w.rowSecuredBy[table]; by != "" && !facts.rowSecurity {
+		facts.rowSecurity, secured = true, " (which the earlier pending migration "+by+" enables)"
+	}
 	for _, i := range touching {
 		s := w.statements[i]
 		var why string
@@ -207,8 +214,10 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 	switch {
 	case facts.ruled:
 		return boundedVerdict{why: table + " has a rule, which can run any statement in place of a write or beside it"}, nil
-	case facts.rowSecurity:
-		return boundedVerdict{why: table + " has row-level security, whose policies can read any table for each row a write meets"}, nil
+	case facts.rowSecurity && facts.forcesRowSecurity:
+		return boundedVerdict{why: table + " forces row-level security" + secured + ", so even its owner's write meets its policies, which can read any table for each row a write meets"}, nil
+	case facts.rowSecurity && !facts.ownedByLogin:
+		return boundedVerdict{why: table + " has row-level security" + secured + " and is owned by another role than the migrating login, so the write meets its policies, which can read any table for each row a write meets"}, nil
 	}
 	if unreviewed := unreviewedTriggers(table, facts.triggers, w.reviewed); len(unreviewed) > 0 {
 		if table != "graph_tuples" {
@@ -224,6 +233,90 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 		facts.triggers = slices.DeleteFunc(facts.triggers, func(trigger string) bool { return slices.Contains(unreviewed, trigger) })
 	}
 	return boundedVerdict{statements: len(touching), triggers: facts.triggers}, nil
+}
+
+// touching is the indexes in w.statements of the statements that touch table, as the census
+// reads touches (CensusTables), reading the tables each statement touches the first time a table
+// asks. The indexes let a refusal name a statement by its place in the migration.
+func (w *writeReading) touching(ctx context.Context, table string) ([]int, error) {
+	if w.touched == nil {
+		w.touched = make([][]string, len(w.statements))
+		for i, s := range w.statements {
+			text := readMigration(s.text)
+			tables, err := censusTables(ctx, w.c.census, text, matchedTouches(text.code), nil)
+			if err != nil {
+				return nil, err
+			}
+			for _, touched := range tables {
+				w.touched[i] = append(w.touched[i], touched.Name)
+			}
+		}
+	}
+	var touching []int
+	for i := range w.statements {
+		if slices.Contains(w.touched[i], table) {
+			touching = append(touching, i)
+		}
+	}
+	return touching, nil
+}
+
+// rowSecurityOnly says whether every statement of a pending migration that touches table, as the
+// census reads touches (touching), is catalog-only row security of table, so that Census does not
+// count the migration as a change of table (changedBy): an ALTER TABLE of table whose every
+// subcommand is ENABLE ROW LEVEL SECURITY, or a CREATE POLICY on table, each naming table as its
+// relation (writtenRelation), the two forms of row security catalogOnlyAlterTable and
+// catalogOnlyStatements admit. enables says whether one of them enables row security, after which
+// boundedWrites reads table as having it (rowSecuredBy). Census asks it only of a migration it
+// exempts from the limit as catalog-only (TableSizeExemption), on whose statements no event
+// trigger runs code of its own and whose every other statement is a catalog-only kind too; a
+// migration that does not parse, or none of whose statements the census reads as touching table,
+// is not one.
+//
+// Neither form changes anything boundedWrites decides by, of what Catalog read 8 reads of table,
+// but relrowsecurity: ENABLE ROW LEVEL SECURITY sets relrowsecurity in pg_class, CREATE POLICY
+// writes a pg_policy row, which the verdict does not read, and neither adds a key, a rule, a child
+// table or a trigger, nor changes the table's owner or relforcerowsecurity. Postgres applies a
+// policy only to a table with row security, and to a statement of the table's owner only where
+// the table forces row security, which FORCE ROW LEVEL SECURITY makes it do; that subcommand is
+// neither form (catalogOnlyAlterTable refuses it), so it counts as a change. With relrowsecurity
+// read as set where a pending migration enables it, the verdict admits a write into table only
+// where the migrating login owns it and the census reads that it does not force row security:
+// where Postgres applies none of its policies to the write, a pending CREATE POLICY's among them,
+// and the write reads what it would read with row security off.
+func (w *writeReading) rowSecurityOnly(ctx context.Context, table string) (only, enables bool, err error) {
+	if w.statements == nil {
+		return false, false, nil
+	}
+	touching, err := w.touching(ctx, table)
+	if err != nil || len(touching) == 0 {
+		return false, false, err
+	}
+	for _, i := range touching {
+		s := w.statements[i]
+		var relation *pg_query.RangeVar
+		switch s.node {
+		case "AlterTableStmt":
+			alter := s.tree.GetAlterTableStmt()
+			if alter.GetObjtype() != pg_query.ObjectType_OBJECT_TABLE || len(alter.GetCmds()) == 0 {
+				return false, false, nil
+			}
+			for _, item := range alter.GetCmds() {
+				if item.GetAlterTableCmd().GetSubtype() != pg_query.AlterTableType_AT_EnableRowSecurity {
+					return false, false, nil
+				}
+			}
+			relation, enables = alter.GetRelation(), true
+		case "CreatePolicyStmt":
+			relation = s.tree.GetCreatePolicyStmt().GetTable()
+		default:
+			return false, false, nil
+		}
+		if _, _, named := writtenRelation(relation, table); !named {
+			return false, false, nil
+		}
+	}
+	return true, enables, nil
 }
 
 // reviewedTrigger is one enabled trigger boundedWrites admits a table above the limit beside: the
@@ -314,6 +407,7 @@ var statementKinds = map[string]string{
 	"AlterTableStmt":     "alter table",
 	"CopyStmt":           "copy",
 	"CreateFunctionStmt": "create function",
+	"CreatePolicyStmt":   "create policy",
 	"CreateStmt":         "create table",
 	"CreateTrigStmt":     "create trigger",
 	"DeleteStmt":         "delete",
@@ -350,10 +444,12 @@ type boundedTable struct {
 	// key's ON UPDATE action, a cascade, a set null or a set default, writes those rows.
 	referenced []string
 	// ruled, rowSecurity and children say whether it has a rule, row-level security and a child
-	// table; triggers names its enabled triggers, sorted, without those a foreign key makes
-	// (tgisinternal), whose checks CensusTables reads as the tables the key reaches.
-	ruled, rowSecurity, children bool
-	triggers                     []string
+	// table; forcesRowSecurity whether it forces row-level security on its owner too, and
+	// ownedByLogin whether the census's login, the migrating login, owns it; triggers names its
+	// enabled triggers, sorted, without those a foreign key makes (tgisinternal), whose checks
+	// CensusTables reads as the tables the key reaches.
+	ruled, rowSecurity, forcesRowSecurity, ownedByLogin, children bool
+	triggers                                                      []string
 }
 
 // boundedTableQuery, Catalog read 8, reads a table's boundedTable by its oid. It resolves no name.
@@ -373,6 +469,8 @@ const boundedTableQuery = `with key as (
 			where f.confrelid = $1::oid and f.contype = 'f'), '{}'),
 		exists (select from pg_rewrite w where w.ev_class = r.oid),
 		r.relrowsecurity,
+		r.relforcerowsecurity,
+		pg_get_userbyid(r.relowner) = current_user,
 		exists (select from pg_inherits h where h.inhparent = r.oid),
 		coalesce((select array_agg(t.tgname::text order by t.tgname) from pg_trigger t
 			where t.tgrelid = r.oid and not t.tgisinternal and t.tgenabled <> 'D'), '{}')
@@ -381,7 +479,7 @@ const boundedTableQuery = `with key as (
 // boundedTableOf reads the boundedTable of the table of oid in the census's transaction (Catalog
 // read 8), found false where the read finds none.
 func (w *writeReading) boundedTableOf(oid uint32) (facts boundedTable, found bool, err error) {
-	found, err = w.c.read(w.c.census, boundedTableQuery, oid, &facts.primaryKey, &facts.keyTypes, &facts.referenced, &facts.ruled, &facts.rowSecurity, &facts.children, &facts.triggers)
+	found, err = w.c.read(w.c.census, boundedTableQuery, oid, &facts.primaryKey, &facts.keyTypes, &facts.referenced, &facts.ruled, &facts.rowSecurity, &facts.forcesRowSecurity, &facts.ownedByLogin, &facts.children, &facts.triggers)
 	return facts, found, err
 }
 
@@ -521,11 +619,11 @@ func writtenName(relation *pg_query.RangeVar) string {
 	return name
 }
 
-// writtenRelation reads the RangeVar of the table a bounded write writes: ok where it names table
-// as the census reads a touched name (writtenName; matchedNames folds it to lower case and takes
-// public. off, so a name the statement quotes in another case is another table), inh where
-// Postgres writes the table's children too (no ONLY), and the name a column reference may give the
-// table by, its alias where it has one, since Postgres then refuses the table's own name.
+// writtenRelation reads the RangeVar of the table a bounded write writes or row security names
+// (rowSecurityOnly): ok where it names table as the census reads a touched name (writtenName;
+// matchedNames folds it to lower case and takes public. off, so a name the statement quotes in
+// another case is another table), inh where Postgres writes the table's children too (no ONLY),
+// and the name a column reference may give the table by, its alias where it has one.
 func writtenRelation(relation *pg_query.RangeVar, table string) (inh bool, qualifier string, ok bool) {
 	if !writtenTableFields.admits(relation.ProtoReflect()) || relation.GetCatalogname() != "" || writtenName(relation) != table {
 		return false, "", false

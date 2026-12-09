@@ -12,17 +12,13 @@ var askStateTypes = []string{
 
 // AskStateTypes are the event types the asks shadow reads an ask's state from. The predicate of
 // the partial index events_ask_state (migration 20261120004316) names exactly these types, in
-// this order, so that the planner can prove that the index serves that read: a change here needs
-// a new index. That predicate also holds created_at is not null, so each read of the index
-// compares created_at, as askEvents does (ownEvents says why).
+// this order, and so do the owner lookups that read it (dispatch_ask_state_at,
+// dispatch_ask_state_after, dispatch_ask_handed_back_at, dispatch_ask_opened_by_session_at,
+// dispatch_ask_events_at, migrations 20261129182417 and 20261203222830), so that the planner can
+// prove that the index serves those reads: a change here
+// needs a new index and new lookups. That predicate also holds created_at is not null, so each
+// read of the index compares created_at, as those lookups do.
 func AskStateTypes() []string { return slices.Clone(askStateTypes) }
-
-// askEvents is the read of the state events of the ask whose id the expression id gives, by the
-// id in their payload, through events_ask_state: ownEvents, dated, since that index's predicate
-// holds created_at is not null. It names every state type, and a read of one of them tests its
-// type outside, as rewriteAfterCut does, so that each read of an ask's state takes that index: a
-// list of ask.opened alone implies the predicate of events_ask_payload_id too.
-func askEvents(id string) string { return ownEvents("id", id, askStateList, true) }
 
 // AskEventsAtCut is a from item for a read at a cut of the events of each ask whose id the text[]
 // expression ids holds, at the cut cut (a timestamptz literal or parameter): the ask's state
@@ -32,19 +28,25 @@ func askEvents(id string) string { return ownEvents("id", id, askStateList, true
 // distinct on. Each id is read once, as a test of payload->>'id' = any(ids) reads each event once
 // however many times ids holds its ask.
 //
-// It reads the events of each ask in a lateral read of its own, askEvents, which names the ask's
-// id and its state types alone, so the read goes through events_ask_state keyed by the ask's id at
-// every cut. It tests the cut outside that read: beside the ask's id, a test of the time can be
-// planned near the start of the log through events_created_at, every event before the cut, or
-// through another index by created_at (ownEvents says why). It names public.events for the same
-// reason, so that the binding at a cut (Bind) reads no events shadow in its place, whose test of
-// the cut would sit beside the ask's id. It serves a read at a cut alone (api's askEventsSource
-// says why).
+// It reads the row of each ask by its id under the viewer's row security (asks_pkey), so an id
+// that is no uuid, or that names no ask the viewer reads, names no event, and that row's events
+// through dispatch_ask_events_at, an owner-run function given the row's id alone (plan D6, form
+// F2): the payload's ->> is not leakproof, so row security would leave the request role no index
+// for it, and the function reads events_ask_state as the owner, keyed by the ask's id at every
+// cut. The id is cast in a lateral subquery of its own, which `offset 0` keeps a column, so the
+// join of asks on it is a uuid_eq over a value already computed, which is leakproof and keeps
+// asks_pkey (plan D6, form F1). The function reads the ask's state events in a subquery of its own
+// that names the ask's id and its state types alone, and tests the cut outside that subquery:
+// beside the ask's id, a test of the time can be planned near the start of the log through
+// events_created_at, every event before the cut, or through another index by created_at. The from
+// item names public.asks by its schema, so that the binding at a cut (Bind) reads no shadow in its
+// place. It serves a read at a cut alone (api's askEventsSource says why).
 func AskEventsAtCut(ids, cut string) string {
 	return `(select ev.id, ev.type, ev.created_at, ev.payload, ev.actor
 		from (select distinct u.id from unnest(` + ids + `) as u(id)) u
-		cross join lateral (` + askEvents("u.id") + `) ev
-		where ev.created_at <= ` + cut + `) e`
+		cross join lateral (select case when pg_input_is_valid(u.id, 'uuid') then u.id::uuid end as uuid offset 0) u_id
+		join public.asks k on k.id = u_id.uuid
+		cross join lateral public.dispatch_ask_events_at(k.id::text, ` + cut + `) ev) e`
 }
 
 // AsksWordingUnknownStatement reads which asks hold a wording at a cut that no record gives. Of
@@ -70,27 +72,20 @@ func AskEventsAtCut(ids, cut string) string {
 // the four members (reason E). The options are compared with no part id: a payload's options
 // carry each option's part id, and the row's options and an edit's previous options do not.
 //
-// It names public.events and public.asks by their schema, so that the store's binding at a cut
-// does not read a shadow in their place (Bind). The partial index events_ask_state serves each
-// read of an ask's events (askEvents), and asks_pkey the read of its row. An id that is no uuid
-// names no row.
+// It reads each ask's row by its id under the viewer's row security (asks_pkey), and that row's
+// events through owner-run functions given the row's id alone (plan D6, form F2):
+// dispatch_ask_state_at and dispatch_ask_state_after read events_ask_state as the owner, since the
+// payload's ->> is not leakproof and row security would leave the request role no index for it. An
+// id that is no uuid, or names no ask the viewer reads, names no row. It names public.asks by its
+// schema, so that the store's binding at a cut does not read a shadow in its place (Bind).
 var AsksWordingUnknownStatement = `select a.id
 	from unnest($1::text[]) as a(id)
-	left join lateral (
-		select ev.payload from (` + askEvents("a.id") + `) ev
-		where ev.created_at <= $2::timestamptz
-		order by ev.id desc limit 1
-	) s on true
-	left join lateral (
-		select ev.type, ev.payload from (` + askEvents("a.id") + `) ev
-		where ev.created_at > $2::timestamptz
-		order by ev.id limit 1
-	) n on true
-	left join public.asks r on n.type is null and s.payload is not null
-		and r.id = (case when pg_input_is_valid(a.id, 'uuid') then a.id::uuid end)
+	join public.asks r on r.id = (case when pg_input_is_valid(a.id, 'uuid') then a.id::uuid end)
+	left join lateral public.dispatch_ask_state_at(r.id::text, $2::timestamptz) s on true
+	left join lateral public.dispatch_ask_state_after(r.id::text, $2::timestamptz) n on true
 	where case
 		when s.payload is null then false
-		when n.type is null then r.id is not null and ` + askWordingDiffers(askWordingAt, askWordingOfTheRow) + `
+		when n.type is null then ` + askWordingDiffers(askWordingAt, askWordingOfTheRow) + `
 		when n.type = 'ask.edited' and n.payload->'previous' ? 'question' then ` + askWordingDiffers(askWordingAt, askWordingBeforeTheEdit) + `
 		else ` + askWordingDiffers(askWordingAt, askWordingOf(`n.payload`)) + `
 	end`
@@ -139,25 +134,15 @@ func optionsWithoutIDs(options string) string {
 		from jsonb_array_elements(` + options + `) with ordinality o)`
 }
 
-// commentCreatedTypes are the events that create a comment: comment.created, and comment.answered,
-// which a delivery callback's reply is created with (api/comment_delivery.go).
-var commentCreatedTypes = []string{"comment.created", "comment.answered"}
-
-// The type lists of the asks' shadows and of the creating events of a comment as SQL lists
-// (sqlList), each quoted once.
-var (
-	askStateList       = sqlList(askStateTypes)
-	askFollowerList    = sqlList(askFollowerTypes)
-	commentCreatedList = sqlList(commentCreatedTypes)
-)
-
 // AskAnchorBlocksNotGivenStatement reads, of the asks whose ids $1 holds (uuid[]), the id of each
 // ask whose anchor's block id at the cut $2 (timestamptz) no record gives (reason E), by the rule
 // of CommentAnchorBlocksNotGivenStatement: the backfill of anchor blocks writes an ask's row as it
-// writes a comment's. It reads each ask's events through events_ask_state, and its row through
-// asks_pkey. The backfill writes no wording of an ask, so the statement is apart from
-// AsksWordingUnknownStatement: a block id that the backfill wrote leaves the ask's wording known.
-var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askEvents)
+// writes a comment's. It reads each ask's row through asks_pkey under the viewer's row security,
+// and its events through dispatch_ask_state_at and dispatch_ask_state_after, which read
+// events_ask_state as the owner. The backfill writes no wording of an ask, so the statement is
+// apart from AsksWordingUnknownStatement: a block id that the backfill wrote leaves the ask's
+// wording known.
+var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", "dispatch_ask_state_at", "dispatch_ask_state_after")
 
 // asksShadow is decision 2's asks: the newest ask.* payload of each ask at the cut, by event id,
 // the follower events excepted. An ask none of whose events is at the cut did not exist then.
@@ -190,6 +175,11 @@ var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askEvents)
 //     answer when its ask is reopened, handed back or resolved, and its node does not. A row that
 //     names no node, one past the store's bound (graphstore.AskFacts) among them, is read as its
 //     row holds it at the present, and so the payload's are given whole.
+//
+// It reads the ask's row, and its replies' rows for the hand-back, under the viewer's row
+// security, and their events through owner-run functions given those rows' ids alone (plan D6,
+// form F2): the ask's newest state event (dispatch_ask_state_at), its newest hand-back
+// (dispatch_ask_handed_back_at) and each reply's creating event (dispatch_comment_created_at).
 func asksShadow(cut string) string {
 	question, options := askWordingAt.question, askWordingAt.options
 	answer := jsonValue(`s.payload->'answer'`)
@@ -215,14 +205,10 @@ func asksShadow(cut string) string {
 		public.search_vector('', public.search_text(` + question + ` || ' ' || public.ask_search_suffix(` + options + `, ` + answer + `))) as search,
 		case when a.kind = 'approval' then (
 			select (r.payload->>'id')::uuid
-			from (
-				select ev.id from (` + askEvents("a.id") + `) ev
-				where ev.type = 'ask.handed_back' and ev.created_at <= ` + cut + `
-				order by ev.id desc limit 1
-			) h
+			from public.dispatch_ask_handed_back_at(a.id::text, ` + cut + `) h
 			cross join lateral (
 				select ce.payload from public.comments c
-				cross join lateral (` + commentCreatedEvent("c", "") + `) ce
+				cross join lateral ` + commentCreatedEvent("c.id", "'infinity'::timestamptz") + ` ce
 				where c.ask_id = a.id and ce.id < h.id
 				order by ce.id desc limit 1
 			) r
@@ -234,11 +220,7 @@ func asksShadow(cut string) string {
 		null::text as node_kind,
 		null::text as node_address
 	from public.asks a
-	cross join lateral (
-		select ev.payload from (` + askEvents("a.id") + `) ev
-		where ev.created_at <= ` + cut + `
-		order by ev.id desc limit 1
-	) s`
+	cross join lateral public.dispatch_ask_state_at(a.id::text, ` + cut + `) s`
 }
 
 // askFollowersShadow is decision 2's ask_followers: of each ask, the sessions that followed it at
@@ -251,6 +233,11 @@ func asksShadow(cut string) string {
 // at the cut, and a session whose last word at the cut is an unfollow follows not. It names no
 // follower node (node_kind and node_address), as the asks shadow names no ask node: no read at a
 // cut reads a tuple.
+//
+// It reads the ask's row and its replies' rows under the viewer's row security, and their events
+// through owner-run functions given those rows' ids alone (plan D6, form F2): the ask's opening
+// by a session (dispatch_ask_opened_by_session_at), each reply's creating event
+// (dispatch_comment_created_at) and the ask's follows and unfollows (dispatch_ask_follows_at).
 func askFollowersShadow(cut string) string {
 	return `select a.id as ask_id, f.session_id as session_id, f.since as since,
 		null::text as node_kind, null::text as node_address
@@ -261,19 +248,16 @@ func askFollowersShadow(cut string) string {
 			select w.session_id, w.follows, w.id, w.created_at,
 				coalesce(max(w.id) filter (where not w.follows) over (partition by w.session_id), 0) as left_at
 			from (
-				select ev.payload->'author'->>'id' as session_id, true as follows, ev.id, ev.created_at
-				from (` + askEvents("a.id") + `) ev
-				where ev.type = 'ask.opened' and ev.created_at <= ` + cut + `
-					and ev.payload->'author'->>'kind' = 'session'
+				select o.session_id, true as follows, o.id, o.created_at
+				from public.dispatch_ask_opened_by_session_at(a.id::text, ` + cut + `) o
 				union all
 				select e.payload->'author'->>'id', true, e.id, e.created_at
 				from public.comments c
-				cross join lateral (` + commentCreatedEvent("c", cut) + `) e
+				cross join lateral ` + commentCreatedEvent("c.id", cut) + ` e
 				where c.ask_id = a.id and e.payload->'author'->>'kind' = 'session'
 				union all
-				select ev.payload->>'session_id', ev.type = 'ask.follower_added', ev.id, ev.created_at
-				from (` + ownEvents("ask_id", "a.id", askFollowerList, false) + `) ev
-				where ev.created_at <= ` + cut + `
+				select x.session_id, x.follows, x.id, x.created_at
+				from public.dispatch_ask_follows_at(a.id::text, ` + cut + `) x
 			) w
 			where coalesce(w.session_id, '') <> ''
 		) v
@@ -284,25 +268,21 @@ func askFollowersShadow(cut string) string {
 
 // askFollowerTypes are the events of a follow and an unfollow, which name the ask as ask_id in
 // their payload. The predicate of the partial index events_ask_follower names exactly these
-// types, in this order, so that the planner can prove that the index serves askFollowersShadow's
-// read of them: a change here needs a new index.
+// types, in this order, and so does the owner lookup that reads it (dispatch_ask_follows_at), so
+// that the planner can prove that the index serves askFollowersShadow's read of them: a change
+// here needs a new index and a new lookup.
 var askFollowerTypes = []string{"ask.follower_added", "ask.follower_removed"}
 
 // AskFollowerTypes are the event types the ask followers shadow reads a follow and an unfollow
 // from, in the order of the predicate of events_ask_follower.
 func AskFollowerTypes() []string { return slices.Clone(askFollowerTypes) }
 
-// commentCreatedEvent is the event that created the comment aliased comment: its id, its
-// created_at and its payload, read by the comment's id in their payload (postEvents), at or
-// before cut when cut is not empty, the time tested, the order and the limit outside that read. It
-// is one row, for a lateral join: PostgreSQL keeps no statistics of payload->>'id', and a plain
-// join of the comments to their events it plans as a hash of every comment.created.
-func commentCreatedEvent(comment, cut string) string {
-	bound := ""
-	if cut != "" {
-		bound = `
-					where ce.created_at <= ` + cut
-	}
-	return `select ce.id, ce.created_at, ce.payload from (` + postEvents(comment+".id", commentCreatedList) + `) ce` + bound + `
-					order by ce.id limit 1`
+// commentCreatedEvent is the event that created the comment whose id the uuid expression id
+// answers (comment.created, or the comment.answered of a delivery callback's reply), at or before
+// cut: its id, its created_at and its payload, which dispatch_comment_created_at reads by the
+// comment's id in their payload through events_comment_state, as the owner. It is a function of
+// one row, for a lateral join: PostgreSQL keeps no statistics of payload->>'id', and a plain join
+// of the comments to their events it planned as a hash of every comment.created.
+func commentCreatedEvent(id, cut string) string {
+	return `public.dispatch_comment_created_at(` + id + `::text, ` + cut + `)`
 }

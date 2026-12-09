@@ -77,10 +77,11 @@ func seedRun(t *testing.T, ctx context.Context, database *store.Store) {
 
 // seedReasoning writes, under the census issue, a pre-mortem lens with one finding and one risk,
 // and a constraint, as the reasoning write of api states them (writeReasoningNodes): each node
-// through the store's own writer (graphstore.Write), with its part_of tuple to what it stands
-// under, the lens's has_kind and the finding's text, in one transaction. That write is api's,
-// which imports this package, so this external test package states the same nodes and tuples
-// through the store write it wraps.
+// through the store's own writer (graphstore.Write, which runs the graphstore.QueueWrite the
+// reasoning write queues them through), with its part_of tuple to what it stands under, the
+// lens's has_kind and the finding's text, in one transaction. That write is api's, which imports
+// this package, so this external test package states the same nodes and tuples through the store
+// writer it queues; it states no author.
 func seedReasoning(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	const (

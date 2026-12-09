@@ -2,6 +2,7 @@ import {
   AGENT_TOPIC_PREFIX,
   LEGION_NOTICE_TOPIC_PREFIX,
   legacyTwin,
+  privateSubject,
   ROLE_TOPIC_PREFIX,
   uncapturedTopicWarning,
 } from "@legion/contracts";
@@ -42,10 +43,9 @@ export const STORED_TOPIC_KINDS: readonly string[] = [
  * that a session took a role from another, `notifications.envoy.takeover.`, which is
  * `TakeoverSubjectPrefix` in packages/envoy/internal/bus/takeover.go). The listener alone reads the
  * last three, so no session registers a topic under them, its own included. `@legion/contracts`
- * exports none of those prefixes, so each is written here as the Go constants spell it. This is the
- * listener's own list, `privateStreamSubjects` in packages/envoy/internal/bus/stream.go.
+ * exports none of those prefixes, so each is written here as the Go constants spell it.
  */
-const PRIVATE_STREAM_SUBJECTS = [
+const PUBLIC_PRIVATE_STREAM_SUBJECTS = [
   `${AGENT_TOPIC_PREFIX}>`,
   `${LEGION_NOTICE_TOPIC_PREFIX}>`,
   `${EXCEPTION_TOPIC_PREFIX}${AGENT_TOPIC_PREFIX}>`,
@@ -53,6 +53,20 @@ const PRIVATE_STREAM_SUBJECTS = [
   "notifications.envoy.kept.>",
   "notifications.envoy.resume.>",
   "notifications.envoy.takeover.>",
+];
+
+/**
+ * Every private stream subject, in both forms: `PUBLIC_PRIVATE_STREAM_SUBJECTS`, then the private
+ * form of each under any project, `private.*.<subject>` (`privateSubject` with a wildcard for the
+ * project), which a closing or private project's message of that family is stored under and which
+ * carries what the public form carries. So a topic in a private form reaches a private stream
+ * subject as its public form does, another session's inbox under any project included. This is
+ * the listener's own list, `privateStreamSubjects` in packages/envoy/internal/bus/stream.go, which
+ * `InEitherForm` builds in the same order.
+ */
+const PRIVATE_STREAM_SUBJECTS = [
+  ...PUBLIC_PRIVATE_STREAM_SUBJECTS,
+  ...PUBLIC_PRIVATE_STREAM_SUBJECTS.map((subject) => privateSubject("*", subject)),
 ];
 
 /** What a controller notice lane ends with; every other subject of that family names an issue. */
@@ -99,15 +113,16 @@ export function subjectsOverlap(a: string, b: string): boolean {
  * team lane beside it), another project's controller lane, the kept lane
  * (`notifications.envoy.kept.role.<role>`, `notifications.envoy.kept.cursor.<role>`), the resume
  * lane (`notifications.envoy.resume.<id>`, the session's own included), the takeover lane
- * (`notifications.envoy.takeover.<role>.<previous holder>.<attempt>`), and every wildcard
- * reaching any of them (`notifications.agent.*`, `notifications.>`, `notifications.*.<x>`,
- * `notifications.envoy.>`) count. Two literal subjects are this session's own: `ownAgentSubject`,
- * in either form (its new form under a project, `NO_PROJECT` or a wildcard over every project,
- * whose old form `legacyTwin` reads back), and the controller notice lane of a project whose
- * controller role `roles` names (`controllerNoticeRole`), which its holder registers because a
- * session receives what its own consumer delivers and nothing else. This mirrors the listener's
- * rule, `ReachesPrivateStreamSubject` in packages/envoy/internal/bus/stream.go: the listener stores
- * no such interest, so a host registers none.
+ * (`notifications.envoy.takeover.<role>.<previous holder>.<attempt>`), each of these in its
+ * private form under any project too (`private.<project>.<subject>`, `PRIVATE_STREAM_SUBJECTS`),
+ * and every wildcard reaching any of them (`notifications.agent.*`, `notifications.>`,
+ * `notifications.*.<x>`, `notifications.envoy.>`) count. Two literal subjects are this session's
+ * own: `ownAgentSubject`, in either form (its new form under a project, `NO_PROJECT` or a wildcard
+ * over every project, whose old form `legacyTwin` reads back), and the controller notice lane of a
+ * project whose controller role `roles` names (`controllerNoticeRole`), which its holder registers
+ * because a session receives what its own consumer delivers and nothing else. This mirrors the
+ * listener's rule, `ReachesPrivateStreamSubject` in packages/envoy/internal/bus/stream.go: the
+ * listener stores no such interest, so a host registers none.
  */
 export function reachesPrivateStreamSubject(
   ownAgentSubject: string,

@@ -29,7 +29,9 @@ func newRunDocumentRig(t *testing.T, project string) runDocumentRig {
 	t.Helper()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
 	issue := createTestIssue(t, handler, project, "The issue a run makes a document on")
-	run, err := directServer(deps).recordGoingRequest(context.Background(), runDocumentAuthor, "", "Make a notes document on the issue.")
+	// The run is the fixture's, recorded as the server's own work (store.WithSystemWork): no
+	// request of alice's makes it, so no viewer of hers carries it.
+	run, err := directServer(deps).recordGoingRequest(store.WithSystemWork(context.Background()), runDocumentAuthor, "", "Make a notes document on the issue.")
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}

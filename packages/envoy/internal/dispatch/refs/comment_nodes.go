@@ -167,8 +167,8 @@ func (w CommentWrite) Queue(b *store.WriteBatch) {
 	b.Queue("name the nodes of a comment batch on their rows", `
 		update comments c
 		set node_kind = $3, node_address = p.address
-		from unnest($1::text[], $2::text[]) as p (id, address)
-		where c.id = p.id::uuid
+		from (select p.id::uuid as id, p.address from unnest($1::text[], $2::text[]) as p (id, address) offset 0) p
+		where c.id = p.id
 	`, w.ids, w.ids, graphstore.KindComment)
 }
 

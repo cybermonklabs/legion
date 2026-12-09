@@ -216,7 +216,9 @@ type LiveEnded struct {
 // subscription the relay dropped, for a full buffer or a reset log, or one whose read failed; an
 // agent view whose buffer filled, or that was open when Dispatch's connection to the sessions was
 // lost, so the frames a session published until the connection came back never reached it, or
-// whose session stopped listening while the view held its frames for a replay that cannot come.
+// whose session stopped listening while the view held its frames for a replay that cannot come,
+// or whose session its caller may no longer read; and every subscription of a socket whose caller
+// came to see otherwise (refreshSight).
 const liveEndedBehind = "behind"
 
 // liveEndedDropped is an ended frame's reason for an agent view the relay dropped, as a connection

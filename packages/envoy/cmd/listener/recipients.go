@@ -85,6 +85,15 @@ const recipientLaneReadTimeout = 500 * time.Millisecond
 // number a reader acts on: against 30 days of records a team topic almost never counts zero, so
 // recipients alone would never again tell a sender that nobody is there to read its message.
 //
+// A topic of a project the view of envoy_private_projects answers private (answer, the publish
+// route's one answer for the topic's project) is for the sessions that see the project alone, as
+// the fan-out holds it (entrySees): a session counts, in both numbers, only where the session
+// registry's record of it sees the project, and one the registry holds no record of is no
+// recipient, since a known-session record and an interest row name no projects. So the counts of
+// such a topic need the session copy served: without it, both counts are left out, as for a cache
+// that cannot be served, and so they are for a project the view answers unknown, which the route
+// refuses before it counts.
+//
 // Every read here is of memory but one: each check reads its watcher's state alone, the stream's
 // capture is the send's decision the caller hands in, both matchers answer from their caches'
 // subject indexes and the session registry from its cache, so counting the publish of a topic that
@@ -94,8 +103,15 @@ const recipientLaneReadTimeout = 500 * time.Millisecond
 // (store.Registry.ReadLaneHolders), the read a filter built from a stored row makes for it, on the
 // routes' clock (listenerDeps.clk); a read that did not answer or failed leaves both counts out, as
 // a cache that cannot be served does.
-func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string, jetStream bool) (recipients, connected *int) {
+func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string, answer projectAnswer, jetStream bool) (recipients, connected *int) {
 	if !jetStream || !d.known.Opened() || d.registry.Servable() != nil {
+		return nil, nil
+	}
+	if answer.unknown() {
+		return nil, nil
+	}
+	private := answer.state == projectPrivate
+	if private && d.sessions.Servable() != nil {
 		return nil, nil
 	}
 	// connected stays nil, and no entry is looked up, while the session copy cannot be served.
@@ -122,6 +138,11 @@ func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string,
 		}
 		if _, dup := counted[sessionID]; dup || !judged.keeps(sessionID, topics) {
 			return
+		}
+		if private {
+			if entry, err := d.sessions.Get(sessionID); err != nil || !answer.seenBy(entry.Projects, entry.Person) {
+				return
+			}
 		}
 		counted[sessionID] = struct{}{}
 		if connected == nil {

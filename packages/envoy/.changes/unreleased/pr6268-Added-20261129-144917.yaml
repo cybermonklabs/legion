@@ -1,0 +1,77 @@
+kind: Added
+body: |-
+  Every listener reads which Dispatch projects are closing or private, and who sees each, from the
+  NATS key-value bucket `envoy_private_projects`, which Dispatch writes; no setting turns it on or
+  off. A message in a project's private form reaches only a session whose broker token lists the
+  project and, where the token acts for a person, whose person the project's value names, as the
+  replica that relays the session admitted it at its last registration or role claim. A session's
+  consumer filters on the private forms of the topics it follows for each such project, and the
+  relay checks each frame again, so a change of the bucket gives a project's messages or takes them
+  away at once. A send to a session whose record does not see the send's closing or private
+  project is refused `403` with reason `session_not_in_project`, and a claim of such a project's
+  role by a session that does not see the project `403` with reason `role_not_in_project`. A role
+  holder that no longer sees its role's project has the role's messages kept for the next holder,
+  and the publish route's recipients count leaves out a follower that does not see the topic's
+  project.
+  The listener confirms its copy of the bucket every 2 seconds, and answers each project public,
+  private or unknown: unknown before its first answer, with no confirmation for 30 seconds, for a
+  key whose value is no record before any valid one, and for a key it held and has not seen go. A
+  message of an unknown project is never stored in its public form: a publish of a topic that names
+  the project and a send of it are answered `503` with `Retry-After: 2` and code
+  `private_projects_unconfirmed`, and so are a claim of its role, every request on a token that
+  names a person while the listener cannot tell who is limited, and every Slack event while any
+  project is unknown; a copy no route refuses takes the project's private form, and the relay holds
+  the project's messages unacknowledged until it can tell. A listener whose copy held a key of the
+  bucket when the hub lost the bucket, or refused it under a new grant, fails closed the same way,
+  logged at WARN, until it has read the bucket again. Dispatch creates it and then puts its key
+  list and each key, so for 15 seconds after the listener finds the new bucket — or after its watch
+  reads a bucket lost and created again before a probe finds it gone — a project whose key it held
+  and the new bucket does not hold stays unknown, and one the new bucket holds is private; past
+  that, such a project stays unknown until the new bucket's key list leaves it out. Dispatch also
+  writes the key `key-list`, which names every other key it holds in the bucket, from its first
+  write of the bucket on. A purge of the bucket's stream leaves no delete marker, so a key the
+  listener held that a complete read of the bucket no longer finds is lost, not removed: it answers
+  unknown, a lost `limited-members` makes every person's limitation unknown, and the read logs it
+  at WARN, until Dispatch writes the key again, its delete reaches the listener, or a key list
+  written after the loss leaves it out. While the bucket's stream has stored a message and the
+  listener holds no valid key list, at its start as after any complete read, every project answers
+  unknown and no person is taken as unlimited; a key the list names that the listener lacks answers
+  unknown, a list value that is no record keeps the last valid list, and a bucket whose stream has
+  stored nothing answers as before. A listener whose copy never held a key reads a missing bucket,
+  and a refusal of the bucket under its NATS grant, an edge listener's among them, as no project
+  being closing or private, and logs a refusal at WARN. A start answers `/v1` and the webhooks
+  `503 service starting` until the bucket's first answer. A
+  send's `project` must be a project key as Dispatch creates it, or empty: one in another case or
+  in its private form, such as `priv` or `private.PRIV`, is refused `400` with
+  `expected: ["project"]` and nothing stored, so no such spelling stores a closing or private
+  project's message in the public form. A send from a token held to one project is a message of
+  that project, and one that names another project is refused `403` with reason
+  `send_project_not_held`. A request with no broker token that acts as a session whose
+  registration lists a closing or private project is refused `403` with reason
+  `session_token_required`, and one whose registration lists an unknown project and none closing or
+  private is answered `503` with code `private_projects_unconfirmed`; Dispatch's own principal
+  (`ENVOY_DISPATCH_PRINCIPAL`) acts as any session. A repeated publish or send answers a closing or
+  private project's stored copy whole only to a broker token that sees the project.
+  A Legion daemon's own principal, named in `ENVOY_LEGION_DAEMON_PRINCIPALS` as
+  `<principal>=<PROJECT>[,<PROJECT>…]` entries separated by spaces, removes with
+  `DELETE /v1/sessions/<session>` the registration of a session whose every project is public or
+  one of that principal's, so the daemon's clean stop of a role's session reaches its own closing
+  or private projects; on every other route it is any caller with no broker token. An entry whose
+  principal no identity pair admits, or whose project is no project key, refuses the start. A
+  Legion daemon's own broker token (the session `legion-daemon:<P>` with the broker's Legion
+  status), on which a daemon with no Envoy bearer makes the same stop, is held to the same rule
+  with its one project `P` as the project the daemon serves.
+  Each closing or private project's value in the bucket names `private_since`, the time of its
+  key's first put, from which the project's messages are stored in the private form; Dispatch keeps
+  it in the new column `projects.private_since`, filled by migration `20261202191856` for each
+  project closing or private when it runs, and writes it unchanged at each later put of the key.
+  A session whose consumer filter gains a project's private form is restarted at the latest
+  moment from which it was owed the project's messages, less 5 seconds: the project's
+  `private_since`, or, for a person a later value of the key began to name, the time of that put
+  where the listener's copy followed the bucket without a gap since. The restart is logged at INFO,
+  `session consumer restarted at or before a project's key time: …`, and can deliver again, once,
+  what the session acknowledged since that time; a session whose token newly lists the project is
+  not restarted.
+time: 2026-11-29T14:49:17Z
+custom:
+    Issue: pr6268

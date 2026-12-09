@@ -1,0 +1,606 @@
+{
+  "artifact.approved": [
+    {
+      "path": "actor",
+      "kind": "actor"
+    }
+  ],
+  "artifact.changes_requested": [
+    {
+      "path": "actor",
+      "kind": "actor"
+    }
+  ],
+  "artifact.created": [
+    {
+      "path": "artifact.approval.by",
+      "kind": "actor"
+    },
+    {
+      "path": "artifact.approval.requested_by",
+      "kind": "actor"
+    },
+    {
+      "path": "artifact.created_by",
+      "kind": "actor"
+    },
+    {
+      "path": "artifact.versions[].authors[]",
+      "kind": "actor"
+    }
+  ],
+  "artifact.removed": [
+    {
+      "path": "artifact.approval.by",
+      "kind": "actor"
+    },
+    {
+      "path": "artifact.approval.requested_by",
+      "kind": "actor"
+    },
+    {
+      "path": "artifact.created_by",
+      "kind": "actor"
+    },
+    {
+      "path": "artifact.versions[].authors[]",
+      "kind": "actor"
+    }
+  ],
+  "artifact.renamed": [
+    {
+      "path": "artifact.approval.by",
+      "kind": "actor"
+    },
+    {
+      "path": "artifact.approval.requested_by",
+      "kind": "actor"
+    },
+    {
+      "path": "artifact.created_by",
+      "kind": "actor"
+    },
+    {
+      "path": "artifact.versions[].authors[]",
+      "kind": "actor"
+    }
+  ],
+  "artifact.version": [
+    {
+      "path": "version.authors[]",
+      "kind": "actor"
+    }
+  ],
+  "ask.anchor_refreshed": [
+    {
+      "path": "answer.act",
+      "kind": "act"
+    },
+    {
+      "path": "approval.approved.by",
+      "kind": "actor"
+    },
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "last_reply.author",
+      "kind": "actor"
+    },
+    {
+      "path": "resolution.actor",
+      "kind": "actor"
+    }
+  ],
+  "ask.answered": [
+    {
+      "path": "answer.act",
+      "kind": "act"
+    },
+    {
+      "path": "approval.approved.by",
+      "kind": "actor"
+    },
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "last_reply.author",
+      "kind": "actor"
+    },
+    {
+      "path": "previous_answer.act",
+      "kind": "act"
+    },
+    {
+      "path": "resolution.actor",
+      "kind": "actor"
+    }
+  ],
+  "ask.asked_of": [
+    {
+      "path": "answer.act",
+      "kind": "act"
+    },
+    {
+      "path": "approval.approved.by",
+      "kind": "actor"
+    },
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "last_reply.author",
+      "kind": "actor"
+    },
+    {
+      "path": "resolution.actor",
+      "kind": "actor"
+    }
+  ],
+  "ask.edited": [
+    {
+      "path": "answer.act",
+      "kind": "act"
+    },
+    {
+      "path": "approval.approved.by",
+      "kind": "actor"
+    },
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "edited_by",
+      "kind": "actor"
+    },
+    {
+      "path": "last_reply.author",
+      "kind": "actor"
+    },
+    {
+      "path": "resolution.actor",
+      "kind": "actor"
+    },
+    {
+      "path": "rewrite.asked_by",
+      "kind": "actor"
+    }
+  ],
+  "ask.follower_added": [
+    {
+      "path": "by",
+      "kind": "actor"
+    }
+  ],
+  "ask.follower_removed": [
+    {
+      "path": "by",
+      "kind": "actor"
+    }
+  ],
+  "ask.handed_back": [
+    {
+      "path": "answer.act",
+      "kind": "act"
+    },
+    {
+      "path": "approval.approved.by",
+      "kind": "actor"
+    },
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "last_reply.author",
+      "kind": "actor"
+    },
+    {
+      "path": "resolution.actor",
+      "kind": "actor"
+    }
+  ],
+  "ask.opened": [
+    {
+      "path": "answer.act",
+      "kind": "act"
+    },
+    {
+      "path": "approval.approved.by",
+      "kind": "actor"
+    },
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "last_reply.author",
+      "kind": "actor"
+    },
+    {
+      "path": "resolution.actor",
+      "kind": "actor"
+    }
+  ],
+  "ask.resolved": [
+    {
+      "path": "answer.act",
+      "kind": "act"
+    },
+    {
+      "path": "approval.approved.by",
+      "kind": "actor"
+    },
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "last_reply.author",
+      "kind": "actor"
+    },
+    {
+      "path": "resolution.actor",
+      "kind": "actor"
+    }
+  ],
+  "block.invalid": [
+    {
+      "path": "disturbed_by",
+      "kind": "actor"
+    }
+  ],
+  "block.repaired": [
+    {
+      "path": "disturbed_by",
+      "kind": "actor"
+    }
+  ],
+  "comment.anchor_refreshed": [
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "reply_block.deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "resolved_by",
+      "kind": "actor"
+    }
+  ],
+  "comment.answered": [
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "reply_block.deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "resolved_by",
+      "kind": "actor"
+    }
+  ],
+  "comment.created": [
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "reply_block.deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "resolved_by",
+      "kind": "actor"
+    }
+  ],
+  "comment.deleted": [
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "reply_block.deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "resolved_by",
+      "kind": "actor"
+    }
+  ],
+  "comment.edited": [
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "reply_block.deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "resolved_by",
+      "kind": "actor"
+    }
+  ],
+  "comment.reopened": [
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "reply_block.deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "resolved_by",
+      "kind": "actor"
+    }
+  ],
+  "comment.resolved": [
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "reply_block.deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "resolved_by",
+      "kind": "actor"
+    }
+  ],
+  "document.retired": [
+    {
+      "path": "superseded_approval.approved_by",
+      "kind": "actor"
+    }
+  ],
+  "issue.claimed": [
+    {
+      "path": "claim.actor",
+      "kind": "actor"
+    },
+    {
+      "path": "previous_claim.actor",
+      "kind": "actor"
+    }
+  ],
+  "issue.closed": [
+    {
+      "path": "claim.actor",
+      "kind": "actor"
+    },
+    {
+      "path": "created_by",
+      "kind": "actor"
+    }
+  ],
+  "issue.created": [
+    {
+      "path": "claim.actor",
+      "kind": "actor"
+    },
+    {
+      "path": "created_by",
+      "kind": "actor"
+    }
+  ],
+  "issue.released": [
+    {
+      "path": "claim.actor",
+      "kind": "actor"
+    },
+    {
+      "path": "previous_claim.actor",
+      "kind": "actor"
+    }
+  ],
+  "issue.role_holders_changed": [
+    {
+      "path": "holders[]",
+      "kind": "role_holder"
+    },
+    {
+      "path": "previous_holders[]",
+      "kind": "role_holder"
+    }
+  ],
+  "issue.updated": [
+    {
+      "path": "claim.actor",
+      "kind": "actor"
+    },
+    {
+      "path": "created_by",
+      "kind": "actor"
+    }
+  ],
+  "message.answered": [
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "deliveries[].requested_by",
+      "kind": "actor"
+    },
+    {
+      "path": "reply_block.deleted_by",
+      "kind": "actor"
+    }
+  ],
+  "message.created": [
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "deliveries[].requested_by",
+      "kind": "actor"
+    },
+    {
+      "path": "reply_block.deleted_by",
+      "kind": "actor"
+    }
+  ],
+  "message.deleted": [
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "deliveries[].requested_by",
+      "kind": "actor"
+    },
+    {
+      "path": "reply_block.deleted_by",
+      "kind": "actor"
+    }
+  ],
+  "message.edited": [
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "deliveries[].requested_by",
+      "kind": "actor"
+    },
+    {
+      "path": "reply_block.deleted_by",
+      "kind": "actor"
+    }
+  ],
+  "settings.architecture_source.updated": [
+    {
+      "path": "source.created_by",
+      "kind": "actor"
+    }
+  ],
+  "settings.repo_project.updated": [
+    {
+      "path": "mapping.created_by",
+      "kind": "actor"
+    }
+  ],
+  "settings.spec_source.updated": [
+    {
+      "path": "source.created_by",
+      "kind": "actor"
+    }
+  ],
+  "subscription.remove_requested": [
+    {
+      "path": "by",
+      "kind": "actor"
+    }
+  ],
+  "subscription.removed": [
+    {
+      "path": "by",
+      "kind": "actor"
+    }
+  ],
+  "suggestion.accepted": [
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "reply_block.deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "resolved_by",
+      "kind": "actor"
+    }
+  ],
+  "suggestion.rejected": [
+    {
+      "path": "author",
+      "kind": "actor"
+    },
+    {
+      "path": "deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "reply_block.deleted_by",
+      "kind": "actor"
+    },
+    {
+      "path": "resolved_by",
+      "kind": "actor"
+    }
+  ],
+  "thread.follower_added": [
+    {
+      "path": "by",
+      "kind": "actor"
+    }
+  ],
+  "thread.follower_removed": [
+    {
+      "path": "by",
+      "kind": "actor"
+    }
+  ]
+}

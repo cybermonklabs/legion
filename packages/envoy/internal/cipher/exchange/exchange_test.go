@@ -310,7 +310,7 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 // as the principal their session names belong to. An entry that fixes a session answers that
 // session and no pod uid, and its session is reserved for the account as any fixed one is. A
 // request naming a project is refused as under any entry naming none, and MappedProjects and
-// ProjectsForAccount answer neither a person nor a project.
+// MappedForAccount answer neither a person nor a project.
 func TestAnAccountEntryMayNameNoPerson(t *testing.T) {
 	set, err := build([]kubernetes.AccountEntry{
 		{Account: workerAccount},
@@ -338,8 +338,8 @@ func TestAnAccountEntryMayNameNoPerson(t *testing.T) {
 	if gotPerson, projects, ok := set.MappedProjects(workerPrincipal); gotPerson != "" || projects != nil || !ok {
 		t.Fatalf("MappedProjects = %q, %v, %v; want no person, no project, true", gotPerson, projects, ok)
 	}
-	if projects, ok := set.registry.ProjectsForAccount(workerAccount); projects != nil || !ok {
-		t.Fatalf("ProjectsForAccount = %v, %v; want no project, true", projects, ok)
+	if gotPerson, projects, ok := set.registry.MappedForAccount(workerAccount); gotPerson != "" || projects != nil || !ok {
+		t.Fatalf("MappedForAccount = %q, %v, %v; want no person, no project, true", gotPerson, projects, ok)
 	}
 }
 
@@ -492,7 +492,7 @@ func TestMachineActsForTheApproverAndWritesEveryProjectThePersonMay(t *testing.T
 	if err != nil {
 		t.Fatalf("Machine: %v", err)
 	}
-	want := exchange.Claims{Session: "ada-devbox", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal}
+	want := exchange.Claims{Session: "ada-devbox", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, DeveloperBox: true}
 	if !reflect.DeepEqual(claims, want) {
 		t.Fatalf("Machine = %+v, want %+v: a machine credential that asked for no project names none and says which absence that is", claims, want)
 	}
@@ -509,11 +509,9 @@ func TestMachineActsForTheApproverAndWritesEveryProjectThePersonMay(t *testing.T
 // is. A read entry's decision says that it writes nothing, carries no project, and reads apart
 // from the zero value in a refusal or a log line too. A job entry's decision carries its entry's
 // scope and whole list, the public scope included, which reads apart from every other in a
-// refusal or a log line. A person's own credential (Set.Machine of a member not restricted, and a
-// sign-in's trade here) is never named: a restricted member's machine login is the one person's
-// credential decided named (TestARestrictedMembersMachineLoginIsNamedToItsOneProject), and
-// Dispatch holds such a token to its account as it holds the person scope's, telling it from an
-// operator entry's by the credential its trade recorded.
+// refusal or a log line. A person's own credential (Set.Machine, and a sign-in's trade here) uses
+// the person scope, including a limited member's machine login
+// (TestALimitedMembersTokensListTheirProjects).
 func TestEveryDecisionCarriesItsProjects(t *testing.T) {
 	set := listed(t)
 	pod, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(workerAccount, podUID), Session: "implementer-g1", Projects: nil})

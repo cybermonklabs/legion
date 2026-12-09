@@ -121,8 +121,8 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	}
 	// The bound at its least: the first failed delivery reaches the count, and no hour is waited.
 	spec.GiveUpDeliveries, spec.GiveUpAfter = 1, 0
-	run := consumerRun{spec: spec, repositories: spec.Repositories, pool: pool, maxAge: notificationStreamMaxAge, names: &issueNames{},
-		remade: &remadeFailures{}, dropped: newDroppedSettlements()}
+	run := consumerRun{spec: spec, consumer: everySubject, repositories: spec.Repositories, pool: pool, maxAge: notificationStreamMaxAge,
+		names: &issueNames{}, remade: &remadeFailures{}, dropped: newDroppedSettlements()}
 	failing := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
 		return Result{}, errors.New("the handler fails")
 	})
@@ -134,7 +134,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			name = "a message that does not decode"
 		}
 		t.Run(name, func(t *testing.T) {
-			decoded, decodeErr := decodeMessage(envelope.subject, spec.Project, spec.Repositories, envelope.data, nil)
+			decoded, decodeErr := decodeMessage(envelope.subject, spec.Project, spec.Repositories, nil, envelope.data, nil)
 			switch {
 			case envelope.fact == "" && decodeErr == nil:
 				t.Fatalf("decoded %#v, want a message that does not decode", decoded.Fact)

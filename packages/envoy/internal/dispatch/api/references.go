@@ -561,6 +561,13 @@ const sourceQuestionsVary = "Cookie"
 // names, or the read met a row in a shape no route writes (questionMapTag), and a read whose
 // If-None-Match holds a tag whose revisions all stand answers 304 from one statement over the
 // question-map revision tables.
+//
+// Both the sealed tag and its 304 are for a reader that sees every project alone. What any other
+// reader's map holds turns on its sight too, and its sight moves with no write the kept revisions
+// count: the person is made a restricted member, a project its map reads a copy from is made
+// private, an access list changes. So such a reader (sightBound) checks no sealed tag and is sealed
+// none: its map is read fresh on every request and goes out under a tag of the answer's own bytes,
+// as a sight-bound list's does (writeSightBoundListAnswer), which answers 304 only for those bytes.
 func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
@@ -586,10 +593,11 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 			canonicalID = parsed.String()
 		}
 	}
+	bound := sightBound(r)
 	// aad binds a whole-id read's tags, the one it checks and the one it seals: nil for a read by a
-	// prefix, or where the seal has no key.
+	// prefix, for a sight-bound reader, or where the seal has no key.
 	var aad []byte
-	if canonicalID != "" && s.questionMapSeal.ready() {
+	if canonicalID != "" && s.questionMapSeal.ready() && !bound {
 		aad = s.questionMapAAD(trees, kind, canonicalID, who)
 		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), aad, r.Header.Values("If-None-Match"))
 		if checkErr != nil {
@@ -618,6 +626,15 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	if kind != "artifact" {
 		w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
 		w.Header().Add("Vary", sourceQuestionsVary)
+	}
+	if bound {
+		encoded, err := encodeListAnswer(answer)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.writeSightBoundListAnswer(w, r, encoded, trees)
+		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }

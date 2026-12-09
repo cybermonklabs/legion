@@ -114,8 +114,8 @@ func quietWaitReadWorker(t *testing.T) {
 	if served.readWorkers == nil {
 		t.Fatal("a registered server counts no read workers, want the registry to count them")
 	}
-	database := served.deps.Store
-	ctx, cancel := context.WithCancel(context.Background())
+	database := served.deps.System
+	ctx, cancel := context.WithCancel(asPerson(t, served, "alice"))
 	read := make(chan routeRoster, 1)
 	go func() { read <- readRoster(t, served, ctx) }()
 	awaitCalls(t, calls, 1)
@@ -233,7 +233,7 @@ func quietWaitRoomUpdate(t *testing.T) {
 	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
 		appends.PgVersioned = docs.NewPgVersioned(database)
 		documentService = docs.New(docs.Deps{
-			Store: database, Persistence: appends, Identity: headerIdentity(database), Settle: xidFixtureSettlesNothing,
+			Store: database, Request: storetest.Request(t, database), Persistence: appends, Identity: headerIdentity(database), Settle: xidFixtureSettlesNothing,
 		})
 		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService

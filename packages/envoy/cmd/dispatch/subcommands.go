@@ -104,7 +104,10 @@ var subcommands = []subcommand{
 		return deliveryAudit(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{"project-owner", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+		return giveProject(ctx, args, env, stdout, stderr)
+	}},
+	{"member-kind", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return setMemberKind(ctx, args, env, stdout, stderr)
 	}},
 	{"merge-window-tail", mergeWindowTail},
 	{"settings", func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {

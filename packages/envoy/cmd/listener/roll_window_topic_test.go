@@ -77,8 +77,8 @@ func addStreamSubject(t *testing.T, js natsgo.JetStreamContext, subject string) 
 	}
 }
 
-// publishOn posts a publish of topic to handler and returns its answer.
-func publishOn(handler http.Handler, topic string) *httptest.ResponseRecorder {
+// postPublish posts a publish of topic to handler and returns its answer.
+func postPublish(handler http.Handler, topic string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages/publish",
 		strings.NewReader(`{"topic":"`+topic+`","message":"hello"}`)))
@@ -118,7 +118,7 @@ func TestAPublishOnATopicASubjectAddedInsideTheRereadGapCapturesIsNotRefused(t *
 
 	// A publish of a topic no stream captures reads the subjects again, and is refused on that
 	// read: the read whose end the gap runs from.
-	if answer := publishOn(rig.mux, uncaptured); answer.Code != http.StatusBadRequest {
+	if answer := postPublish(rig.mux, uncaptured); answer.Code != http.StatusBadRequest {
 		t.Fatalf("a publish on %s, which no stream captures, was answered %d %s, want 400", uncaptured, answer.Code, answer.Body.String())
 	}
 	// The gap runs from that read's end (bus.Client.SubjectsRereadEnded), which comes before the
@@ -138,7 +138,7 @@ func TestAPublishOnATopicASubjectAddedInsideTheRereadGapCapturesIsNotRefused(t *
 		t.Fatalf("the newer build's subject came %s after the listener's last read; the row measures a publish inside the %s gap", since, rollRereadGap)
 	}
 
-	answer := publishOn(rig.mux, rollTopic)
+	answer := postPublish(rig.mux, rollTopic)
 	if answer.Code != http.StatusOK {
 		t.Fatalf("a publish on %s, which the subject the newer build added inside %s of the listener's last read captures, was answered %d %s: refused on the subjects that read held",
 			rollTopic, rollRereadGap, answer.Code, answer.Body.String())
@@ -183,7 +183,7 @@ func TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused(t *testing.T) 
 	}
 
 	relay.Arm(1)
-	answer := publishOn(rig.mux, rollTopic)
+	answer := postPublish(rig.mux, rollTopic)
 	if sent := relay.Sent(); sent != 1 {
 		t.Fatalf("the publish sent %d reads of the stream's subjects, want the one the relay left unanswered", sent)
 	}
@@ -238,7 +238,7 @@ func TestAPublishByAUserThatMayNotReadTheStreamIsJudgedOnTheSubjectsItHolds(t *t
 	}
 	handler := publishHandler(&listenerDeps{client: refused, registry: registry, sessions: sessions}, logging.New("test"))
 
-	answer := publishOn(handler, rollTopic)
+	answer := postPublish(handler, rollTopic)
 	if answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), "no stream subject captures") {
 		t.Fatalf("a publish on %s by a user that may not read the stream was answered %d %s, want 400 naming that no stream subject captures it",
 			rollTopic, answer.Code, answer.Body.String())

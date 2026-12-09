@@ -22,32 +22,33 @@ import (
 
 // callRead is the read a message that project's cursor finishes unapplied as a message of a store
 // it drops (cursor.finishesUnapplied) calls for, on current, the cursor its batch holds
-// (applyBatch): the message has waited on the project's runner behind any read in flight, so
-// current is the cursor that read left. The message calls for no read of its own, but it may be
-// the setting's own daemon's: until a good read of that daemon has given the cursor a store, no
-// read has shown whether it serves another store or the same store behind another URL, and a
-// daemon the cursor follows in another store can be redeployed into the store a write recorded
-// (previousStateID) with no write of the setting, after which each of its messages is of a store
-// the cursor drops (read-rule-cases row 4.3). Its id is the old daemon's, so the intake cannot
-// tell the two apart. So where a call no message makes would make a read now (cursor.readFor: an
-// owed read that is due and that no message holds), whatever store the cursor holds, callRead
-// queues the project's starting point on the project's runner behind the message (startingPoint),
-// which makes that read as such a call. Such a read is owed already, and the read rule makes it
-// at most once a minute, so an old daemon that still publishes adds no read the project does not
-// owe. The message does not wait for it, never holds it, and is acknowledged unapplied at once;
-// the read rule starts the project's whole reads ReadRetryAfter apart. At most one such call waits
-// per project (waitingCounts.calling), until it has run, so the messages of such a store that the
+// (applyBatch), where on is the durable the message arrived on (Intake.durableOf): the message
+// has waited on the project's runner of that durable behind any read in flight, so current is the
+// cursor that read left. The message calls for no read of its own, but it may be the setting's own
+// daemon's: until a good read of that daemon has given the cursor a store, no read has shown
+// whether it serves another store or the same store behind another URL, and a daemon the cursor
+// follows in another store can be redeployed into the store a write recorded (previousStateID)
+// with no write of the setting, after which each of its messages is of a store the cursor drops
+// (read-rule-cases row 4.3). Its id is the old daemon's, so the intake cannot tell the two apart.
+// So where a call no message makes would make a read now (cursor.readFor: an owed read that is due
+// and that no message holds), whatever store the cursor holds, callRead queues the project's
+// starting point on the project's runner of on behind the message (startingPoint), which makes
+// that read as such a call. Such a read is owed already, and the read rule makes it at most once a
+// minute, so an old daemon that still publishes adds no read the project does not owe. The message
+// does not wait for it, never holds it, and is acknowledged unapplied at once; the read rule
+// starts the project's whole reads ReadRetryAfter apart. At most one such call waits per project
+// and durable (waitingCounts.calling), until it has run, so the messages of such a store that the
 // runner judges meanwhile join it and queue none: a read the daemon never answers lasts
 // RequestTimeout, which is ReadRetryAfter, so each call queued behind it would find the read due
 // again and make one more, back to back on the project's runner. callRead marks the call in the
-// counts of the subscription it reads (Intake.waiting), and the call takes its mark out of those
-// counts as it ends, so the marks of a later subscription are left as they are.
-func (in *Intake) callRead(project string, current cursor) {
+// counts of the subscription of on it reads (formDurable.waiting), and the call takes its mark out
+// of those counts as it ends, so the marks of a later subscription are left as they are.
+func (in *Intake) callRead(on *formDurable, project string, current cursor) {
 	if !current.readFor("", in.clock.Now(), 0, false, nil).read {
 		return
 	}
 	in.mu.Lock()
-	calling := in.waiting.calling
+	calling := on.waiting.calling
 	if calling[project] {
 		in.mu.Unlock()
 		return
@@ -59,9 +60,9 @@ func (in *Intake) callRead(project string, current cursor) {
 		delete(calling, project)
 		in.mu.Unlock()
 	}
-	if !in.durable.Queue(project, func(ctx context.Context) {
+	if !on.durable.Queue(project, func(ctx context.Context) {
 		defer called()
-		in.startingPoint(ctx, project, false)
+		in.startingPoint(ctx, on, project, false)
 	}) {
 		called()
 		return
@@ -372,7 +373,7 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 	result, reason := judge(current, held, stateURL, message, attempt.readMade, attempt.readGood)
 	attempt.cursor, attempt.reason = current, reason
 	if finishes, _ := current.finishesUnapplied(message, stateURL, attempt.seq); finishes {
-		in.callRead(project, current)
+		in.callRead(in.durableOf(attempt.msg), project, current)
 		return result, nil, nil
 	}
 	answer, err := in.answerRead(ctx, tx, attempt, current, reason)

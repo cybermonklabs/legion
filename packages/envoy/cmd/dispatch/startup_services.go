@@ -55,6 +55,7 @@ func (startup *startupState) prepareServices() {
 	broker := events.NewBroker()
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
+		Request:     startup.requests,
 		Events:      broker,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
@@ -82,6 +83,9 @@ func (startup *startupState) prepareServices() {
 	startup.broker = broker
 	startup.documentService = documentService
 	startup.specForm = specForm
+	// Until the fill commits, a viewer of a deployment with a private project sees no session
+	// but its own. Serving does not wait for this system-store fill.
+	go fillSessionProjects(store.WithTransactionTracking(ctx), database.Pool, sessionProjectsFillRetry)
 }
 
 func (startup *startupState) configureRuntime() {
@@ -158,7 +162,8 @@ func (startup *startupState) configureRuntime() {
 		Sessions:       sessions,
 		Identity:       requestIdentity,
 		SignIn:         signIn,
-		Store:          database,
+		Store:          startup.requests,
+		System:         database,
 		ServerURL:      serverURL,
 		Docs:           documentService,
 		SpecForm:       &specForm,
@@ -169,12 +174,16 @@ func (startup *startupState) configureRuntime() {
 		GitHubRate:     gitHubCalls,
 		AgentStream:    agentStream,
 		AgentPublisher: agentPublisher,
+		PrivateBucket:  startup.privateBucket,
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
 	}
+	// Static assets are read before a viewer is resolved. The API's source maps use the same
+	// table through the request pool, under their caller's viewer.
+	built.RequestAssetStore = dashboard.NewStore(startup.requests.Pool)
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
 	// its tail route plans the removal of a queue's tail for those repositories alone, at the caps
 	// this process's evaluator judges by.
@@ -325,6 +334,7 @@ const issueAskRepairBootTimeout = 30 * time.Second
 // runs out of time is logged and the start goes on, since api.RunIssueAskRepair repairs the rest
 // every api.IssueAskRepairInterval.
 func repairIssueAsks(ctx context.Context, deps api.Deps, timeout time.Duration) {
+	ctx = store.WithSystemWork(ctx)
 	bootTask(ctx, clock.Real(), timeout, "dispatch: repair the asks of closed and reopened issues", "dispatch: repaired the asks of closed and reopened issues",
 		func(ctx context.Context) ([]any, error) {
 			markedSince := time.Now().Add(-api.IssueAskRepairInterval)
@@ -360,6 +370,8 @@ type bootClock interface {
 func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.AppContextOptions {
 	built.SignInRule = signInRule(boot)
 	built.AgentTokens = boot.AgentTokens
+	built.Admins = boot.Admins
+	built.AccessAccounts = boot.AccessAccounts
 	built.NewIssueLabel = boot.NewIssueLabel
 	built.NewIssueSession = boot.NewIssueSession
 	built.ServedOrigins = boot.ServedOrigins

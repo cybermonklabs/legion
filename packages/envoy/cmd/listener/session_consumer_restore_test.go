@@ -175,7 +175,7 @@ func TestASessionThatRacesADeleteThroughItsEntryWriteIsOfferedNothingItAcked(t *
 	rig := newRelayRig(t)
 	sessionID := "ses_entry_write_race_" + id.New()
 	agent := contracts.LegacyAgentSubject(sessionID)
-	deleteDeps := &listenerDeps{registry: rig.harness.registry, sessions: rig.harness.sessions}
+	deleteDeps := &listenerDeps{registry: rig.harness.registry, sessions: rig.harness.sessions, delivery: allPublicDelivery()}
 
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))

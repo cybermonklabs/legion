@@ -32,6 +32,7 @@ import (
 // TestTheMutatingRoutesNoToolSpecNames holds the list to the table, so a write added later is
 // named here or in goingToolRoutes and never silently missing.
 var goingMutatingRoutesWithNoTool = []string{
+	"DELETE /api/v1/access-groups/{name}",
 	"DELETE /api/v1/artifacts/{id}",
 	"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}",
 	"DELETE /api/v1/delivery/session-groups/{id}",
@@ -39,6 +40,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"DELETE /api/v1/me/agent-tokens/{id}",
 	"DELETE /api/v1/me/asks/{id}/snooze",
 	"DELETE /api/v1/priorities/{id}",
+	"DELETE /api/v1/projects/{key}/access/groups/{name}",
+	"DELETE /api/v1/projects/{key}/access/people/{email}",
+	"DELETE /api/v1/projects/{key}/access/tokens/{id}",
 	// The architecture sources setting's two writes, which dispatch_architecture_source performs.
 	// goingToolRoutes gives neither a row on purpose: each names which repositories' architecture
 	// model a project holds, and the loop that proposes operations on Dispatch's graph must never
@@ -59,6 +63,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	"PATCH /api/v1/delivery/session-groups/{id}",
 	"PATCH /api/v1/me/agent-tokens/{id}",
 	"PATCH /api/v1/priorities/{id}",
+	"PATCH /api/v1/projects/{key}/access",
 	// The stop belongs to the live view, not the command bar's graph operations.
 	"POST /api/v1/agents/{session_id}/interrupts",
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
@@ -136,6 +141,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	// opens a hit, so no tool of the catalogue performs it.
 	"POST /api/v1/search-records/{id}/opened-hits",
 	"POST /api/v1/signins/{id}/revoke",
+	"PUT /api/v1/access-groups/{name}",
 	"PUT /api/v1/asks/{id}/asked-of",
 	"PUT /api/v1/issues/{key}/design-gates",
 	"PUT /api/v1/issues/{key}/plans/{id}",
@@ -149,6 +155,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"PUT /api/v1/me/documents/{id}/read",
 	"PUT /api/v1/me/issues/{key}/state",
 	"PUT /api/v1/me/threads/{id}/read",
+	"PUT /api/v1/members/{email}",
+	"PUT /api/v1/projects/{key}/access/groups/{name}",
+	"PUT /api/v1/projects/{key}/access/people/{email}",
 	// The architecture sources setting's other write, kept here for the reason its DELETE above is.
 	"PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
 	// Publishing requires the project's proven daemon. The bar must not propose a clear either.

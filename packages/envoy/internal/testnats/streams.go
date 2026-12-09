@@ -514,7 +514,7 @@ func leaderServes(cluster *natsgo.ClusterInfo, copies int) bool {
 // below settles on it.
 func settled(cluster *natsgo.ClusterInfo, n int) bool {
 	return leaderServes(cluster, n) && len(cluster.Replicas) == n-1 &&
-		!slices.ContainsFunc(cluster.Replicas, func(peer *natsgo.PeerInfo) bool { return !peer.Current || peer.Offline })
+		!slices.ContainsFunc(cluster.Replicas, func(peer *natsgo.PeerInfo) bool { return peer == nil || !peer.Current || peer.Offline })
 }
 
 // AwaitSettledStream waits until stream holds as many settled copies as its configuration asks

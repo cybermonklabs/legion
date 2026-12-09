@@ -48,9 +48,21 @@ Agent messages  --/       |
 - JetStream KV bucket `legion_agents`, no TTL and never deleted, for the Legion agent registry: one entry per Legion session the daemon ran, under `session.<id>` and the same entry under `issue.<ISSUE>.<id>` and `role.<role_token>.<id>` (`project.*` is the daemon's own and no listener read reaches it)
 - Each listener serves `envoy_interests` and `envoy_sessions` from an in-memory copy its watcher keeps (`internal/kvwatch`), and the role claims of `envoy_roles` too. A watcher reads its bucket again on a reconnect, a recreated bucket or a failed watch without emptying the copy: every row stays until the new read completes, each delivered record replaces its row as it arrives, and only the completed read removes the rows it did not find. An incomplete read removes nothing, and the listener reads again itself. The role claim watcher also reads its bucket in full one minute after each read that completed, by the same rules, so a claim the copy lost is put back and one the bucket no longer holds is taken out within 2 minutes. No act decides from that copy: each reads the role's claim record from the bucket when it acts.
 
+The JetStream KV bucket `envoy_private_projects` is written by Dispatch and read by each listener, which never creates it (`privatebucket`, `cmd/listener/private_projects.go`): one key for each closing or private Dispatch project, naming its Slack channels and the people who see it, and `limited-members`, naming each limited member with every project the person sees.
+Dispatch reaches it only through that public package's operations (`privatebucket.Client`, `Connection`, `Handle`), which its `cmd/dispatch` wraps around its bus client, and which hand out no NATS connection, JetStream context or bus handle.
+A project's value also names `private_since`, the time of the key's first put, from which the project's messages are stored in the private form; Dispatch keeps it in `projects.private_since` and writes it unchanged at each later put of the key.
+A closing or private project's messages, and every copy of them, are stored only in the private form `private.<P>.<S>` (`contracts.PrivateSubject`), and the stream carries the private form of each subject it carries; the role lanes cross core NATS in both forms.
+The consumer of a session this replica admitted filters on a project's private form only where the session's broker token lists the project and, where the token acts for a person, whose person the project's value names; a session this replica has not admitted, as after the replica's restart until the session registers again, filters on every project's private form while any project is closing or private or the view is not current, unless a project its stored record lists answers unknown with no value of its key in the view, when its filter stays as it is.
+A filter write that gives a consumer a project's private form restarts the consumer 5 seconds before the latest moment from which the session was owed the project's private messages, the value's `private_since` or the put that began to name the session's person, so the session can get again, once, what it acknowledged since; a token that newly lists the project restarts nothing.
+The relay checks each frame again against the session's admission and the bucket's copy, holding it unacknowledged while the listener has failed closed or has not admitted the session, and the frame names the public `S` in `Envoy-Subject`.
+The copy is confirmed every 2 seconds against the bucket's stream, and with no confirmation for 30 seconds the listener fails closed: a publish of a topic that names a project, a send that names one or comes from a token held to one, a claim of a project's role and every Slack event are answered 503 `private_projects_unconfirmed` until the next confirmation.
+A limited member is held meanwhile to the projects the last valid `limited-members` value names for the person which its session last saw, and the relay holds its messages.
+A hub whose grant refuses the bucket reads as no project being closing or private and no person limited.
+
 ## Listener API
 
-All `/v1/*` endpoints answer 503 `service starting` until NATS is connected and the interest and session caches are warm; they do not wait for the durable consumer. The two list reads, `GET /v1/sessions` and `GET /v1/interests/`, answer that time with the refilling 503 the routes themselves give (below).
+All `/v1/*` endpoints answer 503 `service starting` until NATS is connected, the interest and session caches are warm and the listener's view of `envoy_private_projects` has its first answer (a refusal, a missing bucket or its copy's first read); they do not wait for the durable consumer.
+The two list reads, `GET /v1/sessions` and `GET /v1/interests/`, answer that time with the refilling 503 the routes themselves give (below).
 A listener's caches follow their buckets through watchers (`internal/kvwatch`): the interest,
 session and role claim buckets, and the CI bucket on a listener that mounts the GitHub webhook
 route. A start reads each bucket in full, and so does a rewatch after a NATS reconnect or a
@@ -340,11 +352,11 @@ repeat the listener recognises costs nothing too: the stream's `duplicate` answe
 topic publish, and a role send's repeat of a kept copy (`keptRoleCopy.repeat`) or of a forward in
 the route's own 10-minute record. So does an echo, a role message from the session that holds the
 role. A `duplicate` that answers the bus's own resend after the connection closed under its first
-send (`bus.StoredAck.Resent`) is no such repeat, since that first send may have stored the copy it
-names, so it costs one. A role send's echo, repeat or `403` costs nothing only while the send has
-made no forward. After an earlier forward of the same send it costs one, as any answer then does,
-since that forward may have stored the message. A repeat that finds the count at 0 is refused as a
-new message is, because the check comes first.
+send (`contracts.StoredAck.Resent`) is no such repeat, since that first send may have stored the
+copy it names, so it costs one. A role send's echo, repeat or `403` costs nothing only while the
+send has made no forward. After an earlier forward of the same send it costs one, as any answer
+then does, since that forward may have stored the message. A repeat that finds the count at 0 is
+refused as a new message is, because the check comes first.
 
 A role-holder read that did not answer, within its cap or the 3.5 s budget, is the bus-unavailable
 503 above with `Retry-After: 1`, naming the call, on the publish route and on
@@ -396,7 +408,7 @@ The `event_id` of an accepted repeat is the stored copy's, whatever its answer c
 The `holder` field names a holder where the role topic resolved one.
 The `outcome` for a handler response is one of `accepted`, `invalid_request`, `too_large`,
 `bus_unavailable`, `stream_full`, `stored_copy_unreadable`, `earlier_attempt_in_process`,
-`subject_not_deployed` and `sender_rate_limited`, plus `no_live_session` for send,
+`subject_not_deployed`, `sender_rate_limited`, `not_in_project` and `private_projects_unconfirmed`, plus `no_live_session` for send,
 `session_stopped` for a
 `connected_only` send whose target is stopped, `capability_refused` for send and a role send,
 `publish_denied` for send and publish alike, since a publish on either transport can be denied,
@@ -419,6 +431,7 @@ Responses before the message handler name no admitting credential or verified pr
 | `auth_unavailable` | 503 when the listener cannot complete credential verification |
 | `auth_rate_limited` | 429 when the broker token check reaches its rate limit |
 | `starting` | 503 from the closed startup gate, which also logs the refusal separately |
+| `private_projects_unconfirmed` | 503 when a broker token names a person whose limitation the view of `envoy_private_projects` cannot tell yet |
 | `pre_handler_response` | Any other status before the handler, recorded without assigning an authentication failure |
 
 The line of a message the sender limit refused, and of each message that cost its sender one, also carries `sender`, the session the limit counted.
@@ -724,10 +737,11 @@ that holds copies after its cursor, whether the role has a live holder, a holder
 or no claim at all. Each listener sweeps at a phase of its own in each five minutes of the clock,
 read from a hash of its host name (in Kubernetes, the pod's name), so its first sweep comes within
 five minutes of its start and two listeners started together do not sweep together. A sweep's
-pass walks the kept copies of every role from where its last completed pass left off. It uses
-filtered stream info and the newest kept copy's sequence to bound the walk. It reads each copy
-through that sequence and the head and cursor of each lane it finds there. The walk makes no
-stored-message read for an empty kept prefix. Only the stream leader answers these reads. Each
+pass walks the kept copies of every role from where its last completed pass left off, in the
+public form and in the private form `private.*.` of the kept lanes, each on its own. It uses
+filtered stream info and each form's newest kept copy's sequence to bound that form's walk. It
+reads each copy through that sequence and the head and cursor of each lane it finds there. The
+walk makes no stored-message read for a form with no kept copy. Only the stream leader answers these reads. Each
 read loads the file-store block that holds its message. Reading the head of every lane across the
 stream's 72 hours would load about the whole stream into the leader's memory. The next pass
 starts at the oldest copy whose cursor has not passed it or whose lane head the sweep could not
@@ -1365,6 +1379,7 @@ stream captures its lane. Exception topics do not produce further exception even
 A shared listener also publishes a `followed_topic` report on `notifications.legion.wake` for a gone session that follows the message's subject.
 It finds both gone sessions whose interest rows still name this listener and sessions whose rows the reaper has stopped.
 A session's own publishes and messages on private stream subjects raise no followed-topic wake.
+The report of a message stored in a closing or private project's form, `private.<P>.<S>`, is stored on `private.<P>.notifications.legion.wake`, and is raised only for a follower that has no session record or whose record sees the project.
 Edge listeners raise none, and earlier listener releases do not report this wake.
 The report names the session and topic, not a role.
 The resumed session receives the original message through its own durable consumer.

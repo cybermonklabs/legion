@@ -172,9 +172,16 @@ func RecordExcerpts(ctx context.Context, q Queryer, fromID string, version int, 
 // the database alone, filling an empty one that no server serves while it runs (cmd/dispatch-seed).
 // Its statement reads the mention rows and the freshness as they stand when it runs, after the
 // reconciliation of the references queued before it.
+//
+// The statement runs as the owner (store.QueueAsOwner), as Replacement.Queue writes the rows: each
+// excerpt is the document's own text, and a row whose far end the writer does not see is the
+// document's too, so the rule reads and writes every mention row of the document, its freshness
+// and its owed row whatever the writer sees. Nothing reads the targets the statement returns.
 func QueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, excerpts map[Target]model.GraphExcerpt) {
 	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
-	b.Queue("record reference excerpts of "+fromID, queueRecordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts)
+	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		b.Queue("record reference excerpts of "+fromID, queueRecordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts)
+	})
 }
 
 // unnestedExcerpts is e, the excerpts $3 to $6 hold as the four parallel arrays ExcerptColumns
@@ -285,7 +292,10 @@ const queueRecordExcerptsStatement = `
 // before the write (StoredExcerpts), and the record ends that state (rule 6), so each of its rows
 // that serves an excerpt after the write moves, the rows the record leaves among them. It names
 // each target whose served answer after the write differs from the one the rows it read serve, and
-// writes nothing.
+// writes nothing. In a request's version write it reads under the writer's row security: refs'
+// policy passes the rows whose far end the writer sees, and the policies of
+// reference_excerpt_freshness and reference_excerpt_owed each pass the document's row through the
+// document, which its writer sees.
 //
 // Nothing in the writer's transaction writes those rows before the record, and the owner lock the
 // writer holds keeps every other recorder of this build, and so every write of the freshness and
@@ -434,7 +444,8 @@ func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 func StoredExcerpts(ctx context.Context, q Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
 	rows, err := q.Query(ctx, `
 		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
-		join artifacts a on a.id = r.from_id::uuid
+		cross join lateral (select r.from_id::uuid as id offset 0) document
+		join artifacts a on a.id = document.id
 		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
 		  and r.excerpt_text is not null and r.excerpt_version is not null
 		  and `+citingDocumentNotOwedWhole+`
@@ -682,15 +693,22 @@ func NextExcerptRetryAt(ctx context.Context, q Queryer, at *time.Time) (wait tim
 // record. The release before reads no owed row: while a process of it lives the caller queues
 // ClearExcerpts as well (processes.ExcerptsOwedByRow), and what a rollback to it does is
 // StoredExcerpts' to say.
+//
+// The statement runs as the owner (store.QueueAsOwner), as ClearExcerpts does: a mention row whose
+// far end the writer does not see is the document's too, so the probe finds it and the owe wakes
+// the reconciliation for it, where it would otherwise wake nothing for a document whose every
+// mention the writer does not see. Nothing reads the rows it returns.
 func OweExcerpts(b *store.WriteBatch, fromID string, version int) {
-	b.Queue("owe the reference excerpts of "+fromID, `
-		with owed as (
-			insert into reference_excerpt_owed as o (artifact_id, version) values ($1::text::uuid, $2)
-			on conflict (artifact_id) do update set version = excluded.version where o.version < excluded.version
-		)
-		select pg_notify('dispatch_excerpts_owed', '')
-		where `+documentHoldsMention("$1")+`
-	`, fromID, version)
+	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		b.Queue("owe the reference excerpts of "+fromID, `
+			with owed as (
+				insert into reference_excerpt_owed as o (artifact_id, version) values ($1::text::uuid, $2)
+				on conflict (artifact_id) do update set version = excluded.version where o.version < excluded.version
+			)
+			select pg_notify('dispatch_excerpts_owed', '')
+			where `+documentHoldsMention("$1")+`
+		`, fromID, version)
+	})
 }
 
 // ClearExcerpts queues, on a write phase's batch, the mark of every mention the document fromID
@@ -746,20 +764,26 @@ func OweExcerpts(b *store.WriteBatch, fromID string, version int) {
 //     first statement here, or a rendered version that writes two rows) can meet it in a cycle,
 //     depending on the order its scan takes. Where the marking is the one ended, its next pass
 //     tries again, and the rows it did not owe still hold their current cut.
+//
+// Both statements run as the owner (store.QueueAsOwner), as QueueRecordExcerpts does: a row whose
+// far end the writer does not see is the document's too, so the lock takes it, and the mark owes
+// it, where it would otherwise keep its older excerpt. Nothing reads the rows they return.
 func ClearExcerpts(b *store.WriteBatch, fromID string) {
-	b.Queue("lock the reference excerpts of "+fromID, `
-		select 1 from refs where from_kind = 'artifact' and from_id = $1
-		order by to_kind, to_id
-		for no key update
-	`, fromID)
-	b.Queue("mark the reference excerpts of "+fromID+" owed", `
-		with owed as (
-			update refs set excerpt_version = null
-			where from_kind = 'artifact' and from_id = $1 and excerpt_version is not null
-		)
-		select pg_notify('dispatch_excerpts_owed', '')
-		where exists (select 1 from refs where from_kind = 'artifact' and from_id = $1)
-	`, fromID)
+	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		b.Queue("lock the reference excerpts of "+fromID, `
+			select 1 from refs where from_kind = 'artifact' and from_id = $1
+			order by to_kind, to_id
+			for no key update
+		`, fromID)
+		b.Queue("mark the reference excerpts of "+fromID+" owed", `
+			with owed as (
+				update refs set excerpt_version = null
+				where from_kind = 'artifact' and from_id = $1 and excerpt_version is not null
+			)
+			select pg_notify('dispatch_excerpts_owed', '')
+			where exists (select 1 from refs where from_kind = 'artifact' and from_id = $1)
+		`, fromID)
+	})
 }
 
 // staleExcerptsBatch is how many documents one transaction of MarkStaleExcerpts takes. A batch

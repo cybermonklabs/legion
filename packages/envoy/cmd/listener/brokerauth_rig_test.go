@@ -95,7 +95,7 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 		client:       client,
 		registry:     registry,
 		sessions:     sessions,
-		consumers:    setupSessionConsumers(t, client),
+		consumers:    setupSessionConsumers(t, client, sessions),
 		legionAgents: newLegionAgentRegistry(agents),
 	})
 
@@ -119,9 +119,9 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	registerV1Routes(routes, deps, "test-machine", logger)
 	return &brokerRig{
 		deps:    deps,
-		handler: apiAuth(listenerAPIAuth{brokers: tokens, logger: logger}, routes),
+		handler: apiAuth(listenerAPIAuth{brokers: tokens, privateProjects: allPublicView(), logger: logger}, routes),
 		open:    apiAuth(listenerAPIAuth{logger: logger}, routes),
-		daemon:  apiAuth(listenerAPIAuth{token: listenerTestToken, brokers: tokens, logger: logger}, routes),
+		daemon:  apiAuth(listenerAPIAuth{token: listenerTestToken, brokers: tokens, privateProjects: allPublicView(), logger: logger}, routes),
 		routes:  routes,
 		broker:  broker,
 		caller:  ciphertokentest.NewCaller(t),
@@ -683,7 +683,7 @@ func TestBrokerTokensRefuseABusWithNoJetStream(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	request.Host = "127.0.0.1:9020"
 	request.Header.Set("Authorization", "DPoP some-access-token")
-	apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &bytes.Buffer{})},
+	apiAuth(listenerAPIAuth{brokers: tokens, privateProjects: allPublicView(), logger: logging.NewWithWriter("test-machine", &bytes.Buffer{})},
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })).
 		ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusServiceUnavailable {

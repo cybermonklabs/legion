@@ -194,11 +194,20 @@ type sessionDelivery struct {
 	// refresh. A sessionDelivery with consumers has one (startSessionRelays sets it before /v1 opens,
 	// and main's start ends when that relay cannot start), so a registration answered consumer is relayed.
 	relay sessionRelay
-	// admissions is, on an edge listener, the projects of the token each session's latest
-	// registration or role claim here was admitted on (subscribeHandler and the claim's admitHeld,
-	// api.go), which the relay holds the session's frames to (edge_frames.go). Every other listener
-	// records none.
-	admissions edgeAdmissions
+	// admissions is the verified caller, its token's projects and its person, of each session's
+	// latest registration or role claim here (subscribeHandler and the claim's admit, api.go): the
+	// one source of the session's private consumer filters (privateFilterProjects) and of the
+	// relay's private frames, and at the edge of every frame it relays (edge_frames.go).
+	admissions sessionAdmissions
+	// privateProjects is the listener's view of envoy_private_projects, which answers each of an
+	// admission's projects public, private or unknown (privateFilterProjects) and each frame the
+	// relay weighs (sessionRelays.privateVerdict): connectSessionDelivery takes it, and refuses a
+	// delivery without one.
+	privateProjects *privateProjects
+	// sessions is the session registry whose stored record of a session (session.SessionEntry)
+	// the rewind rule (gainedKeys) reads, and privateFilterProjects reads for a session this
+	// replica has not admitted: connectSessionDelivery takes it, and refuses a delivery without one.
+	sessions *session.SessionRegistry
 	// marks is the last mark taken (mark).
 	marks atomic.Uint64
 	// now is the clock of the no-grant backoff; time.Now unless a test sets it.
@@ -323,26 +332,301 @@ type sessionDelivery struct {
 	grantHeldOnce sync.Once
 }
 
-// admitHeld records the projects of r's broker token as sessionID's latest admission at the edge
-// (edgeAdmissions.admit), so its relay holds its frames to those projects and relays nothing to a
-// session it admitted none of. It does nothing for a request no edge listener admitted
-// (heldProjects), which every listener but an edge one is, nor for a nil delivery (a listener built
-// without one). A registration and a role-claim refresh each record the admission of their own
-// token so the relay they start here has it before the session's next registration.
-func (d *sessionDelivery) admitHeld(r *http.Request, sessionID string) {
+// admit records r's verified caller, the projects its broker token lists and the person it acts
+// for (ciphertoken.Caller), as sessionID's latest admission on this replica (sessionAdmissions), on
+// every listener: the session's private consumer filters come from it
+// alone (privateFilterProjects), its relay holds its private frames to it, and at the edge every
+// frame (edgeWithholds). A request that presented no broker token is admitted with no project and
+// no person, so its session holds no private filter and is relayed no private frame. It does
+// nothing for a nil delivery (a listener built without one). A registration and a role-claim
+// refresh each record the admission of their own token so the relay they start here has it before
+// the session's next registration, and both record it before anything of the session is written,
+// so the filter that registration sets is built on it.
+func (d *sessionDelivery) admit(r *http.Request, sessionID string) {
 	if d == nil {
 		return
 	}
-	if projects, held := heldProjects(r); held {
-		d.admissions.admit(sessionID, projects)
+	caller, _ := brokerCaller(r)
+	d.admissions.admit(sessionID, caller.Projects, caller.Person)
+}
+
+// entrySees reports whether the session whose stored record is entry
+// (session.SessionEntry.Projects, session.SessionEntry.Person) sees project as view answers it now
+// (projectAnswer.seenBy): the record lists project, and project answers public, or private with a
+// value that names the record's person. No session sees a project that answers unknown. The
+// fan-out and the durable's question of whether a message still needs delivery
+// (durableNeedsDelivery) ask it, and read the record as the edge reads a target's record
+// (edgeScope.hidesConfirmed): a record an earlier build wrote names no person, and passes the
+// person check here, while the relay still holds the session's frames to its admission.
+func entrySees(view *privateProjects, entry session.SessionEntry, project string) bool {
+	return view.project(project).seenBy(entry.Projects, entry.Person)
+}
+
+// privateFilterProjects is the projects whose private form sessionID's consumer filters on, and
+// whether a write must keep the private forms the consumer carries now in their place (waits).
+//
+// For a session this replica admitted, it is each project the admission lists whose private form
+// the view puts in its filter (privateProjects.privateFilter): one the view answers private whose
+// value names the admission's person, and one it answers unknown whose last valid value names that
+// person or whose key the view holds with no valid value, none for a session admitted with no
+// broker token. An unknown project's frames reach the relay, which holds them unacknowledged until
+// the view answers the project (sessionRelays.privateVerdict), so a message stored in its private
+// form while the view could not tell is delivered or withheld once it can, rather than passed over
+// for good by a filter without it; an unknown project the view holds no value of stays out until
+// the view can tell it, so the write that then gives its form restarts the consumer at its key
+// time (rewind).
+//
+// A session this replica holds no admission of, as after its restart until the session registers
+// again, is written one of three things:
+//   - on a view that answers every project public, no private form, as on main;
+//   - where a project the session's stored record lists (session.SessionEntry.Projects) is one the
+//     view answers unknown and holds no value of (privateProjects.privateFilter, waits), the
+//     private forms its consumer carries now, unchanged (withPrivateFilters): "*" written then
+//     would give the consumer that project's form with no key time to restart it from, and no
+//     later write would gain the form again, so the messages of the project the consumer passed
+//     over since the key's put would never reach the session. Its next write once the view holds
+//     the key gains "*", and its admission here the project, and either restarts the consumer at
+//     the project's key time;
+//   - otherwise every project's private form, "*": its consumer keeps every private message on
+//     its topics that a filter set by an earlier admission holds, and its relay holds each of
+//     them, unacknowledged, until the session's registration here admits it. A write that gives
+//     it "*" restarts it at the key times of the projects the record lists (gainedKeys).
+//
+// The relays write no filter before the view's first answer (main).
+func (m *sessionDelivery) privateFilterProjects(sessionID string) (projects []string, waits bool) {
+	admission, admitted := m.admissions.admission(sessionID)
+	if !admitted {
+		if anyPrivate, anyUnknown := m.privateProjects.answers(); !anyPrivate && !anyUnknown {
+			return nil, false
+		}
+		if entry, err := m.sessions.Get(sessionID); err == nil {
+			for _, project := range entry.Projects {
+				if m.privateProjects.privateFilter(project, entry.Projects, entry.Person).waits {
+					return nil, true
+				}
+			}
+		}
+		return []string{"*"}, false
 	}
+	for _, project := range admission.projects {
+		if m.privateProjects.privateFilter(project, admission.projects, admission.person).filters {
+			projects = append(projects, project)
+		}
+	}
+	return projects, false
+}
+
+// withPrivateFilters is filter, the consumer filter sessionID's interest topics build
+// (sessionConsumerFilter, storedRowFilter), with the private form, private.<P>.<form>, of each form
+// of each of its subjects (contracts.TopicForms) for each project P of privateFilterProjects, or,
+// where those wait, of each project whose private form the session's consumer carries now
+// (carriedPrivateProjects), "*" among them: the session's followed topics and its own agent
+// subject, in every form a reader takes them in. The forms are spelled out here because a name in
+// the private form has one form of its own. They are built from filter, which sessionFilter
+// already judged, so a private-form topic a registration names is never one of them: sessionFilter
+// leaves it out as a topic outside bus.NotificationTopicPrefix. A nil delivery adds nothing. A
+// write that gives the consumer a project's private form this way restarts it at the project's key
+// time where the view answers a restart for it (privateProjects.privateFilter, rewind). The error
+// is that of a read of the consumer that failed.
+func (m *sessionDelivery) withPrivateFilters(ctx context.Context, sessionID string, filter []string) ([]string, error) {
+	if m == nil {
+		return filter, nil
+	}
+	projects, waits := m.privateFilterProjects(sessionID)
+	if waits {
+		var err error
+		if projects, err = m.carriedPrivateProjects(ctx, sessionID); err != nil {
+			return nil, err
+		}
+	}
+	if len(projects) == 0 {
+		return filter, nil
+	}
+	withPrivate := slices.Clip(filter)
+	for _, project := range projects {
+		for _, subject := range filter {
+			for _, form := range contracts.TopicForms(subject) {
+				withPrivate = append(withPrivate, contracts.PrivateSubject(project, form))
+			}
+		}
+	}
+	return withPrivate, nil
+}
+
+// carriedPrivateProjects is the project of each private form sessionID's consumer carries now
+// (privateFormProjects), "*" among them, in key order: none where the session has no consumer, or
+// the delivery no consumer connection. The error is that of a read of the consumer that failed.
+func (m *sessionDelivery) carriedPrivateProjects(ctx context.Context, sessionID string) ([]string, error) {
+	if m.consumers == nil {
+		return nil, nil
+	}
+	info, err := m.consumers.Info(ctx, sessionID)
+	switch {
+	case errors.Is(err, bus.ErrSessionConsumerNotFound):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("read the private filters %s's consumer carries: %w", sessionID, err)
+	}
+	filters := info.Config.FilterSubjects
+	if info.Config.FilterSubject != "" {
+		filters = append(slices.Clip(filters), info.Config.FilterSubject)
+	}
+	return slices.Sorted(maps.Keys(privateFormProjects(filters))), nil
+}
+
+// rewind is the rewind rule of this listener's session consumers (bus.SessionConsumers.SetRewind),
+// which every write of an existing consumer's filter that changes it asks: a registration's
+// (consumerFor) and a repair's (repairRegistered) Ensure, a stored row's (storedFilterStep, which
+// the refilter of a change of the view writes through), and the relay's restart
+// (bus.SessionConsumers.RestartAtFloor). A write that gives sessionID's consumer, filtering on
+// current, the private form of a project it did not carry, for which the view answers a restart
+// (gainedKeys), must leave the consumer at or before the first of the project's private-form
+// messages the session was owed, since until then the consumer may have passed over such
+// messages: nats-server moves a consumer that looks and finds nothing on its filters past every
+// message it skipped, and a filter update does not move it back.
+//
+// The project's key time is the latest moment from which the session was owed those messages
+// (privateProjects.owedSinceLocked): the value's private_since, the time of the key's first put,
+// which Dispatch writes at each later put of the key; or, for a person whom a later value of the
+// key began to name, the stored time of the put that began to name them, or that named them again
+// after a removal, where the view applied that put and the value before it itself with no gap
+// between (privateProjects.unbrokenLocked). A view that did not, having started later or missed
+// records, takes private_since, and so does a token that names no person. A key the view holds
+// with no valid value has no private_since to read, and takes the stored time of the first record
+// of it the view applied (privateProjects.privateFilter). The rule answers the earliest such key
+// time less keyTimeMargin, and a consumer restarted for it is logged at INFO once for each such
+// project. A write that gains no such project asks for nothing and changes the filter in place, so
+// a session that gains no private filter is never restarted, and neither is one whose gain comes
+// only from its token newly listing the project (gainedKeys). The filter rule
+// (privateFilterProjects) reads the same answer of the view, so every gain the rewind rule
+// restarts the consumer for is a gain of the filter; gainedKeys names the gains that restart
+// nothing.
+//
+// Every private-form message of a project is stored at or after its private_since: Dispatch sets
+// it before it writes the key, writes the key before the closing commits, and stores the project's
+// events in the private form only after that, and a listener stores a message of the project in
+// that form only once its view holds the key, or while its view cannot tell (projectUnknown) -
+// after the put too where the project held a key by then. A copy made while a view could not
+// tell, of a project that held no key then, is stored before the key's private_since, and no
+// restart from the key reaches it. The restart can hand the session again, once, what it
+// acknowledged from that time on.
+func (m *sessionDelivery) rewind(sessionID string, current, next []string) (bus.SessionRewind, bool) {
+	gained := m.gainedKeys(sessionID, current, next)
+	if len(gained) == 0 {
+		return bus.SessionRewind{}, false
+	}
+	since := slices.MinFunc(gained, func(a, b gainedKey) int { return a.at.Compare(b.at) }).at.Add(-keyTimeMargin)
+	return bus.SessionRewind{Since: since, Restarted: func(start bus.SessionConsumerStart) {
+		for _, key := range gained {
+			m.logger.Info("session consumer restarted at or before a project's key time: the filter write gave it the project's private filters, so it delivers again from shortly before the latest moment from which the session was owed the project's private messages",
+				slog.String("session_id", sessionID), slog.String("project", key.project), slog.Time("key_time", key.at),
+				slog.Time("since", since), slog.Uint64("consumer_start", start.StartSeq))
+		}
+	}}, true
+}
+
+// keyTimeMargin is how far before a project's key time (rewind) the rewind rule restarts a
+// session's consumer whose filter gains the project's private form. The key time is the value's
+// private_since, which Dispatch's database stamps on its own clock, or the time a server stored a
+// put of the key in envoy_private_projects, on that server's clock, and the time a message is
+// weighed by is when a server stored it in the notification stream, on that server's clock:
+// machines whose clocks NTP keeps within a fraction of a second of each other, so a few seconds
+// covers one being ahead.
+const keyTimeMargin = 5 * time.Second
+
+// gainedKey is a project whose private filters a write of a session consumer's filter gives the
+// consumer, with the project's key time (privateProjects.privateFilter).
+type gainedKey struct {
+	project string
+	at      time.Time
+}
+
+// gainedKeys is each project, in key order, whose private form next, the filter subjects a write
+// sets on the consumer, filters on and current, the ones the consumer carries, does not, for which
+// the view puts the form in the filter of sessionID's admission on this replica
+// (privateProjects.privateFilter), with its key time. A project the session's stored record
+// (session.SessionRegistry.Get) does not list gains nothing where that record lists the projects
+// of its token: the gain comes only from the session's token newly listing the project, and under
+// its earlier token the session was owed nothing of it. A registration sets its filter before it
+// writes its record (registerPass), so that record is the one from before the registration. With
+// no record, or one an earlier build wrote, which lists no projects (nil), the project gains its
+// restart, which can only repeat messages.
+//
+// A wildcard in the project's place (the "*" a session this replica has not admitted filters on,
+// privateFilterProjects, or a reduction of it to ">") is every project's private form: current
+// holding one gains nothing, and next holding one gains each project the stored record lists
+// whose private form current does not hold, for which the view puts the form in the filter of that
+// record's projects and person. The consumer passed over no private-form message of a project the
+// record does not list or the session may not see, since its filter never took one, so a restart
+// for such a project would hand the session again its public topics back to that project's key
+// for nothing. A next with no private form, every write of an all-public deployment, reads nothing
+// further and allocates nothing.
+func (m *sessionDelivery) gainedKeys(sessionID string, current, next []string) []gainedKey {
+	gaining := privateFormProjects(next)
+	if len(gaining) == 0 {
+		return nil
+	}
+	had := privateFormProjects(current)
+	if _, every := had["*"]; every {
+		return nil
+	}
+	record, err := m.sessions.Get(sessionID)
+	recorded := err == nil
+	var gained []gainedKey
+	gain := func(project string, projects []string, person string) {
+		if _, ok := had[project]; ok || slices.ContainsFunc(gained, func(key gainedKey) bool { return key.project == project }) {
+			return
+		}
+		if at := m.privateProjects.privateFilter(project, projects, person).restartAt; !at.IsZero() {
+			gained = append(gained, gainedKey{project: project, at: at})
+		}
+	}
+	admission, _ := m.admissions.admission(sessionID)
+	for project := range gaining {
+		switch {
+		case project != "*":
+			if !recorded || record.Projects == nil || slices.Contains(record.Projects, project) {
+				gain(project, admission.projects, admission.person)
+			}
+		case recorded:
+			for _, listed := range record.Projects {
+				gain(listed, record.Projects, record.Person)
+			}
+		}
+	}
+	slices.SortFunc(gained, func(a, b gainedKey) int { return strings.Compare(a.project, b.project) })
+	return gained
+}
+
+// privateFormProjects is the project of each of filters in the private form, which begins
+// contracts.PrivatePrefix and then its project, "*" for one whose project is a wildcard: the "*"
+// privateFilterProjects gives a session this replica has not admitted, or a reduction of it to ">"
+// (bus.ReduceFilterSubjects). It is nil, allocated for nothing, where none of filters is in the
+// private form.
+func privateFormProjects(filters []string) map[string]struct{} {
+	var projects map[string]struct{}
+	for _, filter := range filters {
+		rest, private := strings.CutPrefix(filter, contracts.PrivatePrefix)
+		if !private {
+			continue
+		}
+		project, _, _ := strings.Cut(rest, ".")
+		if project == ">" {
+			project = "*"
+		}
+		if projects == nil {
+			projects = map[string]struct{}{}
+		}
+		projects[project] = struct{}{}
+	}
+	return projects
 }
 
 // resumeHeld, at the edge, resumes sessionID's relay as a registration does, with a mark of its own
 // (mark): a resume starts this replica's relay run for the session if it had ended for want of an
 // admission, which the entry's change (a relayCheck) does not, and ends a pause on a frame sent
 // before the claim. It is for the claim refresh that just recorded the session's
-// admission (admitHeld). It does nothing for a request no edge listener admitted (heldProjects),
+// admission (admit). It does nothing for a request no edge listener admitted (heldProjects),
 // which every listener but an edge one is: on a hub a run ends for want of a consumer or a grant
 // (restartFailed), which a claim cannot cure, and a session the claim moves here has no run, which
 // apply starts on the entry's change (run == nil). It does nothing for a nil delivery or one with
@@ -368,18 +652,30 @@ func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
 // warns that no stream subject captures (sessionDelivery.stream); no consumer filter is judged on
 // it (sessionConsumerFilter). options are the connection's own beside its name: in edge mode, the
 // listener's inbox prefix (edgeGrant.connectOptions), and, from main's start, the start's
-// credential wait (startSessionDelivery, natsStart.options).
+// credential wait (startSessionDelivery, natsStart.options). view is the listener's view of
+// envoy_private_projects, which decides the private filters of each session (privateFilterProjects)
+// and the relay's rule for each frame (sessionRelays.privateVerdict), and sessions the listener's
+// session registry, whose stored records the private filters of a session this replica has not
+// admitted and the rewind rule read (gainedKeys): a delivery without either is refused before
+// anything connects.
 //
 // Every session takes its messages from the consumer this connection manages, so a failure is
 // the whole start's: main ends the process with it, as it does for the live topics lane. main
 // opens it through startSessionDelivery, as a connect of the start, so a refusal of the
 // credential, as a hub that has yet to reload a new nkey on every server makes, is waited out
 // under the start's bound before it fails; any other failure ends the start as before.
-func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, options ...bus.ConnectOption) (*sessionDelivery, error) {
+func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stream *bus.Client, view *privateProjects, sessions *session.SessionRegistry, logger *logging.Logger, options ...bus.ConnectOption) (*sessionDelivery, error) {
+	if view == nil {
+		return nil, errors.New("a session delivery needs the view of envoy_private_projects")
+	}
+	if sessions == nil {
+		return nil, errors.New("a session delivery needs the listener's session registry")
+	}
 	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(), options...)
 	if err != nil {
 		return nil, err
 	}
+	delivery := &sessionDelivery{consumers: consumers, stream: stream, privateProjects: view, sessions: sessions, logger: logger, now: time.Now, grantHeld: make(chan struct{})}
 	// A change of a consumer's filter that drops a subject the new filter does not contain, while
 	// the stream holds messages on it from the consumer's position on, passes them over
 	// (bus.SessionConsumers.SetNarrowed): a topic of the row the filter now leaves out, which an
@@ -406,12 +702,16 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 		}
 		logger.Warn(filterLeftOutLine, attrs...)
 	})
+	// A write of a consumer's filter that gives it a project's private form starts it no later
+	// than that project's key time (rewind): a registration's, a repair's, a stored row's and the
+	// relay restart's alike, through the one rule the handle applies to each of them.
+	consumers.SetRewind(delivery.rewind)
 	// Logged here rather than where it was derived: this is where the first consumer that
 	// carries it becomes possible, so a listener that reaches this line has consumers to carry
 	// it and one whose connection failed logs no threshold at all.
 	logger.Info("session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound",
 		slog.String("inactive_threshold", inactiveThreshold.String()))
-	return &sessionDelivery{consumers: consumers, stream: stream, logger: logger, now: time.Now, grantHeld: make(chan struct{})}, nil
+	return delivery, nil
 }
 
 // close closes the session-consumer connection, if one is open.
@@ -556,13 +856,15 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 			if consumerCallAnswered(err) {
 				return 0, filterWriteNotMade
 			}
+		case start.Updated:
+			// An Ensure that found the consumer and created it again under the rewind rule sets
+			// Created beside Updated: it changed the consumer it found, which was there.
+			m.logger.Warn("listener set the filter of the consumer of a session to the topics the bucket holds for it",
+				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter))
 		case start.Created:
 			m.logger.Warn("listener created the consumer of a session the bucket holds a record for again",
 				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter),
 				slog.Uint64("consumer_start", want.start), slog.Uint64("ack_floor", ackFloor))
-		case start.Updated:
-			m.logger.Warn("listener set the filter of the consumer of a session to the topics the bucket holds for it",
-				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter))
 		default:
 			// The call sent nothing because the consumer is already what this row asks for, so
 			// no filter of an older row stands and the fence ends here, on whatever pass. This
@@ -937,7 +1239,13 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	if wasStopped {
 		ensure = m.consumers.EnsureAfterStop
 	}
-	start, err := ensure(ctx, body.SessionID, sessionConsumerFilter(body.SessionID, topics), startSeq)
+	filter, err := m.withPrivateFilters(ctx, body.SessionID, sessionConsumerFilter(body.SessionID, topics))
+	if err != nil {
+		// The read of the consumer whose private forms the filter keeps failed: no consumer call
+		// was sent, so the registration's filter is set by nothing.
+		return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), unlock
+	}
+	start, err := ensure(ctx, body.SessionID, filter, startSeq)
 	if err != nil {
 		// A call the server answered - the grant it may not make, the stream's consumer cap, a
 		// consumer it refused - set no filter, and the registration settles nothing for it: a
@@ -1739,8 +2047,13 @@ func storedTopicFiltered(holders store.LaneHolders, sessionID, topic string) boo
 // then. A topic the filter leaves out by its fourth or fifth kind is one a registration of this
 // build keeps out of the row (planWithoutLeftOut), so the row that holds one is an earlier build's
 // or another writer's, and each is logged (filterLeftOutLine, from stored_row) until the session's
-// next registration takes it out of the row and names it. A nil m, which only a test calls it on,
-// logs nothing. It asks nothing of the deployed stream's subjects (sessionConsumerFilter).
+// next registration takes it out of the row and names it. The filter then gains the private form
+// of each of its subjects for each project the session's admission on this replica gives it, or
+// that its consumer carries where those wait (withPrivateFilters), which a registration's own
+// filter gains too (consumerFor), so every build of the filter on one replica, at one view of the
+// bucket and one consumer, is the same; a read of the consumer that failed is returned too. A nil
+// m, which only a test calls it on, logs nothing and adds no private filter. It asks nothing of
+// the deployed stream's subjects (sessionConsumerFilter).
 func (m *sessionDelivery) storedRowFilter(ctx context.Context, registry *store.Registry, sessionID string, topics []string) ([]string, error) {
 	holders, err := registry.ReadLaneHolders(ctx, topics)
 	if err != nil {
@@ -1752,5 +2065,5 @@ func (m *sessionDelivery) storedRowFilter(ctx context.Context, registry *store.R
 		logFilterLeftOut(m.logger, sessionID, leftOut, leftOutOfStoredRow)
 	}
 	registry.CountStoredLegacyTopics(sessionID, filter)
-	return filter, nil
+	return m.withPrivateFilters(ctx, sessionID, filter)
 }

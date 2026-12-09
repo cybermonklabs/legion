@@ -83,13 +83,15 @@ const unattributedPullRequestsQuery = `
 			) as turn
 		from delivery_pull_requests pr
 		where pr.merged_at is not null and pr.merge_commit_sha is not null and pr.merge_commit_sha <> ''
-			and not exists (select 1 from pull_request_deploys a where a.repo = lower(pr.repo) and a.number = pr.number)
+			and not exists (select 1 from (select lower(pr.repo) as repo offset 0) addressed
+				join pull_request_deploys a on a.repo = addressed.repo where a.number = pr.number)
 			and exists (
 				select 1 from deploys d
 				where lower(d.repo) = lower(pr.repo) and d.recorded_at >= pr.merged_at and d.deployed_at >= pr.merged_at
 					and not exists (
-						select 1 from commit_holds h
-						where h.repo = lower(d.repo) and h.commit_sha = d.commit_sha and h.merge_sha = pr.merge_commit_sha and not h.holds
+						select 1 from (select lower(d.repo) as repo offset 0) addressed
+						join commit_holds h on h.repo = addressed.repo
+						where h.commit_sha = d.commit_sha and h.merge_sha = pr.merge_commit_sha and not h.holds
 					)
 			)
 	) listed
@@ -103,7 +105,11 @@ const unattributedPullRequestsQuery = `
 const deployCandidatesQuery = `
 	select d.id, d.commit_sha, h.holds
 	from deploys d
-	left join commit_holds h on h.repo = lower(d.repo) and h.commit_sha = d.commit_sha and h.merge_sha = $3
+	left join lateral (
+		select h.holds from (select lower(d.repo) as repo offset 0) addressed
+		join commit_holds h on h.repo = addressed.repo
+		where h.commit_sha = d.commit_sha and h.merge_sha = $3
+	) h on true
 	where lower(d.repo) = lower($1) and d.recorded_at >= $2 and d.deployed_at >= $2
 	order by d.deployed_at, d.id`
 
@@ -388,8 +394,9 @@ func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributed
 func pullRequestShipJoin(alias string) string {
 	return `left join lateral (
 			select d.id as ship_deploy, d.run_id as ship_run, d.deployed_at as ship_at
-			from pull_request_deploys a join deploys d on d.id = a.deploy_id
-			where a.repo = lower(` + alias + `.repo) and a.number = ` + alias + `.number
+			from (select lower(` + alias + `.repo) as repo offset 0) addressed
+			join pull_request_deploys a on a.repo = addressed.repo join deploys d on d.id = a.deploy_id
+			where a.number = ` + alias + `.number
 		) ship on true`
 }
 
@@ -400,12 +407,16 @@ func pullRequestShipJoin(alias string) string {
 // repository is the attributed deploy's, since the attribution step's candidates are deploys of
 // the pull request's repository, so the column reads the pull request through ship.ship_deploy
 // alone, and a statement whose ship is a from item of its own (earlierPullRequests) reads it as
-// well: one read of deploys by its key and one of deploys_repository_deployed, whose first entry
-// for the repository is the minimum.
+// well: one read of deploys by its key, and the first deploy of that deploy's repository, which
+// dispatch_repository_first_deploy (migration 20261206113007) reads as the owner through
+// deploys_repository_deployed, whose first entry for the repository is the minimum. lower is not
+// leakproof, so under row security the request role would read deploys whole for the comparison;
+// every deploy of the repository passes the rule of the deploy the statement read, which the
+// repository rule judges in lower case (plan D6, form F2).
 const pullRequestShipColumns = `ship.ship_deploy, ship.ship_run, ship.ship_at,
 	merged_at >= (
-		select min(earliest.deployed_at) from deploys earliest
-		where lower(earliest.repo) = (select lower(shipping.repo) from deploys shipping where shipping.id = ship.ship_deploy)
+		select earliest.deployed_at from public.dispatch_repository_first_deploy(
+			(select shipping.repo from deploys shipping where shipping.id = ship.ship_deploy)) earliest
 	) as ship_lead_timed`
 
 // scanShippedPullRequest decodes one row of PullRequestColumns, then pullRequestShipColumns, then

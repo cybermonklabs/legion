@@ -81,11 +81,12 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	person := &endableIdentity{}
+	stores := testDeps(t, database)
 	logins := &countedLogins{Identity: person}
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
+		Store: stores.Store, System: stores.System, Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
 		StreamHeartbeat: lookupHeartbeat, Clock: fake,
 		// Its horizon warns as every test server's does (newRegisteredTestServer).
 		HorizonStallAfter: horizontest.StallWarning, HorizonWarnEvery: horizontest.StallWarning,
@@ -122,10 +123,11 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	logins := &countedLogins{Identity: person}
 	source := agentstream.NewMemory()
 	source.SetResponder(plannerSessionID, true)
+	stores := testDeps(t, database)
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
+		Store: stores.Store, System: stores.System, Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
 		AgentStream: source, StreamHeartbeat: lookupHeartbeat, Clock: fake,
 	})
 	if err != nil {
@@ -319,11 +321,12 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 		Membership: &identity.Membership{People: rig.people, Sessions: rig.sessions, SignIn: flow, Rule: identity.GroupRule{Group: "dispatch-members"}},
 	}
 	broker := events.NewBroker()
-	rig.documents = docs.New(docs.Deps{Store: database, Events: broker, Identity: person, Settle: time.Hour})
+	rig.documents = docs.New(docs.Deps{Store: database, Request: storetest.Request(t, database), Events: broker, Identity: person, Settle: time.Hour})
 	t.Cleanup(func() { _ = rig.documents.Shutdown(context.Background()) })
+	stores := testDeps(t, database)
 	rig.logins = &countedLogins{Identity: person}
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: rig.documents, Events: broker,
+		Store: stores.Store, System: stores.System, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: rig.documents, Events: broker,
 		StreamHeartbeat: heartbeat, Clock: fake,
 	})
 	if err != nil {

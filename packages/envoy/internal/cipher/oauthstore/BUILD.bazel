@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "approve_grants.go",
         "client.go",
+        "developer_box_lock.go",
         "exchange.go",
         "minted.go",
         "result_grants.go",

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -42,7 +43,7 @@ import (
 func (s *server) mayQueueForUnknownSession(
 	message model.Message, pending pendingMessageDelivery, connectedOnly bool, failure string,
 ) bool {
-	if s.deps.AgentPublisher == nil || connectedOnly || !strings.HasPrefix(failure, noLiveSessionPrefix) {
+	if !s.queuesForUnknownSessions() || connectedOnly || !strings.HasPrefix(failure, deliverymask.NoLiveSessionPrefix) {
 		return false
 	}
 	route, err := model.ParseRoute(messageTarget(message.Target))
@@ -56,6 +57,14 @@ func (s *server) mayQueueForUnknownSession(
 // answers as a send to a stopped session does - queued, with the envelope it stored, or with
 // none and duplicate when the stream already held it.
 //
+// A message whose issue or source project is closing or private (privateProjectOf, read on the
+// system store) is published on that subject's private form instead,
+// private.<P>.notifications.agent.<session>, with the envelope's own
+// topic left the session's subject, as the listener's send that names the project stores it. Its
+// stream id follows the rule of a publish on the envelope's own topic (bus.EnvelopeMsgID of the
+// subject it is published on), so a public project's copy goes under the id it went under before
+// and a repeat is the duplicate either way.
+//
 // The listener's delivery of that copy finds no record of the session, waits once for its agent
 // wait and then reports the agent wake, which brings a released Legion pod back. The session
 // reads the copy from its consumer when it registers again under its id, since that consumer
@@ -64,31 +73,54 @@ func (s *server) mayQueueForUnknownSession(
 // this publish and its settle, or a Retry in the same mode - is the duplicate the stream reports,
 // not a second copy.
 //
-// An ordinary publish error becomes a failed outcome. An exit cutoff is returned separately:
-// the sweep can resume the same attempt under the same key, and a publish that started may
-// still have stored the message.
+// A session that does not see the message's issue or source project has nothing queued: the
+// attempt settles failed with why (withheldFromMessage), as a send to it does. One whose sight
+// Dispatch could not judge has nothing queued on that read either, and its sender queues it
+// again on a take-over window of its own (retryQueueForUnknownSession). Both reads come before the
+// publish starts (publishQueuedMessage).
+//
+// A publish error, and a read of the project's state that fails, queue nothing and become a
+// failed outcome: the attempt settles failed with failure and the error, so the person can retry
+// it. An exit cutoff is returned separately (queuedPublishCutOff): the sweep can resume the same
+// attempt under the same key, and a publish that started may still have stored the message.
 func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string,
 ) (sendOutcome, error) {
+	if pending.limits.Failure != "" {
+		return sendOutcome{failure: frameUnreadFailure(pending.resolved.attemptSessionID, errors.New(pending.limits.Failure))}, nil
+	}
+	if withheld := s.withheldFromMessage(ctx, pending.resolved.attemptSessionID, message, pending); withheld != "" {
+		return sendOutcome{failure: withheld}, nil
+	}
+	// The copy goes to the session's own subject, so its frame is what that session may read
+	// (encodeFrame), as a send's is.
+	frame, err := s.encodeFrame(ctx, pending.frame, "", pending.resolved.attemptSessionID, pending.limits)
+	if err != nil {
+		return sendOutcome{failure: frameUnreadFailure(pending.resolved.attemptSessionID, err)}, nil
+	}
 	envelope := queuedEnvelope(listenerSendInput(
 		pending.resolved.attemptSessionID, pending.resolved.Delivery, message.Body, key,
-		pending.urgency, wanted, pending.frame, false,
+		pending.urgency, wanted, frame, false,
 	))
 	// The listener refuses to store an envelope that does not validate, and so does this.
 	if err := envelope.Validate(); err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
-	duplicate, err := s.publishQueuedMessage(ctx, envelope)
+	private, err := s.privateProjectOf(ctx, pending.project)
 	if err != nil {
-		if errors.Is(err, errQueuedPublishNotStartedAtExit) || errors.Is(err, errQueuedPublishWaitAtExit) {
+		return sendOutcome{failure: queueFailure(failure, err)}, nil
+	}
+	ack, err := s.publishQueuedMessage(ctx, contracts.InProjectForm(private, envelope.Topic), envelope)
+	if err != nil {
+		if queuedPublishCutOff(err) {
 			return sendOutcome{}, err
 		}
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
 	// A duplicate names an envelope JetStream discarded, so the attempt records none, as a send's
 	// does.
-	if duplicate {
+	if ack.Duplicate {
 		return sendOutcome{duplicate: true, queued: true}, nil
 	}
 	return sendOutcome{envelopeID: &envelope.EventID, queued: true}, nil
@@ -99,35 +131,89 @@ var (
 	errQueuedPublishWaitAtExit       = fmt.Errorf("Dispatch stopped waiting for NATS at the exit deadline: %w", bus.ErrUnacknowledged)
 )
 
+// queuedPublishCutOff reports whether err is the exit deadline's cutoff of a queued publish
+// (publishQueuedMessage), which leaves the attempt pending for the sweep rather than failed.
+func queuedPublishCutOff(err error) bool {
+	return errors.Is(err, errQueuedPublishNotStartedAtExit) || errors.Is(err, errQueuedPublishWaitAtExit)
+}
+
 const queuedPublishExitWarning = "dispatch: stopped waiting for message publish at exit"
 
-// publishQueuedMessage leaves the delivery's own context with the settlement. At shutdown the
+// publishQueuedMessage publishes envelope on subject under the stream id of a publish there
+// (bus.EnvelopeMsgID), and leaves the delivery's own context with the settlement. At shutdown the
 // shared deadline can stop waiting even if the publisher has not returned from NATS. A result
 // already available wins, including the publisher's own verdict about whether NATS stored it.
-func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.Envelope) (bool, error) {
+func (s *server) publishQueuedMessage(ctx context.Context, subject string, envelope contracts.Envelope) (contracts.StoredAck, error) {
 	exit := s.natsExit.ctx
-	publish := s.deps.AgentPublisher.PublishReportingDuplicateWithin
+	publish := s.deps.AgentPublisher.PublishStoredAck
 	if exit.Err() != nil {
-		return false, errQueuedPublishNotStartedAtExit
+		return contracts.StoredAck{}, errQueuedPublishNotStartedAtExit
 	}
 	publishing, cancel := context.WithCancel(ctx)
 	var admitted atomic.Bool
-	duplicate, answered, err := bus.Bounded(exit, nil, func() (bool, error) {
+	ack, answered, err := bus.Bounded(exit, nil, func() (contracts.StoredAck, error) {
 		if exit.Err() != nil || !admitted.CompareAndSwap(false, true) || exit.Err() != nil {
-			return false, errQueuedPublishNotStartedAtExit
+			return contracts.StoredAck{}, errQueuedPublishNotStartedAtExit
 		}
-		return publish(publishing, envelope)
+		return publish(publishing, subject, envelope, bus.EnvelopeMsgID(envelope, subject))
 	})
 	cancel()
 	if answered {
-		return duplicate, err
+		return ack, err
 	}
 	// If the worker did not acquire permission, claim it now so it cannot start.
 	if admitted.CompareAndSwap(false, true) {
-		return false, errQueuedPublishNotStartedAtExit
+		return contracts.StoredAck{}, errQueuedPublishNotStartedAtExit
 	}
 	slog.Warn(queuedPublishExitWarning, "topic", envelope.Topic, "event_id", envelope.EventID, "error", errQueuedPublishWaitAtExit)
-	return false, errQueuedPublishWaitAtExit
+	return contracts.StoredAck{}, errQueuedPublishWaitAtExit
+}
+
+// retryQueueForUnknownSession is a sender's queue of its message for a session no store of the
+// listener's holds (deliverMessageWith, where mayQueueForUnknownSession answers so for last, the
+// last try's outcome): it answers the attempt as the claim was last renewed and the outcome the
+// sender settles with, last itself where nothing was queued.
+//
+// The last try was a listener call with nothing held, and a delete that committed during it
+// settled the attempt and moved its claim (queueDeletedPostSettlement); a copy published now would
+// store the deleted body for the session to read when it registers again. So the claim is
+// re-checked first, in a statement scoped to it, as every try's renew is (renewStep,
+// holdMessageDeliveryClaim), and a claim no longer this sender's publishes nothing: the settle
+// reads the row as it stands and appends whatever receipt that row still owes.
+//
+// A queue whose session's sight could not be judged publishes nothing and is tried again,
+// renewing the claim first as every try does. A queue that published, one that was withheld, and
+// one whose publish failed (queueFailure, which keeps the last try's "no live session" in front)
+// end the tries and settle as they stand. A publish the exit deadline cut off ends them too, and
+// its cutoff is the error answered (queuedPublishCutOff), with the outcome of no try.
+func (s *server) retryQueueForUnknownSession(
+	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
+	wanted contracts.ExpectsReply, last sendOutcome,
+) (pendingMessageDelivery, sendOutcome, error) {
+	held := true
+	renew := renewStep(&pending, &held, func(current pendingMessageDelivery) (pendingMessageDelivery, bool, error) {
+		return s.holdMessageDeliveryClaim(ctx, message, current, current)
+	})
+	if _, err := renew(); err != nil || !held {
+		return pending, last, err
+	}
+	outcome := last
+	var cutoff error
+	queue := s.newTakeoverRetry()
+	err := queue.retry(ctx,
+		func() string {
+			outcome, cutoff = s.queueForUnknownSession(ctx, message, pending, key, wanted, last.failure)
+			if cutoff != nil || strings.HasPrefix(outcome.failure, deliverymask.NoLiveSessionPrefix) {
+				return ""
+			}
+			return outcome.failure
+		},
+		renew,
+	)
+	if err == nil {
+		err = cutoff
+	}
+	return pending, outcome, err
 }
 
 // queueFailure keeps the listener's "no live session <id>" and says why Dispatch could not
@@ -153,8 +239,15 @@ func queuedEnvelope(input dispatchenvoy.SendInput) contracts.Envelope {
 // already holds. It records in this process's memory alone, so a test reads it from the process
 // that queued the message.
 type AgentPublishRecorder struct {
-	mu        sync.Mutex
-	envelopes []contracts.Envelope
+	mu     sync.Mutex
+	copies []queuedCopy
+}
+
+// queuedCopy is one envelope a recorder holds and the subject it was published on, which is the
+// private form of the envelope's own topic for a message of a closing or private project.
+type queuedCopy struct {
+	subject  string
+	envelope contracts.Envelope
 }
 
 // NewAgentPublishRecorder returns a recorder that holds nothing yet.
@@ -162,29 +255,30 @@ func NewAgentPublishRecorder() *AgentPublishRecorder {
 	return &AgentPublishRecorder{}
 }
 
-// PublishReportingDuplicateWithin records envelope, or reports it a duplicate of one recorded on
-// the same subject under the same dedupe key. A ctx that has ended records nothing, as a publish
-// whose ctx has ended sends nothing.
-func (r *AgentPublishRecorder) PublishReportingDuplicateWithin(ctx context.Context, envelope contracts.Envelope) (bool, error) {
+// PublishStoredAck records envelope on subject, or reports it a duplicate of one recorded on the
+// same subject under the same dedupe key. A ctx that has ended records nothing, as a publish
+// whose ctx has ended sends nothing. The message id is the stream's to read, and the recorder
+// reads none.
+func (r *AgentPublishRecorder) PublishStoredAck(ctx context.Context, subject string, envelope contracts.Envelope, _ string) (contracts.StoredAck, error) {
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return contracts.StoredAck{}, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, stored := range r.envelopes {
-		if stored.Topic == envelope.Topic && stored.DedupeKey == envelope.DedupeKey {
-			return true, nil
+	for _, stored := range r.copies {
+		if stored.subject == subject && stored.envelope.DedupeKey == envelope.DedupeKey {
+			return contracts.StoredAck{Duplicate: true}, nil
 		}
 	}
-	r.envelopes = append(r.envelopes, envelope)
-	return false, nil
+	r.copies = append(r.copies, queuedCopy{subject: subject, envelope: envelope})
+	return contracts.StoredAck{}, nil
 }
 
-// Published answers every envelope recorded so far, oldest first.
-func (r *AgentPublishRecorder) Published() []contracts.Envelope {
+// recorded answers every copy recorded so far with the subject it was published on, oldest first.
+func (r *AgentPublishRecorder) recorded() []queuedCopy {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.envelopes)
+	return slices.Clone(r.copies)
 }
 
 // queuedMessages is the body GET /api/v1/messages/_test/queued and GET
@@ -219,11 +313,12 @@ func (s *server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
 			"this process queues targeted messages on the bus, not in a test hook's recorder")
 		return
 	}
-	stored := recorder.Published()
+	stored := recorder.recorded()
 	queued := make([]queuedMessage, len(stored))
-	for index, envelope := range stored {
+	for index, copied := range stored {
+		envelope := copied.envelope
 		queued[index] = queuedMessage{
-			Subject:        envelope.Topic,
+			Subject:        copied.subject,
 			DedupeKey:      envelope.DedupeKey,
 			EventID:        envelope.EventID,
 			Source:         envelope.Source,

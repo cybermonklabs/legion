@@ -99,6 +99,7 @@ go_test(
         "edge_test.go",
         "google_api_caller_test.go",
         "groups_test.go",
+        "held_daemon_test.go",
         "hold_compiled_test.go",
         "judge_boot_test.go",
         "logs_test.go",
@@ -174,6 +175,7 @@ go_test(
     # //packages/envoy/scripts:database_skips_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -228,8 +230,11 @@ go_test(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/testparallel",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_smithy_go//logging",
@@ -237,6 +242,8 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
         "@io_opentelemetry_go_otel//:otel",
         "@org_golang_google_grpc//grpclog",
@@ -244,81 +251,50 @@ go_test(
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/bus/signedrecord",
-            "//packages/envoy/internal/testnats",
-            "//packages/envoy/natscred",
-            "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/bus/signedrecord",
-            "//packages/envoy/internal/testnats",
-            "//packages/envoy/natscred",
-            "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/bus/signedrecord",
-            "//packages/envoy/internal/testnats",
-            "//packages/envoy/natscred",
-            "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/internal/bus/signedrecord",
-            "//packages/envoy/internal/testnats",
-            "//packages/envoy/natscred",
-            "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/internal/bus/signedrecord",
-            "//packages/envoy/internal/testnats",
-            "//packages/envoy/natscred",
-            "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/internal/bus/signedrecord",
-            "//packages/envoy/internal/testnats",
-            "//packages/envoy/natscred",
-            "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/internal/bus/signedrecord",
-            "//packages/envoy/internal/testnats",
-            "//packages/envoy/natscred",
-            "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/bus/signedrecord",
-            "//packages/envoy/internal/testnats",
-            "//packages/envoy/natscred",
-            "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/internal/bus/signedrecord",
-            "//packages/envoy/internal/testnats",
-            "//packages/envoy/natscred",
-            "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/internal/bus/signedrecord",
-            "//packages/envoy/internal/testnats",
-            "//packages/envoy/natscred",
-            "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/internal/bus/signedrecord",
-            "//packages/envoy/internal/testnats",
-            "//packages/envoy/natscred",
-            "@com_github_nats_io_nats_go//:nats_go",
         ],
         "//conditions:default": [],
     }),
 )
 
-# The command outage_test.go builds with the host go (cmd/cipher, through cmdtest.BuildCommand), as
-# its sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so a run of cipherd_test
-# compiles nothing of it.
+# The commands the tests build with the host go through cmdtest.BuildCommand (this package, the
+# broker that buildBroker builds and startBroker runs, and cmd/cipher, which outage_test.go
+# builds), as their sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so a run of
+# cipherd_test compiles none of them.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
+        ":cipherd",
         "//packages/envoy/cmd/cipher",
     ],
 )

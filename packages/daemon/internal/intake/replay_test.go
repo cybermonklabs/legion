@@ -35,10 +35,12 @@ func replaySpec(t *testing.T, logs *lockedBuffer) ConsumerSpec {
 	return spec
 }
 
-// giveUpsOf is the replay and the discard of CAPTURE's give-ups on pool, applying with handlers.
+// giveUpsOf is the replay and the discard of CAPTURE's give-ups on pool, applying with handlers,
+// with no rank project beside CAPTURE.
 func giveUpsOf(t *testing.T, pool store.TxPool, spec ConsumerSpec, handlers ...Handler) *GiveUps {
 	t.Helper()
-	giveUps, err := NewGiveUps(Records{Pool: pool, Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }}, handlers...)
+	giveUps, err := NewGiveUps(Records{Pool: pool, Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories },
+		RankProjects: func() []string { return nil }}, handlers...)
 	if err != nil {
 		t.Fatalf("NewGiveUps: %v", err)
 	}
@@ -46,12 +48,13 @@ func giveUpsOf(t *testing.T, pool store.TxPool, spec ConsumerSpec, handlers ...H
 }
 
 // storedGiveUp records data, the message consumer delivered on subject at stream sequence seq, as
-// the intake records a decoded message it gives up at its bound after deliveries deliveries
-// (NoteFailure, then GiveUpIntakeMessage), with the fact's source and event id, and answers the
-// record.
-func storedGiveUp(t *testing.T, pool *pgxpool.Pool, consumer, subject string, data []byte, seq uint64, deliveries int) record.IntakeFailure {
+// the intake records a message it gives up at its bound after deliveries deliveries (NoteFailure,
+// then GiveUpIntakeMessage), and answers the record. The message is decoded as a delivery is, with
+// ranked as the rank projects (nil for none), and the record carries the source and event id of
+// what it decodes to: none for a message that decodes to no fact.
+func storedGiveUp(t *testing.T, pool *pgxpool.Pool, consumer, subject string, ranked []string, data []byte, seq uint64, deliveries int) record.IntakeFailure {
 	t.Helper()
-	decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, data, nil)
+	decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, ranked, data, nil)
 	if err != nil {
 		t.Fatalf("decode the message to give up: %v", err)
 	}
@@ -252,8 +255,8 @@ func TestASecondReplayAnswersAlreadyAppliedAndWritesTheDuplicateLine(t *testing.
 	giveUps := giveUpsOf(t, pool, replaySpec(t, logs), handler)
 	dispatch := dispatchConsumerName("CAPTURE")
 	data := replayIssueEnvelope(t, "CAPTURE-3")
-	first := storedGiveUp(t, pool, dispatch, replayIssueSubject("CAPTURE-3"), data, 11, 21)
-	second := storedGiveUp(t, pool, dispatch, replayIssueSubject("CAPTURE-3"), data, 12, 23)
+	first := storedGiveUp(t, pool, dispatch, replayIssueSubject("CAPTURE-3"), nil, data, 11, 21)
+	second := storedGiveUp(t, pool, dispatch, replayIssueSubject("CAPTURE-3"), nil, data, 12, 23)
 
 	if answer, err := giveUps.Replay(ctx, record.IntakeSelector{ID: first.ID}, "operator"); err != nil || answer.Replayed[0].Outcome != ReplayApplied {
 		t.Fatalf("the first replay answered %+v (%v), want applied", answer, err)
@@ -319,7 +322,7 @@ func TestAReplayOfAMessageHandledWithNoTransactionAnswersNoFact(t *testing.T) {
 				spec.Repositories = row.heard
 			}
 			handler := &keysHandler{}
-			given := storedGiveUp(t, pool, row.consumer, row.subject, row.data(t), 7, 21)
+			given := storedGiveUp(t, pool, row.consumer, row.subject, nil, row.data(t), 7, 21)
 			answer, err := giveUpsOf(t, pool, spec, handler).Replay(context.Background(), record.IntakeSelector{ID: given.ID}, "operator")
 			if err != nil {
 				t.Fatalf("replay give-up %d: %v", given.ID, err)
@@ -340,6 +343,56 @@ func TestAReplayOfAMessageHandledWithNoTransactionAnswersNoFact(t *testing.T) {
 	}
 }
 
+// A replay decodes a project update against the projects beside the daemon's own whose updates
+// the intake applies now (Records.RankProjects), as a live delivery is decoded: OTHER's update
+// closes as no fact while the set does not name OTHER, and is applied while it does. The update
+// is given up as the intake gives it up, while OTHER was ranked at its delivery.
+//
+// Control: with the rank rule taken out of decodeMessage, the first row applies the update.
+func TestAReplayDecodesAProjectUpdateAgainstTheRankProjectsNow(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.dispatch.project.OTHER.project.updated"
+	consumer := tableRow("CAPTURE", "project").Name
+	for _, row := range []struct {
+		name   string
+		ranked []string
+		want   ReplayOutcome
+	}{
+		{"OTHER out of the rank set", []string{"ALPHA"}, ReplayNoFact},
+		{"OTHER in the rank set", []string{"ALPHA", "OTHER"}, ReplayApplied},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			spec := replaySpec(t, &lockedBuffer{})
+			data := envelopeJSON(t, "dispatch-512", "dispatch", `{"id":512,"project":"OTHER","seq":4,"type":"project.updated","payload":{"key":"OTHER"}}`)
+			given := storedGiveUp(t, pool, consumer, subject, []string{"OTHER"}, data, 7, 21)
+			if want := rankEventID("CAPTURE", "dispatch-512"); given.EventSource != "dispatch" || given.EventID != want {
+				t.Fatalf("give-up %d carries the event %s/%s, want dispatch/%s", given.ID, given.EventSource, given.EventID, want)
+			}
+			handler := &keysHandler{}
+			giveUps, err := NewGiveUps(Records{Pool: pool, Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories },
+				RankProjects: func() []string { return row.ranked }}, handler)
+			if err != nil {
+				t.Fatalf("NewGiveUps: %v", err)
+			}
+			answer, err := giveUps.Replay(context.Background(), record.IntakeSelector{ID: given.ID}, "operator")
+			if err != nil {
+				t.Fatalf("replay give-up %d: %v", given.ID, err)
+			}
+			if want := (ReplayedGiveUp{ID: given.ID, Consumer: consumer, StreamSeq: 7, Outcome: row.want}); len(answer.Replayed) != 1 || answer.Replayed[0] != want {
+				t.Fatalf("the replay with rank projects %v answered %+v, want %+v", row.ranked, answer, want)
+			}
+			applied := 0
+			if row.want == ReplayApplied {
+				applied = 1
+			}
+			if handled := handler.handled(); len(handled) != applied {
+				t.Errorf("the handler was handed %d facts, want %d", len(handled), applied)
+			}
+		})
+	}
+}
+
 // A replay that fails again answers failed with the new error, keeps that error on the record,
 // gives back its claim and leaves the record open, so it is counted among what remains: a handler
 // whose cause is not fixed yet, and a message that still does not decode.
@@ -352,7 +405,7 @@ func TestAReplayThatFailsKeepsTheRecordOpenWithItsNewError(t *testing.T) {
 		want  string
 	}{
 		{name: "the handling fails again", want: "CAPTURE-3 still fails", given: func(t *testing.T, pool *pgxpool.Pool) record.IntakeFailure {
-			return storedGiveUp(t, pool, dispatch, replayIssueSubject("CAPTURE-3"), replayIssueEnvelope(t, "CAPTURE-3"), 7, 21)
+			return storedGiveUp(t, pool, dispatch, replayIssueSubject("CAPTURE-3"), nil, replayIssueEnvelope(t, "CAPTURE-3"), 7, 21)
 		}},
 		{name: "the message still does not decode", want: "decode Envoy envelope", given: func(t *testing.T, pool *pgxpool.Pool) record.IntakeFailure {
 			return storedUndecodable(t, pool, dispatch, replayIssueSubject("CAPTURE-3"), []byte(`{`), 7, "an earlier decoder's error")
@@ -390,7 +443,7 @@ func TestABulkReplayAppliesAConsumersRecordsInStreamOrder(t *testing.T) {
 		ids := map[uint64]int64{}
 		for _, seq := range []uint64{50, 30, 10, 40, 20, 60} {
 			key := fmt.Sprintf("CAPTURE-%d", seq)
-			ids[seq] = storedGiveUp(t, pool, dispatch, replayIssueSubject(key), replayIssueEnvelope(t, key), seq, 21).ID
+			ids[seq] = storedGiveUp(t, pool, dispatch, replayIssueSubject(key), nil, replayIssueEnvelope(t, key), seq, 21).ID
 		}
 		handler := &keysHandler{fail: map[string]bool{"CAPTURE-30": true}}
 		answer, err := giveUpsOf(t, pool, replaySpec(t, &lockedBuffer{}), handler).Replay(ctx, record.IntakeSelector{Consumer: dispatch, ThroughSeq: 50}, "operator")
@@ -420,7 +473,7 @@ func TestABulkReplayAppliesAConsumersRecordsInStreamOrder(t *testing.T) {
 		pool := migratedPool(t)
 		for seq := uint64(1); seq <= replayBatch+1; seq++ {
 			key := fmt.Sprintf("CAPTURE-%d", seq)
-			storedGiveUp(t, pool, dispatch, replayIssueSubject(key), replayIssueEnvelope(t, key), seq, 21)
+			storedGiveUp(t, pool, dispatch, replayIssueSubject(key), nil, replayIssueEnvelope(t, key), seq, 21)
 		}
 		answer, err := giveUpsOf(t, pool, replaySpec(t, &lockedBuffer{}), &keysHandler{}).Replay(ctx, record.IntakeSelector{Consumer: dispatch, ThroughSeq: 1000}, "operator")
 		if err != nil {
@@ -444,8 +497,8 @@ func TestARecordAReplayClaimsIsNeitherReplayedAgainNorDiscarded(t *testing.T) {
 	ctx := context.Background()
 	pool := migratedPool(t)
 	dispatch := dispatchConsumerName("CAPTURE")
-	held := storedGiveUp(t, pool, dispatch, replayIssueSubject("CAPTURE-10"), replayIssueEnvelope(t, "CAPTURE-10"), 10, 21)
-	stale := storedGiveUp(t, pool, dispatch, replayIssueSubject("CAPTURE-20"), replayIssueEnvelope(t, "CAPTURE-20"), 20, 21)
+	held := storedGiveUp(t, pool, dispatch, replayIssueSubject("CAPTURE-10"), nil, replayIssueEnvelope(t, "CAPTURE-10"), 10, 21)
+	stale := storedGiveUp(t, pool, dispatch, replayIssueSubject("CAPTURE-20"), nil, replayIssueEnvelope(t, "CAPTURE-20"), 20, 21)
 	entered, release := make(chan struct{}), make(chan struct{})
 	handler := handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
 		if issue, _ := fact.(DispatchIssue); issue.Key == "CAPTURE-10" {
@@ -517,7 +570,7 @@ func TestADiscardNeedsAReasonAndClosesTheRecord(t *testing.T) {
 	pool := &beginCountingPool{Pool: raw}
 	handler := &keysHandler{}
 	giveUps := giveUpsOf(t, pool, replaySpec(t, &lockedBuffer{}), handler)
-	given := storedGiveUp(t, raw, dispatchConsumerName("CAPTURE"), replayIssueSubject("CAPTURE-3"), replayIssueEnvelope(t, "CAPTURE-3"), 7, 21)
+	given := storedGiveUp(t, raw, dispatchConsumerName("CAPTURE"), replayIssueSubject("CAPTURE-3"), nil, replayIssueEnvelope(t, "CAPTURE-3"), 7, 21)
 	selector := record.IntakeSelector{ID: given.ID}
 
 	for _, reason := range []string{"", " \n\t", strings.Repeat("é", discardReasonRunes+1)} {
@@ -564,9 +617,9 @@ func TestABulkDiscardClosesAConsumersOpenRecordsAtOrBelowASequence(t *testing.T)
 	ids := map[uint64]int64{}
 	for _, seq := range []uint64{20, 10, 30, 5} {
 		key := fmt.Sprintf("CAPTURE-%d", seq)
-		ids[seq] = storedGiveUp(t, pool, dispatch, replayIssueSubject(key), replayIssueEnvelope(t, key), seq, 21).ID
+		ids[seq] = storedGiveUp(t, pool, dispatch, replayIssueSubject(key), nil, replayIssueEnvelope(t, key), seq, 21).ID
 	}
-	other := storedGiveUp(t, pool, github, "notifications.github.sjawhar.legion.pr.42.review", capturedGitHubEnvelope(t, "review.json"), 15, 21)
+	other := storedGiveUp(t, pool, github, "notifications.github.sjawhar.legion.pr.42.review", nil, capturedGitHubEnvelope(t, "review.json"), 15, 21)
 	if _, err := giveUps.Discard(ctx, record.IntakeSelector{ID: ids[5]}, "operator", "the first discard"); err != nil {
 		t.Fatalf("discard give-up %d: %v", ids[5], err)
 	}
@@ -604,7 +657,7 @@ func TestADiscardedRecordCanBeReplayedAndKeepsItsDiscard(t *testing.T) {
 	ids := map[uint64]int64{}
 	for _, seq := range []uint64{10, 20, 30} {
 		key := fmt.Sprintf("CAPTURE-%d", seq)
-		ids[seq] = storedGiveUp(t, pool, dispatch, replayIssueSubject(key), replayIssueEnvelope(t, key), seq, 21).ID
+		ids[seq] = storedGiveUp(t, pool, dispatch, replayIssueSubject(key), nil, replayIssueEnvelope(t, key), seq, 21).ID
 	}
 	if closed, err := giveUps.Discard(ctx, record.IntakeSelector{Consumer: dispatch, ThroughSeq: 30}, "operator", "a wrong discard"); err != nil || len(closed) != 3 {
 		t.Fatalf("the discard closed %v (%v), want the three records", closed, err)
@@ -645,8 +698,8 @@ func TestAClosedRecordIsRefusedWithHowAndWhenItClosed(t *testing.T) {
 	pool := migratedPool(t)
 	dispatch := dispatchConsumerName("CAPTURE")
 	giveUps := giveUpsOf(t, pool, replaySpec(t, &lockedBuffer{}), &keysHandler{})
-	replayed := storedGiveUp(t, pool, dispatch, replayIssueSubject("CAPTURE-10"), replayIssueEnvelope(t, "CAPTURE-10"), 10, 21)
-	discarded := storedGiveUp(t, pool, dispatch, replayIssueSubject("CAPTURE-20"), replayIssueEnvelope(t, "CAPTURE-20"), 20, 21)
+	replayed := storedGiveUp(t, pool, dispatch, replayIssueSubject("CAPTURE-10"), nil, replayIssueEnvelope(t, "CAPTURE-10"), 10, 21)
+	discarded := storedGiveUp(t, pool, dispatch, replayIssueSubject("CAPTURE-20"), nil, replayIssueEnvelope(t, "CAPTURE-20"), 20, 21)
 	if answer, err := giveUps.Replay(ctx, record.IntakeSelector{ID: replayed.ID}, "operator"); err != nil || answer.Replayed[0].Outcome != ReplayApplied {
 		t.Fatalf("replay give-up %d answered %+v (%v), want it applied", replayed.ID, answer, err)
 	}

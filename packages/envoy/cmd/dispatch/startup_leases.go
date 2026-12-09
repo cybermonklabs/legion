@@ -219,8 +219,8 @@ func (startup *startupState) reserveLeases() {
 		slog.Error("dispatch delivery: reserve the lease pool for the intakes", "error", err)
 		os.Exit(1)
 	}
-	// The Legion state intake's three callers - its durable's consumer lease, its hold and the
-	// hold's renewal - whether or not this configuration starts it (legion.ReserveLeases).
+	// The Legion state intake's six callers: for each of its public and private durables, the
+	// consumer lease, hold and renewal, whether or not this configuration starts it.
 	if leases.legionIntake, err = legion.ReserveLeases(leaseCallers); err != nil {
 		slog.Error("dispatch: reserve the lease pool for the Legion state intake", "error", err)
 		os.Exit(1)

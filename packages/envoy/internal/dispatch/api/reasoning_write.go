@@ -151,13 +151,24 @@ func lockReasoningOwners(ctx context.Context, tx pgx.Tx, issue string, checks []
 // (lockReasoningOwners); an issue that does not exist is pgx.ErrNoRows. Under that lock it reads
 // each node's parent again and refuses one the store holds gone (refuseGoneParents), 409
 // NODE_GONE, and each far end the route found under the issue (refuseGoneFarEnds), 404
-// NOT_FOUND, before anything is written. Then it writes every node, the authors' among them, and
-// every tuple in one graphstore.Write, one batch of statements no Go read comes between: the nodes
-// in ascending (kind, id), the type rules of the pointer tuples read and decided by statements
-// queued between the node write and the append (graphstore's pointerRules, whose refusals are 400
-// INVALID_POINTER and 409 POINTER_ALREADY_ASSERTED, which end the transaction), and every node and
-// tuple at graphstore.NoEvent. No event is appended, because no write of these kinds sends a
-// delivery: a reader learns of one by reading it.
+// NOT_FOUND, before anything is written. Then it writes every node and every tuple in one batch
+// of statements no Go read comes between (store.RunWrite): first the nodes the request makes and
+// their tuples (graphstore.QueueWrite), the nodes in ascending (kind, id), the type rules of the
+// pointer tuples read and decided by statements queued between the node write and the append
+// (graphstore's pointerRules, whose refusals are 400 INVALID_POINTER and 409
+// POINTER_ALREADY_ASSERTED, which end the transaction); then the authors' nodes, each node's
+// authored_by and the authors' aliases, held for the request's actor as an ask's are
+// (graphstore.PlanAuthored, QueueNodes and QueueCaused). Every node and tuple is at
+// graphstore.NoEvent. Where that actor is a session, its node, its owner's where a credential
+// proved one, and those facts are written as the owner, as the comment path writes them
+// (graphstore.QueueAuthored): a session a request names in its body may be one its viewer does
+// not see - a shared-token request's, which no viewer but its own sees while a project is private
+// (access.SessionClause), or one a project its viewer does not see holds - so graph_nodes' policy
+// would refuse its node to its own request, and the write would answer as a missing object does.
+// An author's node is a restating write (graphstore.Node.Restates), which moves nothing of a node
+// already there, so a write as a session its viewer does not see changes no row that session
+// holds. No event is appended, because no write of these kinds sends a delivery: a reader learns
+// of one by reading it.
 //
 // That each far end a tuple names exists, is not gone and may be seen by the caller is the
 // route's to check before it calls this, through the read registry's loader for that end's kind,
@@ -176,7 +187,7 @@ func lockReasoningOwners(ctx context.Context, tx pgx.Tx, issue string, checks []
 // It answers the nodes the request wrote, in the order it named them, without their authors':
 // the nodes this write made, which are the ones a write made for a run names as changed by it
 // (graphstore.TupleChangedByRun). Each is marked changed (graphstore.Node's Changed) and no
-// author's node is, so graphstore.Write, on a context holding a run (store.WithRun), appends that
+// author's node is, so the write, on a context holding a run (store.WithRun), appends that
 // run's changed_by_run out of each of them alone.
 func writeReasoningNodes(ctx context.Context, tx pgx.Tx, write reasoningWrite) ([]graphstore.Node, error) {
 	written := make([]graphstore.Node, len(write.nodes))
@@ -209,17 +220,18 @@ func writeReasoningNodes(ctx context.Context, tx pgx.Tx, write reasoningWrite) (
 		return nil, err
 	}
 
-	nodes := make([]graphstore.Node, 0, len(written)+2)
 	var tuples []graphstore.Tuple
-	// One write writes a node once and states a fact once, so an author several nodes of the
-	// request name is made by the first of them, as are the alias facts of that author; each node
-	// still states its own authored_by.
+	// Who wrote the nodes is held apart, for the request's actor: each author's node, each node's
+	// authored_by and each author's aliases. One write writes a node once and states a fact once,
+	// so an author several nodes of the request name is made by the first of them, as are the alias
+	// facts of that author; each node still states its own authored_by.
+	var authorNodes []graphstore.Node
+	var authorFacts []graphstore.Tuple
 	authors := map[[2]string]struct{}{}
 	aliases := map[[5]string]struct{}{}
 	for index := range written {
 		node := &written[index]
 		node.Project = project
-		nodes = append(nodes, *node)
 		tuples = append(tuples, graphstore.Tuple{
 			FromKind: node.Kind, FromID: node.ID, Kind: graphstore.TuplePartOf,
 			ToKind: write.nodes[index].parentKind, ToID: write.nodes[index].parentID,
@@ -231,26 +243,26 @@ func writeReasoningNodes(ctx context.Context, tx pgx.Tx, write reasoningWrite) (
 			stated.At, stated.Who, stated.SourceEvent, stated.Asserted = write.at, node.MadeBy, graphstore.NoEvent, true
 			tuples = append(tuples, stated)
 		}
-		authorNodes, facts, named := graphstore.AuthorFacts(node.Kind, node.ID, node.MadeBy, write.at, graphstore.NoEvent)
+		writers, facts, named := graphstore.AuthorFacts(node.Kind, node.ID, node.MadeBy, write.at, graphstore.NoEvent)
 		if !named {
 			continue
 		}
-		for _, author := range authorNodes {
+		for _, author := range writers {
 			if _, made := authors[[2]string{author.Kind, author.ID}]; !made {
 				authors[[2]string{author.Kind, author.ID}] = struct{}{}
 				// The author's node is the person's or the session's, whose state and visibility
 				// no node of theirs owns.
 				author.Restates = true
-				nodes = append(nodes, author)
+				authorNodes = append(authorNodes, author)
 			}
 		}
 		// The first fact is this node's authored_by; the rest are the author's aliases.
-		tuples = append(tuples, facts[0])
+		authorFacts = append(authorFacts, facts[0])
 		for _, alias := range facts[1:] {
 			key := [5]string{alias.FromKind, alias.FromID, alias.Kind, alias.ToKind, alias.ToID}
 			if _, stated := aliases[key]; !stated {
 				aliases[key] = struct{}{}
-				tuples = append(tuples, alias)
+				authorFacts = append(authorFacts, alias)
 			}
 		}
 	}
@@ -259,7 +271,15 @@ func writeReasoningNodes(ctx context.Context, tx pgx.Tx, write reasoningWrite) (
 	// that lock - is a write under a gone node: 409 NODE_GONE, naming the node it is placed on as
 	// refuseGoneNode names a gone parent (goneEndError): a document by its ref_key, a block by its
 	// own address.
-	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		graphstore.QueueWrite(b, written, tuples)
+		if len(authorFacts) > 0 {
+			authored := graphstore.PlanAuthored(authorNodes, authorFacts, write.recorded)
+			graphstore.QueueNodes(b, authored)
+			graphstore.QueueCaused(b, authored, graphstore.NoEvent)
+		}
+		return nil
+	}); err != nil {
 		if noRow := (*graphstore.NoDocumentRowError)(nil); errors.As(err, &noRow) {
 			return nil, goneEndError(storedEnd{kind: noRow.ToKind, id: noRow.ToID})
 		}
@@ -367,11 +387,11 @@ const (
 )
 
 // reasoningPointer is one request's write of one pointer tuple out of a node that stands under
-// the issue issue names: a lens's has_kind or triggered_by, a requirement's constrained_by, a
-// risk's prevented_by, or the moved_to from a document the pre-mortem conversion retires to its
-// lens. action is pointerAppend, pointerRetract or pointerRetarget. pointer is the tuple the write
-// names, dated and signed by the write and at graphstore.NoEvent: the one it appends, the one it
-// retracts, or, for a retarget, the one the node holds now, which moves to toKind and toID.
+// the issue issue names: a lens's has_kind or triggered_by, a requirement's constrained_by, or a
+// risk's prevented_by. action is pointerAppend, pointerRetract or pointerRetarget. pointer is the
+// tuple the write names, dated and signed by the write and at graphstore.NoEvent: the one it
+// appends, the one it retracts, or, for a retarget, the one the node holds now, which moves to
+// toKind and toID.
 // farEnds are the far ends the route found under the issue, each named by the address the request
 // gave, which the write reads again under the issue's owner lock (refuseGoneFarEnds): the lens of a
 // triggered_by and the constraint of a constrained_by.
@@ -384,9 +404,9 @@ type reasoningPointer struct {
 }
 
 // writeReasoningPointer is the one write path of a pointer tuple a request appends, retracts or
-// retargets out of a lens, a risk or a requirement block, and of the moved_to the pre-mortem
-// conversion appends out of the document it retires (retireConvertedDocument), in the caller's
-// transaction. It takes the issue's owner lock first (lockIssueOwner), which a caller that asserts
+// retargets out of a lens, a risk or a requirement block, in the caller's transaction. The
+// pre-mortem conversion's moved_to is written with its destination lens by writeReasoningNodes.
+// It takes the issue's owner lock first (lockIssueOwner), which a caller that asserts
 // a prevented_by holds already (lockReasoningOwners), and reads the node the tuple goes out of
 // again under it: one a write took gone since the route found it is 409 NODE_GONE
 // (refuseGoneNode), as a gone parent is for writeReasoningNodes, and a far end of farEnds a write

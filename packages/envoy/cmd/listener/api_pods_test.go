@@ -444,7 +444,7 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 	t.Run("subscribe/ErrWriteConflict", func(t *testing.T) {
 		_, d := trailingListeners(t)
 		// A registration asks for the session's own consumer, so the pod serves session consumers.
-		d.consumers = setupSessionConsumers(t, d.client)
+		d.consumers = setupSessionConsumers(t, d.client, d.sessions)
 		raceSessionWrites(t, d.consumers, d.sessions)
 		busOutage(t, post(subscribeHandler(d, "test-machine", logger), "/v1/interests/subscribe",
 			`{"session_id":"ses_raced","topics":["notifications.team.example"],"dir":"/work","delivery":{"consumer":true,"epoch":"e"}}`),
@@ -506,7 +506,7 @@ func TestAHeartbeatAndARoleSetKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	// heartbeat asks for the session's own consumer, since the listener refuses a registration
 	// without delivery.consumer (deliveryReasonNotRequested) unless its client reads its relay
 	// subject unasked (readsUnaskedRelay), so they carry the session consumers too.
-	d := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)})
+	d := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client, sessions)})
 	const sessionID = "ses_newer_build"
 	bucket := func(name string) nats.KeyValue {
 		t.Helper()

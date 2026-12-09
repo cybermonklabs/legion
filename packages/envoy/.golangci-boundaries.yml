@@ -1117,6 +1117,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/envoy$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/eventmask$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/deliverymask$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
@@ -1289,6 +1291,8 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/events$
             - github.com/sjawhar/envoy/internal/dispatch/envoy$
             - github.com/sjawhar/envoy/internal/dispatch/outbox$
+            - github.com/sjawhar/envoy/internal/dispatch/eventmask$
+            - github.com/sjawhar/envoy/internal/dispatch/deliverymask$
             - github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - github.com/sjawhar/envoy/internal/dispatch/store$
             - github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
@@ -1429,6 +1433,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/envoy$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/eventmask$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/deliverymask$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
@@ -1609,6 +1615,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/envoy$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/eventmask$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/deliverymask$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
@@ -1652,6 +1660,8 @@ linters:
             - '**/packages/envoy/internal/dispatch/events/**.go'
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
+            - '**/packages/envoy/internal/dispatch/eventmask/**.go'
+            - '**/packages/envoy/internal/dispatch/deliverymask/**.go'
             - '**/packages/envoy/internal/dispatch/redeliver/**.go'
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
@@ -2113,6 +2123,8 @@ linters:
             - '**/packages/envoy/internal/dispatch/events/**.go'
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
+            - '**/packages/envoy/internal/dispatch/eventmask/**.go'
+            - '**/packages/envoy/internal/dispatch/deliverymask/**.go'
             - '**/packages/envoy/internal/dispatch/redeliver/**.go'
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
@@ -2256,6 +2268,8 @@ linters:
             - '**/packages/envoy/internal/dispatch/events/**.go'
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
+            - '**/packages/envoy/internal/dispatch/eventmask/**.go'
+            - '**/packages/envoy/internal/dispatch/deliverymask/**.go'
             - '**/packages/envoy/internal/dispatch/redeliver/**.go'
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
@@ -2367,6 +2381,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/githubtest$
             - pkg: github.com/sjawhar/envoy/internal/goroutinetest$
             - pkg: github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest$
+            - pkg: github.com/sjawhar/envoy/internal/keyordertest$
             - pkg: github.com/sjawhar/envoy/internal/kvchunk/kvchunktest$
             - pkg: github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest$
             - pkg: github.com/sjawhar/envoy/internal/logtest$
@@ -2491,6 +2506,9 @@ linters:
       # dispatch://INFRA-7349 moves every other bus import and raw handle onto the bus operations
       # Envoy publishes.
       - path: ^cmd/dispatch/boot_config_features\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^cmd/dispatch/startup_access\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^cmd/dispatch/startup_delivery\.go$ # bus: dispatch://INFRA-7349
@@ -2633,6 +2651,12 @@ linters:
         path: ^internal/dispatch/delivery/deliveryseed/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-deploys'
       - linters: [depguard]
+        path: ^internal/dispatch/deliverymask/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/access' is not allowed from list 'dispatch-module-order-platform'
+      - linters: [depguard]
+        path: ^internal/dispatch/deliverymask/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-platform'
+      - linters: [depguard]
         path: ^internal/dispatch/docs/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/asks' is not allowed from list 'dispatch-module-order-documents'
       - linters: [depguard]
@@ -2644,6 +2668,15 @@ linters:
       - linters: [depguard]
         path: ^internal/dispatch/embedqueue/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-search'
+      - linters: [depguard]
+        path: ^internal/dispatch/eventmask/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/delivery' is not allowed from list 'dispatch-module-order-platform'
+      - linters: [depguard]
+        path: ^internal/dispatch/eventmask/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-platform'
+      - linters: [depguard]
+        path: ^internal/dispatch/eventmask/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/prioritystore' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
         path: ^internal/dispatch/events/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-platform'
@@ -2709,6 +2742,9 @@ linters:
         text: ^import 'github\.com/sjawhar/envoy/internal/cipher/oauthwire' is not allowed from list 'dispatch-cipher-published-only'
       - linters: [depguard]
         path: ^internal/dispatch/outbox/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/access' is not allowed from list 'dispatch-module-order-platform'
+      - linters: [depguard]
+        path: ^internal/dispatch/outbox/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/graphstore' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
         path: ^internal/dispatch/outbox/[^/]+\.go$
@@ -2751,6 +2787,9 @@ linters:
         text: ^import 'github\.com/sjawhar/envoy/internal/ciphertoken' is not allowed from list 'dispatch-cipher-published-only'
       - linters: [depguard]
         path: ^internal/dispatch/routes/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/access' is not allowed from list 'dispatch-module-order-platform'
+      - linters: [depguard]
+        path: ^internal/dispatch/routes/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/agentstream' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
         path: ^internal/dispatch/routes/[^/]+\.go$
@@ -2781,6 +2820,9 @@ linters:
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/mergewindow' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
         path: ^internal/dispatch/routes/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-platform'
+      - linters: [depguard]
+        path: ^internal/dispatch/routes/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/refs' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
         path: ^internal/dispatch/routes/[^/]+\.go$
@@ -2803,6 +2845,9 @@ linters:
       - linters: [depguard]
         path: ^internal/dispatch/store/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/githubreads' is not allowed from list 'dispatch-module-order-platform'
+      - linters: [depguard]
+        path: ^internal/dispatch/store/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
         path: ^internal/dispatch/store/cmd/connections/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/testlimits' is not allowed from list 'dispatch-test-support-from-tests-only'

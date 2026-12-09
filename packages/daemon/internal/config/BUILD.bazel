@@ -71,6 +71,7 @@ go_test(
         "default_steps_test.go",
         "deployment_backends_test.go",
         "deployment_role_keys_test.go",
+        "envoy_daemon_token_file_test.go",
         "experiments_test.go",
         "files_test.go",
         "github_graphql_share_test.go",

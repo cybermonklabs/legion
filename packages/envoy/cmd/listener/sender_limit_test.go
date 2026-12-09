@@ -221,21 +221,17 @@ func TestSenderLimitSettings(t *testing.T) {
 		if err != nil {
 			t.Fatalf("refused: %v", err)
 		}
-		// The routes, their client's own timers and its bound on an acknowledgement, and the stores'
-		// client's own timers are held to the give-up (heldToTheGiveUp), so no publish of the burst
-		// ends at a bound on the machine's clock.
+		// The routes, client and stores wait to the give-up, not a machine-clock timeout.
 		client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		registry, sessions := heldSessionStores(t)
-		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, senderLimit: limit, clock: heldToTheGiveUp(t)}, 100)
+		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, senderLimit: limit, clock: heldToTheGiveUp(t), delivery: allPublicDelivery()}, 100)
 	})
 
 	t.Run("listenerDeps with a zero senderLimit accepts 100 messages from one sender in one second", func(t *testing.T) {
-		// The routes, their client's own timers and its bound on an acknowledgement, and the stores'
-		// client's own timers are held to the give-up (heldToTheGiveUp), so no publish of the burst
-		// ends at a bound on the machine's clock.
+		// The routes, client and stores wait to the give-up, not a machine-clock timeout.
 		client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		registry, sessions := heldSessionStores(t)
-		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, clock: heldToTheGiveUp(t)}, 100)
+		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, clock: heldToTheGiveUp(t), delivery: allPublicDelivery()}, 100)
 	})
 }
 
@@ -455,22 +451,20 @@ func (rig *senderLimitRig) requireCount(t *testing.T, sender string, has bool) {
 // interceptForwards has every role forward the rig's routes make go through intercept, handed the
 // forward's number among them, from 1, and the forward itself, which intercept makes or does not,
 // and answers in its place. It answers the count of the forwards the routes made so far.
-func (rig *senderLimitRig) interceptForwards(intercept func(n int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error)) *int {
-	return rig.interceptForwardWaits(func(n int, window time.Duration, forward func(time.Duration) (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
-		return intercept(n, func() (func() (bus.StoredAck, error), error) { return forward(window) })
+func (rig *senderLimitRig) interceptForwards(intercept func(n int, forward func() (func() (contracts.StoredAck, error), error)) (func() (contracts.StoredAck, error), error)) *int {
+	return rig.interceptForwardWaits(func(n int, window time.Duration, forward func(time.Duration) (func() (contracts.StoredAck, error), error)) (func() (contracts.StoredAck, error), error) {
+		return intercept(n, func() (func() (contracts.StoredAck, error), error) { return forward(window) })
 	})
 }
 
-// interceptForwardWaits is interceptForwards with the forward's wait for the stream's
-// acknowledgement in intercept's hands: it is handed the wait the route gave the forward
-// (forwardWindow), and makes the forward with whatever wait it passes.
-func (rig *senderLimitRig) interceptForwardWaits(intercept func(n int, window time.Duration, forward func(time.Duration) (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error)) *int {
+// interceptForwardWaits also lets intercept choose the stream acknowledgement wait.
+func (rig *senderLimitRig) interceptForwardWaits(intercept func(n int, window time.Duration, forward func(time.Duration) (func() (contracts.StoredAck, error), error)) (func() (contracts.StoredAck, error), error)) *int {
 	forwards := 0
 	delivery := *rig.deps.delivery
 	forwardRole := delivery.forwardRole
-	delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (contracts.StoredAck, error), error) {
 		forwards++
-		return intercept(forwards, timeout, func(wait time.Duration) (func() (bus.StoredAck, error), error) {
+		return intercept(forwards, timeout, func(wait time.Duration) (func() (contracts.StoredAck, error), error) {
 			return forwardRole(subject, item, msgID, wait)
 		})
 	}
@@ -491,7 +485,7 @@ const frozenForwardWait = 50 * time.Millisecond
 // wait answers natsgo.ErrTimeout, as the wait for an acknowledgement that never arrives ends.
 // Every later forward goes out as it would. It answers the count of the forwards made so far.
 func (rig *senderLimitRig) loseFirstForwardAck(then func()) *int {
-	return rig.interceptForwards(func(n int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
+	return rig.interceptForwards(func(n int, forward func() (func() (contracts.StoredAck, error), error)) (func() (contracts.StoredAck, error), error) {
 		if n > 1 {
 			return forward()
 		}
@@ -504,7 +498,7 @@ func (rig *senderLimitRig) loseFirstForwardAck(then func()) *int {
 			return nil, err
 		}
 		then()
-		return func() (bus.StoredAck, error) { return bus.StoredAck{}, natsgo.ErrTimeout }, nil
+		return func() (contracts.StoredAck, error) { return contracts.StoredAck{}, natsgo.ErrTimeout }, nil
 	})
 }
 
@@ -1137,11 +1131,11 @@ func TestSenderLimitCost(t *testing.T) {
 		t.Cleanup(func() { rig.deps.delivery = original })
 		delivery := *original
 		sends := 0
-		delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
+		delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (contracts.StoredAck, error) {
 			sends++
 			ack, err := original.keepPublish(ctx, subject, item, msgID)
 			if sends == 1 && err == nil {
-				return bus.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrUnacknowledged,
+				return contracts.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrUnacknowledged,
 					fmt.Errorf("%w: nats: duplicate message id is in process", bus.ErrDuplicateInProcess))
 			}
 			return ack, err
@@ -1423,7 +1417,7 @@ func TestSenderLimitCost(t *testing.T) {
 			default:
 			}
 		})
-		frozen.interceptForwardWaits(func(n int, window time.Duration, forward func(time.Duration) (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
+		frozen.interceptForwardWaits(func(n int, window time.Duration, forward func(time.Duration) (func() (contracts.StoredAck, error), error)) (func() (contracts.StoredAck, error), error) {
 			if n > 1 {
 				return forward(window)
 			}
@@ -1506,7 +1500,7 @@ func TestSenderLimitCost(t *testing.T) {
 		idempotencyKey := uuid.NewString()
 		earlier := listenerTestEnvelope(contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+idempotencyKey)
 		earlier.SourceSession = sender
-		if _, err := keepRoleMessage(*released.deps.delivery, role, earlier); err != nil {
+		if _, err := keepRoleMessage(*released.deps.delivery, role, "", earlier); err != nil {
 			t.Fatalf("keep the earlier attempt; the listener log says why:\n%s", released.harness.logs.String())
 		}
 		claimRoleFor(t, released.deps.registry, released.deps.sessions, holder, role, nil)

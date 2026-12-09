@@ -191,6 +191,8 @@ packages/envoy:
       - internal/dispatch/cipher
       - internal/dispatch/testlimits
       - internal/dispatch/model
+      - internal/dispatch/deliverymask
+      - internal/dispatch/eventmask
       - internal/dispatch/accesslog
       - internal/dispatch/accesslog/accesslogtest
       - internal/dispatch/searchorigin
@@ -308,6 +310,7 @@ packages/envoy:
       - internal/kvchunk/kvchunktest
       - internal/logtest
       - internal/ordertest
+      - internal/keyordertest
       - internal/pgmigrate/cmd/edited-migrations
       - internal/redirects
       - internal/smoke/systemroots
@@ -348,6 +351,7 @@ packages/envoy:
       - internal/dispatch/legion/legionbench
       - internal/dispatch/legion/legionbench/cmd
       - modelreplay
+      - privatebucket
   # Original envoy race partition, retained for validation of the native plain partition.
   envoy-go-race:
     # The listener, in two legs, a group of its tests each (modelled 442 s a group):

@@ -65,7 +65,7 @@ func causeOf(column string) string {
 // statements as one batch of their own (QueueWrite), built for ctx, so a write on a context that
 // carries a run of the command bar (store.WithRun) is made for that run. It is for a writer with
 // no write phase to queue them on: a backfill, a seed, a delivery's settle, a request's write of
-// the reasoning nodes.
+// a reasoning node's pointer or state (api's writeReasoningPointer, WriteState).
 func Write(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error {
 	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		QueueWrite(b, nodes, tuples)
@@ -196,6 +196,9 @@ type Uncaused struct {
 	// Tuples are the facts the write states, each appended under the event by Caused, the base
 	// attributes its node write stated among them, which stand after the first baseAt of these.
 	Tuples []UncausedTuple
+	// Unheld, where it is set, is the links the write retracts without reading them (UnheldLinks),
+	// which QueueCaused states under the event after Tuples.
+	Unheld *UnheldLinks
 	// changes are the nodes PlanChangedForRun names changed by the run, each dated and signed as
 	// its change was made, for which QueueCaused appends a changed_by_run under the event.
 	changes []runChange
@@ -210,6 +213,21 @@ type Uncaused struct {
 	sentinel bool
 	// appended, where Counting set it, counts the tuples the append appends (queueAppend).
 	appended *int64
+	// actor says every node of the write is the node of the party the write is made in the name
+	// of (InNameOfActor), which QueueCaused states and moves as the owner whether or not a fact of
+	// the write names it (actorNodes).
+	actor bool
+}
+
+// InNameOfActor answers write, a node write of the party a write is made in the name of and of
+// nothing else, with every node of it held as that party's: QueueCaused moves each onto the cause
+// and states its base attributes as the owner (UncausedTuple.ToActor, actorNodes), as it does a
+// node a ToActor fact names. It is for the follow of an ask by its write's own session
+// (asks.followsAsActor), whose node the follow holds whether or not it states the followed_by that
+// would name it: an ask a process of the release before created has no node to name it from.
+func InNameOfActor(write Uncaused) Uncaused {
+	write.actor = true
+	return write
 }
 
 // Counting answers write with its append counting into appended the tuples it appends once
@@ -221,15 +239,101 @@ func Counting(write Uncaused, appended *int64) Uncaused {
 	return write
 }
 
+// UnheldLinks is a retraction a write states without reading what it retracts: every relation the
+// store asserts now (CurrentTupleRead) out of each node FromKind and FromIDs name, of a kind Kinds
+// names where Kinds is not nil, and of a kind none of Except names, that Kept does not hold, each
+// dated At and stated by Who under the write's cause. QueueCaused queues it as one statement, as
+// the owner (store.QueueAsOwner), that reads those relations itself and answers no row: the
+// writer's own side of the store may hold a link whose far end the writer does not see, which the
+// request role's read of that side would leave out, and which nothing of the request may read
+// back. It is for a document's block index whose statement in the store is stale: the links
+// another release's version dropped, of the kinds a version's pairs write
+// (refs.BlockIndexing). Except is written into the statement's text as quoted literals, so the
+// planner can prove the partial predicate of the index the read walks, and Kinds is bound as one
+// text[] parameter, which proves nothing of it; Kept is read by each one's FromID, Kind, ToKind
+// and ToID, and FromIDs in their order, which the retractions follow, each node's in kind and
+// far-end order.
+type UnheldLinks struct {
+	FromKind string
+	FromIDs  []string
+	Kinds    []string
+	Except   []string
+	Kept     []Tuple
+	At       time.Time
+	Who      model.Actor
+}
+
 // UncausedTuple is one fact an Uncaused write holds for its cause. LegacyFromCause marks a fact
 // whose projection row takes the cause's own id as its source_seq: a block_refs row the block
 // index inserts outside a first indexing is written with none, and refs.QueueStamp or docs'
 // stampVersionEvent fills it with that event in the same transaction, so the tuple's
 // legacy_source_seq is that event's id, which the writer cannot read back once the tuple is
 // appended. A fact no row dates that way keeps the legacy_source_seq its writer gave it.
+//
+// Cited marks a fact whose far end is a target the writer's own text names, a block's mention or
+// pointer, asserted or retracted: a node the writer may not see or no row may hold, which
+// graph_tuples' policy refuses to the request role. QueueCaused appends the cited facts of a write
+// as the owner, in a statement of their own (store.QueueAsOwner), as refs.Replacement.Queue writes
+// the source's references, and the write's other facts under the request role.
+//
+// ToActor marks a fact to the party the write is made in the name of, asserted or retracted: the
+// session author of what the write makes, the authored_by to it and the alias_of a credential
+// proved of it (AuthorFacts, which PlanAuthored marks), the person who answered an ask,
+// answered_by and decided_by (asks.Settle), and the session that follows an ask in a write of its
+// own, its followed_by (asks.PlannedFollow, asks.Follow). Such a party need not be one the writer
+// sees: a session that a shared-token request names in its body is seen by no viewer but its own
+// while a project is private (access.SessionClause), and the approval carry answers an open approval
+// request in its approver's name, inside the request of whoever uploads the approved text again.
+// So graph_tuples' policy may refuse its facts to the request role, and graph_nodes' its node.
+// QueueCaused appends these facts as the owner, in the statements the cited ones go in, and the
+// write's node of each such far end (actorNodes) is written as the owner by QueueNodes and stated
+// and moved onto its cause as the owner by QueueCaused; the write's other facts and nodes stay
+// under the request role. The far end is the actor the request's route accepted, or the person of
+// the answer the settle writes, and never anything else the caller sent.
+//
+// A batch built for a viewer that reads every row (store.WriteBatch's ReadsEveryRow) parts none of
+// these facts and nodes from the rest. Every policy passes every row to the request role there,
+// and Send sends no switch of an owner section, so a part of their own would run as the rest runs
+// and cost only more statements: QueueNodes writes the party's node in the write's one node write,
+// and QueueCaused appends the cited facts and the facts to the party, with that node's base
+// attributes and its move, in the write's own append.
 type UncausedTuple struct {
 	Tuple
 	LegacyFromCause bool
+	Cited           bool
+	ToActor         bool
+}
+
+// ownedTuple is whether QueueCaused appends tuple as the owner on a batch that parts the write
+// (actorNodes): a cited fact, or one to the party the write is made in the name of.
+func ownedTuple(tuple UncausedTuple) bool { return tuple.Cited || tuple.ToActor }
+
+// actorNodes parts the nodes of write between the request role and the owner: actors are each
+// node a ToActor fact of the write names as its far end, the node of the party the write is made
+// in the name of (UncausedTuple.ToActor), or every node of a write held in that party's name
+// (InNameOfActor), and nodes the rest, each in the order write holds them. A write holding no such
+// fact answers its nodes whole and no actor, and so does every write on a batch built for a viewer
+// that reads every row (store.WriteBatch's ReadsEveryRow), where no policy filters such a node.
+func actorNodes(b *store.WriteBatch, write Uncaused) (nodes, actors []Node) {
+	if b.ReadsEveryRow() {
+		return write.Nodes, nil
+	}
+	if write.actor {
+		return nil, write.Nodes
+	}
+	if !slices.ContainsFunc(write.Tuples, func(tuple UncausedTuple) bool { return tuple.ToActor }) {
+		return write.Nodes, nil
+	}
+	for _, node := range write.Nodes {
+		if slices.ContainsFunc(write.Tuples, func(tuple UncausedTuple) bool {
+			return tuple.ToActor && tuple.ToKind == node.Kind && tuple.ToID == node.ID
+		}) {
+			actors = append(actors, node)
+		} else {
+			nodes = append(nodes, node)
+		}
+	}
+	return nodes, actors
 }
 
 // PlanUncaused is a write whose nodes are written before the event that causes it exists, held
@@ -266,7 +370,14 @@ func PlanUncaused(nodes []Node, stated []Tuple) Uncaused {
 
 // QueueNodes queues the node write of write (PlanUncaused) on b: every node now, at the sentinel,
 // each it makes or moves left marked for the append QueueCaused queues. It appends nothing. The
-// nodes, and the tuples read for a base attribute the writer states itself, are read when the
+// node of the party the write is made in the name of (UncausedTuple.ToActor, actorNodes) is
+// written as the owner (store.QueueAsOwner), by a node write of its own after the rest under the
+// same mark, each taking its rows in ascending (kind, id): such a node is a person's or a
+// session's, and the one other node a writer holding such a fact writes beside it is an ask's
+// (AskFacts), which sorts before both, so the two writes take their rows in the order one would.
+// On a batch built for a viewer that reads every row (store.WriteBatch's ReadsEveryRow), that node
+// is written in the one node write of the rest (actorNodes), which takes its rows in that order.
+// The nodes, and the tuples read for a base attribute the writer states itself, are read when the
 // write phase sends the statements, so the writer does not change them after this call, and a
 // node that cannot be encoded fails Send rather than this call, which answers nothing
 // (QueueWrite). A node or a held tuple at a state or a visibility that attribute does not take,
@@ -281,9 +392,14 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 		queueRefusal(b, err)
 		return
 	}
-	queueNodes(b, write.Nodes, write.mark, len(write.Tuples), func(index int) Tuple {
-		return write.Tuples[index].Tuple
-	})
+	tuple := func(index int) Tuple { return write.Tuples[index].Tuple }
+	nodes, actors := actorNodes(b, write)
+	queueNodes(b, nodes, write.mark, len(write.Tuples), tuple)
+	if len(actors) > 0 {
+		store.QueueAsOwner(b, func(b *store.WriteBatch) {
+			queueNodes(b, actors, write.mark, len(write.Tuples), tuple)
+		})
+	}
 }
 
 // heldTuplesRead is whether the check of a write held for its cause, or the run its batch is made
@@ -330,6 +446,24 @@ func Caused(ctx context.Context, tx pgx.Tx, write Uncaused, event int64) error {
 // tuple a block. The writer does not change write after this call, and a tuple that cannot be
 // encoded fails Send rather than this call, which answers nothing (QueueWrite).
 //
+// The cited tuples of a write (UncausedTuple.Cited), its facts to the party it is made in the name
+// of (UncausedTuple.ToActor) with the base attributes and the move of that party's node, and its
+// unheld links (Uncaused.Unheld) are appended as the owner, inside the write phase's transaction
+// (store.QueueAsOwner), in statements of their own after the write's other facts, which are
+// appended under the request role as before, so the policies of graph_tuples and graph_nodes still
+// judge them: a cited tuple's far end is a target the caller's text names, and an actor's the
+// party the write is made in the name of, either of which the caller may not see or no row may
+// hold. The rows are those one statement would write; the owner's take their places in the log
+// after the write's other facts rather than among its relations, and no reader orders a fact of
+// one key by a fact of another. No statement returns a row but the count Counting reads.
+//
+// On a batch built for a viewer that reads every row (store.WriteBatch's ReadsEveryRow), the cited
+// tuples, the facts to that party and the base attributes and the move of that party's node go in
+// the statements of the write's other facts instead (UncausedTuple), and only the unheld links
+// keep a statement of their own (store.QueueAsOwner). That choice is the batch's, as the run is:
+// the move reads each node by the mark its node write left, so a node that QueueNodes wrote on
+// another batch of the same transaction, parted or not, is moved all the same.
+//
 // A held tuple that states a node's state or visibility at a value that attribute does not take
 // is refused (checkHeldValues) as the write is queued, which queues the refusal alone
 // (queueRefusal): a writer appends facts of its own to what PlanUncaused answered (refs'
@@ -355,6 +489,11 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 		return
 	}
 	legacy := event
+	var owned func(index int) bool
+	if !b.ReadsEveryRow() && slices.ContainsFunc(write.Tuples, ownedTuple) {
+		owned = func(index int) bool { return ownedTuple(write.Tuples[index]) }
+	}
+	nodes, actors := actorNodes(b, write)
 	stated := func(index int) Tuple {
 		held := write.Tuples[index]
 		tuple := held.Tuple
@@ -384,9 +523,10 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 	}
 	queueAppend(b, appending{
 		tuples: len(write.Tuples), tuple: stated,
-		nodes: write.Nodes, mark: write.mark, baseAt: write.baseAt,
+		nodes: nodes, actors: actors, mark: write.mark, baseAt: write.baseAt,
 		cause: &event, sentinel: write.sentinel, appended: write.appended,
 		run: b.Run(), changes: changes,
+		owned: owned, unheld: write.Unheld,
 	})
 }
 

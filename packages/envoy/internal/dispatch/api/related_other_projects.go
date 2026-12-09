@@ -46,6 +46,10 @@ import (
 // and name), the project of the row, the document the ask stands on (its slug, its name and
 // whether it is the issue's primary document, which the href reads), the ask's id, the ask's
 // typed block while that block is a node of the reference graph (askBlockNodeSQL), and its cosine score.
+//
+// It joins the ask on its window's item as a column (windowItemRow) and the ask's document by a
+// case, as search's ask arms do (searchKeywordLegs), so both keep their primary keys under row
+// security.
 var relatedOtherProjectsSQL = `with candidates as (
   select k.id, k.issue_key,
          case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) end as owner_artifact_id,
@@ -57,9 +61,10 @@ var relatedOtherProjectsSQL = `with candidates as (
          e.id as window_id,
          1 - (e.embedding <=> $1::vector) as r
     from embeddings e
-    join asks k on k.id = ` + windowItemUUID + `
+    ` + windowItemRow + `
+    join asks k on k.id = window_item.uuid
     left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+    left join artifacts a on a.id = ` + askDocumentID + `
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $3
      and k.kind = 'question' and ` + asks.NodeStateOf("k") + ` = '` + asks.StateAnswered + `'
      and btrim(coalesce(` + asks.NodeAnswerTextOf("k") + `, '')) <> ''

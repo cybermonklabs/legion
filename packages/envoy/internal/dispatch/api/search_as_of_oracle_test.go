@@ -798,8 +798,8 @@ func cutWalkOpener(kind string) string {
 	return "meaning_" + kind + "_candidates as (\n  with meaning_" + kind + "_walk as materialized ("
 }
 
-// cutWalkTest is the test of the window kind of the meaning arm of kind in its walk, as
-// searchAsOfWindows and cutMainWindows write it.
+// cutWalkTest is the test of the window kind of the meaning arm of kind in the frozen main walk
+// (cutMainWindows).
 func cutWalkTest(kind string) string {
 	return "x.kind = '" + searchMeaningArmKinds[kind] + "' and x.embedding is not null"
 }
@@ -1138,13 +1138,14 @@ func cutRoutedStatement(t *testing.T, routed, live explaintest.Statement, offset
 // scanned results at cut: the search handler's /query/broadened, which it leaves out of every
 // answer at a cut (server.search), and what served.searchAsksAtTheCut leaves out of the page's ask
 // hits (searchAskBlocksMovedStatement and asof.AsksWordingUnknownStatement, sent through the store
-// bound to cut as a routed request's context binds them), named by pastAnswer.WriteHeader
-// (asof.WriteHeaders). dispatchRequest sends no Dispatch-Trees header, so the routed page reads no
-// display trees.
+// bound to cut under alice's resolved viewer, as the routed request is), named by
+// pastAnswer.WriteHeader (asof.WriteHeaders). dispatchRequest sends no Dispatch-Trees header, so
+// the routed page reads no display trees.
 func cutExpectedAbsent(t *testing.T, served *server, cut asof.Cut, page model.SearchResponse) string {
 	t.Helper()
 	answer := &pastAnswer{ResponseWriter: httptest.NewRecorder(), route: cutSearchRoute, cut: cut, misnamed: misnamedAbsent}
-	ctx := context.WithValue(asof.WithCut(t.Context(), cut), pastAnswerKey{}, answer)
+	ctx := store.WithViewer(t.Context(), personViewer(t, served.deps.System, "alice"))
+	ctx = context.WithValue(asof.WithCut(ctx, cut), pastAnswerKey{}, answer)
 	leaveOut(ctx, "/query/broadened")
 	if len(page.Results) > 0 {
 		if err := served.searchAsksAtTheCut(ctx, page.Results, false); err != nil {
@@ -1887,7 +1888,7 @@ func cutControlReadsExtraScan(t *testing.T, database *store.Store, head explaint
 	label += " control of rule 6 with an extra scan of embeddings in each arm's walk"
 	planted := head
 	for _, kind := range searchIndexedKinds {
-		walk := cutWalkTest(kind)
+		walk := "from embeddings e\n               where e.kind = '" + searchMeaningArmKinds[kind] + "'"
 		if count := strings.Count(planted.SQL, walk); count != 1 {
 			t.Fatalf("%s: the head's statement holds %d of the %s arm's walk test %q, want 1: the control has nothing to plant on", label, count, kind, walk)
 		}
@@ -1925,7 +1926,7 @@ func cutControlReadsExtraScan(t *testing.T, database *store.Store, head explaint
 func cutControlReadsDoubledCheck(t *testing.T, database *store.Store, head explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
 	t.Helper()
 	label += " control of rule 6 with the comment arm's check made twice for each window"
-	visibility := searchAsOfVisibleItem("comment", windowItemUUID+"::text", searchMeaningSeenParam)
+	visibility := searchAsOfVisibleItem("comment", "e.item_text", searchMeaningSeenParam)
 	_, after, _ := strings.Cut(head.SQL, cutReadsCheckAnchor(visibility))
 	check, _, found := strings.Cut(after, " end as kept")
 	planted := head
@@ -1967,11 +1968,11 @@ func cutControlReadsVersion(t *testing.T, database *store.Store, head explaintes
 			visibility = searchAsOfVisibleItem(kind, "e.id", searchMeaningSeenParam)
 			probe = searchAsOfVersionAt(kind, "e.id", "n.body", cut.Literal())
 		case "document":
-			visibility = searchAsOfVisibleDocument(windowOwnerUUID, searchMeaningSeenParam)
-			probe = "(select v.number from public.artifact_versions v where v.artifact_id = " + windowOwnerUUID + " order by v.number desc limit 1) v"
+			visibility = searchAsOfVisibleDocument("e.item", searchMeaningSeenParam)
+			probe = "(select v.number from public.artifact_versions v where v.artifact_id = e.item order by v.number desc limit 1) v"
 		case "comment":
-			visibility = searchAsOfVisibleItem(kind, windowItemUUID+"::text", searchMeaningSeenParam)
-			probe = searchAsOfVersionAt(kind, windowItemUUID+"::text", "n.body", cut.Literal())
+			visibility = searchAsOfVisibleItem(kind, "e.item_text", searchMeaningSeenParam)
+			probe = searchAsOfVersionAt(kind, "e.item_text", "n.body", cut.Literal())
 		default:
 			t.Fatalf("%s: no version-read control for the %s arm", kindLabel(kind), kind)
 		}

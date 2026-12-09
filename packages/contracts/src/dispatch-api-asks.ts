@@ -387,6 +387,8 @@ export const WrittenAskEditEventPayloadSchema = z
     rewrite: z
       .strictObject({
         by: z.enum(TEXT_REWRITE_BY),
+        /** An Actor site, including its nested act: delivery readers reduce a session the reader
+         *  cannot see exactly as they reduce edited_by. */
         asked_by: ActorSchema,
         reason: z.string(),
         agent_answer: z.boolean().optional(),
@@ -446,6 +448,7 @@ export const AskRewriteEventPayloadSchema = z.object({
  * stays narrow.
  */
 const inboundAskEventPayloadFields = {
+  withheld: referenceChangesFields.withheld,
   id: askFields.id.optional(),
   opened_event_id: askFields.opened_event_id,
   kind: z.string().optional(),
@@ -560,6 +563,7 @@ export const AskEditedEventPayloadSchema = AskEditEventPayloadSchema;
 // question map document (askScopeFields). The removed event also reaches the removed session's
 // own topic directly.
 export const askFollowerEventPayloadFields = {
+  withheld: referenceChangesFields.withheld,
   ask_id: z.string(),
   session_id: z.string(),
   by: ActorSchema,

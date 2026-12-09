@@ -14,8 +14,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -101,7 +103,7 @@ func (s *server) resolveMentionTarget(
 	// whose requested id is kept on the attempt row, from a capability refusal. A read that
 	// did not answer gives no session id here, so it sets no pin; an existing attempt keeps
 	// the one it holds only through the coalesce(session_id, ...) update further down.
-	if sessionID != "" && !strings.HasPrefix(resolveError, noLiveSessionPrefix+" ") {
+	if sessionID != "" && !strings.HasPrefix(resolveError, deliverymask.NoLiveSessionPrefix+" ") {
 		item.SessionID = new(sessionID)
 	}
 	return item
@@ -125,7 +127,11 @@ type sendOutcome struct {
 // route is the delivery's route as its row names it (a mention's target, a message's target),
 // whose role, for a route to a role, the send is marked with (routeRole, dispatchenvoy.SendInput.Role).
 // connectedOnly asks the listener to refuse a stopped target rather than store the message for
-// it (pendingMessageDelivery.connectedOnly).
+// it (pendingMessageDelivery.connectedOnly). project is the project of the comment's or message's
+// issue or document, "" for one of neither: the send names it when it is closing or private
+// (privateProjectOf, dispatchenvoy.SendInput.Project), so the listener stores the message in that
+// project's private form, and names none for a public one. A read of that which fails is the
+// send's failure, and nothing is sent.
 //
 // Every failure comes with a nil envelope. The dashboard reads a failed attempt row that carries
 // an envelope id as one its session answered with an error (rowAnsweredWithError in
@@ -153,20 +159,33 @@ type sendOutcome struct {
 // session, still the one Dispatch resolved, is not who receives it. The attempt keeps naming that
 // session, and the role's holder answers it as any role-route attempt is answered
 // (lookUpRoleHolderReply).
+//
+// The frame is sent as its reader may read it (encodeFrame): another session it names that the
+// reader does not see is carried as a session id that does not exist. A read of that which fails
+// sends nothing and records why (frameUnreadFailure), which the next try reads again.
 func (s *server) sendResolvedDelivery(
 	ctx context.Context, target ResolvedMention, route, body, idempotencyKey string, urgency *string,
-	wanted contracts.ExpectsReply, frame []byte, connectedOnly bool,
+	wanted contracts.ExpectsReply, frame outboundFrame, connectedOnly bool, project string, limits deliverymask.Limits,
 ) sendOutcome {
 	if target.ResolveError != "" {
 		return sendOutcome{failure: target.ResolveError}
 	}
 	if target.SessionID == nil {
-		return sendOutcome{failure: noLiveSessionPrefix}
+		return sendOutcome{failure: deliverymask.NoLiveSessionPrefix}
+	}
+	role := routeRole(route)
+	encoded, err := s.encodeFrame(ctx, frame, role, *target.SessionID, limits)
+	if err != nil {
+		return sendOutcome{failure: frameUnreadFailure(*target.SessionID, err)}
+	}
+	private, err := s.privateProjectOf(ctx, project)
+	if err != nil {
+		return sendOutcome{failure: err.Error()}
 	}
 	input := listenerSendInput(
-		*target.SessionID, target.Delivery, body, idempotencyKey, urgency, wanted, frame, connectedOnly,
+		*target.SessionID, target.Delivery, body, idempotencyKey, urgency, wanted, encoded, connectedOnly,
 	)
-	input.Role = routeRole(route)
+	input.Role, input.Project = role, private
 	send, err := s.deps.Envoy.Send(ctx, input)
 	if errors.Is(err, dispatchenvoy.ErrReceiptTimeout) {
 		return sendOutcome{failure: receiptTimeoutText}
@@ -199,6 +218,28 @@ func routeRole(route string) string {
 		return ""
 	}
 	return parsed.ID
+}
+
+// privateProjectOf is project when it is closing or private (access.ClosedToDeveloperBoxesSQL),
+// and "" for a public project, for one no row holds and for no project at all: the project a send
+// of Dispatch's names to the listener (dispatchenvoy.SendInput.Project), and whose private form a
+// message Dispatch queues itself takes (queueForUnknownSession). It is read on the system store,
+// which meets no policy, at each send, so a send made once the project's closing state has begun
+// names it.
+func (s *server) privateProjectOf(ctx context.Context, project string) (string, error) {
+	if project == "" {
+		return "", nil
+	}
+	private, err := access.ProjectClosed(ctx, s.deps.System.Pool, project)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("read whether project %s is closing or private: %w", project, err)
+	case !private:
+		return "", nil
+	}
+	return project, nil
 }
 
 // listenerSendInput is the listener send of one delivery to sessionID in mode delivery, carrying
@@ -318,7 +359,7 @@ func openCommentDeliveryAttempt(
 // the comment and its mention, settles which attempt this call owns, and commits - all before
 // the listener is called at all, so no connection is held across the send.
 //
-// resume.attempt > 0 binds the call to that attempt, as deliverMessageResuming binds a message's:
+// resume.attempt > 0 binds the call to that attempt, as deliverMessageWith binds a message's:
 // it takes the attempt while it is pending and nobody else holds it, and otherwise sends nothing
 // and reports the attempt as it stands (settled) - another sender's, or its outcome - and never
 // opens an attempt, since beside a live sender that would be a second frame on the session's
@@ -556,20 +597,23 @@ func (s *server) completeCommentDelivery(
 			return commentDeliveryReceipt(comment, actor, answered)
 		},
 		// The session this attempt reached, in the transaction that records that it did and
-		// under the receipt that records it (graphstore.QueueReached): an attempt the listener
-		// took, sent or queued (model.DeliveryTaken), is a delivery and its session is a node
-		// from this moment, a pending or failed one reached nobody and writes nothing. A row
-		// whose resolution named no session carries a null, which records nothing either.
-		// The rest of what the delivery states - its delivered_to tuple, the session's page
-		// and that page's part_of - is the publisher's, recorded under the receipt this
-		// settle appends (outbox.deliveredGraph), so it is stated whether the attempt
-		// settles before its comment's event is published or after.
-		func(b *store.WriteBatch, settled model.CommentDelivery) error {
-			session := ""
-			if settled.SessionID != nil {
-				session = *settled.SessionID
+		// under the receipt that records it (appendSettleReceipt, graphstore.QueueReached):
+		// graphstore.ReachedSession says which; an attempt that reached none returns nil so
+		// appendSettleReceipt appends the receipt alone. The rest of what the delivery states -
+		// its delivered_to tuple, the session's page and that page's part_of - is the publisher's,
+		// recorded under the receipt this settle appends (outbox.deliveredGraph), so it is stated
+		// whether the attempt settles before its comment's event is published or after.
+		func(settled model.CommentDelivery) func(b *store.WriteBatch, cause int64) error {
+			if settled.SessionID == nil {
+				return nil
 			}
-			return graphstore.QueueReached(b, settled.State, session, actor, settled.CreatedAt, graphstore.LatestEvent)
+			session := graphstore.ReachedSession(settled.State, *settled.SessionID)
+			if session == "" {
+				return nil
+			}
+			return func(b *store.WriteBatch, cause int64) error {
+				return graphstore.QueueReached(b, settled.State, session, actor, settled.CreatedAt, cause)
+			}
 		},
 	)
 }
@@ -739,28 +783,30 @@ func (s *server) recordCommentDeliveryResolution(
 // which.
 func (s *server) holdCommentDeliveryClaim(
 	ctx context.Context, comment model.Comment, target string, claim attemptClaim,
-) (attemptClaim, bool, error) {
+) (attemptClaim, deliverymask.Limits, bool, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
-		return claim, false, err
+		return claim, deliverymask.Limits{}, false, err
 	}
 	defer tx.Rollback(ctx)
 	renewed := claim
+	var limits deliverymask.Limits
 	err = tx.QueryRow(ctx, `
 		update comment_deliveries set claimed_at = now()
+		from public.dispatch_delivery_frame_limits() limits
 		where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and claimed_at = $4
-		returning claimed_at
-	`, comment.ID, target, claim.attempt, claim.claimedAt).Scan(&renewed.claimedAt)
+		returning claimed_at, limits.any_private, limits.hides, limits.failure
+	`, comment.ID, target, claim.attempt, claim.claimedAt).Scan(&renewed.claimedAt, &limits.Private, &limits.Hides, &limits.Failure)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return claim, false, nil
+		return claim, deliverymask.Limits{}, false, nil
 	}
 	if err != nil {
-		return claim, false, err
+		return claim, deliverymask.Limits{}, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return claim, false, err
+		return claim, deliverymask.Limits{}, false, err
 	}
-	return renewed, true, nil
+	return renewed, limits, true, nil
 }
 
 // deliverResolvedCommentMention delivers one mention of a comment: it claims an attempt in one
@@ -849,17 +895,14 @@ func (s *server) deliverResolvedCommentMention(
 	// attempt while the resolution ran (queueDeletedPostSettlement moves claimed_at for exactly
 	// this), or another sender took it over. So nothing is sent, and the settle reads the row as it
 	// stands and appends whatever receipt that row still owes, as the message sender's settle does
-	// once its renew finds its claim gone (deliverMessageResuming). The send is held behind no
+	// once its renew finds its claim gone (deliverMessageWith). The send is held behind no
 	// event either: the attempt is no longer this sender's to send later, so its lane has nothing
 	// to wait for.
 	if !mine {
 		settled, err := s.completeCommentDelivery(ctx, stored, recorded, actor, held, sendOutcome{})
 		return settled, nil, err
 	}
-	frame, err := json.Marshal(struct {
-		Event    model.Event `json:"event"`
-		Delivery any         `json:"delivery"`
-	}{
+	frame := outboundFrame{
 		Event: mentionFrameEvent(created, stored),
 		Delivery: map[string]any{
 			"attempt":    claimed.attempt,
@@ -867,9 +910,6 @@ func (s *server) deliverResolvedCommentMention(
 			"comment_id": stored.ID,
 			"target":     target.Target,
 		},
-	})
-	if err != nil {
-		return model.CommentDelivery{}, nil, fmt.Errorf("encode comment mention delivery frame: %w", err)
 	}
 	// The key is the mention's: its target and the mode the comment recorded on it, never the
 	// mode of this attempt (model.CommentMentionIdempotencyKey), so a second frame of this
@@ -903,12 +943,24 @@ func (s *server) deliverResolvedCommentMention(
 		// commits meanwhile settles the attempt and moves its claim (queueDeletedPostSettlement),
 		// so the claim is checked again after the rule, and renewed, in one statement scoped to
 		// it: a claim no longer this sender's sends nothing.
-		if held, mine, claimErr = s.holdCommentDeliveryClaim(ctx, stored, target.Target, held); claimErr != nil || !mine {
+		var limits deliverymask.Limits
+		if held, limits, mine, claimErr = s.holdCommentDeliveryClaim(ctx, stored, target.Target, held); claimErr != nil || !mine {
 			return mentionClaimGoneFailure
+		}
+		if limits.Failure != "" {
+			outcome = sendOutcome{failure: frameUnreadFailure(deref(target.SessionID), errors.New(limits.Failure))}
+			return outcome.failure
+		}
+		// A session that does not see the comment's project is sent nothing (withheldFromDelivery):
+		// the attempt settles failed with why, which no later try outlasts. Every try is judged
+		// so, a role's holder a renewed resolution names among them.
+		if withheld := s.withheldFromDelivery(ctx, target, stored.IssueKey, stored.ArtifactID); withheld != "" {
+			outcome = sendOutcome{failure: withheld}
+			return outcome.failure
 		}
 		// A comment mention is never the live view's model and thinking switch, so it asks for no
 		// connected session: a stopped session the listener knows takes it when it runs again.
-		outcome = s.sendResolvedDelivery(ctx, target, target.Target, stored.Body, key, nil, wanted, frame, false)
+		outcome = s.sendResolvedDelivery(ctx, target, target.Target, stored.Body, key, nil, wanted, frame, false, created.Project, limits)
 		return outcome.failure
 	}
 	if decided && claimed.pending.SessionID == nil {
@@ -1394,7 +1446,11 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		// way is.
 		s.mentions.enqueue(context.WithoutCancel(r.Context()), held.send(created, actor, s.newTakeoverRetry(), s.mentions.sendClock().Now()))
 	}
-	WriteJSON(w, http.StatusCreated, attempt)
+	// A Retry of a mention of a session the caller does not see reads as one of a session id that
+	// does not exist (maskCommentDeliveryAnswer).
+	answer := model.Comment{Deliveries: []model.CommentDelivery{attempt}}
+	maskCommentDeliveryAnswer(r.Context(), s.maskPool(), &answer)
+	WriteJSON(w, http.StatusCreated, answer.Deliveries[0])
 }
 
 // commentReplyInput is the body of POST /api/v1/comments/{id}/reply and of POST
@@ -1900,6 +1956,15 @@ type answeredDelivery struct {
 // the author's person node and their session node in one statement in ascending (kind, id). The
 // session recorded here is that same session, so taking it first would be the pair in the other
 // order, which is the cycle R17's node order exists to keep out.
+//
+// Both are written as the owner, in one section of the batch (store.QueueAsOwner): the session is
+// the one the stored attempt names, never one the caller's body names, and it is an end of the
+// answer's own write, as the party a write is made in the name of is
+// (graphstore.UncausedTuple.ToActor). While a project is private a session that nothing ties to a
+// project is seen by no viewer but its own (access.SessionClause), and an answer under the shared
+// token runs under that token's viewer, so graph_nodes' policy refused the node and graph_tuples'
+// the delivered_to, whose far end it is, and the answer failed. The request reads nothing either
+// statement answers.
 func queueAnsweredDelivery(
 	b *store.WriteBatch, answered answeredDelivery, actor model.Actor, at time.Time, event int64,
 ) error {
@@ -1907,16 +1972,22 @@ func queueAnsweredDelivery(
 	if session == "" {
 		return nil
 	}
-	if err := graphstore.QueueSessionRecorded(b, session, actor, at, event); err != nil {
+	var err error
+	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		if err = graphstore.QueueSessionRecorded(b, session, actor, at, event); err != nil {
+			return
+		}
+		if answered.itemID == "" || model.DeliveryTaken(answered.was) || !graphstore.AddressFits(session) {
+			return
+		}
+		graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
+			FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.TupleDeliveredTo,
+			ToKind: graphstore.KindSession, ToID: session,
+			At: at, Who: actor, SourceEvent: event, Asserted: true,
+		}})
+	})
+	if err != nil {
 		return fmt.Errorf("record the session the answered attempt reached: %w", err)
 	}
-	if answered.itemID == "" || model.DeliveryTaken(answered.was) || !graphstore.AddressFits(session) {
-		return nil
-	}
-	graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
-		FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.TupleDeliveredTo,
-		ToKind: graphstore.KindSession, ToID: session,
-		At: at, Who: actor, SourceEvent: event, Asserted: true,
-	}})
 	return nil
 }

@@ -21,17 +21,18 @@ import (
 // who wrote no comment is no difference, and a session a body named, on the shared bearer or
 // beside a pod's workload, is on both sides.
 //
-// Each node is written as the reasoning write (api's writeReasoningNodes) writes it: the node, its
-// part_of, and the writer AuthorOf names of its made_by, that writer's node and facts through
-// graphstore.AuthorFacts in the same graphstore.Write, whatever the credential proved (spec v46
-// R12). alice writes a pre-mortem on a cookie; a session a broker-issued token proved carol's
-// writes a risk under it, which makes the session's node and carol's; dave's personal token writes
-// an author-only finding of it, made by the token itself; the shared bearer writes a constraint
-// whose made_by names the session its body named, which proves nobody and is its writer all the
-// same; and a pod writes a second constraint on a session its body names beside its workload. No
-// comment, delivery or ask names any of them, so before this census read the authors of these
-// kinds, each of the six author nodes was a node with no row. The census reads zero differences,
-// three people and three sessions on both sides.
+// Each node is written with the facts the reasoning write (api's writeReasoningNodes) states of
+// it: the node, its part_of, and the writer AuthorOf names of its made_by, that writer's node and
+// facts through graphstore.AuthorFacts, here in the same graphstore.Write, where the reasoning
+// write states them in a second write of its batch (graphstore.PlanAuthored), whatever the
+// credential proved (spec v46 R12). alice writes a pre-mortem on a cookie; a session a
+// broker-issued token proved carol's writes a risk under it, which makes the session's node and
+// carol's; dave's personal token writes an author-only finding of it, made by the token itself;
+// the shared bearer writes a constraint whose made_by names the session its body named, which
+// proves nobody and is its writer all the same; and a pod writes a second constraint on a session
+// its body names beside its workload. No comment, delivery or ask names any of them, so before
+// this census read the authors of these kinds, each of the six author nodes was a node with no
+// row. The census reads zero differences, three people and three sessions on both sides.
 func TestTheCensusHoldsEachReasoningNodesAuthorToANode(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)

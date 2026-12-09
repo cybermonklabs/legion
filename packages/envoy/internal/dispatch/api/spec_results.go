@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // specCheckResultInput is the body POST /api/v1/projects/{key}/results takes: what the job ran
@@ -278,5 +279,54 @@ func (s *server) readSpecCheckResults(ctx context.Context, project, commit, chec
 	if err != nil {
 		return specCheckResults{}, err
 	}
+	if err := s.readSpecCheckRunReadReasons(ctx, tx, project, reads); err != nil {
+		return specCheckResults{}, err
+	}
 	return specCheckResults{Results: results, RunReads: reads}, tx.Commit(ctx)
+}
+
+// readSpecCheckRunReadReasons rebuilds project-naming refusals from their code and rows admitted
+// by the viewer, including refusals recorded before this read. Only REPOSITORY_NOT_THE_PROJECTS
+// can name another project; the other codes describe GitHub's run, files, jobs or artifacts.
+// Its three causes (a different repository, no project default, or several defaults) are not
+// distinguished by the stored columns, so the reason states only why the run was not accepted
+// and which projects the viewer can currently read. It never parses or copies the stored reason.
+// An every-row viewer keeps the exact stored response; project-free reasons stay unchanged.
+func (s *server) readSpecCheckRunReadReasons(ctx context.Context, tx pgx.Tx, project string, reads []model.SpecCheckRunRead) error {
+	if len(reads) == 0 {
+		return nil
+	}
+	viewer, ok := store.ViewerFrom(ctx)
+	if !ok {
+		return store.ErrNoViewer
+	}
+	if viewer.ReadsEveryRow() {
+		return nil
+	}
+	var reasons map[string]string
+	for index := range reads {
+		read := &reads[index]
+		if read.Outcome != specresults.ReadRefused || read.ReasonCode != apicode.RepositoryNotTheProjects.V1Name() {
+			continue
+		}
+		reason, found := reasons[read.Repository]
+		if !found {
+			projects, err := specresults.DefaultRepositoryProjects(ctx, tx, s.deps.Renames, read.Repository)
+			if err != nil {
+				return err
+			}
+			listed := "none"
+			if len(projects) != 0 {
+				listed = strings.Join(projects, ", ")
+			}
+			reason = fmt.Sprintf("The run was not accepted as a run of the unique default repository of project %s. Projects visible to you whose default repository is %s: %s.",
+				project, read.Repository, listed)
+			if reasons == nil {
+				reasons = make(map[string]string)
+			}
+			reasons[read.Repository] = reason
+		}
+		read.Reason = reason
+	}
+	return nil
 }

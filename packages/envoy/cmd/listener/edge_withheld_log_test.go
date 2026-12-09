@@ -91,16 +91,17 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 		for _, tc := range withheldFrameCases(t) {
 			t.Run(tc.name, func(t *testing.T) {
 				logs, met := &cmdtest.LockedBuffer{}, metrics.New()
-				m := &sessionRelays{delivery: &sessionDelivery{}, logger: logging.NewWithWriter("test", logs),
+				m := &sessionRelays{delivery: allPublicSessionDelivery(), logger: logging.NewWithWriter("test", logs),
 					repositories: newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), []string{"PRIV"},
 						newEdgeWithheldCounter(met), logging.NewWithWriter("test", logs))}
-				m.delivery.admissions.admit(payloadSession, []string{"PRIV"})
+				m.delivery.admissions.admit(payloadSession, []string{"PRIV"}, "")
+				admission, admitted := m.admission(payloadSession)
 
-				if verdict := m.edgeWithholds(payloadSession, bus.SessionMessage{Subject: own, Data: control, SessionAcker: nakAcker{}}); verdict != framePasses() {
+				if verdict := m.edgeWithholds(payloadSession, admission, admitted, limitation{}, bus.SessionMessage{Subject: own, Data: control, SessionAcker: nakAcker{}}); verdict != framePasses() {
 					t.Fatalf("UNKNOWN: the control frame of the token's project = {action %d, reason %q}, want a pass", verdict.action, verdict.reason)
 				}
 				msg := bus.SessionMessage{Subject: own, Data: tc.data, SessionAcker: nakAcker{}}
-				verdict := m.edgeWithholds(payloadSession, msg)
+				verdict := m.edgeWithholds(payloadSession, admission, admitted, limitation{}, msg)
 				if verdict.action != frameDrop || verdict.reason != tc.reason {
 					t.Fatalf("UNKNOWN: edgeWithholds = {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, tc.reason)
 				}

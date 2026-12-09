@@ -8,10 +8,10 @@ package api
 // (cmd/dispatch/premortem_convert.go) is its other caller, and both answer the one report the
 // function answers.
 //
-// The function lives in this package because it writes through writeReasoningNodes and
-// writeReasoningPointer, the one write path of the reasoning kinds, and the route here calls it:
-// a package of its own would make the import cycle api -> premortem -> api, which Go refuses. The
-// command reaches it as cmd/dispatch reaches the rest of api.
+// The function lives in this package because it writes through writeReasoningNodes, the one write
+// path of the reasoning kinds, and the route here calls it. A separate package would make the
+// import cycle api -> premortem -> api, which Go refuses. The command reaches it as cmd/dispatch
+// reaches the rest of api.
 
 import (
 	"bytes"
@@ -24,7 +24,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -589,14 +588,14 @@ func premortemChecks(ctx context.Context, q refs.Queryer, who model.Actor, entri
 // and the second reads what the first wrote. It reads the document's newest version. A
 // document whose address carries a moved_to tuple already is converted: the call answers that
 // lens, AlreadyConverted, and writes nothing. Otherwise it parses the document (parsePremortem),
-// holds entries to it (checkPremortemMap), retires the document and moves its address to the lens
-// (retireConvertedDocument), and then writes, through writeReasoningNodes at graphstore.NoEvent,
-// one lens of kind pre-mortem under the issue's node, whose verdict is the document's verdict
-// followed by its two closing sections, and under it one risk for each risk of the document in
-// the order of their numbers, each with its heading, its early warning and its prevention and a
-// prevented_by tuple to each check its entry names. It answers the report and the events the
-// conversion appended - the document.retired of the retirement - which the caller publishes once
-// tx commits.
+// holds entries to it (checkPremortemMap), and retires the document (retireConvertedDocument).
+// Then it writes, through writeReasoningNodes at graphstore.NoEvent, one lens of kind pre-mortem
+// under the issue's node. Its verdict is the document's verdict followed by its two closing
+// sections. Under it, the write places one risk for each risk of the document in number order.
+// Each carries its heading, early warning and prevention, with a prevented_by to each check its
+// entry names. The same write moves the document's address to the lens, after writing the lens's
+// node, so graph_tuples' policy can see both ends. It answers the report and the retirement's
+// document.retired event, which the caller publishes once tx commits.
 //
 // The document is retired before the risks are written so that the store holds their
 // prevented_by tuples to the document as it will stand: nobody runs a retired document's checks,
@@ -701,8 +700,14 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	}
 
 	lens := refs.StoreRef(graphstore.KindLens, lensID)
+	// The node write creates the lens before it appends this incoming relation. The document
+	// retires first so the same write refuses prevented_by at any check of that document.
+	nodes[0].tuples = append(nodes[0].tuples, graphstore.Tuple{
+		FromKind: graphstore.KindArtifact, FromID: source.refKey, Kind: graphstore.TupleMovedTo,
+		ToKind: graphstore.KindLens, ToID: lensID, Changes: true,
+	})
 	convert := func(q pgx.Tx) (model.Event, error) {
-		retired, err := retireConvertedDocument(ctx, q, source, key, lensID, lens, at, recorded)
+		retired, err := retireConvertedDocument(ctx, q, source, lens, recorded)
 		if err != nil {
 			return model.Event{}, err
 		}
@@ -740,23 +745,11 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	return report, []model.Event{retired}, nil
 }
 
-// retireConvertedDocument retires source, the document of the issue key the conversion writes the
-// lens lensID, at lens, in the place of, as actor, at the transaction's own time at, before that
-// lens and its risks are written (ConvertPremortem). It appends the moved_to tuple from the
-// document's own address - the store's form of `dispatch://<KEY>/artifact/<slug>`, kind artifact
-// at its ref_key, as a tuple names a document (farEndOf) - to the lens, through
-// writeReasoningPointer at graphstore.NoEvent, so the readers of a move (graphstore.MovedTo: GET
-// /api/v1/references?to= and refs.Closure) answer the document's old address with the lens. Then
-// it retires the document through docs.RetireDocument, the one retire path, whose reason names the
-// lens, "converted into the pre-mortem lens <lens>", and answers the document.retired event that
-// retirement appended.
-func retireConvertedDocument(ctx context.Context, tx pgx.Tx, source premortemSource, key, lensID, lens string, at time.Time, actor model.Actor) (model.Event, error) {
-	if err := writeReasoningPointer(ctx, tx, reasoningPointer{issue: key, action: pointerAppend, pointer: graphstore.Tuple{
-		FromKind: graphstore.KindArtifact, FromID: source.refKey, Kind: graphstore.TupleMovedTo, ToKind: graphstore.KindLens, ToID: lensID,
-		At: at.UTC(), Who: actor, SourceEvent: graphstore.NoEvent, Asserted: true,
-	}}); err != nil {
-		return model.Event{}, err
-	}
+// retireConvertedDocument retires source before the conversion writes its lens and risks
+// (ConvertPremortem). It uses docs.RetireDocument, whose reason names the destination lens,
+// and answers the document.retired event. The node write then appends moved_to with the lens
+// present, so graph_tuples' policy can see both ends.
+func retireConvertedDocument(ctx context.Context, tx pgx.Tx, source premortemSource, lens string, actor model.Actor) (model.Event, error) {
 	retirement, err := docs.RetireDocument(ctx, tx, source.id, actor, "converted into the pre-mortem lens "+lens)
 	if err != nil {
 		return model.Event{}, fmt.Errorf("retire %s: %w", source.address, err)

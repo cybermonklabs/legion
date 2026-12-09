@@ -14,7 +14,9 @@
 // Boot and `legion config check` (daemon.CheckStart) read the other files the configuration names
 // too, including the owners' plan guidance (`plan_guidance`, Config.ReadPlanGuidance) and the
 // prompt files of hooks and of roles the deployment defines. The daemon reads instructions, the
-// plan guidance and role prompt files again at each launch, so an edit needs no restart.
+// plan guidance and role prompt files again at each launch, so an edit needs no restart, and
+// reads `envoy_daemon_token_file` at each clean stop of a role's session alone
+// (notify.HTTPPublisher.StopsAs).
 package config
 
 import (
@@ -201,6 +203,12 @@ type Config struct {
 	// EnvoyTokenFile is the Envoy bearer's file, "" when none; every pane receives the token as
 	// a 0600 file of its own.
 	EnvoyTokenFile string
+	// EnvoyDaemonTokenFile is the file holding a token of the daemon's own platform identity, which
+	// its clean stop of a role's session presents to the Envoy listener in EnvoyTokenFile's place
+	// (notify.HTTPPublisher.StopsAs), read afresh at each stop and never handed to a pod, "" when
+	// the file names none. The loader refuses it naming a file a pod receives
+	// (checkEnvoyDaemonTokenFile).
+	EnvoyDaemonTokenFile string
 	// NatsNkeySeedFile is the file holding the NATS nkey user seed every pane receives, and the
 	// daemon connects as when it has neither a service token (NatsDaemonServiceTokenFile, else
 	// NATS_DAEMON_SERVICE_TOKEN_FILE) nor a seed of its own, "" when the file names none
@@ -520,6 +528,8 @@ type fileConfig struct {
 	EnvoyURL             *string
 	NatsURLs             []string
 	EnvoyTokenFile       *string
+	// EnvoyDaemonTokenFile is `envoy_daemon_token_file`.
+	EnvoyDaemonTokenFile *string
 	NatsNkeySeedFile     *string
 	// NatsDaemonNkeySeedFile is `nats_daemon_nkey_seed_file`.
 	NatsDaemonNkeySeedFile *string
@@ -1686,6 +1696,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveStage3(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}
+	if err := checkEnvoyDaemonTokenFile(cfg); err != nil {
+		return Config{}, err
+	}
 	if err := resolveRoles(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}
@@ -2002,6 +2015,9 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	if file.EnvoyTokenFile != nil {
 		cfg.EnvoyTokenFile = underConfig(*file.EnvoyTokenFile, configDir)
 	}
+	if file.EnvoyDaemonTokenFile != nil {
+		cfg.EnvoyDaemonTokenFile = underConfig(*file.EnvoyDaemonTokenFile, configDir)
+	}
 	if file.NatsNkeySeedFile != nil {
 		cfg.NatsNkeySeedFile = underConfig(*file.NatsNkeySeedFile, configDir)
 	}
@@ -2010,6 +2026,55 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	}
 	if file.NatsDaemonServiceTokenFile != nil {
 		cfg.NatsDaemonServiceTokenFile = underConfig(*file.NatsDaemonServiceTokenFile, configDir)
+	}
+	return nil
+}
+
+// podSecret is a file of the configuration whose contents a launch carries: the key that names
+// it, the file, and what of a pod holds what it reads.
+type podSecret struct {
+	key, file, holder string
+}
+
+// podSecrets are the files of the configuration whose contents a launch carries: the launch
+// secrets (internal/daemon's launchSecrets), the NATS seed among them, which a pod reads from the
+// providers Secret's key of the same name (internal/daemon's providersSecrets); the Dispatch
+// bearer each launch is handed a copy of, and the shared one a launch into a pod built before
+// dispatch_token_broker gets; and each provider key read from a file, which every pane's Oh My Pi
+// receives in its environment.
+func podSecrets(cfg Config) []podSecret {
+	secrets := []podSecret{
+		{"envoy_token_file", cfg.EnvoyTokenFile, "every launch carries as ENVOY_TOKEN"},
+		{"nats_nkey_seed_file", cfg.NatsNkeySeedFile, "every launch carries as NATS_NKEY_SEED, a key of the providers Secret under runtime kubernetes"},
+		{cfg.PrivateNameRulesNamedBy, cfg.PrivateNameRulesFile, "every launch carries as its leak guard's rules"},
+		{"dispatch_token_file", cfg.DispatchTokenFile, "every launch carries a copy of"},
+		{"dispatch_token_transition_file", cfg.DispatchTokenTransitionFile, "a launch into a pod built before dispatch_token_broker carries"},
+	}
+	for i, key := range cfg.ProviderKeys {
+		secrets = append(secrets, podSecret{providerEntryNamed(key.Env, i+1), key.File, "every pane's Oh My Pi receives in its environment"})
+	}
+	return secrets
+}
+
+// checkEnvoyDaemonTokenFile refuses an envoy_daemon_token_file that names a file whose contents a
+// launch carries (podSecrets), naming both keys and never the path: the daemon's own token would
+// then reach every pod, and the listener removes, for that token, the registration of any session
+// of the daemon's projects. The paths are compared as the loader settled them, cleaned, so a link
+// or a second mount of one token is not seen here. It refuses the key too where the daemon presents
+// its own broker token to the listener (ListenerPresentsBrokerToken): every call presents that
+// token then, the clean stop included, so the file would never be read.
+func checkEnvoyDaemonTokenFile(cfg Config) error {
+	if cfg.EnvoyDaemonTokenFile == "" {
+		return nil
+	}
+	own := filepath.Clean(cfg.EnvoyDaemonTokenFile)
+	for _, secret := range podSecrets(cfg) {
+		if secret.file != "" && filepath.Clean(secret.file) == own {
+			return fmt.Errorf("envoy_daemon_token_file names the file %s names, whose contents %s; the daemon's own token reaches no pod, so give it a file of its own", secret.key, secret.holder)
+		}
+	}
+	if cfg.ListenerPresentsBrokerToken() {
+		return errors.New("envoy_daemon_token_file is set beside runtime.kubernetes.agent_secrets.exchange_audience with no envoy_token_file, under which the daemon presents its own broker token on every call to the Envoy listener, its clean stop of a role's session included, and never reads that file: leave envoy_daemon_token_file out, or set envoy_token_file")
 	}
 	return nil
 }

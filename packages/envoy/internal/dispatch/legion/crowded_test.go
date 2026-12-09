@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -464,7 +465,7 @@ func TestABootOfADroppedStorePastTheCapFindsTheSettingsDaemonAgain(t *testing.T)
 			release := make(chan struct{})
 			let := sync.OnceFunc(func() { close(release) })
 			t.Cleanup(let)
-			if !rig.intake.durable.Queue("INFRA", func(ctx context.Context) {
+			if !rig.intake.public.durable.Queue("INFRA", func(ctx context.Context) {
 				select {
 				case <-release:
 				case <-ctx.Done():
@@ -659,14 +660,15 @@ func TestEventsPastTheCapWhileTheFirstReadOfAProjectWithNoCursorIsRecordedAreApp
 	}
 }
 
-// heldTakeOver sets in's take-over hook so that the body of its first take-over is not run but
-// handed to the channel it answers, for the test to run where its schedule says, and the body of
-// any later take-over runs at once. A test calls it in startHeld's set, before that first take-over.
+// heldTakeOver sets in's take-over hook so that the body of its public durable's first take-over,
+// the durable of the test's projects, is not run but handed to the channel it answers, for the
+// test to run where its schedule says, and the body of any later take-over, and of each of the
+// private durable's, runs at once. A test calls it in startHeld's set, before that first take-over.
 func heldTakeOver(in *Intake) <-chan func() {
 	bodies := make(chan func(), 1)
 	var held atomic.Bool
-	in.takeOverHook = func(body func()) {
-		if held.CompareAndSwap(false, true) {
+	in.takeOverHook = func(on *formDurable, body func()) {
+		if on == in.public && held.CompareAndSwap(false, true) {
 			bodies <- body
 			return
 		}
@@ -877,8 +879,10 @@ func TestAReplacedConnectionKeepsTheCountsAndTheCallOfTheSubscriptionItBindsAgai
 	var calls *atomic.Int32
 	rig.startWith(func(in *Intake) {
 		calls = queuedCalls(in)
-		in.takeOverHook = func(body func()) {
-			takeOvers.Add(1)
+		in.takeOverHook = func(on *formDurable, body func()) {
+			if on == in.public {
+				takeOvers.Add(1)
+			}
 			body()
 		}
 	})
@@ -963,7 +967,7 @@ func takeOverAgain(t *testing.T, rig *intakeRig, move time.Duration) {
 	in, first := rig.intake, rig.subject
 	rig.stop()
 	rig.clock.advance(move)
-	rig.runIntake(in, rig.client)
+	rig.runIntake(in, [2]*bus.Client{rig.client, rig.privateClient})
 	testwait.Receive(t, "the same intake's second take-over to run its callback", rig.current.tookOver)
 	if info := rig.consumerInfo(); !info.PushBound || info.Config.DeliverSubject == first {
 		t.Fatalf("control: the durable after the same intake's second take-over is bound %t at %q, want it bound at a deliver subject other than its first, %q",
@@ -1007,8 +1011,8 @@ func TestATakeOverByTheSameIntakeStartsTheCountsOfItsNewSubscriptionAgain(t *tes
 	// stop, so the wait below could pass on those.
 	keyedThrough(t, rig, "QUIET")
 	rig.intake.mu.Lock()
-	counted, earlier := len(rig.intake.waiting.keyed), map[string]int{}
-	for msg := range rig.intake.waiting.keyed {
+	counted, earlier := len(rig.intake.public.waiting.keyed), map[string]int{}
+	for msg := range rig.intake.public.waiting.keyed {
 		if msg.Sub.Subject != rig.subject {
 			earlier[msg.Sub.Subject]++
 		}

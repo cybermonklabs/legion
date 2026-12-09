@@ -125,7 +125,7 @@ func TestAPersonPageAnswersOnlyWhereThePersonHoldsANodeTheReaderMaySee(t *testin
 	alicesPrivate := seedAuthorOnlyComment(t, database, issue.Key, model.Actor{Kind: "user", ID: "alice"}, "A remark alice keeps.")
 	carolsPrivate := seedAuthorOnlyComment(t, database, issue.Key, model.Actor{Kind: "user", ID: "carol"}, "A remark carol keeps.")
 	alicesLens := writeAuthorOnlyLens(t, database, issue.Key, model.Actor{Kind: "user", ID: "alice"}, "A verdict alice keeps.")
-	cookieRun, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "alice"}, "",
+	cookieRun, err := server.recordGoingRequest(store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: "alice"}, "",
 		"Which risk did alice's cookie ask about?\nA second line no title shows.")
 	if err != nil {
 		t.Fatalf("record the run alice's cookie asked: %v", err)
@@ -137,7 +137,7 @@ func TestAPersonPageAnswersOnlyWhereThePersonHoldsANodeTheReaderMaySee(t *testin
 	if err != nil || tokenActor.Owner == nil || *tokenActor.Owner != "alice" {
 		t.Fatalf("alice's personal token resolves as %+v (%v), want a credential alice owns", tokenActor, err)
 	}
-	tokenRun, err := server.recordGoingRequest(ctx, tokenActor, "", "Which risk did alice's token ask about?")
+	tokenRun, err := server.recordGoingRequest(store.WithSystemWork(ctx), tokenActor, "", "Which risk did alice's token ask about?")
 	if err != nil {
 		t.Fatalf("record the run alice's token asked: %v", err)
 	}

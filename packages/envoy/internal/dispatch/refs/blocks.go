@@ -673,13 +673,13 @@ type writtenBlock struct {
 // planLinks is the step of a pass that plans the links the version's blocks hold (the
 // indexing's pairs) against those index holds (planBlockRefs), adds what it states of them to
 // the pass's write, and answers the links the index holds once the indexing is written.
-// statement is the store's own statement of the document where that is stale (planBlockNodes),
-// and changed the blocks whose text this version changed (blockTexts).
+// statement is the blocks the store's own statement of the document holds where that is stale
+// (planBlockNodes), and changed the blocks whose text this version changed (blockTexts).
 func (b *BlockIndexing) planLinks(
 	ctx context.Context,
 	q Queryer,
 	index BlockIndex,
-	statement map[string][]heldLink,
+	statement []string,
 	changed map[string]struct{},
 	writer model.Actor,
 ) ([]indexedLink, error) {
@@ -693,12 +693,20 @@ func (b *BlockIndexing) planLinks(
 	}
 	b.stated.Tuples = append(b.stated.Tuples, links...)
 	// Where the store's statement is stale, the links another release's version dropped have
-	// no row left for the delete to drop, and the store still asserts them (unheldLinks). They
-	// move no count and no panel, and neither do the blocks goneSinceStated names: what a reader
-	// is shown of a block and its links is read through their rows (graph_edges answers a
-	// block's tuple only while its document_blocks or block_refs row stands), and that release
-	// deleted those rows, and moved what they showed, when it wrote its version.
-	b.stated.Tuples = append(b.stated.Tuples, unheldLinks(statement, b.refKey, b.pairs, links, b.versionAt, writer)...)
+	// no row left for the delete to drop, and the store still asserts them (unheldLinks), which
+	// the store retracts as the owner, reading them itself, of the kinds a version's pairs write
+	// alone (heldLinkKinds), read here first. They move no count and no panel, and neither do the
+	// blocks goneSinceStated names: what a reader is shown of a block and its links is read
+	// through their rows (graph_edges answers a block's tuple only while its document_blocks or
+	// block_refs row stands), and that release deleted those rows, and moved what they showed,
+	// when it wrote its version.
+	var linkKinds []string
+	if len(statement) > 0 {
+		if linkKinds, err = heldLinkKinds(ctx, q); err != nil {
+			return nil, err
+		}
+	}
+	b.stated.Unheld = unheldLinks(statement, linkKinds, b.refKey, b.pairs, links, b.versionAt, writer)
 	// A pair held by a block whose text this version moved is a link whose excerpt moved with
 	// it: the blocks the node step (planBlockNodes) stated nodes for, until KeepRespelled takes
 	// the blocks it keeps out of that set and sets these targets again (moveChangedBlockLinks).
@@ -1063,21 +1071,19 @@ const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_p
 // a vector of its current text for, model.BlockEmbeddingPending while one of them waits for its
 // vector. A block no window covers is in no entry of the map, which a reader of one block reads
 // as model.BlockNotEmbedded - a block the indexer puts in no window, and every block of an owner
-// whose windows are not written yet. The read names the window kinds as literals beside the
-// parameter, as every read and write of a window does (writeWindows), so the planner can prove
-// embeddings_window_owner's partial predicate and reach the owner's rows through that index.
+// whose windows are not written yet. The owner's windows are found by dispatch_owner_windows (plan
+// D6, form F2, migration 20261129182417), given the kind and the owner's address, which reads
+// embeddings_window_owner as the owner: split_part, which that index keys, is not leakproof, so
+// under row security no condition on it keeps the index. Its body names the window kinds as
+// literals beside the parameter, as every read and write of a window does (writeWindows), so the
+// planner proves the index's partial predicate; each window it answers is read by its key under
+// row security.
 //
 // It lives here, with the writes of the rows it reads, so the list of window kinds is held in
 // one place: this package's WindowKinds, migration 20261102233630's index predicate and the
 // column the two of them name.
 func BlockEmbeddingStates(ctx context.Context, q Queryer, kind, ownerKey string) (map[string]string, error) {
-	rows, err := q.Query(ctx, `
-		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
-		from embeddings e cross join unnest(e.covers) as covered(block_id)
-		where e.kind = $1 and e.kind in `+WindowKinds+`
-		  and split_part(e.id, '#', 1) = $2
-		group by covered.block_id
-	`, kind, ownerKey)
+	rows, err := q.Query(ctx, blockEmbeddingStatesStatement, kind, ownerKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the embedding state of the blocks of %s %s: %w", kind, ownerKey, err)
 	}
@@ -1099,6 +1105,15 @@ func BlockEmbeddingStates(ctx context.Context, q Queryer, kind, ownerKey string)
 	}
 	return states, nil
 }
+
+// blockEmbeddingStatesStatement is BlockEmbeddingStates' read, $1 the window kind and $2 the
+// owner's address: the windows dispatch_owner_windows answers, each read by its key under row
+// security.
+const blockEmbeddingStatesStatement = `
+		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
+		from embeddings e cross join unnest(e.covers) as covered(block_id)
+		where e.kind = $1 and e.id in (select found.id from public.dispatch_owner_windows($1, $2) found)
+		group by covered.block_id`
 
 // EmbeddedTextVersion is the version of the text Dispatch embeds for meaning search: an issue's
 // title and the head of its spec (issue_embedding_text), and the windows of blocks this file
@@ -1258,8 +1273,8 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 		),
 		dropped as (
 			delete from embeddings
-			where kind = $1 and kind in ` + WindowKinds + `
-			  and split_part(id, '#', 1) = $2 and id <> all($4::text[])
+			where kind = $1 and id in (select found.id from public.dispatch_owner_windows($1, $2) found)
+			  and id <> all($4::text[])
 		)
 		select embeddings_enqueue_window($1, $2 || '#' || w.suffix, w.text, w.covers)
 		from jsonb_to_recordset($3::jsonb) as w (suffix text, text text, covers text[])
@@ -1680,7 +1695,8 @@ func BlockLinks(ctx context.Context, q Queryer, who model.Actor, fromArtifact, t
 		cross join lateral (`+movedTarget(`r.to_id`)+`
 		) target
 		left join document_blocks t on t.node_id = target.node_id and t.artifact_id = $2::uuid
-		left join asks k on k.id = case when target.ask_id is not null then target.ask_id::uuid end and k.block_artifact_id = $2::uuid
+		left join lateral (select case when target.ask_id is not null then target.ask_id::uuid end as id offset 0) ask_address on true
+		left join asks k on k.id = ask_address.id and k.block_artifact_id = $2::uuid
 		where r.artifact_id = $1::uuid and r.to_kind = 'block'
 		  and (t.node_id is not null and `+blockRefListed("r", "t.node_id")+` or k.id is not null and r.kind = 'mentions')
 		order by r.created_at desc, r.from_node, coalesce(t.node_id, k.id::text)`, fromArtifact, toArtifact)

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -253,4 +254,88 @@ func TestAgentStreamHistoryFixtureFansOutAndResets(t *testing.T) {
 		t.Fatalf("reset fixture history: %d %s", reset.Code, reset.Body)
 	}
 	requireHistoryRefusal(t, get("probe"), apicode.AgentHistoryNoAnswer)
+}
+
+// A history page is the same raw transcript as the live agent view. These rows use its private
+// world and session ties, and exercise both mounts of the handler before any page may be sent.
+func TestAgentStreamHistoryKeepsTheSessionSightRule(t *testing.T) {
+	t.Parallel()
+	const page = "{\n \"v\":1,\"kind\":\"history\",\"session_id\":\"" + plannerSessionID +
+		"\",\"frames\":[{\"kind\":\"message\",\"text\":\"earlier turn\"}],\"earlier\":\"next cursor\"\n}"
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Run("a hidden session answers as no answer without being asked", func(t *testing.T) {
+				requested := map[string]int{}
+				source := &historyTestSource{Memory: agentstream.NewMemory(), history: func(_ context.Context, session, _ string) (agentstream.Frame, error) {
+					requested[session]++
+					if session == plannerSessionID {
+						return agentstream.Frame(page), nil
+					}
+					return nil, agentstream.ErrNoResponder
+				}}
+				w := newSocketWorld(t, socketWorldOptions{agentStream: source})
+				w.sessionActsIn(t, plannerSessionID, rlsHush)
+				// The content rule reads a session tied to nobody as no viewer's while a project is
+				// private, so alice, who sees HUSH, reads planner only through this tie; bob, not tied
+				// and not seeing HUSH, does not.
+				w.tieSession(t, plannerSessionID, rlsOwner)
+				w.sessionActsIn(t, reviewerSessionID, rlsOpen)
+				w.tieSession(t, reviewerSessionID, rlsMember)
+				target := version + agentHistoryPath + "?before=cursor"
+				noAnswer := w.as(t, rlsMember, http.MethodGet,
+					strings.Replace(target, plannerSessionID, reviewerSessionID, 1), nil)
+				requireHistoryRefusal(t, noAnswer, apicode.AgentHistoryNoAnswer)
+				if requested[reviewerSessionID] != 1 {
+					t.Fatalf("the visible session that gives no answer was asked %d times, want 1", requested[reviewerSessionID])
+				}
+				hidden := w.as(t, rlsMember, http.MethodGet, target, nil)
+				answeredAsMissing(t, "bob's history of a hidden session", hidden, noAnswer, plannerSessionID, reviewerSessionID)
+				if requested[plannerSessionID] != 0 {
+					t.Errorf("the hidden session received %d history requests, want none", requested[plannerSessionID])
+				}
+				requireHistoryPage(t, w.as(t, rlsOwner, http.MethodGet, target, nil), page)
+				if requested[plannerSessionID] != 1 {
+					t.Errorf("alice's history asked the session %d times, want 1", requested[plannerSessionID])
+				}
+			})
+			t.Run("a private tie commits while the session answers", func(t *testing.T) {
+				var w *socketWorld
+				requests := 0
+				source := &historyTestSource{Memory: agentstream.NewMemory(), history: func(context.Context, string, string) (agentstream.Frame, error) {
+					requests++
+					// History is in flight: commit the tie before returning the session's page.
+					w.sessionActsIn(t, plannerSessionID, rlsHush)
+					return agentstream.Frame(page), nil
+				}}
+				w = newSocketWorld(t, socketWorldOptions{agentStream: source})
+				w.sessionActsIn(t, plannerSessionID, rlsOpen)
+				w.tieSession(t, plannerSessionID, rlsMember)
+				target := version + agentHistoryPath + "?before=cursor"
+				noAnswer := w.as(t, rlsMember, http.MethodGet,
+					strings.Replace(target, plannerSessionID, reviewerSessionID, 1), nil)
+				requireHistoryRefusal(t, noAnswer, apicode.AgentHistoryNoAnswer)
+				if requests != 0 {
+					t.Fatal("a session with no known sight reached the history source")
+				}
+				response := w.as(t, rlsMember, http.MethodGet, target, nil)
+				if requests != 1 {
+					t.Fatalf("the initially visible session received %d history requests, want 1", requests)
+				}
+				answeredAsMissing(t, "bob's history after the private tie committed", response, noAnswer, plannerSessionID, reviewerSessionID)
+			})
+			t.Run("all public projects add no request statement", func(t *testing.T) {
+				recorder := &storetest.StatementRecorder{}
+				source := agentstream.NewMemory()
+				source.SetHistory(plannerSessionID, "cursor", agentstream.Frame(page))
+				w := newSocketWorld(t, socketWorldOptions{public: true, requestTracer: recorder, agentStream: source})
+				w.sessionActsIn(t, plannerSessionID, rlsOpen)
+				before := len(recorder.Statements())
+				response := w.as(t, rlsMember, http.MethodGet, version+agentHistoryPath+"?before=cursor", nil)
+				requireHistoryPage(t, response, page)
+				if statements := recorder.Statements()[before:]; len(statements) != 0 {
+					t.Errorf("bob's all-public history added request-store statements, want none as on main: %v", statements)
+				}
+			})
+		})
+	}
 }

@@ -49,6 +49,7 @@ go_test(
         "nontransactional_test.go",
         "parse_tree_test.go",
         "redaction_differential_test.go",
+        "row_security_census_test.go",
         "scan_test.go",
         "scanl_test.go",
         "set_test.go",

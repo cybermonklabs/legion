@@ -12,8 +12,8 @@ package asof
 //   - role: the row's if it was never retired. At or after its first retirement it is null,
 //     even if a later rollback upload has set a role. Before the first retirement the shadow
 //     reads the role recorded by that document.retired event, its owner's first for the
-//     document by seq, which each owner's read finds at its first match in its index
-//     (documentRetiredOnOwner).
+//     document by seq, through dispatch_artifact_first_retirement, whose owner-keyed read stops
+//     at its first match in the index.
 //   - Every other column: the row's. No write changes slug, kind, is_primary, created_by,
 //     project_key, ref_key or session_id.
 //
@@ -22,74 +22,48 @@ package asof
 // delete renames the version its accepted suggestion named (renameAcceptedVersion,
 // api/comment_delete.go), and a post deleted after the cut reads at the cut as deleted, with no
 // part of its body (decision 14).
+//
+// It reads the document's row and its retirement row under the viewer's row security, and its
+// events through owner-run functions keyed by that document (plan D6, form F2):
+// dispatch_artifact_renamed_after, dispatch_artifact_last_seq_at and
+// dispatch_artifact_first_retirement. The retirement lookup also takes the row's issue_key,
+// since an issue's document's events belong to the issue, and a project document's to itself
+// (migration 20261206113020_owner_lookups_document_retirements).
 func artifactsShadow(cut string) string {
 	return `select a.id as id,
 		a.issue_key as issue_key,
 		a.slug as slug,
-		coalesce((
-			select r.payload->>'previous_name' from public.events r
-			where r.type = 'artifact.renamed' and r.payload->'artifact'->>'id' = a.id::text
-				and r.created_at > ` + cut + `
-			order by r.id limit 1), a.name) as name,
+		coalesce((select r.previous_name from public.dispatch_artifact_renamed_after(a.id::text, ` + cut + `) r), a.name) as name,
 		a.kind as kind,
 		a.is_primary as is_primary,
 		a.created_by as created_by,
 		a.created_at as created_at,
 		a.project_key as project_key,
 		a.ref_key as ref_key,
-		coalesce((select e.seq from public.events e where e.artifact_id = a.id and e.created_at <= ` + cut + `
-			order by e.seq desc limit 1), 0) as last_seq,
+		coalesce((select l.seq from public.dispatch_artifact_last_seq_at(a.id, ` + cut + `) l), 0) as last_seq,
 		a.session_id as session_id,
 		case
 			when retirement.artifact_id is null then a.role
 			when retirement.retired_at <= ` + cut + ` then null
-			else (select nullif(e.payload->>'role', '') from ` + documentRetiredOnOwner("", "seq") + `
-				order by e.seq limit 1) end as role
+			else (select e.role from public.dispatch_artifact_first_retirement(a.id, a.issue_key) e) end as role
 	from public.artifacts a
 	left join public.artifact_retirements retirement on retirement.artifact_id = a.id
 	where a.created_at <= ` + cut
-}
-
-// documentRetiredOnOwner is the FROM of a read of a document.retired event of the document
-// aliased `a` on the document's owner, aliased `e`: the first by order of those that meet where
-// (empty, or starting with `and`). RetireDocument appends the event on the owner (docs'
-// documentAskEvent): an issue's document's events name the issue alone and are read by issue_key
-// (events_issue_key_seq_key, or events_issue_activity, whose predicate the type implies), and a
-// project document's name the document alone (artifact_id) and are read through
-// events_artifact_id_seq_key. The two reads are the arms of one UNION ALL, each with its own order
-// and limit. Their owner conditions exclude each other, the issue's arm needing a.issue_key and
-// the project's arm needing it null, so the union holds at most one row. Each arm's order and
-// limit let it stop at its first match where its index scan supplies the order, as the role read's
-// seq does through events_issue_key_seq_key and events_artifact_id_seq_key. The caller still
-// orders the union by the same order and limits it to one row, because the plan depends on it:
-// TestTheShadowsUseTheirIndexes requires the role read of a document whose owner holds 500 events
-// after its retirement to read at most roleReadBound (2) rows of the owner's events. With the
-// outer order and limit, Postgres reads the role read's arms as a Merge Append of their ordered
-// index scans, and reads 2. Without them, it reads the issue's arm through a bitmap scan of
-// events_issue_activity (issue_key, created_at), which leaves out issue.created, so it fetches
-// the 501 other events of the owner, filters 500 of them out and sorts the one left, and the test
-// fails at 501. With an order and a limit above the union and none in the arms, it reads 501 and
-// 502 rows and fails too.
-func documentRetiredOnOwner(where, order string) string {
-	arm := func(owner string) string {
-		return `(select * from public.events
-				where ` + owner + ` and type = 'document.retired' and payload->>'artifact_id' = a.id::text` + where + `
-				order by ` + order + ` limit 1)`
-	}
-	return `(` + arm(`issue_key = a.issue_key`) + `
-			union all
-			` + arm(`a.issue_key is null and artifact_id = a.id`) + `) e`
 }
 
 // artifactRetirementsShadow includes each document first retired at or before the cut. Where the
 // latest retirement follows the cut, last_retired_at and versions_through are those of the latest
 // retirement at or before the cut, both read from its document.retired event, which records the
 // version mark (docs.RetireDocument), on the document's owner: the newest by created_at at or
-// before the cut (documentRetiredOnOwner), which a row whose latest retirement is at or before
-// the cut does not read. With no such event the first retirement's time stands and
+// before the cut (dispatch_artifact_retirement_at), which a row whose latest retirement is at or
+// before the cut does not read. With no such event the first retirement's time stands and
 // versions_through is null. updates_through is null wherever the latest retirement follows the
 // cut: the events hold no update mark, and no past-time reader uses it. refs.DecisionsDocumentOf
 // reads versions_through at a cut.
+// It reads the retirement and its document under the viewer's row security and passes only that
+// document's id and issue_key, and the cut, to the owner lookup (plan D6, form F2).
+// OFFSET 0 keeps the lateral guard above the function scan, so a retirement already at the cut
+// reads its row alone, with no event lookup.
 func artifactRetirementsShadow(cut string) string {
 	return `select r.artifact_id, r.retired_at,
 		case when r.last_retired_at <= ` + cut + ` then r.last_retired_at else coalesce(latest.created_at, r.retired_at) end as last_retired_at,
@@ -100,7 +74,7 @@ func artifactRetirementsShadow(cut string) string {
 	join public.artifacts a on a.id = r.artifact_id
 	left join lateral (
 		select e.created_at, e.payload
-		from ` + documentRetiredOnOwner(` and r.last_retired_at > `+cut+` and created_at <= `+cut, "created_at desc") + `
-		order by e.created_at desc limit 1) latest on true
+		from public.dispatch_artifact_retirement_at(a.id, a.issue_key, ` + cut + `) e
+		where r.last_retired_at > ` + cut + ` offset 0) latest on true
 	where r.retired_at <= ` + cut
 }
