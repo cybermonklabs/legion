@@ -156,7 +156,8 @@ From this checkout, it reads `.bazelversion` and downloads the pinned Bazel befo
 
 ```sh
 bun install                                                  # every workspace
-.github/scripts/check-biome-tree.sh                          # what CI's required lint job runs: `bunx biome check .`, failing on a file too large for Biome to read
+bazel run --config=ci //tools/bazelci/cmd/lint-inputs -- collect --head HEAD --base origin/main --event local --out <dir>  # the facts the lint job's native checks read
+bazel test --config=ci --repo_env=LEGION_LINT_INPUTS_DIR=<dir> <labels>  # those checks, as the lint job runs them
 bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # one package, every warning and error printed, as CI's Biome steps print them
 (cd packages/<package> && bun run typecheck && bun run test) # the root has no tsconfig.json and no test script
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
@@ -174,6 +175,15 @@ bazel/affected.sh origin/main HEAD                           # test targets baze
 bazel/test-inventory.sh                                      # check every tracked test file belongs to a Bazel test target
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
+
+The lint job's native checks read the files committed at `--head` and the comparison facts that
+`lint-inputs collect` writes into `<dir>`, never the working tree, and a check with no collected
+facts fails. `<dir>` is an absolute path that is absent or that an earlier `collect` wrote:
+`collect` refuses to replace any other directory. `<labels>` are any of the eight targets that
+`CONTRIBUTING.md` lists, such as `//.github/scripts:biome_tree_check`. With `--event local`,
+ShellCheck reads the shell files the change adds or edits since `--base`, and the boundary runs
+`check`. The check before a push, `bazel/prepush.sh`, belongs to INFRA-6606 and is not in this
+tree until its reviewed cutover is adopted.
 
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
 every role. `skills/legion-worker/references/tools.md` keeps in the pod the tests and files a role

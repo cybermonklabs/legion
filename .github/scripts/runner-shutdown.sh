@@ -70,9 +70,9 @@
 # code is usually a step that broke the job, but a step allowed to fail leaves the same one on a
 # job that succeeds. So a job whose `continue-on-error` steps fail on purpose is not read as
 # killed once one of those steps has failed, and a runner shutdown after that stays a failure:
-# ci.yaml's lint job, whose quality report steps carry `continue-on-error`, is such a job, and the
-# tool-fallback job was one before its proof became a target. The comment above
-# _runner_shutdown_other_exit_code holds the measurement and what closing the limit would take.
+# the tool-fallback job was one before its proof became a target, and no step of ci.yaml's jobs
+# carries `continue-on-error` now. The comment above _runner_shutdown_other_exit_code holds the
+# measurement and what closing the limit would take.
 #
 # Why the annotations and not the job's `conclusion`: ci-ok-report.sh asks about the job it runs
 # in, which has not ended while that step runs (its header says the jobs route shows it

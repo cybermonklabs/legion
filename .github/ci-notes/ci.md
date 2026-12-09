@@ -1093,7 +1093,7 @@ It warns, and its status stays, on what a move leaves and the next `write` drops
 It requires an explicit expected version when executing a linter and accepts stock and custom builds of that release; `prove --rows` still executes no linter.
 The lint runs over the patterns of the list that cover a package: for a pattern whose directory a move left absent, `go list` gives an error package, which golangci-lint would report as a load error.
 
-The mode script chooses the check by the event and by the diff from the first parent of the commit the run checked out, which on a pull request is GitHub's merge commit, whose first parent is the base, the commit CI_BASE_SHA names (#the-commit-a-change-is-measured-against):
+The mode script chooses the check by the event and by the diff from the first parent P of the commit the run checked out, which on a pull request is GitHub's merge commit, whose first parent is the base it merges onto (#the-commit-a-change-is-measured-against):
 
 | Event | The change | The check |
 | --- | --- | --- |
@@ -1104,8 +1104,9 @@ The mode script chooses the check by the event and by the diff from the first pa
 
 A move's map renames the generated entries and runs no `write`, so a move's head is held to the decisions, and a head that changes an output is held to the bytes.
 A manifest's name alone makes no move: `tools/moves/registry/registry_test.go#TestRegistryMoves`, which the text-checks job runs, holds each registry directory that a head adds to its map applied to the merge base, and without that test an ordinary pull request could add a manifest to skip `check --exact`.
-On a pull request the script fetches the first parent with `.github/scripts/fetch-depth-if-shallow.sh --depth=2`, as `.github/scripts/edited-migrations-base.sh` does, and fails with an `::error` when it cannot read that commit, rather than fall back to `check`; the target runs it in the checkout, outside the sandbox, and is tagged `requires-network`.
-A run of the target outside CI passes the event itself (`GITHUB_EVENT_NAME=push bazel test //.github/scripts:dispatch_envoy_boundary` runs `check`): the script refuses to run without one.
+`lint-inputs collect` runs the script before Bazel runs any check, in its private repository of H with lazy fetch off, and sets `GITHUB_EVENT_NAME` from its own `--event`: the script refuses to run without one.
+On a pull request the preparation step fetches P first (#what-the-lint-job-runs), and a P the clone still lacks fails the collection rather than fall back to `check`.
+The target reads the chosen mode from `boundary.json` and inherits no event, so a run outside CI takes the mode of its own `collect --event local`, which is `check` (`README.md`, "Development").
 `.github/scripts/dispatch-modules-mode.test.sh`, the target `//.github/scripts:dispatch_modules_mode_test` that the arm64 configuration's `test/test` set holds (`//.github/scripts:all`), holds each row in fixture repositories cloned one commit deep, as `actions/checkout` leaves a run's tree.
 
 To change a module note or the baseline, edit it, run `go run ./cmd/dispatch-modules write` from `packages/envoy`, and commit each file it changed, rather than edit the generated sections of `.golangci-boundaries.yml` or the list by hand.
@@ -1121,12 +1122,10 @@ A move puts each package under a path that its own module claims, or that no mod
 The one exception is a rename inside the claim of another module that already held the package's directory at the base, which carries the package's own claim.
 Where a map left bytes other than `write`'s, the next pull request that changes an output runs `write` and commits each file it changed, the baseline among them, and a pull request that changes neither output runs `check` and passes.
 
-The target's `data` is the one list of what it reads: each input of its commands that can change a refusal or a check's result.
-`check` reads every non-test Go file of the `packages/envoy` module, whatever its build constraint, so the target holds the `go_files` of the module's packages (`//packages/envoy:go_tree`, which `bazel/tree-aggregates.sh` writes), not the sources of its Go libraries: `bazel/go/defs.bzl` says why the two differ.
-The Go rules and handwritten packages share that filegroup convention through `bazel/go/defs.bzl#all_files`.
-`bazel/tree-aggregates.sh` holds each aggregate to the packages under its directory, so a package added there fails the tree-aggregates-complete case of `.github/scripts/ci-bazel-jobs.test.sh` until the script writes it in, and then reaches the target: a package added anywhere in the module changes what `check` decides, since the test-support rule denies each package of test support there.
-The target holds `//tools/moves/registry:moves`, each move's map and the registry's `registry_test.go`, because the mode script reads them to choose `check` or `check --exact`, so a cached result's check is the one its head chooses; a map changes no refusal, and a move's Go files are in the target.
-A change to any file the target holds gives it a new key, a change to a test file under Dispatch's server too, though `run.tests: false` keeps golangci-lint from loading it; the Go test targets, which hold the test files, check that a package with a changed test file still loads.
+The target reads H's whole committed tree from the collector's `tree.tar`, the mode facts from `boundary.json` and the frozen Go modules, and nothing of the checkout.
+`check` reads every non-test Go file of the `packages/envoy` module, whatever its build constraint, and the test-support rule denies each package of test support there, so a package added anywhere in the module changes what `check` decides.
+`boundary.json` holds the event, the generated outputs that the diff from P changes, the move manifests that it adds and whether H holds `tools/moves/registry/registry_test.go`: the facts the mode script chooses by, so a cached result's check is the one its head chooses.
+A change to any committed file gives the target a new key, a change to a test file under Dispatch's server too, though `run.tests: false` keeps golangci-lint from loading it; the Go test targets, which hold the test files, check that a package with a changed test file still loads.
 
 ## Why every Biome step prints every warning and error
 
@@ -1896,8 +1895,8 @@ whose pattern set comes from `ci-filters/ci-filters`:
 - `.github/scripts/testcontainers_links.py`, listing the commands and self-starting test binaries
   of the daemon and envoy modules so none links `testcontainers-go`.
 
-Native actionlint runs once in the lint configuration instead (#what-the-lint-job-runs).
-The workflow-files workflow retains its independent size and structure check, with no Docker actionlint step.
+Actionlint is no check of this pattern set: `//.github/scripts:actionlint` runs once, in the lint configuration (#what-the-lint-job-runs).
+The workflow-files workflow runs the size and structure check alone.
 
 ## What the proof editor's offline proof shows
 

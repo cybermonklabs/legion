@@ -64,5 +64,5 @@ reports every fault of every file in one run; its header says what each fault is
 The checker also reads Bazel's selector and cache-matrix helpers and the program checks in `.dispatch/spec`.
 Its sparse checkout includes `.github`, `bazel` and `.dispatch` so those inputs are present.
 
-Actionlint runs through the native `lint` configuration of `.github/ci/configurations.json`, not a Docker step in this workflow.
-The independent size and structure check remains here so an oversized CI router still gets a diagnostic.
+Actionlint is no step of this workflow: the target `//.github/scripts:actionlint` runs in the `lint` configuration of `.github/ci/configurations.json`.
+This workflow runs the size and structure check alone, so an oversized CI router still gets a diagnostic.

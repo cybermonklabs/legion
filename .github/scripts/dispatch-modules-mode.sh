@@ -25,12 +25,14 @@
 # When it cannot fetch or read the first parent, it prints an
 # ::error and exits 2, a choice that could not be made: it never falls back to check, which would
 # let a change to an output pass on its decisions alone. Any other command that fails exits with
-# that command's status, so the target fails closed.
+# that command's status, so the collection that runs it fails closed.
 #
-# Its input: GITHUB_EVENT_NAME, the event, as Actions sets it, which the target inherits from the
-# Bazel command's environment. Stdout holds `check --exact` or `check` and nothing else. Every
-# message goes to stderr: the line that names the choice and why, a refusal as an ::error line, and
-# git's own output.
+# Its input: GITHUB_EVENT_NAME, the event, which lint-inputs collect sets from its --event when it
+# runs this script in its private repository of H
+# (`tools/bazelci/cmd/lint-inputs/lint-inputs.sh#cmd_collect`); the boundary target reads the
+# choice that collection recorded, and no event. Stdout holds `check --exact` or `check` and
+# nothing else. Every message goes to stderr: the line that names the choice and why, a refusal as
+# an ::error line, and git's own output.
 #
 # Run inside the checkout: .github/scripts/dispatch-modules-mode.sh
 # Its tests are in dispatch-modules-mode.test.sh, whose target
