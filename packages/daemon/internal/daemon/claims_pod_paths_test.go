@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // otherPodIssue is an issue of the project beside a path's own: its live claim's locator is one
@@ -125,7 +127,10 @@ func TestARequestedPodUpdateCountsOpenRoundsOverLiveClaims(t *testing.T) {
 // (TestAStartThatWaitsBehindAStandingDeclineIsToldOnce). On the fixture's history, poisoned, beside
 // another issue's live claim whose locator scanClaim refuses and a pause hold of that issue's pod,
 // over a store that traces each statement, every claims read names the path's issue and none the
-// other issue; the sweep's own pass alone reads the holds of every issue.
+// other issue; the sweep's own pass alone reads the holds of every issue. Each sweep's list of
+// claims is read outside the trace, so nothing the trace holds is left out before it is held. The
+// control: a keep that reads every claim of the project (store.EveryClaimOfProject in
+// keepPodForRound) fails the kept pod's case.
 func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 	t.Parallel()
 	t.Run("the sweep's replacement", func(t *testing.T) {
@@ -154,18 +159,47 @@ func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 		t.Parallel()
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 		rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
-		// The rig's own sweep (tick) reads every claim of the project, which a poisoned row would
-		// fail and which stands in for the daemon's sweep list (sweepClaims): the history here is
-		// not poisoned, and that read is left out of the trace held below.
+		// Each sweep below is the rig's own (podUpdateRig.tick) over a list of every claim of the
+		// project, which stands in for the daemon's sweep list (sweepClaims) and which a poisoned
+		// row would fail: the history here is not poisoned. The sweep reads that list through the
+		// rig's own store, which traces nothing, as the sweep's replacement reads its snapshot
+		// before its trace begins, so the trace holds the reads of the sweep's path and no read of
+		// the list it is handed.
 		seedHistory(t, rig.pool, false)
 		rig.answerControllersRound(keptRoles...)
 		trace := &claimsTrace{}
 		rig.sup.store = tracedStore(t, rig.pool.Config().ConnString(), trace)
-		rig.roundEndsKept("over a workspace that holds an unpushed commit", keptRoles...)
-		reads := slices.DeleteFunc(claimsReads(t, trace.since(0)), func(read claimsRead) bool {
-			return read.is("internal/store Store.EveryClaimOfProjectTx 1")
-		})
-		requireOneIssueReads(t, "the kept pod", podUpdateIssue, reads, true)
+		sweep := func() {
+			claims, err := rig.st.EveryClaimOfProject(rig.ctx, rig.sup.project)
+			if err != nil {
+				t.Fatalf("read the claims for the sweep: %v", err)
+			}
+			rig.s.reconcilePodUpdates(rig.ctx, claims)
+		}
+		// As roundEndsKept holds the round: sweep until neither role records it, the first poll
+		// sweeping nothing so a decision the last sweep posted lands (podUpdateRig.awaitSwept), and
+		// the pod replaced neither through a process nor by issue.
+		for _, role := range keptRoles {
+			landing := true
+			testwait.Eventually(t, fmt.Sprintf("%s: the round to end over a workspace that holds an unpushed commit", role), func() bool {
+				if rig.claimOf(role).UpdateRound == "" {
+					return true
+				}
+				if landing {
+					landing = false
+					return false
+				}
+				sweep()
+				return rig.claimOf(role).UpdateRound == ""
+			})
+		}
+		if calls := rig.replacements(); len(calls) != 0 {
+			t.Fatalf("the pod was replaced through a process %+v, want no replacement", calls)
+		}
+		if asked := rig.byIssueAsks(); len(asked) != 0 {
+			t.Fatalf("the pod was replaced by issue %+v, want no replacement", asked)
+		}
+		requireOneIssueReads(t, "the kept pod", podUpdateIssue, claimsReads(t, trace.since(0)), true)
 	})
 	t.Run("the podless wait notice", func(t *testing.T) {
 		t.Parallel()
@@ -198,4 +232,70 @@ func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 		}
 		requireOneIssueReads(t, "the podless wait notice", issue.Key, claimsReads(t, trace.since(0)), false)
 	})
+}
+
+// idleCandidateReads are the candidate lists of the idle tick's three rules, each read once a
+// tick: the pods of children that left the workflow under a running tree (store.LeftPods), the
+// pods of issues in the workflow no claim owns (store.UnownedPods) and the pods with a live claim
+// (store.IdlePods).
+var idleCandidateReads = []string{"internal/store Store.LeftPods 1", "internal/store Store.UnownedPods 1", "internal/store Store.IdlePods 1"}
+
+// The idle tick's three rules — the close of a left pod (closeLeftPods), the release of a pod no
+// claim owns (releaseUnownedPods) and the idle release (releaseIdlePods) — each read their
+// candidate list and then the claims of the pod they decide alone. Over a store that traces each
+// statement, on the fixture's history of other issues and trees, poisoned, one tick (idlePasses)
+// runs over each kind of quiet pod whose Sandbox the runtime holds: a live implementer's, which
+// the idle release releases; one whose one claim failed, which the release of a pod no claim owns
+// releases; and a parked child's, whose close queues its workspace check. Each tick queues what
+// main queues, reads each candidate list once, and reads no other claims than the pod's issue's
+// (requireOneIssueReads): no read of every claim of the project, of its live claims or of a page of
+// its claims. store.IdlePods reads the live claims, and the idle release may read them for its
+// candidate list alone. The controls: a read of every claim of the project
+// (store.EveryClaimOfProject), of its live claims (store.LiveClaims) or of a page of its claims
+// (store.ClaimsPage) where each rule reads the pod the runtime holds (runningPod) fails each case.
+func TestTheIdleTickReadsOnlyItsCandidatesAndEachPodsOwnClaims(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		rig    func(t *testing.T) *idleRig
+		queued []string
+	}{
+		{name: "the idle release of a live implementer's pod", rig: newIdleRig,
+			queued: []string{"issue_bundle", "supervise:release", "issue_release"}},
+		{name: "the release of a pod no claim owns whose Sandbox stands", rig: func(t *testing.T) *idleRig {
+			rig := newIdleRig(t)
+			rig.stoppedImplementer(t, false)
+			return rig
+		}, queued: []string{"issue_bundle", "issue_release"}},
+		{name: "the close of a parked child's pod", rig: func(t *testing.T) *idleRig { return newLeftPodRig(t, true) },
+			queued: []string{"issue_bundle"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := tc.rig(t)
+			seedHistory(t, rig.pool, true)
+			trace := &claimsTrace{}
+			rig.w.idleStore = tracedStore(t, rig.pool.Config().ConnString(), trace)
+
+			if queued := rig.queuedBy(t, func() { idlePasses(rig) }); !slices.Equal(queued, tc.queued) {
+				t.Errorf("the tick queued %v, want %v", queued, tc.queued)
+			}
+
+			listed := map[string]int{}
+			var own []claimsRead
+			for _, read := range claimsReads(t, trace.since(0)) {
+				if i := slices.IndexFunc(idleCandidateReads, read.is); i >= 0 {
+					listed[idleCandidateReads[i]]++
+					continue
+				}
+				own = append(own, read)
+			}
+			for _, key := range idleCandidateReads {
+				if listed[key] != 1 {
+					t.Errorf("the tick read its candidate list %s %d times, want once", key, listed[key])
+				}
+			}
+			requireOneIssueReads(t, tc.name, rig.issue.Key, own, false)
+		})
+	}
 }

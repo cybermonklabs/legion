@@ -10,6 +10,7 @@ legs.
 GROUPS = [
     [
         "TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep",
+        "TestACleanLeftPodCloseCheckFinishesItsLeasedRowInItsOwnTransaction",
         "TestALeftPodWhoseSandboxIsGoneIsPassedOverWithNoRead",
         "TestARequestedPodUpdateCountsOpenRoundsOverLiveClaims",
         "TestARetiredClaimIsRetriedAfterARestart",
@@ -21,6 +22,7 @@ GROUPS = [
         "TestEachIdleRuleReportsOnlyItsLastDecision",
         "TestPodPathsReadOnlyTheirIssuesClaims",
         "TestTheControllerWatchReadsItsOwnClaimAmongTenThousandRetired",
+        "TestTheIdleTickReadsOnlyItsCandidatesAndEachPodsOwnClaims",
         "TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired",
         "TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims",
         "TestTheStateReadsEveryClaimOfTheProjectInOneStatement",
