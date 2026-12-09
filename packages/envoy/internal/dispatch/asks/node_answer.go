@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The answer as an ask's node holds it, which Settle writes and every reader of an answer reads
@@ -52,7 +53,7 @@ type NodeFact struct {
 // standing facts on answer_state. Relations retain every asserted far end and use the store's
 // tuple decoder; values use NodeAnswerTuples' latest-value rule. The caller decodes values with
 // NodeAnswer.Read. No fact is read for an empty id list or kind list.
-func ReadNodeAnswerFacts(ctx context.Context, q graphstore.Queryer, ids, kinds []string) (map[string][]NodeFact, error) {
+func ReadNodeAnswerFacts(ctx context.Context, q store.Queryer, ids, kinds []string) (map[string][]NodeFact, error) {
 	if len(ids) == 0 || len(kinds) == 0 {
 		return nil, nil
 	}
