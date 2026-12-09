@@ -33,6 +33,7 @@ func (w *actorAnswerWorld) seedGETActors(t *testing.T) {
 
 	// A plan review can name a session; an ordinary document review names a person.
 	plan := w.seedGETReviewedPlan(t, w.issue)
+	w.values["gatePlan"] = plan.Artifact.ID
 	both("/artifacts/{id}", "/artifacts/"+plan.Artifact.ID)
 	both("/artifacts/{id}/reviews", "/artifacts/"+plan.Artifact.ID+"/reviews")
 	add("/api/v1/issues/{key}/artifacts/{slug}", owner+"/artifacts/"+plan.Artifact.Slug)

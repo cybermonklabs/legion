@@ -798,8 +798,8 @@ func cutWalkOpener(kind string) string {
 	return "meaning_" + kind + "_candidates as (\n  with meaning_" + kind + "_walk as materialized ("
 }
 
-// cutWalkTest is the test of the window kind of the meaning arm of kind in its walk, as
-// searchAsOfWindows and cutMainWindows write it.
+// cutWalkTest is the test of the window kind of the meaning arm of kind in the frozen main walk
+// (cutMainWindows).
 func cutWalkTest(kind string) string {
 	return "x.kind = '" + searchMeaningArmKinds[kind] + "' and x.embedding is not null"
 }

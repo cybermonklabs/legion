@@ -819,7 +819,6 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 		{"dispatch_ask_handed_back_at", "type in", asof.AskStateTypes()},
 		{"dispatch_ask_opened_by_session_at", "type in", asof.AskStateTypes()},
 		{"dispatch_ask_events_at", "type in", asof.AskStateTypes()},
-		{"dispatch_ask_unchanged_after", "type in", asof.AskStateTypes()},
 		{"dispatch_ask_follows_at", "type in", asof.AskFollowerTypes()},
 		{"dispatch_comment_state_at", "type in", asof.CommentStateTypes()},
 		{"dispatch_comment_state_after", "type in", asof.CommentStateTypes()},
@@ -829,7 +828,6 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 		{"dispatch_message_state_at", "type in", asof.MessageStateTypes()},
 		{"dispatch_message_rewrite_after", "type in", asof.MessageStateTypes()},
 		{"dispatch_message_rewrites_at", "type in", asof.MessageStateTypes()},
-		{"dispatch_message_unchanged_after", "type in", asof.MessageStateTypes()},
 		{"dispatch_issues_naming_parent", "type in", asof.IssueStateTypes()},
 		{"dispatch_issues_naming_blocker", "type in", asof.IssueStateTypes()},
 	} {

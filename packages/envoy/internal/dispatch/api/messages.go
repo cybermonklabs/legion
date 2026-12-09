@@ -847,7 +847,7 @@ type messageReplyParent struct {
 	RootID string
 	// Deleted says the parent's author withdrew it. It is read with the parent's own row, so
 	// the refusal a reply takes from it costs no read of its own.
-	Deleted bool
+	Deleted       bool
 	SourceProject *string
 }
 
@@ -869,11 +869,11 @@ func (p messageReplyParent) thread(ctx context.Context, tx pgx.Tx) (messageReply
 // holds the row rather than an id a request supplied.
 func messageReplyParentOf(message model.Message) messageReplyParent {
 	return messageReplyParent{
-		ID:        message.ID,
-		ReplyBody: messageReplyPreview(message.Body),
-		Target:    message.Target,
-		InReplyTo: message.InReplyTo,
-		Deleted:   message.DeletedAt != nil,
+		ID:            message.ID,
+		ReplyBody:     messageReplyPreview(message.Body),
+		Target:        message.Target,
+		InReplyTo:     message.InReplyTo,
+		Deleted:       message.DeletedAt != nil,
 		SourceProject: message.SourceProject,
 	}
 }

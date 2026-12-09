@@ -678,9 +678,9 @@ func (b *Bucket) settlePending(ctx context.Context) {
 // holds another, after every delete, so a key leaves the list only once its delete is in the
 // bucket, and a transaction that did not commit leaves the list as the committed tables have it.
 // keys may name the key list itself, for a transaction that wrote only the list. A settle that puts
-// a value creates a bucket that does not exist; one that only deletes keys creates it, empty, only
-// once this process has seen it (createsEmpty), and otherwise has nothing to delete, and no list to
-// write, in a bucket that does not exist.
+// a value creates a bucket that does not exist. One that only deletes keys creates it with the
+// committed tables' key list alone, only once this process has seen it (createsEmpty). That list
+// can name other committed keys the lost bucket held. Otherwise a missing bucket takes no write.
 func (b *Bucket) settle(ctx context.Context, keys []string) error {
 	return pgx.BeginFunc(ctx, b.pool, func(tx pgx.Tx) error {
 		if err := lockBucket(ctx, tx); err != nil {
@@ -907,7 +907,7 @@ func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
 	case err != nil && nothing:
 		return err
 	case err != nil:
-		return unwritten(keys, err)
+		return unwritten(append([]string{privatebucket.KeyListKey}, keys...), err)
 	}
 	if _, found := held[privatebucket.LimitedMembersKey]; found && len(members) == 0 && !nothing {
 		// No person is limited, the bucket holds closing or private projects' keys, and the key is

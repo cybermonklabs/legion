@@ -509,15 +509,10 @@ var searchFusedSQL = fmt.Sprintf(`fused as (
 // it.
 var (
 	windowOwnerUUID = store.CanonicalUUID(`split_part(e.id, '#', 1)`)
-	windowItemUUID  = windowItemUUIDOf("e")
+	windowItemUUID  = store.CanonicalUUID(`split_part(split_part(e.id, '#', 1), '/', 2)`)
 	windowOwnerRow  = `cross join lateral (select ` + windowOwnerUUID + ` as uuid offset 0) window_owner`
 	windowItemRow   = `cross join lateral (select ` + windowItemUUID + ` as uuid offset 0) window_item`
 )
-
-// windowItemUUIDOf renders the guarded post id for a window-row alias.
-func windowItemUUIDOf(alias string) string {
-	return store.CanonicalUUID("split_part(split_part(" + alias + ".id, '#', 1), '/', 2)")
-}
 
 // searchPageAndTailSQL is the "page the fused ranking, then stitch back the snippet" tail shared
 // by searchQuery and searchQueryMeaning - the other half of the LEGION-549 round-5 dedup above:

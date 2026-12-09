@@ -159,9 +159,9 @@ func logged(lines *logtest.Recorder, level slog.Level, prefix string) int {
 // tables at its start and then every period (ReconcilePrivateBucketEvery), so a bucket the hub lost
 // is back, with every key the tables hold, once the first run that began after the loss has ended,
 // and a run on a bucket that equals the tables writes nothing; a Dispatch process that has seen the
-// bucket creates it again, empty, when the access write that deletes the last key, or its
-// reconcile, finds it missing, while one that has never seen it creates nothing; and a run of
-// failures of the reconcile is logged once, and its end once.
+// bucket creates it again, with the empty key list alone, when the access write that deletes the
+// last key, or its reconcile, finds it missing. One that has never seen it creates nothing.
+// A run of failures of the reconcile is logged once, and its end once.
 func TestDispatchRecreatesALostBucket(t *testing.T) {
 	hub := startBucketHub(t)
 	priv := wantProject(t, "PRIV", []string{"C0PRIV0001"}, carol, dave, olga)

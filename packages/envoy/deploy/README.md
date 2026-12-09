@@ -362,9 +362,11 @@ Dispatch writes one more key, the key list `key-list`, which names every other k
 A purge of the bucket's stream removes keys and leaves no delete marker, so a key the listener held that a complete read of the bucket (a start, a reconnect, a rewatch) no longer finds is lost, not removed: it answers unknown, a lost `limited-members` makes every person's limitation unknown, and the read logs `private projects: a complete read of the bucket did not find keys the view held, …` at WARN with `lost_keys` and `key_list_missing`.
 A lost key answers unknown until Dispatch writes it again, its delete reaches the view, or a key list Dispatch wrote after the loss leaves it out.
 While the bucket's stream has stored a message and the listener's copy holds no valid key list, every project answers unknown and no person is taken as unlimited; a key the list names that the copy lacks answers unknown, and a list value that is no record, such as a PubAck's JSON, keeps the last valid list.
-A bucket whose stream has stored nothing answers as before the list.
+A stream that has never stored a message is not a missing-list case.
+With no held key, the listener reads it as all-public and every person as unlimited.
 Dispatch's reconcile writes every key and the key list back within 15 seconds of a purge.
-The bucket and its writer are new in this release, so Dispatch writes the key list from its first write of the bucket: a listener of this release that finds stored messages in the bucket and no key list, a bucket written by a build that wrote no list or one whose list was purged, answers every project unknown until Dispatch writes the list, and changes no setting, grant or deployment.
+A listener that starts on a previously written stream with no valid key list fails closed until Dispatch writes the list.
+Recovery requires no change to settings, grants or deployment.
 
 While a project answers unknown, the listener answers `503` with `Retry-After: 2` and code `private_projects_unconfirmed`:
 

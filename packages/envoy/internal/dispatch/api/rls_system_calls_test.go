@@ -121,6 +121,8 @@ var apiOwnWork = map[string]apiWorkSite{
 	"agent_interrupts.go server.waitForAgentStop lifetime#3":                        {apiSystemWork, whyLifetimeEnded},
 	"agents.go server.agentRows lifetime#1":                                         {apiSystemWork, whyLifetimeEnded},
 	"artifact_removal.go server.removeArtifact context.WithoutCancel#1":             {apiRequestWork, "the document service's eviction of the removed document's room, on " + whyRequestCopy},
+	"ask_rewrite.go server.postContext lifetime#1":                                  {apiSystemWork, "the Rewrite run and its writing-check record, and a definition's side-question send-failure record, on the server's lifetime, which register marks as system work; postContext adds transaction tracking without request values"},
+	"ask_rewrite.go server.postContext context.Background#1":                        {apiSystemWork, "the same server-owned work's unmarked fallback for a directly constructed server with no lifetime; unreachable on a registered server because register rejects nil lifetimes; WithTransactionTracking adds no system-work mark"},
 	"broadcasts.go server.deliverBroadcast ForConcurrentRead#1":                     {apiRequestWork, "each delivery worker's mark, over the context the broadcast's send runs on: the request's copy (createBroadcast, replayBroadcast)"},
 	"broadcasts.go server.deliverBroadcast ForConcurrentWorker#1":                   {apiRequestWork, "the delivery's own hold mark, over the request's copy it runs on"},
 	"broadcasts.go server.deliverBroadcast go#1":                                    {apiRequestWork, "a delivery worker, on the request's copy the send runs on"},

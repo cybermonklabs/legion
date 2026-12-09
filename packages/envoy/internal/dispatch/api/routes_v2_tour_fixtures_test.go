@@ -55,7 +55,7 @@ type routeTour struct {
 	// personToken and scopelessToken are alice's personal tokens, one holding the person scope
 	// and one holding no scope: an agent of alice's acting with and without her authority.
 	personToken, scopelessToken string
-	accessToken                string
+	accessToken                 string
 	// rewriteModel is the stand-in model of Rewrite and Define's group, which rewrites the tour's
 	// ask as it stands and defines `tour`.
 	rewriteModel *modeltest.Model
@@ -121,8 +121,8 @@ func newRouteTourTraced(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 		agentStream:    agentStream,
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
-		accessToken:   issuer.mint(t, serviceTokenAudience),
-		rewriteModel:  stand,
+		accessToken:    issuer.mint(t, serviceTokenAudience),
+		rewriteModel:   stand,
 	}
 }
 

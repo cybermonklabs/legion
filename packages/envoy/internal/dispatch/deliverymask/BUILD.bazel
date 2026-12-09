@@ -20,6 +20,9 @@ go_library(
 go_test(
     name = "deliverymask_test",
     srcs = ["actors_test.go"],
+    data = [
+        "//packages/contracts:fixtures/dispatch-event-actors.json",  # keep
+    ],
     embed = [":deliverymask"],
     deps = ["//packages/envoy/internal/dispatch/model"],
 )

@@ -36,8 +36,8 @@ import (
 // Bucket is the bucket's name, written once as bus.PrivateProjectsBucket.
 const Bucket = bus.PrivateProjectsBucket
 
-// LimitedMembersKey is the one key of the bucket that is no project's: its value is
-// LimitedMembers. No project key (contracts.ProjectKeyPattern) can be it.
+// LimitedMembersKey is a non-project key of the bucket: its value is LimitedMembers.
+// No project key (contracts.ProjectKeyPattern) can be it.
 const LimitedMembersKey = "limited-members"
 
 // KeyListKey is the key of the bucket whose value is the KeyList: the keys Dispatch holds in the

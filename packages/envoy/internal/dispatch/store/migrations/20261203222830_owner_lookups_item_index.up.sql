@@ -1,10 +1,9 @@
 -- 20261203222830_owner_lookups_item_index.up.sql — the owner lookups that read one item's events
--- by its id read them through the item's own index at every cut, and it makes six lookups more:
--- five for the reads at a past time, an ask's events at a cut, the tests that an ask, a comment or
--- a message did not change after a cut, and a keyword version's later version at a cut; and one,
--- dispatch_ask_opened_event_ids, for the read of the asks' opening events at the present (events'
--- openedEventIDsStatement). Each lookup it makes or replaces runs one generic plan of its body for
--- every call in a session.
+-- by its id read them through the item's own index at every cut, and it makes four lookups more:
+-- three for reads at a past time, an ask's events at a cut, the test that a comment did not change
+-- after a cut, and a keyword version's later version at a cut; and dispatch_ask_opened_event_ids
+-- for the read of the asks' opening events at the present (events' openedEventIDsStatement).
+-- Each lookup it makes or replaces runs one generic plan of its body for every call in a session.
 --
 -- The owner lookups of 20261129182417 read one item's events by the item's id in their payload,
 -- as their owner, since under row security the payload's ->> is not leakproof and the request role
@@ -25,8 +24,8 @@
 --     each event for the post's id and expecting the limit to stop the scan early; for a post with
 --     no edit after the cut, that read walks the whole index.
 --
--- Each read below of one ask's, comment's or message's events at a cut, but the three unchanged
--- tests (below), names the item's id and its types alone in a subquery of its own, which OFFSET 0
+-- Each read below of one ask's, comment's or message's events at a cut, but the comment unchanged
+-- test (below), names the item's id and its types alone in a subquery of its own, which OFFSET 0
 -- keeps from being pulled up, and tests the cut, a type it reads of those types, the order and the
 -- limit outside it: the subquery names nothing but what the item's own index serves, keyed by the
 -- id, whose predicate the types imply (events_comment_state, events_message_state,
@@ -62,7 +61,7 @@
 -- with no argument bound; an EXPLAIN of the body with its arguments bound reads the plan made for
 -- those values, which the function never runs.
 --
--- The six new functions are form F2 too, each given the id of a row its statement read under row
+-- The four new functions are form F2 too, each given the id of a row its statement read under row
 -- security, or the ids of such rows, and answering only what those rows' own events, or their own
 -- item's versions, say of them:
 --
@@ -72,13 +71,9 @@
 --                                 openedEventIDsQuery), a copied ask's history (docs'
 --                                 copiedAskHistoryStatement) and a session's answers at a cut
 --                                 (sessionanswers' cutAnswerEvents).
---   dispatch_ask_unchanged_after  whether every state event of the ask began at or before the cut,
---                                 null for an ask with none (asof.AskUnchangedAfter).
 --   dispatch_comment_unchanged_after  whether every state event of the comment began at or before
 --                                 the cut and one of them creates it, null for a comment with none
---                                 (asof.CommentUnchangedAfter).
---   dispatch_message_unchanged_after  whether every state event of the message began at or before
---                                 the cut, null for a message with none (asof.MessageUnchangedAfter).
+--                                 (asof.CommentCreatedAndUnchanged).
 --   dispatch_text_version_later_at  the event_seq of a later version of the keyword version's item
 --                                 that began at or before the cut, none where no such version did
 --                                 (store.TextVersions.Holds).
@@ -87,11 +82,13 @@
 --                                 ids of the asks the statement read (events.OpenedEventIDs at the
 --                                 present).
 --
--- The meaning search at a cut reads the three unchanged tests for each window its walk tests,
--- keyed by the window's item's present row, which the request role reads under row security. Each
--- reads the item's state events in one probe of its own index and tests their times with bool_and,
+-- The meaning search's comment arm reads the unchanged test for each window its walk tests,
+-- keyed by the comment's present row, which the request role reads under row security. It reads
+-- the comment's state events in one probe of its own index and tests their times with bool_and,
 -- never as max(created_at) against the cut: PostgreSQL answers a max alone from
--- events_created_at, read from the newest event of the whole log down until one of the item's.
+-- events_created_at, read from the newest event of the whole log down until one of the comment's.
+-- The ask and message arms instead build item maps once from each post's present row and its
+-- version at the cut (api's searchAsOfPostWindows).
 --
 -- A keyword search at a cut reads dispatch_text_version_later_at for each version of the keyword
 -- table that the query's words match (api's searchAsOfVersions), keyed by that version's row,
@@ -231,18 +228,6 @@ as $$
 	where r.created_at <= $2
 $$;
 
--- Whether every state event of the ask began at or before the cut (asof.AskUnchangedAfter).
-create function public.dispatch_ask_unchanged_after(ask text, cut timestamptz)
-returns table (unchanged boolean)
-language sql stable parallel safe rows 1 security definer set search_path = pg_catalog, public
-set plan_cache_mode = force_generic_plan
-as $$
-	select bool_and(e.created_at <= $2) from public.events e
-	where e.payload->>'id' = $1
-		and e.type in ('ask.opened', 'ask.answered', 'ask.edited', 'ask.resolved', 'ask.handed_back', 'ask.asked_of', 'ask.anchor_refreshed')
-		and e.created_at > '-infinity'
-$$;
-
 -- The shadows of comments and messages (asof/shadows_posts.go): the post's state events by its id
 -- (events_comment_state, events_message_state).
 
@@ -319,7 +304,7 @@ as $$
 $$;
 
 -- Whether every state event of the comment began at or before the cut, and one of them creates it
--- (asof.CommentUnchangedAfter).
+-- (asof.CommentCreatedAndUnchanged).
 create function public.dispatch_comment_unchanged_after(comment text, cut timestamptz)
 returns table (unchanged boolean)
 language sql stable parallel safe rows 1 security definer set search_path = pg_catalog, public
@@ -371,18 +356,6 @@ as $$
 			and e.type in ('message.created', 'message.answered', 'message.edited', 'message.deleted')
 		offset 0) r
 	where r.type in ('message.edited', 'message.deleted') and r.created_at >= $3 and r.created_at <= $2
-$$;
-
--- Whether every state event of the message began at or before the cut
--- (asof.MessageUnchangedAfter).
-create function public.dispatch_message_unchanged_after(message text, cut timestamptz)
-returns table (unchanged boolean)
-language sql stable parallel safe rows 1 security definer set search_path = pg_catalog, public
-set plan_cache_mode = force_generic_plan
-as $$
-	select bool_and(e.created_at <= $2) from public.events e
-	where e.payload->>'id' = $1
-		and e.type in ('message.created', 'message.answered', 'message.edited', 'message.deleted')
 $$;
 
 -- The issues shadow (asof/shadows_issues.go), each body as 20261129182417 has it.
