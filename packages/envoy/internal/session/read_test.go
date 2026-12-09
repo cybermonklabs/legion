@@ -150,6 +150,17 @@ func listed(t *testing.T, r *SessionRegistry) []string {
 	return idsOf(entries)
 }
 
+// listedByIDs is the ids of the named sessions ListByIDs answers, the read behind
+// GET /v1/sessions?ids=. Each kept-row test asks it beside List, since the two must agree.
+func listedByIDs(t *testing.T, r *SessionRegistry, ids ...string) []string {
+	t.Helper()
+	entries, err := r.ListByIDs(ids)
+	if err != nil {
+		t.Fatalf("ListByIDs(%v): %v", ids, err)
+	}
+	return idsOf(entries)
+}
+
 // sweptList is the ids of the sessions List answers, for a hook to read right after a sweep. List
 // never fails, and a hook runs outside the test's goroutine, where it may not fail the test.
 func sweptList(r *SessionRegistry) []string {
@@ -654,6 +665,9 @@ func TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt(t *testing.T) {
 	if got := listed(t, r); !slices.Equal(got, []string{"ses_old"}) {
 		t.Fatalf("listed during the read = %v, want ses_old, which read live when the read began", got)
 	}
+	if got := listedByIDs(t, r, "ses_old", "ses_stalled"); !slices.Equal(got, []string{"ses_old"}) {
+		t.Fatalf("listed by ids during the read = %v, want ses_old, which read live when the read began", got)
+	}
 	all, err := r.List(IncludeUnresponsive())
 	states := map[string]State{}
 	for _, entry := range all {
@@ -688,6 +702,9 @@ func TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt(t *testing.T) {
 	if got := listed(t, r); len(got) != 0 {
 		t.Fatalf("listed past the stale bound during the read = %v, want no live session: the rows are judged at the registry's clock again", got)
 	}
+	if got := listedByIDs(t, r, "ses_old", "ses_stalled"); len(got) != 0 {
+		t.Fatalf("listed by ids past the stale bound during the read = %v, want no live session", got)
+	}
 
 	completion.open()
 	testwait.Receive(t, "the read's sweep", completion.done)
@@ -699,6 +716,9 @@ func TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt(t *testing.T) {
 	// each answer here holds whether the row is still there, unresponsive, or already removed.
 	if got := listed(t, r); len(got) != 0 {
 		t.Fatalf("listed after the read = %v, want no live session: ses_old registered more than its 1m window before the registry's clock", got)
+	}
+	if got := listedByIDs(t, r, "ses_old", "ses_stalled"); len(got) != 0 {
+		t.Fatalf("listed by ids after the read = %v, want no live session", got)
 	}
 	if _, state := r.Lookup("ses_old"); state == Live {
 		t.Fatalf("Lookup(ses_old) after the read = %s, want it judged by its age again", state)
@@ -742,6 +762,9 @@ func TestAKeptRowReadsLiveWhileTheCopyIsDisconnected(t *testing.T) {
 	if got := listed(t, r); !slices.Equal(got, []string{"ses_held"}) {
 		t.Fatalf("listed while disconnected = %v, want ses_held, live at the disconnect", got)
 	}
+	if got := listedByIDs(t, r, "ses_held"); !slices.Equal(got, []string{"ses_held"}) {
+		t.Fatalf("listed by ids while disconnected = %v, want ses_held, live at the disconnect", got)
+	}
 	if _, state := r.Lookup("ses_held"); state != Live {
 		t.Fatalf("Lookup(ses_held) while disconnected = %s, want %s", state, Live)
 	}
@@ -755,6 +778,9 @@ func TestAKeptRowReadsLiveWhileTheCopyIsDisconnected(t *testing.T) {
 	})
 	if got := listed(t, r); len(got) != 0 {
 		t.Fatalf("listed after the read = %v, want none: ses_held registered 2m ago on a 1m window", got)
+	}
+	if got := listedByIDs(t, r, "ses_held"); len(got) != 0 {
+		t.Fatalf("listed by ids after the read = %v, want none: ses_held registered 2m ago on a 1m window", got)
 	}
 	if _, state := r.Lookup("ses_held"); state != Unresponsive {
 		t.Fatalf("Lookup(ses_held) after the read = %s, want %s", state, Unresponsive)
@@ -789,6 +815,9 @@ func TestAKeptRowReadsLiveAfterADisconnectDuringTheReadsCompletion(t *testing.T)
 	}
 	if got := listed(t, r); !slices.Equal(got, []string{"ses_old"}) {
 		t.Fatalf("listed = %v, want ses_old, live when the read began", got)
+	}
+	if got := listedByIDs(t, r, "ses_old"); !slices.Equal(got, []string{"ses_old"}) {
+		t.Fatalf("listed by ids = %v, want ses_old, live when the read began", got)
 	}
 	if _, state := r.Lookup("ses_old"); state != Live {
 		t.Fatalf("Lookup(ses_old) = %s, want %s", state, Live)
@@ -825,6 +854,9 @@ func TestAKeptRowIsJudgedByItsAgePastTheStaleBound(t *testing.T) {
 	}
 	if all, err := r.List(IncludeUnresponsive()); err != nil || len(all) != 0 {
 		t.Fatalf("listed with the unresponsive rows past the stale bound = %+v, %v; want none", all, err)
+	}
+	if byID, err := r.ListByIDs([]string{"ses_gone"}, IncludeUnresponsive()); err != nil || len(byID) != 0 {
+		t.Fatalf("listed by ids with the unresponsive rows past the stale bound = %+v, %v; want none", byID, err)
 	}
 }
 
