@@ -40,9 +40,11 @@
  * Startup emits `{"ready":true,"pid":...,"serverPid":...,"session":...}` only after a successful identity probe.
  * Transport-only startup emits `{"transportInitialized":true,"pid":...,"serverPid":...,"session":...}` after the MCP handshake.
  * That signal does not assert identity readiness and never includes `ready:true`.
+ * A server response succeeds only with `"jsonrpc":"2.0"` and a result object, never by its id alone.
  * Startup failure emits `{"ready":false,"ok":false,"error":...,"result":...}` to stdout and stderr, then exits 1.
  * Commands emit `{"id":...,"ok":true,...}` on success or `{"id":...,"ok":false,"error":...,"result":...}` on failure.
- * Tool answers retain the full JSON-RPC response in `result`, including JSON-RPC errors and MCP `isError` results.
+ * Tool answers retain the full JSON-RPC response in `result`, including JSON-RPC errors, MCP `isError` results
+ * and responses without a JSON-RPC 2.0 result object.
  * Other failures omit `result`.
  *
  *   {"id":"1","op":"tool","name":"envoy_role_set","args":{"role":"reviewer"}}
@@ -78,6 +80,7 @@ interface Command {
 }
 
 interface ChannelResponse {
+  readonly jsonrpc?: string;
   readonly id?: number;
   readonly error?: { readonly code: number; readonly message: string; readonly data?: unknown };
   readonly result?: { readonly isError?: boolean; readonly [key: string]: unknown };
@@ -86,9 +89,10 @@ interface ChannelResponse {
 class ChannelResponseError extends Error {
   constructor(
     method: string,
-    readonly response: ChannelResponse
+    readonly response: ChannelResponse,
+    problem = "refused"
   ) {
-    super(`the channel server refused ${method}: ${JSON.stringify(response)}`);
+    super(`the channel server ${problem} ${method}: ${JSON.stringify(response)}`);
   }
 }
 
@@ -243,6 +247,15 @@ async function request(method: string, params: unknown): Promise<ChannelResponse
   try {
     const response = await settled.promise;
     if (response.error !== undefined) throw new ChannelResponseError(method, response);
+    // A matching id alone is no success: initialize and tools/call answer a result object.
+    if (
+      response.jsonrpc !== "2.0" ||
+      typeof response.result !== "object" ||
+      response.result === null ||
+      Array.isArray(response.result)
+    ) {
+      throw new ChannelResponseError(method, response, "sent no JSON-RPC 2.0 result object for");
+    }
     return response;
   } finally {
     clearTimeout(deadline);
@@ -327,7 +340,6 @@ async function start(): Promise<void> {
   }
 }
 
-/** Allows the server 10 s to exit, then kills it and waits for its process to end. */
 async function stopServer(): Promise<void> {
   const deadline = setTimeout(() => child.kill("SIGKILL"), 10_000);
   try {

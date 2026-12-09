@@ -1,21 +1,28 @@
-import { expect, test } from "bun:test";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { expect } from "bun:test";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 
+/** The major version the bash at `path` reports, NaN where it reports none. */
+function bashMajor(path: string): number {
+  const run = Bun.spawnSync([path, "-c", `printf %s "\${BASH_VERSINFO[0]}"`]);
+  return Number.parseInt(run.stdout.toString(), 10);
+}
+
 const bash = hostTool("bash");
-const missing = skipWithout("bash", "curl", "jq");
+// The smoke refuses a bash older than 5 at its EPOCHREALTIME preflight, before it sets the EXIT
+// trap these rows read, so such a bash gates them as a missing program does: outside CI they skip
+// with one line naming what is missing, and under GITHUB_ACTIONS each fails by name (hostGate).
+const host = hostGate({
+  programs: ["bash", "curl", "jq"],
+  reason:
+    bash === null || bashMajor(bash) >= 5
+      ? ""
+      : "This host's bash is older than 5, and the role takeover smoke reads EPOCHREALTIME.",
+});
 const root = resolve(import.meta.dir, "../../../..");
 const smoke = join(import.meta.dir, "..", "smoke-role-takeover.sh");
 const failure = join(import.meta.dir, "fixtures", "fail-smoke-startup.sh");
@@ -69,7 +76,7 @@ async function failSmoke(mode: "bazel" | "standalone" | "bad-destination") {
   }
 }
 
-test.skipIf(missing)("failure diagnostics outlive TMPDIR and keep the exit status", async () => {
+host.test("failure diagnostics outlive TMPDIR and keep the exit status", async () => {
   const run = await failSmoke("bazel");
   expect(run.status, `${run.stdout}\n${run.stderr}`).toBe(37);
   const destinations = readdirSync(run.outputs);
@@ -78,7 +85,6 @@ test.skipIf(missing)("failure diagnostics outlive TMPDIR and keep the exit statu
   expect(run.stdout).toContain(`smoke-role-takeover: diagnostics copied to ${destination}\n`);
   expect(run.stdout).not.toContain("smoke-role-takeover: kept");
   rmSync(run.outer, { recursive: true });
-  expect(existsSync(run.outer)).toBe(false);
   expect(readdirSync(destination).sort()).toEqual(["claude.out", "logs", "proxies"]);
   expect(readFileSync(join(destination, "claude.out"), "utf8")).toBe("client response\n");
   expect(readdirSync(join(destination, "logs")).sort()).toEqual(["claude.err", "nested"]);
@@ -93,7 +99,7 @@ test.skipIf(missing)("failure diagnostics outlive TMPDIR and keep the exit statu
   );
 });
 
-test.skipIf(missing)("standalone failure keeps its scratch directory", async () => {
+host.test("standalone failure keeps its scratch directory", async () => {
   const run = await failSmoke("standalone");
   expect(run.status, `${run.stdout}\n${run.stderr}`).toBe(37);
   const directories = readdirSync(run.outer);
@@ -104,7 +110,7 @@ test.skipIf(missing)("standalone failure keeps its scratch directory", async () 
   expect(readdirSync(run.outputs)).toEqual([]);
 });
 
-test.skipIf(missing)("copy failure keeps the original exit status", async () => {
+host.test("copy failure keeps the original exit status", async () => {
   const run = await failSmoke("bad-destination");
   expect(run.status, `${run.stdout}\n${run.stderr}`).toBe(37);
   expect(run.stderr).toContain("could not retain diagnostics outside");

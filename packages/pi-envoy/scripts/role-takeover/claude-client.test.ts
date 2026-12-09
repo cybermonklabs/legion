@@ -191,9 +191,20 @@ for (const row of [
     ],
     id: 2,
   },
+  {
+    name: "readiness response with neither result nor error",
+    replies: [initialize, { ...whoami, result: undefined }],
+    id: 2,
+  },
+  {
+    name: "transport-only initialize response with neither result nor error",
+    replies: [{ ...initialize, result: undefined }],
+    id: 1,
+    startupStage: "transport-initialized" as const,
+  },
 ]) {
   test(`${row.name} fails startup without a retry or ready:true`, async () => {
-    const client = start(row.replies);
+    const client = start(row.replies, { startupStage: row.startupStage });
     const response = await client.next();
     const reply = row.replies.at(-1);
     expect(response).toMatchObject({
@@ -204,7 +215,7 @@ for (const row of [
         id: row.id,
         ...(reply !== undefined && "error" in reply
           ? { error: reply.error }
-          : { result: reply?.result }),
+          : reply?.result && { result: reply.result }),
       },
     });
     await until("the startup refusal details to reach stderr", () =>
@@ -213,6 +224,8 @@ for (const row of [
     expect(await settled("the refused startup to exit", client.child.exited)).toBe(1);
     expect(client.requests()).toHaveLength(row.id);
     expect(client.answers.some((answer) => answer.ready === true)).toBe(false);
+    expect(response.transportInitialized).toBeUndefined();
+    expect(client.answers.some((answer) => answer.transportInitialized === true)).toBe(false);
   });
 }
 
@@ -335,6 +348,7 @@ for (const row of [
       detail: { status: 409 },
     },
   },
+  { name: "response with neither result nor error", result: undefined },
 ]) {
   test(`${row.name} produces ok:false with the complete response and no tool retry`, async () => {
     const client = start([
@@ -353,10 +367,15 @@ for (const row of [
     const envelope = {
       jsonrpc: "2.0",
       id: 3,
-      ...("error" in row ? { error: row.error } : { result: row.result }),
+      ...("error" in row ? { error: row.error } : row.result && { result: row.result }),
     };
     expect(response).toMatchObject({ id: "claim", ok: false, result: envelope });
     expect(response.error).toContain(JSON.stringify(envelope));
+    expect(response.error).toContain(
+      "error" in row || row.result !== undefined
+        ? "refused tools/call"
+        : "sent no JSON-RPC 2.0 result object for tools/call"
+    );
     await client.send({ id: "barrier", op: "deliveries" });
     expect(await client.next()).toEqual({ id: "barrier", ok: true, deliveries: [] });
     expect(client.requests()).toHaveLength(3);
