@@ -288,6 +288,12 @@ interface RunningPane {
  * the daemon as each reminder is due (`owedCheck` in pi-shared's phase-reminder.ts). */
 const OWED_ROUTE = "/legion/v1/claims/owed";
 
+/** `POST /legion/v1/claims/activity`, the session's own report of what it is doing, whose
+ * `phase.nextReminderAt` is the phase reminder's wake (`phaseWake` in pi-shared's
+ * phase-reminder.ts). The plugin sends one at each turn end it settles, and between turns
+ * whenever what it reports changes, so how many come between two turns is the host's timing. */
+const ACTIVITY_ROUTE = "/legion/v1/claims/activity";
+
 /** The stand-in daemon's name for what an implementer's claim owes: its phase, as the daemon
  * names it while FALL-2 stands in implementing (`owedBy`, packages/daemon/internal/api/owed.go),
  * which the reminder that answer earns quotes. */
@@ -425,6 +431,10 @@ async function fallbackPane(options: {
         if (url.pathname === OWED_ROUTE) {
           return Response.json({ owes: true, work: OWED_WORK } satisfies LegionOwed);
         }
+        // The session's report of what it is doing, acknowledged as the daemon acknowledges it
+        // (`acknowledge` in pi-shared's daemon-client.ts): a refused report would clear the
+        // plugin's last report and have its interval send the same report again.
+        if (url.pathname === ACTIVITY_ROUTE) return new Response(null, { status: 204 });
         // A turn of the pane: Anthropic Messages, or OpenAI Chat Completions for a provider of
         // the OpenAI API (`StandinProvider.api`).
         const { pathname } = url;
@@ -662,12 +672,6 @@ const OWN_WORDS = "Done on the strong model.";
 
 /** The stand-in gateway's Anthropic Messages route, which every turn of these panes goes to. */
 const MESSAGES = "/anthropic/v1/messages";
-
-/** `POST /legion/v1/claims/activity`, the session's own report of what it is doing, whose
- * `phase.nextReminderAt` is the phase reminder's wake (`phaseWake` in pi-shared's
- * phase-reminder.ts). The plugin sends one at each turn end it settles, and between turns
- * whenever what it reports changes, so how many come between two turns is the host's timing. */
-const ACTIVITY_ROUTE = "/legion/v1/claims/activity";
 
 /** The reminder wake each activity report the pane sent after its `from`th turn's model request,
  * and before its `to`th where `to` is given, names, in order: how far ahead of itself the report
