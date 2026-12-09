@@ -48,6 +48,7 @@ go_test(
         "strict_test.go",
         "transport_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":agentloop"],
     deps = [
         "//packages/envoy/internal/clock",

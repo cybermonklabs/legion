@@ -47,7 +47,7 @@ go_test(
         "worker_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//:reads_mergegroupcancel",  # keep
+        "//:.github/merge-group-cancels.cases.json",  # keep
     ],
     embed = [":cancel"],
     deps = [
