@@ -732,7 +732,7 @@ type edgesRead struct {
 
 // edgesStatement is query's in statement: the statement readEdgeRows sends, the first refs.Edges
 // sends.
-func edgesStatement(t *testing.T, q Queryer, query Query) recordedStatement {
+func edgesStatement(t *testing.T, q store.Queryer, query Query) recordedStatement {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: q}
 	if _, err := readEdgeRows(context.Background(), recorder, model.Actor{}, query); err != nil {
@@ -748,7 +748,7 @@ func edgesStatement(t *testing.T, q Queryer, query Query) recordedStatement {
 // the key of main's six fields, and, where the statement answers dependency_kind as a seventh
 // column, as the head's does, each row's dependency kind beside it (nil for a row with none);
 // kinds is nil for a statement that answers six columns, as main's does.
-func edgeStatementRows(t *testing.T, q Queryer, statement recordedStatement) (keys []edgeKey, kinds []*string) {
+func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatement) (keys []edgeKey, kinds []*string) {
 	t.Helper()
 	rows, err := q.Query(context.Background(), statement.sql, statement.args...)
 	if err != nil {
@@ -794,7 +794,7 @@ func edgeStatementRows(t *testing.T, q Queryer, statement recordedStatement) (ke
 // and none of read.hidden, and the head's rows are main's, in order, compared by main's six
 // fields. The head's statement answers dependency_kind besides, which only a depends_on edge
 // carries: a row of any other kind that carries one fails.
-func requireMainsRows(t *testing.T, q Queryer, read edgesRead) {
+func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 	t.Helper()
 	want, _ := edgeStatementRows(t, q, recordedStatement{sql: read.main, args: read.mainArgs})
 	answered := map[edgeKey]bool{}
@@ -1115,7 +1115,7 @@ func requireCountedReads(t *testing.T, plan json.RawMessage, counts map[string]i
 // the in read must read of it. A document's current blocks are its document_blocks rows; an
 // item's are its blocks that hold a position. Each count must be above 0, since the fixture
 // writes a link of each table into each read node's blocks, and a count of 0 would judge nothing.
-func edgesTargetCounts(t *testing.T, q Queryer, query Query) map[string]int {
+func edgesTargetCounts(t *testing.T, q store.Queryer, query Query) map[string]int {
 	t.Helper()
 	blockKind, blocks := "block", `select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $4`
 	if query.Kind != "artifact" {
@@ -1148,7 +1148,7 @@ func edgesTargetCounts(t *testing.T, q Queryer, query Query) map[string]int {
 // column or one of blockNodeKinds, with its FROM clause. parseGraphViewArms splits the view's text
 // at each top-level UNION ALL; the same split gives each arm's text, whose FROM clause runs from
 // its FROM line to its end.
-func graphViewBlockArms(t *testing.T, q Queryer) []string {
+func graphViewBlockArms(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	var definition string
 	if err := q.QueryRow(context.Background(), `select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
@@ -1274,7 +1274,7 @@ func planScans(t *testing.T, plan json.RawMessage) string {
 // requireBlockRefsTargetIndex holds block_refs' indexes to the index case: block_refs_to_source is
 // the B-tree on (to_kind, to_id, ((artifact_id)::text)), and no other index of block_refs starts
 // with to_kind, so block_refs keeps one index of targets.
-func requireBlockRefsTargetIndex(t *testing.T, q Queryer) {
+func requireBlockRefsTargetIndex(t *testing.T, q store.Queryer) {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select indexname, indexdef from pg_indexes
@@ -1314,7 +1314,7 @@ func requireBlockRefsTargetIndex(t *testing.T, q Queryer) {
 // and comments and messages, whose replies_to_block names a block), how many links of it the
 // fixture holds into the blocks of subject, current or not, and how many into other blocks of the
 // same kind.
-func blockLinkCounts(t *testing.T, q Queryer, subject edgesSubject) map[string][2]int {
+func blockLinkCounts(t *testing.T, q store.Queryer, subject edgesSubject) map[string][2]int {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select link, count(*) filter (where to_id = any($2)), count(*) filter (where not to_id = any($2))
