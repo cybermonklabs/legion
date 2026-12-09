@@ -13,7 +13,7 @@ import (
 )
 
 // A document's delete leaves every lens on it live, and all that stands under each, and its
-// restore leaves them as they were (spec requirement r-proposed; the plan's section 5.4): the
+// restore leaves them as they were (spec requirement r-proposed): the
 // delete keeps the document's row and makes no node statement, so the row each lens recorded still
 // stands at the document's address and none of them is stale. On c-settle's rig (settleRig), alice
 // makes a document of the spec's issue by typing a title, invokes a trade-off analysis LD on it

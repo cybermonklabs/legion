@@ -207,7 +207,7 @@ const issueAskRepairCandidates = `
 
 // issueAsksOwed counts the issues of each kind issueAskRepairCandidates lists for a withdrawal or
 // a restoration, by the same predicates: the closed issues holding an open ask, then the open
-// issues holding a withdrawn one.
+// issues holding a withdrawn ask whose document no delete marked.
 const issueAsksOwed = `
 	select (select count(*) from issues i where ` + closedIssueHoldingOpenAsk + `),
 	       (select count(*) from issues i where ` + openIssueHoldingWithdrawnAsk + `)
@@ -215,7 +215,8 @@ const issueAsksOwed = `
 
 // IssueAsksOwed is the probe of whether RepairIssueAsks has an ask to withdraw or restore: it
 // counts, in one statement on database.Pool, the closed issues holding an open ask, whose asks a
-// repair withdraws, and the open issues holding a withdrawn ask, whose asks it restores. It is
+// repair withdraws, and the open issues holding a withdrawn ask whose document no delete marked,
+// whose asks it restores. It is
 // built from the predicates the repair's candidates are listed by (issueAskRepairCandidates), so
 // it counts the issues the repair would withdraw or restore the asks of, and no other; the closed
 // issues whose documents owe a settlement, which the repair sweeps, are not part of it.

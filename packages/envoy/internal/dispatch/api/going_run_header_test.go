@@ -397,7 +397,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	// node then holds that run's changed_by_run. The delete, and the restore after it, are writes
 	// made for her run, which the run's window, moved an hour ahead, still admits after its
 	// terminal frame (withinGoingRun reads now() < ends_at, whatever frames the run holds). Each
-	// keeps the document's row and makes no node statement (the plan's section 5.4), so after each
+	// keeps the document's row and makes no node statement, so after each
 	// the document's references hold the earlier run's changed_by_run, which neither retracts, and
 	// none to her run, which neither appends: neither changed the document's node.
 	earlier, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: alice}, "", "Make a notes document on the issue.")

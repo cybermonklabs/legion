@@ -113,7 +113,7 @@ func (r runDocumentRig) madeForRun(t *testing.T) model.Artifact {
 
 // A document a write made for a run created, and that a person then deleted, is still the run's,
 // counted and listed alike (spec requirement r-interaction, R4): the delete keeps the document's
-// row and makes no node statement (the plan's section 5.4), so its node stays live and its
+// row and makes no node statement, so its node stays live and its
 // changed_by_run stays asserted. Alice's run makes a blank document on her issue, which marks the
 // document's node changed by the run: the run's ?to= lists the document, its count is that list,
 // and the document's ?from= lists the run. Alice deletes the document: the run's ?to= still lists
