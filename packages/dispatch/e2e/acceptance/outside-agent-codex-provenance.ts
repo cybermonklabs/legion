@@ -9,10 +9,9 @@
  *  Commands:
  *    attestation <package> <version> <tarball file>
  *                     the registry's record of <package>@<version> (npm's own,
- *                     https://registry.npmjs.org; `OUTSIDE_NPM_REGISTRY` names another for this
- *                     file's tests, an https:// origin or one on 127.0.0.1, and the leg never sets
- *                     it): `integrity`, the tarball's; the tarball itself, written to <tarball
- *                     file>, and `tarball_matches`, whether its sha512 is that integrity; and its
+ *                     https://registry.npmjs.org): `integrity`, the tarball's; the tarball itself,
+ *                     written to <tarball file>, and `tarball_matches`, whether its sha512 is that
+ *                     integrity; and its
  *                     SLSA provenance attestation, which `npm publish --provenance` writes:
  *                     `provenance` true or false (a hand-published version has none),
  *                     `repository` and `workflow`, the repository and the workflow file that
@@ -260,17 +259,10 @@ async function main(): Promise<Record<string, unknown>> {
   if (command !== "attestation") return { unknown: `unknown command ${word(command)}` };
   if (first === "" || second === "" || third === "")
     return { unknown: "attestation needs a package, a version and a tarball file" };
-  const registry = (process.env.OUTSIDE_NPM_REGISTRY ?? "https://registry.npmjs.org").replace(
-    /\/+$/,
-    ""
-  );
-  // Every URL this reads is https, but on 127.0.0.1 for this file's tests: the registry's, and the
-  // tarball's and attestations' that its record names.
-  const reachable = (url: string): boolean =>
-    /^https:\/\/[^/]|^http:\/\/127\.0\.0\.1[:/]/.test(url);
-  if (!reachable(`${registry}/`)) {
-    return { unknown: `OUTSIDE_NPM_REGISTRY is no https:// origin: ${word(registry)}` };
-  }
+  const registry = "https://registry.npmjs.org";
+  // Every URL this reads is https: the registry's, and the tarball's and attestations' that its
+  // record names.
+  const reachable = (url: string): boolean => /^https:\/\/[^/]/.test(url);
   const name = encodeURIComponent(first).replace(/^%40/, "@");
   const record = await get(`${registry}/${name}/${encodeURIComponent(second)}`);
   if (record.status !== 200) {
