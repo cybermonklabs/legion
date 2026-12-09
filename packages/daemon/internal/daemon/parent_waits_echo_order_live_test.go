@@ -129,3 +129,53 @@ func newClosedRootChildLive(t *testing.T) *parentWaitsCloseLive {
 	r.apply = <-appliers
 	return r
 }
+
+// A completed own-tree child can still show its previously applied todo in Dispatch before the
+// daemon's queued phase and close writes echo. Reading that same sequence is not a new reopen.
+func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *testing.T) {
+	// Not parallel: this proof owns the stream and daemon log supplied by its runner.
+	r := newClosedRootChildLive(t)
+	r.appliers = make(chan func(context.Context, string, string, intake.Fact) (intake.Result, error), 1)
+	r.tune = func(o *overrides) {
+		o.controllerTicks = make(chan time.Time)
+		o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+			r.appliers <- apply
+		}
+	}
+	r.arch = r.register(claim.RoleArchitect, "ses_architect")
+	r.arch.ready()
+	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
+	r.imp.takeTask("")
+	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "done", Seq: r.seq})
+	before := r.parentWork()
+	if before.phase != phase.Implementing || before.slot < 0 {
+		t.Fatalf("the parent is not working in its slot: %+v", before)
+	}
+	var mark int64
+	if err := r.st.Pool().QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox_written").Scan(&mark); err != nil {
+		t.Fatal(err)
+	}
+	r.restart(func() {
+		// Seed the closed child's last applied observation as todo, with the legion label still
+		// present. This is a fixture snapshot, not a simulated status-change event or move proof.
+		r.write("the closed own-tree child whose last applied observation is still todo", func(tx pgx.Tx) error {
+			child, err := r.records.Issue(context.Background(), tx, r.child)
+			if err != nil {
+				return err
+			}
+			if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.LastDispatchSeq != 1 {
+				t.Fatalf("invalid closed own-tree fixture before boot: %+v", child)
+			}
+			child.DispatchStatus, child.HandedOver = "todo", true
+			return r.records.PutIssue(context.Background(), tx, *child)
+		})
+		r.board.place(r.child, "todo", r.key, true)
+		r.board.listing()
+		r.dispatchCaughtUp()
+	})
+	child, _ := r.childAndMirror(r.child)
+	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.Generation != 1 || child.LastDispatchSeq != 1 {
+		t.Fatalf("equal-sequence todo listing re-admitted the committed close of own-tree child %s: got %+v", r.child, child)
+	}
+	r.parentKeeps(before, mark, "equal-sequence todo listing of closed own-tree child interrupted the parent")
+}
