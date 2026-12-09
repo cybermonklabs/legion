@@ -9,9 +9,9 @@ import {
 
 import type { BlockTypeSchema } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { installTypedBlocks, type RequirementBlockHost } from "./ask-block";
+import { installTypedBlocks, nameTypedBlocks, type RequirementBlockHost } from "./ask-block";
 import { compiledBlockSchema } from "./schema";
-import { renderTypedBlock } from "./typed-block-drawing";
+import { renderTypedBlock, type TypedBlockNames } from "./typed-block-drawing";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -69,7 +69,7 @@ function block(name: string, blockId: string, words: string): ProseMirrorNode {
 /** Installs the typed blocks on a stand-in for the editor's view - the one seam
  *  `installTypedBlocks` needs - with the requirement blocks' slots or without them, and answers
  *  the node views it registered and each list of hosts the slots published. */
-function install(withSlots: boolean) {
+function install(withSlots: boolean, names?: TypedBlockNames) {
   const dom = document.createElement("div");
   const props: { nodeViews?: Record<string, (node: ProseMirrorNode) => NodeView> } = {};
   const published: (readonly RequirementBlockHost[])[] = [];
@@ -89,6 +89,7 @@ function install(withSlots: boolean) {
     undefined,
     withSlots ? { onHostsChange: (hosts) => published.push(hosts) } : undefined
   );
+  if (names !== undefined) nameTypedBlocks(view, compiledBlockSchema, names);
   const nodeViews = props.nodeViews ?? {};
   return {
     /** The node view of `node`'s type, which must have one. */
@@ -99,6 +100,25 @@ function install(withSlots: boolean) {
     },
     nodeViews,
     published,
+  };
+}
+
+/** `nameTypedBlocks` alone on a stand-in for the editor's view that holds no node view, so each
+ *  typed block takes the view `nameTypedBlocks` gives a type with none, and answers that view of
+ *  `node`. */
+function nameAlone(names: TypedBlockNames): (node: ProseMirrorNode) => NodeView {
+  const props: { nodeViews?: Record<string, (node: ProseMirrorNode) => NodeView> } = {};
+  // `nameTypedBlocks` reads the stand-in's DOM and its props, and writes its props back.
+  const view = {
+    dom: document.createElement("div"),
+    props,
+    setProps: (next: Record<string, unknown>) => Object.assign(props, next),
+  } as unknown as EditorView;
+  nameTypedBlocks(view, compiledBlockSchema, names);
+  return (node) => {
+    const construct = props.nodeViews?.[node.type.name];
+    if (construct === undefined) throw new Error(`no ${node.type.name} node view was named`);
+    return construct(node);
   };
 }
 
@@ -197,6 +217,50 @@ test("a requirement draws its words in the content hole, its marks slot last in 
   expect(published).toEqual([[{ blockId: "r1", key: expect.any(Number), marks, references }]]);
 });
 
+test("host labels retain requirement slots, schema attribute names and the ask's own view", async () => {
+  const { construct, published } = install(true, {
+    attribute: (name) => (name === "run" ? "Command" : name),
+    type: (name) => (name === "requirement" ? "Requirement" : "Check"),
+  });
+  const requirement = construct(block("requirement", "r1", "Words."));
+  const dom = requirement.dom as HTMLElement;
+  expect(dom.querySelector("[data-proof-block-name]")).toHaveTextContent("Requirement");
+  expect(dom).toHaveAttribute("data-proof-block-type", "requirement");
+  expect(dom).toHaveAttribute("data-block-id", "r1");
+  expect(dom.querySelectorAll("[data-requirement-slot]")).toHaveLength(2);
+  await nextTurn();
+  const marks = dom.querySelector<HTMLElement>('[data-requirement-slot="marks"]');
+  if (marks === null) throw new Error("the named requirement has no marks slot");
+  expect(published.at(-1)?.[0]?.marks).toBe(marks);
+  const check = schema.node(
+    "check",
+    { blockId: "c1", run: "bun test", serves: ["dispatch://CORE-1/spec#b-r1"] },
+    [block("paragraph", "p1", "Check words.")]
+  );
+  const checkDom = construct(check).dom as HTMLElement;
+  // Each label is the `<dt>` right before the value it names, wherever its attribute falls in
+  // the node's own order: the manifest puts `serves` before `run`.
+  const run = checkDom.querySelector('[data-proof-block-attribute="run"]');
+  const serves = checkDom.querySelector('[data-proof-block-attribute="serves"]');
+  if (run === null || serves === null) throw new Error("the check draws no run or serves value");
+  expect(run.previousElementSibling?.tagName).toBe("DT");
+  expect(run.previousElementSibling).toHaveTextContent("Command");
+  expect(serves.previousElementSibling?.tagName).toBe("DT");
+  expect(serves.previousElementSibling).toHaveTextContent("serves");
+  expect(checkDom.querySelector('[data-proof-block-attribute="run"]')).toHaveTextContent(
+    "bun test"
+  );
+  expect(checkDom.querySelector("a")).toHaveAttribute(
+    "data-dispatch-href",
+    "dispatch://CORE-1/spec#b-r1"
+  );
+  const ask = construct(block("ask", "q1", "A question."));
+  expect((ask.dom as HTMLElement).querySelector("[data-proof-block-name]")).toBeNull();
+  expect(ask.dom as HTMLElement).toHaveAttribute("data-dispatch-ask-block", "q1");
+  requirement.destroy?.();
+  ask.destroy?.();
+});
+
 test("a mutation inside either slot is ignored, and one inside the content hole is not", () => {
   const view = install(true).construct(block("requirement", "r1", "Words."));
   const dom = view.dom as HTMLElement;
@@ -215,6 +279,149 @@ test("a mutation inside either slot is ignored, and one inside the content hole 
   expect(
     view.ignoreMutation?.({ target: view.contentDOM as Node, type: "characterData" } as never)
   ).toBe(false);
+});
+
+test("header attributes are ignored with or without requirement slots, but root, content and selection mutations are not", () => {
+  for (const withSlots of [true, false]) {
+    const view = install(withSlots).construct(block("requirement", "r1", "Words."));
+    const dom = view.dom as HTMLElement;
+    const header = dom.querySelector(":scope > [data-proof-block-summary]");
+    const name = dom.querySelector("[data-proof-block-summary] > [data-proof-block-name]");
+    const content = view.contentDOM;
+    if (header === null || name === null || content === undefined || content === null) {
+      throw new Error("the requirement view has no header, name or content hole");
+    }
+    const paragraph = document.createElement("p");
+    const words = document.createTextNode("Words.");
+    paragraph.append(words);
+    content.append(paragraph);
+    const nameWords = document.createTextNode("requirement");
+    name.append(nameWords);
+
+    for (const target of [header, name]) {
+      expect(
+        view.ignoreMutation?.({ target, type: "attributes" } as never),
+        `withSlots=${withSlots}`
+      ).toBe(true);
+    }
+    for (const target of [dom, content, paragraph]) {
+      expect(
+        view.ignoreMutation?.({ target, type: "attributes" } as never),
+        `withSlots=${withSlots}`
+      ).toBe(false);
+    }
+    for (const target of [dom, header, name, content, paragraph, words]) {
+      expect(view.ignoreMutation?.({ target, type: "selection" }), `withSlots=${withSlots}`).toBe(
+        false
+      );
+    }
+    for (const target of [dom, header, name, content, paragraph]) {
+      expect(
+        view.ignoreMutation?.({ target, type: "childList" } as never),
+        `withSlots=${withSlots}`
+      ).toBe(false);
+    }
+    for (const target of [nameWords, words]) {
+      expect(
+        view.ignoreMutation?.({ target, type: "characterData" } as never),
+        `withSlots=${withSlots}`
+      ).toBe(false);
+    }
+  }
+});
+
+test("attributes of an element that holds a typed block's content hole, holds the block or sits beside it are not ignored, with or without requirement slots", () => {
+  for (const withSlots of [true, false]) {
+    const { construct } = install(withSlots);
+    const view = construct(block("requirement", "r1", "Words."));
+    const other = construct(block("requirement", "r2", "Other words."));
+    const dom = view.dom as HTMLElement;
+    const header = dom.querySelector(":scope > [data-proof-block-summary]");
+    const otherHeader = (other.dom as HTMLElement).querySelector(
+      ":scope > [data-proof-block-summary]"
+    );
+    const content = view.contentDOM;
+    if (header === null || otherHeader === null || content === undefined || content === null) {
+      throw new Error("a requirement view has no header or content hole");
+    }
+    // `renderTypedBlock` draws the content hole as a child of the block's root, so the row puts an
+    // element between them: one that holds the hole is the document's, as the root is.
+    const wrapper = document.createElement("div");
+    content.replaceWith(wrapper);
+    wrapper.append(content);
+    // The element both blocks are drawn in, as the editor's root is.
+    const root = document.createElement("div");
+    root.append(dom, other.dom);
+
+    expect(
+      view.ignoreMutation?.({ target: header, type: "attributes" } as never),
+      `withSlots=${withSlots}`
+    ).toBe(true);
+    for (const target of [wrapper, root, otherHeader]) {
+      expect(
+        view.ignoreMutation?.({ target, type: "attributes" } as never),
+        `withSlots=${withSlots}`
+      ).toBe(false);
+    }
+  }
+});
+
+test("named typed blocks leave their header's attributes to the host and every other mutation to ProseMirror, whether nameTypedBlocks wraps an installed view or draws the block alone", () => {
+  const names: TypedBlockNames = {
+    attribute: (name) => (name === "run" ? "Command" : name),
+    type: (name) => (name === "requirement" ? "Requirement" : "Check"),
+  };
+  const sources = {
+    alone: nameAlone(names),
+    withSlots: install(true, names).construct,
+    withoutSlots: install(false, names).construct,
+  };
+  const nodes = [
+    block("requirement", "r1", "Words."),
+    schema.node(
+      "check",
+      { blockId: "c1", run: "bun test", serves: ["dispatch://CORE-1/spec#b-r1"] },
+      [block("paragraph", "p1", "Check words.")]
+    ),
+  ];
+  for (const [source, construct] of Object.entries(sources)) {
+    for (const node of nodes) {
+      const label = `${source} ${node.type.name}`;
+      const view = construct(node);
+      const dom = view.dom as HTMLElement;
+      const header = dom.querySelector(":scope > [data-proof-block-summary]");
+      const name = dom.querySelector("[data-proof-block-summary] > [data-proof-block-name]");
+      const content = view.contentDOM;
+      if (
+        header === null ||
+        name === null ||
+        name.firstChild === null ||
+        content === undefined ||
+        content === null
+      ) {
+        throw new Error(`the ${label} view has no header, named eyebrow or content hole`);
+      }
+      expect(name.textContent, label).toBe(names.type(node.type.name));
+      const paragraph = document.createElement("p");
+      content.append(paragraph);
+
+      // The header and each element in it: the eyebrow, and an attribute's label, value and link.
+      for (const target of [header, ...header.querySelectorAll("*")]) {
+        expect(view.ignoreMutation?.({ target, type: "attributes" } as never), label).toBe(true);
+      }
+      for (const target of [dom, content, paragraph]) {
+        expect(view.ignoreMutation?.({ target, type: "attributes" } as never), label).toBe(false);
+      }
+      for (const target of [header, name]) {
+        expect(view.ignoreMutation?.({ target, type: "childList" } as never), label).toBe(false);
+        expect(view.ignoreMutation?.({ target, type: "selection" }), label).toBe(false);
+      }
+      expect(
+        view.ignoreMutation?.({ target: name.firstChild, type: "characterData" } as never),
+        label
+      ).toBe(false);
+    }
+  }
 });
 
 test("an event whose target is inside a slot is stopped, and one inside the content hole is not", () => {

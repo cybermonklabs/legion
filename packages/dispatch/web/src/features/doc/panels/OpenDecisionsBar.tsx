@@ -58,7 +58,11 @@ export function OpenDecisionsBar({
       >
         {(question) => (
           <a
-            className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "[overflow-wrap:anywhere]"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
+            className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "break-words"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
+            // The question keeps its 90ch measure by design, while the document's own text below
+            // takes the column's whole width.
+            data-keeps-width=""
+            data-open-decision-link=""
             href={blockFragment(openDecision.block_id ?? "")}
             onClick={(event) => {
               event.preventDefault();

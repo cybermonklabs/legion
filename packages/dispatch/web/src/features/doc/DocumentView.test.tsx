@@ -42,6 +42,7 @@ import * as editorStyles from "./editor-styles";
 import * as readersPlace from "./readers-place";
 import { DocumentRuntime } from "./runtime";
 import { placeThread } from "./thread-place";
+import type { TypedBlockNames } from "./typed-block-drawing";
 
 beforeAll(async () => {
   await Promise.all([warmMarkdownRenderer(), editorStyles.loadEditorStyles()]);
@@ -372,6 +373,99 @@ test("V5: two open decisions each host their own card", async () => {
   const article = await drawnDocument();
   expect(block(article, "q1").querySelector('[data-ask-card="ask-1"]')).toBeInTheDocument();
   expect(block(article, "q2").querySelector('[data-ask-card="ask-2"]')).toBeInTheDocument();
+  expect(readDocumentCounts()).toEqual(none);
+});
+
+test("a hosted ask suppresses only its own card and preserves another card's draft", async () => {
+  const second: Ask = { ...openAsk, block_id: "q2", id: "ask-2", question: "Also deploy?" };
+  serveAsks(openAsk, second);
+  const markdown = `Before the questions.\n\n${askMarkdown("q1")}\n${askMarkdown("q2", second.question)}\nAfter the questions.`;
+  const view = renderDisplay({
+    blockAsks: [openAsk, second],
+    servedAsk: (id) => ({ ask: id === "q1" ? openAsk : second }),
+    text: { markdown, tree: displayTree(markdown) },
+  });
+  const article = await drawnDocument();
+  const firstBlock = block(article, "q1");
+  const secondBlock = block(article, "q2");
+  const user = userEvent.setup();
+  const note = await within(secondBlock).findByRole("textbox");
+  await user.click(await within(secondBlock).findByRole("radio", { name: "Ship Release it" }));
+  await user.type(note, "Keep this draft");
+  view.rerender({ hostedBlockId: "q1" });
+  await waitFor(() =>
+    expect(firstBlock.querySelector('[data-ask-card="ask-1"]')).not.toBeInTheDocument()
+  );
+  expect(firstBlock).toHaveTextContent("Should we ship?");
+  expect(article).toHaveTextContent("Before the questions.");
+  expect(article).toHaveTextContent("After the questions.");
+  expect(block(article, "q1")).toBe(firstBlock);
+  expect(block(article, "q2")).toBe(secondBlock);
+  expect(within(secondBlock).getByRole("textbox")).toBe(note);
+  expect(note).toHaveValue("Keep this draft");
+  expect(secondBlock.querySelector('[data-ask-card="ask-2"]')).toBeInTheDocument();
+  view.rerender({ hostedBlockId: "not-a-question" });
+  await waitFor(() =>
+    expect(firstBlock.querySelector('[data-ask-card="ask-1"]')).toBeInTheDocument()
+  );
+  expect(within(secondBlock).getByRole("textbox")).toBe(note);
+  expect(note).toHaveValue("Keep this draft");
+  expect(readDocumentCounts()).toEqual(none);
+});
+
+test("a host's typed-block words replace the schema's labels and nothing else a block draws", async () => {
+  const words = (id: string, text: string) => paragraph(id, markedText(text));
+  const view = renderDisplay({
+    text: {
+      markdown: "",
+      tree: tree(
+        {
+          attrs: { blockId: "r1" },
+          content: [words("r1-words", "Every requirement is drawn once.")],
+          type: "requirement",
+        },
+        {
+          attrs: { blockId: "c1", run: "bun test" },
+          content: [words("c1-words", "The tab lists every check.")],
+          type: "check",
+        }
+      ),
+    },
+  });
+  const article = await drawnDocument();
+  const section = (type: string) => {
+    const found = article.querySelector<HTMLElement>(`[data-proof-block-type="${type}"]`);
+    if (found === null) throw new Error(`No ${type} block`);
+    return found;
+  };
+  const outer = (element: HTMLElement) =>
+    Object.fromEntries(
+      element.getAttributeNames().map((name) => [name, element.getAttribute(name)])
+    );
+  const tokens = { check: outer(section("check")), requirement: outer(section("requirement")) };
+  expect(section("check").querySelector("[data-proof-block-name]")).toHaveTextContent("check");
+  expect(section("check").querySelector("dt")).toHaveTextContent("run");
+
+  const names: TypedBlockNames = {
+    attribute: (name) => (name === "run" ? "Command" : name),
+    type: (name) => `Block ${name}`,
+  };
+  view.rerender({ typedBlockNames: names });
+  await waitFor(() =>
+    expect(section("check").querySelector("[data-proof-block-name]")).toHaveTextContent(
+      "Block check"
+    )
+  );
+  expect(section("requirement").querySelector("[data-proof-block-name]")).toHaveTextContent(
+    "Block requirement"
+  );
+  expect(section("check").querySelector("dt")).toHaveTextContent("Command");
+  expect(section("check").querySelector('[data-proof-block-attribute="run"]')).toHaveTextContent(
+    "bun test"
+  );
+  expect(outer(section("check"))).toEqual(tokens.check);
+  expect(outer(section("requirement"))).toEqual(tokens.requirement);
+  expect(article).toHaveTextContent("The tab lists every check.");
   expect(readDocumentCounts()).toEqual(none);
 });
 

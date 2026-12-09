@@ -18,10 +18,11 @@ export function DocumentVersionPanel({
   owner,
   servedAsk,
   showDiff,
+  typedBlockNames,
   version,
   versionMarkdown,
   versions,
-}: Pick<VersionViewProps, "asks" | "highlight" | "servedAsk" | "version"> & {
+}: Pick<VersionViewProps, "asks" | "highlight" | "servedAsk" | "typedBlockNames" | "version"> & {
   artifact: Pick<
     Artifact,
     "id" | "issue_key" | "kind" | "name" | "primary" | "session_id" | "slug"
@@ -66,6 +67,7 @@ export function DocumentVersionPanel({
         issueKey={artifact.issue_key}
         owner={owner.kind === "document" ? owner : undefined}
         servedAsk={servedAsk}
+        typedBlockNames={typedBlockNames}
         version={version}
       />
     </div>

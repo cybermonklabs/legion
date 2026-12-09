@@ -202,6 +202,60 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
   }
 });
 
+test("a live decision block keeps its shell and editor while the host draws its card outside", async () => {
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["asks", "CORE-1"], [blockAsk]);
+  issueAskRows = [{ ...blockAsk, last_reply: null }];
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue({
+    ask: blockAsk,
+    answers: [],
+    edits: [],
+    claimant: null,
+    followers: [],
+    route: null,
+    route_status: null,
+    route_holder: null,
+    route_status_reason: null,
+    replies: [],
+  });
+  const { editors, rerender, sync, view } = renderProofDocument({ queryClient });
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const editor = editors[0];
+    if (editor === undefined) throw new Error("editor missing");
+    const nodeViews = editor.viewProps.nodeViews as Record<
+      string,
+      (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
+    >;
+    const construct = nodeViews.ask;
+    if (construct === undefined) throw new Error("the ask node view was not installed");
+    let askView: { dom: HTMLElement; destroy(): void } | undefined;
+    act(() => {
+      askView = construct(askNode({ urgency: "high" }));
+      if (askView !== undefined) editor.root.append(askView.dom);
+    });
+    const section = editor.root.querySelector<HTMLElement>("section[data-dispatch-ask-block]");
+    if (section === null) throw new Error("the ask block shell was not mounted");
+    await within(section).findByRole("article", { name: "Urgency: High" });
+    // An outer card answers the question: the live block stays in the editor, its card does not.
+    rerender({ hostedBlockId: "b-1" });
+    await waitFor(() => expect(section.querySelector("[data-ask-card]")).toBeNull());
+    expect(editor.root.contains(section)).toBe(true);
+    expect(section.querySelector("[data-dispatch-ask-header]")).not.toBeNull();
+    expect(editors).toHaveLength(1);
+    expect(editor.destroyed).toBe(false);
+    // Another block's id withholds nothing.
+    rerender({ hostedBlockId: "another-block" });
+    await within(section).findByRole("article", { name: "Urgency: High" });
+    expect(editors).toHaveLength(1);
+    act(() => askView?.destroy());
+  } finally {
+    getAsk.mockRestore();
+    view.unmount();
+  }
+});
+
 test("after Ask back on a decision block, the hosted card's turn label follows the refetched issue asks to the agent's turn", async () => {
   const user = userEvent.setup();
   const openAsk: Ask = { ...blockAsk, waiting_on: "human" };

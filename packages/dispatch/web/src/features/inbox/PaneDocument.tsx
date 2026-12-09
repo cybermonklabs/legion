@@ -8,7 +8,7 @@
  * placement problem, and the same pane.
  */
 
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -29,19 +29,12 @@ import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { DOCUMENT_DRAWN_ATTRIBUTE, DocumentView } from "../doc/DocumentView";
 import { documentPlace, useDisplayDocumentDefine, useDocumentDefine } from "../doc/document-define";
-import { blockAsksOf, ownerAsksQueryOptions } from "../doc/document-queries";
+import { artifactQueryOptions, blockAsksOf, ownerAsksQueryOptions } from "../doc/document-queries";
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { placeThread } from "../doc/thread-place";
 import { servedAskOfBlock } from "../doc/typed-block-drawing";
 import { holdSection, type SectionHold } from "./pane-placement";
-
-/** The document the column shows, under the document page's own key. */
-export const artifactQueryOptions = (artifactId: string) =>
-  queryOptions({
-    queryFn: () => api.getArtifact(artifactId),
-    queryKey: ["artifact", artifactId],
-  });
 
 /** Where the section bar stands in the column's own scrolled content, in pixels. */
 interface SectionBar {
@@ -389,6 +382,7 @@ export function DocumentPane({
   blockId,
   fallback,
   head,
+  hostedBlockId,
   issueKey,
   item,
   label,
@@ -408,6 +402,9 @@ export function DocumentPane({
   fallback: ReactNode;
   /** The head above the document, given what the column found in it. */
   head: (document: DocumentAtBlock) => ReactNode;
+  /** The block whose ask card the host draws outside this document. Only its inner card is
+   *  suppressed; the block and every other card stay in the document. */
+  hostedBlockId?: string;
   issueKey: string | null;
   /** The Inbox row the reader opened, which is what the placement is armed for: the ask's id
    *  for a question, the thread's for a thread. It is the item and not the document and block,
@@ -512,6 +509,7 @@ export function DocumentPane({
         artifactId={artifactId}
         blockAsks={blockAsks}
         blockReferences
+        hostedBlockId={hostedBlockId}
         issueKey={ownerIssue}
         key={artifactId}
         mode="display"

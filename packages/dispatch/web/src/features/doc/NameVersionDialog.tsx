@@ -1,5 +1,6 @@
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 
+import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { backdrop40, primaryButtonDisabled } from "../../theme/classes";
 import {
@@ -40,6 +41,12 @@ export function NameVersionDialog({
 }: NameVersionDialogProps): ReactNode {
   const [summary, setSummary] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  // Inside the new issue page's `NoTooltips`, a name being saved leaves Save and the text box
+  // focusable: the lines spread after their kept `disabled` below mark them busy and refused, and
+  // `commit` ignores their press. A disabled control drops the focus to the page's body. The
+  // caller keeps `saving` until the versions' re-read is drawn, and the dialog's close then
+  // gives the focus back once, to its opener (`useDialog`). Today's pages keep `disabled`.
+  const tooltips = useTooltips();
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open });
 
   if (!open) {
@@ -47,6 +54,24 @@ export function NameVersionDialog({
   }
 
   const trimmed = summary.trim();
+  /** What the box and Save are inside `NoTooltips`, over their `disabled`: busy and refused while
+   *  the name is saved, never disabled for it. The box takes no typing meanwhile, and Save stays
+   *  disabled with nothing to save, as today. Outside, nothing, which keeps today's `disabled`. */
+  const boxWhileSaving = tooltips
+    ? {}
+    : {
+        "aria-busy": saving || undefined,
+        "aria-disabled": saving || undefined,
+        disabled: false,
+        readOnly: saving,
+      };
+  const saveWhileSaving = tooltips
+    ? {}
+    : {
+        "aria-busy": saving || undefined,
+        "aria-disabled": saving || undefined,
+        disabled: trimmed === "",
+      };
 
   const commit = (): void => {
     if (trimmed === "" || saving) {
@@ -80,6 +105,7 @@ export function NameVersionDialog({
             <input
               className={`mt-1 block w-full rounded-lg border px-2 py-1.5 text-sm font-normal outline-none ${inputClasses(false)}`}
               disabled={saving}
+              {...boxWhileSaving}
               onChange={(event) => setSummary(event.target.value)}
               onKeyDown={handleInputKeyDown}
               ref={inputRef}
@@ -109,6 +135,7 @@ export function NameVersionDialog({
             <button
               className={`rounded-lg px-3 py-1.5 text-sm font-medium ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
               disabled={trimmed === "" || saving}
+              {...saveWhileSaving}
               onClick={commit}
               type="button"
             >

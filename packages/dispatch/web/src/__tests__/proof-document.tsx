@@ -14,7 +14,11 @@ import type {
   IssueDecisions,
 } from "../api/types";
 import type { ComposerAnchor } from "../features/conversation/composer-model";
-import { type DocumentToolbar, ProofDocument } from "../features/doc/ProofDocument";
+import {
+  type DocumentToolbar,
+  ProofDocument,
+  type ProofDocumentProps,
+} from "../features/doc/ProofDocument";
 import { DocumentRuntime } from "../features/doc/runtime";
 import { MarginProvider, useMargin } from "../features/margin/margin-context";
 import type { MarginOwner, MarkPlacement } from "../features/margin/useMarginItems";
@@ -173,6 +177,17 @@ interface ProbedMargin {
   cancelCompose(artifact: string, seq: number): void;
 }
 
+type HostOptions = Pick<
+  ProofDocumentProps,
+  "freshness" | "hostedBlockId" | "onBlockLanded" | "onEditorConstructed" | "onEditorHandle"
+>;
+type RenderOptions = HostOptions & {
+  highlightTerm?: string;
+  isClosed?: boolean;
+  showDiff?: boolean;
+  version?: number;
+};
+
 /** The page `renderProofDocument` drew, as a suite drives it: the fake runtime it runs on, the
  *  margin, the toolbar the document reports upward, and the render. Written out, since the type
  *  the returned object infers names `@testing-library/dom`, which this package does not depend
@@ -181,12 +196,7 @@ interface ProbedMargin {
 interface RenderedProofDocument extends FakeDocumentRuntime {
   margin: { current: ProbedMargin | undefined };
   /** Draws the document again, with `next` in place of the props it was drawn with. */
-  rerender(next: {
-    highlightTerm?: string;
-    isClosed?: boolean;
-    showDiff?: boolean;
-    version?: number;
-  }): void;
+  rerender(next: RenderOptions): void;
   /** Syncs the server's document into the page's connection, once the lazy transport has
    *  resolved and opened it. */
   sync(): Promise<void>;
@@ -207,7 +217,8 @@ export function renderProofDocument({
   queryClient = createQueryClient(),
   showDiff = false,
   version,
-}: {
+  ...hostOptions
+}: HostOptions & {
   document?: Artifact;
   fake?: FakeDocumentRuntime;
   highlightTerm?: string;
@@ -233,9 +244,7 @@ export function renderProofDocument({
     return null;
   };
   let shownVersion = version;
-  const renderDocument = (
-    next: { highlightTerm?: string; isClosed?: boolean; showDiff?: boolean } = {}
-  ) => {
+  const renderDocument = (next: RenderOptions = {}) => {
     const content: ReactNode = (
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
@@ -244,6 +253,8 @@ export function renderProofDocument({
               <CurrentRoute />
               <MarginProbe />
               <ProofDocument
+                {...hostOptions}
+                {...next}
                 artifact={document}
                 highlight={undefined}
                 highlightTerm={next.highlightTerm ?? highlightTerm}
@@ -286,12 +297,7 @@ export function renderProofDocument({
   return {
     ...fake,
     margin,
-    rerender(next: {
-      highlightTerm?: string;
-      isClosed?: boolean;
-      showDiff?: boolean;
-      version?: number;
-    }) {
+    rerender(next: RenderOptions) {
       if ("version" in next) shownVersion = next.version;
       view.rerender(renderDocument(next));
     },

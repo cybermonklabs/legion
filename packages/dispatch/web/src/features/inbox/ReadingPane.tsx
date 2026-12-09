@@ -22,7 +22,11 @@ import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
-import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/document-queries";
+import {
+  artifactQueryOptions,
+  liveTextQueryOptions,
+  ownerAsksQueryOptions,
+} from "../doc/document-queries";
 import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
@@ -41,7 +45,7 @@ import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
 import { type InboxListRow, rowId } from "./list-row";
-import { artifactQueryOptions, DocumentPane, PaneFrame } from "./PaneDocument";
+import { DocumentPane, PaneFrame } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ReadingPaneHead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";

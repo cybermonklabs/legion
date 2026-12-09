@@ -8,6 +8,7 @@ import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Artifact, AuthenticatedUser, RequirementCoverage, Version } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
+import type { EventFreshness } from "../../hooks/useIsHuman";
 import { copyText } from "../../lib/clipboard";
 import { pageMutedText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
@@ -21,7 +22,12 @@ import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import type { ConnectionState } from "./connection";
 import { documentPlace } from "./document-define";
-import { blockAsksOf, liveTextQueryOptions, ownerAsksQueryOptions } from "./document-queries";
+import {
+  artifactQueryOptions,
+  blockAsksOf,
+  liveTextQueryOptions,
+  ownerAsksQueryOptions,
+} from "./document-queries";
 import type { EditorHandle } from "./editor";
 import type { Highlight } from "./highlight";
 import { LiveDocumentBody, type LiveDocumentStatus } from "./LiveDocumentBody";
@@ -33,7 +39,7 @@ import { OpenDecisionsBar } from "./panels/OpenDecisionsBar";
 import { failedTextClass } from "./panels/panel-classes";
 import { refocusWhenSettled } from "./refocus-when-settled";
 import { readLineText, useSpecMarks } from "./spec-marks";
-import { type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
+import { type ServedAsk, servedAskOfBlock, type TypedBlockNames } from "./typed-block-drawing";
 
 /** The one block of `root` whose id starts with `prefix`, or undefined where none does or two
  *  or more do (`uniquePrefixMatch`). The editor's own rendered blocks are the answer, the same
@@ -64,8 +70,12 @@ export interface DocumentToolbar {
 
 export interface ProofDocumentProps {
   artifact: Artifact;
+  /** The host's freshness for decision and card reads; otherwise the app's defaults. */
+  freshness?: EventFreshness;
   highlight: Highlight | undefined;
   highlightTerm?: string;
+  /** The block whose ask card the host draws outside this document. */
+  hostedBlockId?: string;
   /** Enables the insert and table menus, and uploads files into this document. */
   insertMenus?: boolean;
   isClosed: boolean;
@@ -74,6 +84,11 @@ export interface ProofDocumentProps {
   /** Called beside the document's own refresh once the server has recorded an answer written in
    *  one of its decision blocks, so a host that selected the question learns it was answered. */
   onAskAnswered?: AskAnswered;
+  /** Called with this document's live editor and the whole id of the block each time the focus of
+   *  a block link (`#b-…`) reaches it, once the editor is built: again while the drawing settles,
+   *  as long as the address still names that block. A host takes the focus inside the block
+   *  here. */
+  onBlockLanded?(handle: EditorHandle, blockId: string): void;
   /** Called with the editor's view as the document constructs it, before its build draws a
    *  block: a host that acts on the view itself - a row of an issue's outline holds every edit
    *  of it to the row's own block (`issue-page/node-caret.ts`) - takes it here, so its hold
@@ -97,18 +112,25 @@ export interface ProofDocumentProps {
   };
   /** Uses Yjs history for Undo and Redo in this live editor. */
   sharedUndo?: boolean;
+  /** Labels for a saved version's typed blocks (`VersionViewProps.typedBlockNames`).
+   *  Without this prop, the schema's tokens are drawn. A live editor takes its labels through
+   *  its runtime (`nameTypedBlocks`). */
+  typedBlockNames?: TypedBlockNames;
   user: AuthenticatedUser;
   version?: number;
 }
 
 export function ProofDocument({
   artifact,
+  freshness,
   highlight,
   highlightTerm = "",
+  hostedBlockId,
   insertMenus = false,
   isClosed,
   owner,
   onAskAnswered,
+  onBlockLanded,
   onEditorConstructed,
   onEditorHandle,
   onToolbarChange,
@@ -116,6 +138,7 @@ export function ProofDocument({
   requirementCoverage,
   sharedUndo = false,
   showDiff,
+  typedBlockNames,
   user,
   version,
 }: ProofDocumentProps): ReactNode {
@@ -124,6 +147,8 @@ export function ProofDocument({
   const disposeRefocusRef = useRef<(() => void) | undefined>(undefined);
   const onEditorHandleRef = useRef(onEditorHandle);
   onEditorHandleRef.current = onEditorHandle;
+  const onBlockLandedRef = useRef(onBlockLanded);
+  onBlockLandedRef.current = onBlockLanded;
   const onBodyEditorHandle = useCallback((handle: EditorHandle | undefined) => {
     editorRef.current = handle;
     onEditorHandleRef.current?.(handle);
@@ -149,8 +174,7 @@ export function ProofDocument({
   const tooltips = useTooltips();
   const failedText = failedTextClass(tooltips);
   const artifactQuery = useQuery({
-    queryKey: ["artifact", artifact.id],
-    queryFn: () => api.getArtifact(artifact.id),
+    ...artifactQueryOptions(artifact.id),
     select: artifactVersions,
   });
   const roomSuppliesText = version === undefined && liveState?.roomSuppliesText === true;
@@ -196,6 +220,31 @@ export function ProofDocument({
   const servedAsk = (blockId: string): ServedAsk | undefined =>
     servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, artifact.id, blockId);
   const [isNameDialogOpen, setIsNameDialogOpen] = useState(false);
+  // Whether the document is drawn: set as it is drawn and cleared as it goes, so a name whose
+  // read is in only after the reader left (`nameOnceRead`) reads it.
+  const drawn = useRef(false);
+  useEffect(() => {
+    drawn.current = true;
+    return () => {
+      drawn.current = false;
+    };
+  }, []);
+  /**
+   * Inside `NoTooltips`, what a named version does once its write lands, in place of closing the
+   * dialog at once: it reads the document's record again, whose versions then list the one just
+   * made, and closes the dialog once that read is in, so the dialog's close gives the focus back to
+   * its opener once and never sooner. `onSuccess` returns this, so the write stays pending until
+   * then: Save and the text box stay busy, and a press in between sends nothing. The version just
+   * made opens as the dialog closes. A read that is in once the document is no longer drawn
+   * closes nothing and opens nothing: the reader has left the document, and the version's address
+   * would take them back to it.
+   */
+  const nameOnceRead = async (created: Version | null): Promise<void> => {
+    await queryClient.invalidateQueries({ exact: true, queryKey: ["artifact", artifact.id] });
+    if (!drawn.current) return;
+    setIsNameDialogOpen(false);
+    if (created !== null) onVersionChange(created.number);
+  };
   // Naming a version is the name dialog's form, which shows a refusal itself; a rebuild shows
   // its own beside its button.
   const nameVersion = useKeyedWrite({
@@ -205,6 +254,7 @@ export function ProofDocument({
     inline: true,
     label: () => `New version of ${artifact.name}`,
     onSuccess: (created) => {
+      if (!tooltips) return nameOnceRead(created);
       // Made either way, so the dialog closes and a second press names nothing twice; with no
       // answer to give, the store has read the document again.
       setIsNameDialogOpen(false);
@@ -253,6 +303,7 @@ export function ProofDocument({
   const specMarks = useSpecMarks({
     artifact,
     enabled: version === undefined && artifact.primary && owner.kind === "issue",
+    freshness,
     issueKey: owner.kind === "issue" ? owner.key : "",
     shownVersion: versions[0]?.number,
   });
@@ -350,6 +401,7 @@ export function ProofDocument({
           window.history.replaceState(null, "", linkHash);
         }
         handle.focusBlock(whole);
+        onBlockLandedRef.current?.(handle, whole);
       };
       // The re-run lands only while the hash still names this block.
       focusInEditor(focusLinked, () => {
@@ -514,7 +566,9 @@ export function ProofDocument({
           definePlace={documentPlace(artifact)}
           documentRef={documentRef}
           focusInEditor={focusInEditor}
+          freshness={freshness}
           highlightTerm={highlightTerm}
+          hostedBlockId={hostedBlockId}
           insertMenus={insertMenus}
           isClosed={isClosed}
           login={user.login}
@@ -543,6 +597,7 @@ export function ProofDocument({
           owner={owner}
           servedAsk={servedAsk}
           showDiff={showDiff}
+          typedBlockNames={typedBlockNames}
           version={version}
           versionMarkdown={versionMarkdown}
           versions={versions}

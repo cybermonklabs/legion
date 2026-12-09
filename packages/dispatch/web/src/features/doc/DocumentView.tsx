@@ -2,6 +2,7 @@ import type { DispatchReadingSurface } from "@legion/contracts";
 import {
   blockIdOf,
   type ChangeDecorations,
+  DOMSerializer,
   type DocumentJSON,
   documentFromJSON,
   drawDisplayTree,
@@ -54,7 +55,13 @@ import { placeInView } from "./readers-place";
 import { refocusWhenSettled } from "./refocus-when-settled";
 import { compiledBlockSchema } from "./schema";
 import type { ThreadPlacement } from "./thread-place";
-import { type AskBlockHost, recordsAnswerState, type ServedAsk } from "./typed-block-drawing";
+import {
+  type AskBlockHost,
+  nameTypedBlockSpec,
+  recordsAnswerState,
+  type ServedAsk,
+  type TypedBlockNames,
+} from "./typed-block-drawing";
 
 /** A document's last batch has landed. A reader can now tell if a block is absent. */
 export const DOCUMENT_DRAWN_ATTRIBUTE = "data-document-drawn";
@@ -76,6 +83,8 @@ export interface DocumentViewProps {
   surface: DispatchReadingSurface;
   blockAsks: readonly Ask[];
   servedAsk?: (blockId: string) => ServedAsk | undefined;
+  /** The block whose ask card the host draws outside this document. */
+  hostedBlockId?: string;
   readOnly: boolean;
   rowResolution: boolean;
   onAskAnswered?: (askId: string) => void;
@@ -101,18 +110,25 @@ export interface DocumentViewProps {
   onRefused?: (reason: string) => void;
   onHighlightMissing?: (missing: boolean) => void;
   keepServerAttributes?: boolean;
+  /** Replaces each non-ask typed block's type and attribute labels with the host's words.
+   *  Without this prop, the schema's tokens are drawn. Every data attribute, id, value and link
+   *  stays unchanged. Keep this object stable to avoid repainting the document. */
+  typedBlockNames?: TypedBlockNames;
 }
 
 type CardData = Pick<
   DocumentViewProps,
-  "blockAsks" | "owner" | "servedAsk" | "readOnly" | "rowResolution" | "surface"
+  "blockAsks" | "hostedBlockId" | "owner" | "servedAsk" | "readOnly" | "rowResolution" | "surface"
 > & { onAnswered: (askId: string) => void };
 const DocumentCards = createContext<CardData | null>(null);
 
+/** An ask card the host draws around the document answers its own question: only the inner card
+ *  of the block named `hostedBlockId` is withheld, never the block's text or any other card. */
 function DocumentAskCard({ host }: { host: AskBlockHost }): ReactNode {
   const card = useContext(DocumentCards);
   if (card === null) throw new Error("A document ask card needs its document.");
   const blockId = blockIdOf(host.node) ?? "";
+  if (blockId === card.hostedBlockId) return null;
   const storedAnswer =
     card.surface === "document-version-body" && recordsAnswerState(host.node.attrs);
   return (
@@ -134,6 +150,18 @@ function DocumentAskCard({ host }: { host: AskBlockHost }): ReactNode {
 }
 
 const documentAsks = { Card: DocumentAskCard };
+
+/** `base` with each typed block but `ask` drawn in `names`' words, over the schema's own drawing
+ *  of it (its outer attributes included). */
+function namedSerializer(base: DOMSerializer, names: TypedBlockNames): DOMSerializer {
+  const nodes = { ...base.nodes };
+  for (const { name } of compiledBlockSchema.types) {
+    const drawing = nodes[name];
+    if (name === "ask" || drawing === undefined) continue;
+    nodes[name] = (node) => nameTypedBlockSpec(drawing(node), names);
+  }
+  return new DOMSerializer(nodes, base.marks);
+}
 
 function stripMintedIds(node: DocumentJSON): DocumentJSON {
   node.content?.forEach(stripMintedIds);
@@ -432,6 +460,7 @@ function DrawnDocument({
   surface,
   blockAsks,
   servedAsk,
+  hostedBlockId,
   readOnly,
   rowResolution,
   onAskAnswered,
@@ -443,6 +472,7 @@ function DrawnDocument({
   blockReferences,
   onDrawn,
   onHighlightMissing,
+  typedBlockNames,
   prepared,
 }: DocumentViewProps & { prepared: Prepared }): ReactNode {
   const root = useRef<HTMLDivElement>(null);
@@ -474,8 +504,17 @@ function DrawnDocument({
     [artifactId, queryClient, onAskAnswered]
   );
   const cards = useMemo(
-    () => ({ blockAsks, owner, servedAsk, readOnly, rowResolution, surface, onAnswered }),
-    [blockAsks, owner, servedAsk, readOnly, rowResolution, surface, onAnswered]
+    () => ({
+      blockAsks,
+      hostedBlockId,
+      onAnswered,
+      owner,
+      readOnly,
+      rowResolution,
+      servedAsk,
+      surface,
+    }),
+    [blockAsks, hostedBlockId, onAnswered, owner, readOnly, rowResolution, servedAsk, surface]
   );
   const source = useMemo(
     () => textSourceOf("artifact", artifactId, issueKey),
@@ -496,15 +535,22 @@ function DrawnDocument({
     const change = changeMarksAgainst({ markdown: baselineMarkdown, tree: baselineTree }, parsed);
     return change.text.length === 0 && change.widgets.length === 0 ? undefined : change;
   }, [baselineMarkdown, baselineTree, parsed]);
+  const serializer = useMemo(
+    () =>
+      typedBlockNames === undefined
+        ? engine.serializer
+        : namedSerializer(engine.serializer, typedBlockNames),
+    [engine, typedBlockNames]
+  );
   const draw = useCallback(
     (doc: ProseMirrorNode, decorations: ChangeDecorations | undefined) =>
       drawDisplayTree(doc, {
         schema: engine.displaySchema,
-        serializer: engine.serializer,
+        serializer,
         activeMarks,
         changeDecorations: decorations,
       }),
-    [activeMarks, engine]
+    [activeMarks, engine, serializer]
   );
   const paint = useCallback(
     (element: HTMLElement, doc: ProseMirrorNode) => {

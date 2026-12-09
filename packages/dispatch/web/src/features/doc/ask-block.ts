@@ -20,22 +20,40 @@ import {
   askShellSlots,
   renderAskBlockShell,
   renderTypedBlock,
+  type TypedBlockNames,
 } from "./typed-block-drawing";
 
-/** The node view of a host-owned typed block other than `ask`: `renderTypedBlock`'s drawing,
- * under the block's id. It stamps `data-block-id` the way `AskBlockView` does, from the node's
- * attribute. */
+/** Draws a host-owned typed block other than `ask` through `renderTypedBlock`, stamped with the
+ * block's id, the way `AskBlockView` stamps its shell. */
 function typedBlockView(
   node: ProseMirrorNode,
   document: Document,
   type: BlockTypeSchema
-): NodeView {
+): { dom: HTMLElement; contentDOM: HTMLElement | undefined } {
   const { dom, contentDOM } = DOMSerializer.renderSpec(document, renderTypedBlock(node, type));
   const blockId = node.attrs.blockId;
   if (typeof blockId === "string" && blockId !== "") {
     (dom as HTMLElement).dataset.blockId = blockId;
   }
-  return { contentDOM, dom };
+  return { contentDOM, dom: dom as HTMLElement };
+}
+
+/** The slots of every `TypedBlockView`: none, in one array they all share, so a document of many
+ *  typed blocks makes no array per block. */
+const noSlots: readonly HTMLElement[] = [];
+
+/** The typed block's drawing without portal slots, using `SlottedBlockView`'s mutation rule. */
+class TypedBlockView extends SlottedBlockView {
+  readonly dom: HTMLElement;
+  readonly contentDOM: HTMLElement | undefined;
+  protected readonly slots: readonly HTMLElement[] = noSlots;
+
+  constructor(node: ProseMirrorNode, document: Document, type: BlockTypeSchema) {
+    super(node);
+    const drawn = typedBlockView(node, document, type);
+    this.dom = drawn.dom;
+    this.contentDOM = drawn.contentDOM;
+  }
 }
 
 /** The next key a mounted node view's host is published under, for React keys. */
@@ -87,8 +105,8 @@ class RequirementBlockView extends SlottedBlockView {
   ) {
     super(node);
     const drawn = typedBlockView(node, document, type);
-    this.dom = drawn.dom as HTMLElement;
-    this.contentDOM = drawn.contentDOM ?? undefined;
+    this.dom = drawn.dom;
+    this.contentDOM = drawn.contentDOM;
     const marks = portalSlot(document, "requirementSlot", "marks");
     const references = portalSlot(document, "requirementSlot", "references");
     this.slots = [marks, references];
@@ -221,7 +239,7 @@ export function installTypedBlocks(
         .filter((type) => type.name !== "ask")
         .map((type) => [
           type.name,
-          (node: ProseMirrorNode) => typedBlockView(node, view.dom.ownerDocument, type),
+          (node: ProseMirrorNode) => new TypedBlockView(node, view.dom.ownerDocument, type),
         ])
     ),
     ask: (node: ProseMirrorNode) =>
@@ -269,4 +287,39 @@ export function installTypedBlocks(
       })
     );
   }
+}
+
+/**
+ * Draws every typed block but `ask` in the words `names` gives, in place of the schema's tokens:
+ * the eyebrow's type and each attribute's label. A host calls it once per editor, from
+ * `beforeBuild` and after `installTypedBlocks`, so each block is drawn once in those words. It
+ * wraps the node views installed there, so a requirement keeps its slots, and gives a type with
+ * none the typed block's own view (`TypedBlockView`); the ask's card, every `data-` name, block
+ * id, value and link stay as the schema and the document wrote them.
+ */
+export function nameTypedBlocks(
+  view: EditorView,
+  blockSchema: BlockSchema,
+  names: TypedBlockNames
+): void {
+  const nodeViews = { ...view.props.nodeViews };
+  for (const type of blockSchema.types) {
+    if (type.name === "ask") continue;
+    const construct = nodeViews[type.name];
+    nodeViews[type.name] = (...args) => {
+      const drawn =
+        construct?.(...args) ?? new TypedBlockView(args[0], view.dom.ownerDocument, type);
+      const header = (drawn.dom as HTMLElement).querySelector(
+        ":scope > [data-proof-block-summary]"
+      );
+      const name = header?.querySelector("[data-proof-block-name]");
+      if (name !== null && name !== undefined) name.textContent = names.type(type.name);
+      for (const label of header?.querySelectorAll("dt") ?? []) {
+        const attribute = label.nextElementSibling?.getAttribute("data-proof-block-attribute");
+        if (attribute != null) label.textContent = names.attribute(attribute);
+      }
+      return drawn;
+    };
+  }
+  view.setProps({ nodeViews });
 }

@@ -13,6 +13,7 @@ import {
   primaryButtonEnabledHoverBg,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { artifactQueryOptions } from "../doc/document-queries";
 import {
   approvalDocuments,
   approvalRefusalRead,
@@ -29,7 +30,6 @@ import { answerAskInput } from "./answer-ask";
 import type { AskPress } from "./ask-writes";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
-import { artifactQueryOptions } from "./PaneDocument";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 /** The words of the request's documents and of its Approve. */

@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Dispatch's document hosts take the contracts their later callers rely on. A framed live document
+  reads its frame's width and font size when its room syncs, so a narrow frame in a wide window
+  publishes no cursor presence and a wide frame in a narrow window does. A host can pass the live
+  document event-driven freshness for its decision and card reads, and learn when a block link's
+  focus reaches its block. A host that draws an ask's card around a document can name that block, and
+  only the block's inner card is withheld. Inside the issue page a named version closes its dialog
+  once the document's versions are read again, with Save and the box still focusable. The open
+  question in the document's bar wraps at word boundaries there, with its full words and no title.
+  A saved version can draw its typed blocks in a host's words, changing only each block's labels.
+  The artifact read the Inbox, the approval review and the document page share has one definition.
+time: 2026-12-09T04:32:13Z
+custom:
+  Issue: pr7106

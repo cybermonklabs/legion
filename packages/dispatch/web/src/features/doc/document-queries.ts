@@ -3,6 +3,13 @@ import { api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import type { Ask, AskWithTrees } from "../../api/types";
 
+/** One whole artifact, under the document page's own key. */
+export const artifactQueryOptions = (artifactId: string) =>
+  queryOptions({
+    queryFn: () => api.getArtifact(artifactId),
+    queryKey: ["artifact", artifactId],
+  });
+
 /** The live page's text read decides whether its editor may connect. */
 export const liveTextQueryOptions = (artifactId: string) =>
   queryOptions({

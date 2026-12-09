@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useRef, useSyncExternalStore } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
+import type { EventFreshness } from "../../hooks/useIsHuman";
 
 /** A name a browser keeps something under for one signed-in person: a choice they made, and the
  *  bar's recent items (`features/search/recents.ts`), which are theirs the same way. The Inbox's
@@ -47,6 +48,8 @@ type UserPreferenceIdentity = "failed" | "pending" | "resolved";
 
 interface UserPreferenceOptions<T> {
   failed?: T;
+  /** The host's freshness for the signed-in identity, else the app's defaults. */
+  freshness?: EventFreshness;
   pending?: T;
 }
 
@@ -164,7 +167,7 @@ export function useUserPreference<T>(
   write: (value: T) => string,
   options?: UserPreferenceOptions<T>
 ): [T, (next: T) => void] {
-  const whoAmI = useQuery(whoAmIQuery());
+  const whoAmI = useQuery({ ...whoAmIQuery(), ...options?.freshness });
   const login = whoAmI.data?.login;
   const identity: UserPreferenceIdentity =
     login !== undefined ? "resolved" : whoAmI.isPending ? "pending" : "failed";

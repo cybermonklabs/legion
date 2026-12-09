@@ -4,9 +4,12 @@ import type { ReactNode } from "react";
 import { ambiguousItems, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, IDCandidate } from "../../api/types";
+import type { EventFreshness } from "../../hooks/useIsHuman";
 import { AddressRedirect, addressWithParam, usePageAddress } from "../../lib/page-address";
+import type { EditorHandle } from "../doc/editor";
 import type { Highlight } from "../doc/highlight";
 import { type DocumentToolbar, ProofDocument, type ProofDocumentProps } from "../doc/ProofDocument";
+import type { TypedBlockNames } from "../doc/typed-block-drawing";
 import { ItemMatchList } from "../issue/ItemMatchList";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { useWholeRouteRead } from "../refs/reference-target";
@@ -77,29 +80,39 @@ export function ArtifactDocument({
   askId,
   commentId,
   highlightTerm,
+  freshness,
   isClosed,
   owner,
   onToolbarChange,
+  onBlockLanded,
   onVersionChange,
   requirementCoverage,
   showDiff,
+  typedBlockNames,
   version,
 }: {
   artifact: Artifact;
   askId?: string;
   commentId?: string;
   highlightTerm?: string;
+  /** How the document's reads of who is reading, its decisions and an open question's thread are
+   *  kept fresh where its host keeps them fresh by events; by default, the app's. */
+  freshness?: EventFreshness;
   isClosed: boolean;
   owner: MarginOwner;
+  /** Called as a block link's focus attempt reaches its block (`ProofDocumentProps.onBlockLanded`). */
+  onBlockLanded?(handle: EditorHandle, blockId: string): void;
   showDiff: boolean;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
   onVersionChange: (version: number | null) => void;
   /** The live spec's coverage read, for the Spec panel's document alone
    *  (`ProofDocumentProps.requirementCoverage`). */
   requirementCoverage?: ProofDocumentProps["requirementCoverage"];
+  /** The words to draw each typed block of a saved version in (`ProofDocumentProps.typedBlockNames`). */
+  typedBlockNames?: TypedBlockNames;
   version: number | undefined;
 }): ReactNode {
-  const user = useQuery(whoAmIQuery());
+  const user = useQuery({ ...whoAmIQuery(), ...freshness });
   const selected: SelectedItem | undefined =
     commentId === undefined
       ? askId === undefined
@@ -173,14 +186,17 @@ export function ArtifactDocument({
       {landing.rewrite === undefined ? null : <AddressRedirect to={landing.rewrite} />}
       <ProofDocument
         artifact={artifact}
+        freshness={freshness}
         highlight={highlight}
         highlightTerm={highlightTerm}
         insertMenus
+        onBlockLanded={onBlockLanded}
         isClosed={isClosed}
         onToolbarChange={onToolbarChange}
         owner={owner}
         sharedUndo
         showDiff={showDiff}
+        typedBlockNames={typedBlockNames}
         key={artifact.id}
         onVersionChange={onVersionChange}
         requirementCoverage={requirementCoverage}

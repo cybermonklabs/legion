@@ -189,6 +189,35 @@ export function renderTypedBlock(
   ];
 }
 
+/** The words a host draws instead of the schema's type and attribute tokens. */
+export interface TypedBlockNames {
+  readonly attribute: (name: string) => string;
+  readonly type: (name: string) => string;
+}
+
+/**
+ * `spec` with the text of its eyebrow (`data-proof-block-name`) and of each `<dt>` given by
+ * `names`, at any depth. Every other part - each `data-` name, the block's id, its values, links
+ * and content hole - is the drawing's own, so a block a schema draws with its own outer
+ * attributes keeps them.
+ */
+export function nameTypedBlockSpec(spec: DOMOutputSpec, names: TypedBlockNames): DOMOutputSpec {
+  if (!Array.isArray(spec)) return spec;
+  const parts: readonly unknown[] = spec;
+  const [tag, attributes, text] = parts;
+  const eyebrow =
+    tag === "span" &&
+    typeof attributes === "object" &&
+    attributes !== null &&
+    "data-proof-block-name" in attributes;
+  if ((tag === "dt" || eyebrow) && typeof text === "string" && parts.length === 3) {
+    return [String(tag), attributes, eyebrow ? names.type(text) : names.attribute(text)];
+  }
+  return parts.map((part, index) =>
+    index === 0 ? part : nameTypedBlockSpec(part as DOMOutputSpec, names)
+  ) as unknown as DOMOutputSpec;
+}
+
 /** What an `ask` node says about itself, read once per render from its attributes and content. */
 export interface AskBlockFacts {
   readonly answerText: string;

@@ -12,7 +12,7 @@ import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { DocumentView } from "./DocumentView";
 import { useDisplayDocumentDefine, useDocumentDefine } from "./document-define";
 import type { Highlight } from "./highlight";
-import type { ServedAsk } from "./typed-block-drawing";
+import type { ServedAsk, TypedBlockNames } from "./typed-block-drawing";
 
 export interface VersionViewProps {
   artifactId: string;
@@ -42,6 +42,9 @@ export interface VersionViewProps {
    *  the live card reads it: the document page's, the owner's asks and then the live text, so a
    *  copy finds its source on another document. Without it such a block reads its own attributes. */
   servedAsk?: (blockId: string) => ServedAsk | undefined;
+  /** Labels for non-ask typed blocks (`DocumentViewProps.typedBlockNames`).
+   *  Without this prop, the schema's tokens are drawn. */
+  typedBlockNames?: TypedBlockNames;
   version: number;
 }
 
@@ -55,6 +58,7 @@ export function VersionView({
   issueKey,
   owner,
   servedAsk,
+  typedBlockNames,
   version,
 }: VersionViewProps): ReactNode {
   const root = useRef<HTMLDivElement>(null);
@@ -118,6 +122,7 @@ export function VersionView({
           servedAsk={servedAsk}
           surface="document-version-body"
           text={{ markdown: text.markdown, tree: text.markdown_tree }}
+          typedBlockNames={typedBlockNames}
         />
       </div>
     </section>

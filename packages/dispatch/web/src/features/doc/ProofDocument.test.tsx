@@ -28,7 +28,7 @@ import type {
 import { heldSends } from "../conversation/held-sends";
 import { marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { artifactTextQuery } from "../refs/reference-target";
+import { artifactTextQuery, EVENT_FRESH } from "../refs/reference-target";
 import { appKeymap } from "../shell/keymap";
 import { colorForLogin } from "./connection";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
@@ -258,6 +258,64 @@ test("ProofDocument focuses a block named by the document hash after the editor 
     window.history.replaceState(null, "", originalHash || "/");
     view.unmount();
   }
+});
+
+test("host callbacks and freshness can change during a build without replacing its editor or unsent edits", async () => {
+  const originalUrl = window.location.href;
+  window.history.replaceState(null, "", "/");
+  const fake = fakeDocumentRuntime();
+  const releaseBuild = fake.holdBuilds();
+  const callbacks: string[] = [];
+  let handle: EditorHandle | undefined;
+  let landed: { handle: EditorHandle; blockId: string } | undefined;
+  const { rerender, sync, view } = renderProofDocument({
+    fake,
+    onEditorConstructed: () => callbacks.push("constructed"),
+    onEditorHandle: () => callbacks.push("old handle"),
+  });
+  try {
+    await sync();
+    await waitFor(() => expect(fake.editors).toHaveLength(1));
+    expect(callbacks).toEqual(["constructed"]);
+    const connection = fake.connections[0];
+    if (connection === undefined) throw new Error("connection missing");
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText("Unsent changes")]);
+    connection.doc.getXmlFragment("prosemirror").insert(0, [paragraph]);
+    rerender({
+      freshness: EVENT_FRESH,
+      onBlockLanded: (editor, blockId) => {
+        landed = { handle: editor, blockId };
+      },
+      onEditorConstructed: () => callbacks.push("rebuilt"),
+      onEditorHandle: (editor) => {
+        handle = editor;
+        callbacks.push(editor === undefined ? "torn down" : "ready");
+      },
+    });
+    await act(async () => {
+      releaseBuild();
+      await settle();
+    });
+    await waitFor(() => expect(callbacks).toEqual(["constructed", "ready"]));
+    act(() => {
+      window.history.replaceState(null, "", "#b-block-1");
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    if (handle === undefined) throw new Error("the rebuilt document handed over no editor");
+    expect(landed).toEqual({ handle, blockId: "block-1" });
+    expect(fake.editors[0]?.focusedBlocks).toContain("block-1");
+    expect(fake.connections).toEqual([connection]);
+    expect(fake.editors).toHaveLength(1);
+    expect(fake.editors[0]?.destroyed).toBe(false);
+    expect(connection.destroyed).toBe(false);
+    expect(connection.doc.getXmlFragment("prosemirror").toString()).toContain("Unsent changes");
+  } finally {
+    releaseBuild();
+    view.unmount();
+    window.history.replaceState(null, "", originalUrl);
+  }
+  expect(callbacks).toEqual(["constructed", "ready", "torn down"]);
 });
 
 test("ProofDocument copies a block link whose fragment names the block as encodeBlockId writes it", async () => {

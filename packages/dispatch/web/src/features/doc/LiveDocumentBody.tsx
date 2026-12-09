@@ -3,19 +3,29 @@ import { quoteAnchor } from "@legion/proof-editor/display";
 import { bindRemoteMarks, FRAGMENT_NAME } from "@legion/proof-editor/roots";
 import type { DocumentConnection, PendingState } from "@legion/proof-editor/transport";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { holdVersionReadsWhileLive, type LiveRoomHold } from "../../api/event-feed";
 import { artifactBlocksQuery } from "../../api/queries";
 import type { ArtifactBlock, AskWithTrees, RequirementCoverage } from "../../api/types";
+import type { EventFreshness } from "../../hooks/useIsHuman";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
+import { FrameSizeContext } from "../issue-page/page-frame";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { watchPicturePath } from "../refs/reference-target";
 import type { TextSource } from "../refs/text-references";
 import { keyTokens, useKeymap } from "../shell/keymap";
-import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY, COMPACT_VIEWPORT_REM } from "../shell/useDialog";
 import { AskBlockCard } from "./AskBlockCard";
 import type { RequirementBlockHost } from "./ask-block";
 import { type ConnectionState, colorForLogin } from "./connection";
@@ -130,7 +140,12 @@ interface LiveDocumentBodyProps {
   definePlace: DefinitionPlace | undefined;
   documentRef: string;
   focusInEditor(focus: () => void, refocus?: () => void): void;
+  /** The host's freshness for decision and card identity reads (`ProofDocumentProps.freshness`). */
+  freshness?: EventFreshness;
   highlightTerm: string;
+  /** The block whose ask card the host draws outside the document
+   *  (`ProofDocumentProps.hostedBlockId`). */
+  hostedBlockId?: string;
   /** Enables the insert and table menus, and uploads files into this document
    *  (`ProofDocumentProps.insertMenus`). */
   insertMenus: boolean;
@@ -163,7 +178,9 @@ export function LiveDocumentBody({
   definePlace,
   documentRef,
   focusInEditor,
+  freshness,
   highlightTerm,
+  hostedBlockId,
   insertMenus,
   isClosed,
   login,
@@ -193,6 +210,7 @@ export function LiveDocumentBody({
   const marginRef = useRef(margin);
   marginRef.current = margin;
   const followReference = useReferenceClick();
+  const frameSize = useContext(FrameSizeContext);
   const blockReferencesQuery = useQuery({
     ...artifactBlocksQuery(artifactId),
     enabled: !pastVersion,
@@ -235,70 +253,76 @@ export function LiveDocumentBody({
   );
 
   const editorOptions = useCallback(
-    (connection: DocumentConnection): LiveEditorOptions => ({
-      // At the compact layout's width the labels sit outside the bar and yCursor's edge
-      // widget disrupts the mobile browser's post-update text selection.
-      awareness:
-        document.documentElement.clientWidth > 0 &&
-        window.matchMedia(COMPACT_VIEWPORT_QUERY).matches
-          ? null
-          : connection.awareness,
-      askStateOf: (blockId) => askStates.current.get(blockId),
-      heatMapMode: "hidden",
-      onAskBlockHosts: setAskBlockHosts,
-      onDefine: definable ? () => defineAction.current?.() : undefined,
-      onMarkAction: (action) => {
-        switch (action.kind) {
-          case "comment":
-          case "suggest":
-          case "ask":
-            // The margin owns the mark from here: it removes it when the composer ends unsaved
-            // and retypes it when the composer's kind changes.
-            return marginRef.current.composeForMark({
-              anchor: {
-                artifact: artifactId,
-                mark_id: action.markId,
-                placement: action.placement ?? undefined,
-                quote: action.quote,
-              },
-              kind: composerKindFor(action.kind),
-            });
-          case "quote-comment": {
-            // A closed issue's document takes no mark: the server writes it from the quote.
-            const doc = editorRef.current?.view.state.doc;
-            const anchor = doc === undefined ? undefined : quoteAnchor(doc, action.from, action.to);
-            if (anchor === undefined) {
-              latest.current.onQuoteRefused(
-                "This selection holds no text to quote. Select text to comment on it."
-              );
-              return;
+    (connection: DocumentConnection): LiveEditorOptions => {
+      // Read at synchronization, not render: resizing the frame never reopens the editor.
+      const frame = frameSize?.read();
+      const compact =
+        frame === undefined
+          ? document.documentElement.clientWidth > 0 &&
+            window.matchMedia(COMPACT_VIEWPORT_QUERY).matches
+          : frame.width > 0 && frame.width < COMPACT_VIEWPORT_REM * frame.rem;
+      return {
+        // At the compact layout's width the labels sit outside the bar and yCursor's edge
+        // widget disrupts the mobile browser's post-update text selection.
+        awareness: compact ? null : connection.awareness,
+        askStateOf: (blockId) => askStates.current.get(blockId),
+        heatMapMode: "hidden",
+        onAskBlockHosts: setAskBlockHosts,
+        onDefine: definable ? () => defineAction.current?.() : undefined,
+        onMarkAction: (action) => {
+          switch (action.kind) {
+            case "comment":
+            case "suggest":
+            case "ask":
+              // The margin owns the mark from here: it removes it when the composer ends unsaved
+              // and retypes it when the composer's kind changes.
+              return marginRef.current.composeForMark({
+                anchor: {
+                  artifact: artifactId,
+                  mark_id: action.markId,
+                  placement: action.placement ?? undefined,
+                  quote: action.quote,
+                },
+                kind: composerKindFor(action.kind),
+              });
+            case "quote-comment": {
+              // A closed issue's document takes no mark: the server writes it from the quote.
+              const doc = editorRef.current?.view.state.doc;
+              const anchor =
+                doc === undefined ? undefined : quoteAnchor(doc, action.from, action.to);
+              if (anchor === undefined) {
+                latest.current.onQuoteRefused(
+                  "This selection holds no text to quote. Select text to comment on it."
+                );
+                return;
+              }
+              latest.current.onQuoteRefused(undefined);
+              return marginRef.current.composeForMark({
+                anchor: { artifact: artifactId, ...anchor },
+                kind: "comment",
+              });
             }
-            latest.current.onQuoteRefused(undefined);
-            return marginRef.current.composeForMark({
-              anchor: { artifact: artifactId, ...anchor },
-              kind: "comment",
-            });
+            default:
+              throw new Error(
+                `Dispatch renders mark threads in the margin; popover action ${action.kind} cannot fire`
+              );
           }
-          default:
-            throw new Error(
-              `Dispatch renders mark threads in the margin; popover action ${action.kind} cannot fire`
-            );
-        }
-      },
-      onMarkClick: (markId) => marginRef.current.focusItemForMark(markId),
-      onMarkHover: (markId) => marginRef.current.hoverItemForMark(markId),
-      user: {
-        color: colorForLogin(latest.current.login),
-        name: latest.current.login,
-      },
-      watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
-      // The requirement blocks' slots, which the Spec panel's live spec draws the coverage marks
-      // in. Every other document passes none.
-      requirementSlots: hasRequirementSlots ? { onHostsChange: setRequirementHosts } : undefined,
-      undo: sharedUndo ? "shared" : "local",
-      documentRef,
-    }),
-    [artifactId, definable, documentRef, hasRequirementSlots, queryClient, sharedUndo]
+        },
+        onMarkClick: (markId) => marginRef.current.focusItemForMark(markId),
+        onMarkHover: (markId) => marginRef.current.hoverItemForMark(markId),
+        user: {
+          color: colorForLogin(latest.current.login),
+          name: latest.current.login,
+        },
+        watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
+        // The requirement blocks' slots, which the Spec panel's live spec draws the coverage marks
+        // in. Every other document passes none.
+        requirementSlots: hasRequirementSlots ? { onHostsChange: setRequirementHosts } : undefined,
+        undo: sharedUndo ? "shared" : "local",
+        documentRef,
+      };
+    },
+    [artifactId, definable, documentRef, frameSize, hasRequirementSlots, queryClient, sharedUndo]
   );
 
   // Bind the drawn editor for as long as it is this article's editor. The library installs the
@@ -515,9 +539,11 @@ export function LiveDocumentBody({
         />
         {askBlockHosts.map((host) => {
           const blockId = String(host.node.attrs.blockId);
+          if (blockId === hostedBlockId) return null;
           return (
             <AskBlockCard
               ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
+              freshness={freshness}
               host={host}
               inBody={false}
               key={host.key}

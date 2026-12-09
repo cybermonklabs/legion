@@ -63,6 +63,32 @@ A read-only block keeps the keyboard focus it holds, its sideways scroll and the
 Read-only code tokens inside search hits inherit the search mark's foreground colour.
 Document search ranges follow DOM text changes, including later tokenization, without changing the shared document.
 
+## Document hosts
+
+`ProofDocument` opens the live body through `LiveDocumentBody` and `useLiveDocument`.
+Only `useLiveDocument` admits a document, connects its room and constructs its editor.
+Construction callbacks run before the first build batch; the editor handle arrives after the build and is withdrawn on teardown.
+Changing host callbacks or event freshness does not reopen the editor or discard pending edits.
+`freshness` applies to decision and card identity/read observers, not the visit's spec-read baseline or its receipt write.
+Hosts can name typed-block labels through `nameTypedBlocks` without changing schema names, block identities or requirement slots.
+In the live editor, a change to the attributes of a typed block's header, or of an element in it, belongs to the host and is not read as an edit.
+A change to the attributes of the block's root, its content hole or an element that holds the hole or sits inside it, and any change to the header's text or children outside a requirement's slots, is still read as an edit.
+
+Inbox panes and saved versions use `DocumentView` without opening a room.
+A saved version names its typed blocks through the optional `typedBlockNames` of `DocumentView`, `VersionView`, `ProofDocument` and `ArtifactDocument`.
+Without that prop, the view draws the schema's tokens.
+Only the eyebrow and attribute labels change, over the schema's own drawing, so every `data-` name, block id, value and link stays; an `ask` block is never renamed.
+A host passes one object for the life of the view, since a new one draws the document again, and a view reads no identity of the reader for it.
+A host that draws an ask card around a document passes `hostedBlockId` through `DocumentPane` or the live entry.
+Only that block's inner card is suppressed; its source text and every other card remain.
+The current Inbox hosts leave it unset because their inner cards still own the answer controls.
+`artifactQueryOptions` in `features/doc/document-queries.ts` owns the shared artifact read; observers add their own selection without changing its key or cache precedence.
+
+A framed live document reads `FrameSizeContext` during render and its current width and rem size at synchronization.
+Widths below 80rem use compact awareness without restarting the editor on a frame resize.
+Unframed documents retain the window media-query rule.
+Open-decision links truncate with a title normally and wrap at word boundaries without a title inside `NoTooltips`.
+
 ## Development
 
 Run commands from this package:

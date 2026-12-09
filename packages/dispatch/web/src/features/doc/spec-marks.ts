@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { api, documentReadRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Artifact, ArtifactBlock, GraphReferences, IssueDecisions } from "../../api/types";
+import type { EventFreshness } from "../../hooks/useIsHuman";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import { isDecisionEntry, withEntries } from "../issue/decision-entries";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
@@ -143,18 +144,21 @@ const NO_MARKS: readonly BlockMark[] = [];
 export function useSpecMarks({
   artifact,
   enabled,
+  freshness,
   issueKey,
   shownVersion,
 }: {
   artifact: Artifact;
   /** The live spec of an issue, on its own page. */
   enabled: boolean;
+  /** The host's freshness for decisions; the visit's read baseline stays independent. */
+  freshness?: EventFreshness;
   issueKey: string;
   /** The version the page shows: the spec's latest. */
   shownVersion: number | undefined;
 }): { changed: ChangedSinceRead | undefined; marks: readonly BlockMark[] } {
   const queryClient = useQueryClient();
-  const decisions = useQuery(issueDecisionsQuery(issueKey, enabled));
+  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, enabled), ...freshness });
   const readKey = ["document-read", artifact.id] as const;
   // After the first answer, this visit keeps its original baseline. The read mark writes back
   // every version it sees, but its success must not rerender the editor that already shows it.
