@@ -26,12 +26,13 @@ import {
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
-import { userStateQuery } from "../../api/queries";
+import { askThreadQuery, userStateQuery } from "../../api/queries";
 import type {
   Actor,
   Agent,
@@ -3426,3 +3427,196 @@ test("a reply open when its message is deleted sends nothing, and Cancel reply t
     stub.restore();
   }
 });
+
+/** How far each reply added to the newest card's own thread read grows that card. */
+const REPLY_GROWTH = 300;
+
+/**
+ * Two answered asks, the newest card above the one the reader is on, and that card's reply
+ * control (`point`): its Write a reply, or the Reply box Write a reply opens. happy-dom lays
+ * nothing out, so the cards' boxes are stated here, 300 px down what carries them: the page, or
+ * a reading column 800 px tall (`carrier`) that carries them only once they overflow it
+ * (`whatScrolls`), since until then they fill it exactly. `addReply` answers the newest card's
+ * own thread read with one more reply, which grows that card once it is drawn, and the frame's
+ * resize observation follows.
+ */
+async function drawAskCards(point: "button" | "textbox", carrier: "column" | "page") {
+  const user = userEvent.setup();
+  const layout = installScrollLayoutMocks();
+  const sizes = installResizeObserver();
+  const newest = askRow({
+    id: "newest-ask",
+    created_at: "2026-09-10T10:00:00Z",
+    question: "The newest question?",
+    answer: { at: "2026-09-10T10:05:00Z", selected: ["Ship"], text: null, user: "alice" },
+    state: "answered",
+  });
+  const reading = askRow({
+    id: "reading-ask",
+    question: "The question being read?",
+    answer: { at: "2026-09-10T09:05:00Z", selected: ["Ship"], text: null, user: "alice" },
+    state: "answered",
+  });
+  const stub = stubLists({ asks: [newest, reading] });
+  const queryClient = newQueryClient();
+  const innerHeight = window.innerHeight;
+  const scrollBy = window.scrollBy;
+  Object.defineProperty(window, "innerHeight", {
+    configurable: true,
+    value: 800,
+    writable: true,
+  });
+  window.scrollBy = ((x: number | ScrollToOptions, y?: number) => {
+    const top = typeof x === "number" ? y : x.top;
+    if (top !== undefined) {
+      Object.defineProperty(window, "scrollY", {
+        configurable: true,
+        value: window.scrollY + top,
+        writable: true,
+      });
+    }
+  }) as typeof window.scrollBy;
+  const column = document.createElement("div");
+  const container = document.createElement("div");
+  column.append(container);
+  document.body.append(column);
+  let grown = 0;
+  let scrolled = 0;
+  if (carrier === "column") {
+    column.style.overflowY = "auto";
+    Object.defineProperty(column, "clientHeight", { configurable: true, value: 800 });
+    Object.defineProperty(column, "scrollHeight", { configurable: true, get: () => 800 + grown });
+    Object.defineProperty(column, "scrollTop", {
+      configurable: true,
+      get: () => scrolled,
+      set: (next: number) => {
+        scrolled = Math.max(0, Math.min(next, column.scrollHeight - column.clientHeight));
+      },
+    });
+    column.getBoundingClientRect = () => new DOMRect(0, 0, 100, 800);
+  }
+  const offset = () => (carrier === "column" ? column.scrollTop : window.scrollY);
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient), { container });
+  const restore = () => {
+    view.unmount();
+    column.remove();
+    window.scrollBy = scrollBy;
+    window.innerHeight = innerHeight;
+    sizes.restore();
+    layout.restore();
+    stub.restore();
+  };
+  try {
+    await screen.findByText(reading.question);
+    const above = view.container.querySelector<HTMLElement>('[data-turn="ask:newest-ask"]');
+    const row = view.container.querySelector<HTMLElement>('[data-turn="ask:reading-ask"]');
+    const root = screen.getByRole("region", { name: "Conversation" });
+    if (above === null || row === null) throw new Error("the ask cards are missing");
+    above.getBoundingClientRect = () =>
+      new DOMRect(0, NEWEST_TURN_DOC_TOP - offset(), 100, 200 + grown);
+    row.getBoundingClientRect = () =>
+      new DOMRect(0, NEWEST_TURN_DOC_TOP + 220 + grown - offset(), 100, 200);
+    root.getBoundingClientRect = () =>
+      new DOMRect(0, NEWEST_TURN_DOC_TOP - offset(), 100, 420 + grown);
+    const reply = within(row).getByRole("button", { name: "Write a reply" });
+    if (point === "textbox") await user.click(reply);
+    const control =
+      point === "textbox" ? await within(row).findByRole("textbox", { name: "Reply" }) : reply;
+    control.getBoundingClientRect = () =>
+      new DOMRect(0, row.getBoundingClientRect().top + 156, 100, 44);
+    const replies: Comment[] = [];
+    return {
+      // Only the per-card query answers: no list refetch, new ordering or parent rerender is
+      // needed to deliver the reply. The root's resize observation must keep the reading point.
+      addReply: async (body: string) => {
+        replies.push(comment(`reply-${replies.length + 1}`, { ask_id: newest.id, body }));
+        await act(async () => {
+          queryClient.setQueryData(askThreadQuery(newest.id).queryKey, {
+            ask: newest,
+            ...newest.thread,
+            replies: [...replies],
+          });
+        });
+        await within(above).findByText(body);
+        grown += REPLY_GROWTH;
+        sizes.resize(root);
+      },
+      column,
+      control,
+      restore,
+    };
+  } catch (error) {
+    restore();
+    throw error;
+  }
+}
+
+for (const point of ["button", "textbox"] as const) {
+  test(
+    `a focused ask reply ${point} stays in place when the newest card's own thread read grows it`,
+    withScrollY(async () => {
+      const cards = await drawAskCards(point, "page");
+      try {
+        Object.defineProperty(window, "scrollY", {
+          configurable: true,
+          value: 400,
+          writable: true,
+        });
+        act(() => {
+          fireEvent.scroll(document);
+          cards.control.focus({ preventScroll: true });
+        });
+        const top = cards.control.getBoundingClientRect().top;
+        expect(top).toBe(276);
+        expect(document.documentElement.style.overflowAnchor).toBe("none");
+
+        await cards.addReply("A reply read asynchronously in the newest card");
+        expect(cards.control.getBoundingClientRect().top).toBe(top);
+        expect(cards.control).toHaveFocus();
+        expect(window.scrollY).toBe(700);
+      } finally {
+        cards.restore();
+      }
+    })
+  );
+
+  // The Inbox's reading column carries the Conversation only once its turns overflow it
+  // (`whatScrolls`). The cards fill this one exactly, so the reader, at its top, follows the
+  // newest card, and the first reply read into that card lands in place and makes the column
+  // scroll. From then on the column carries the turns. A box read once, as the turns were first
+  // drawn, stayed the window: the column's scroll was then no scroll of the rows, and the anchor
+  // moved the window in the column's stead.
+  test(
+    `a focused ask reply ${point} in a reading column the cards first fit stays in place once a card's own read makes the column scroll, and the window does not move`,
+    withScrollY(async () => {
+      const cards = await drawAskCards(point, "column");
+      try {
+        const windowAt = window.scrollY;
+        expect(cards.control.getBoundingClientRect().top).toBe(676);
+        await cards.addReply("A first reply, which makes the column scroll");
+        expect(cards.column.scrollTop).toBe(0);
+        expect(cards.control.getBoundingClientRect().top).toBe(976);
+
+        // The reader scrolls the column, and the browser says so with the column's own scroll
+        // event, which user-event has no form for; then the focus moves to the control.
+        act(() => {
+          cards.column.scrollTop = 250;
+          fireEvent.scroll(cards.column);
+          cards.control.focus({ preventScroll: true });
+        });
+        const top = cards.control.getBoundingClientRect().top;
+        expect(top).toBe(726);
+        expect(cards.column.style.overflowAnchor).toBe("none");
+        expect(document.documentElement.style.overflowAnchor).toBe("");
+
+        await cards.addReply("A second reply, read while the column carries the cards");
+        expect(cards.control.getBoundingClientRect().top).toBe(top);
+        expect(cards.control).toHaveFocus();
+        expect(cards.column.scrollTop).toBe(550);
+        expect(window.scrollY).toBe(windowAt);
+      } finally {
+        cards.restore();
+      }
+    })
+  );
+}

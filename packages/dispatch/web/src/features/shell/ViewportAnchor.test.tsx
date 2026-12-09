@@ -2,13 +2,14 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 // fireEvent also sends a box's own scroll event, which user-event has no form for, and a pointer
 // press that gives no focus, where user-event's press focuses what it goes down on.
 // biome-ignore lint/style/noRestrictedImports: this file sends the pointer's own clientX/clientY and a pointerout's relatedTarget, neither of which user-event's hover and unhover can set.
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   createRef,
   Fragment,
   type ReactNode,
   type RefObject,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -20,8 +21,8 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ControlRow } from "../../components/ControlRow";
 import { CONTROL } from "../../components/control-names";
 import { ARM_ON_PRESS } from "../../components/focus-place";
-import { thePageLeftItThere } from "../doc/readers-place";
-import { type AnchorRow, ViewportAnchor } from "./ViewportAnchor";
+import { thePageLeftItThere, whatScrolls } from "../doc/readers-place";
+import { type AnchorRow, claimBox, ViewportAnchor } from "./ViewportAnchor";
 
 const ROW_HEIGHT = 50;
 const LIST_TOP = 100;
@@ -83,8 +84,9 @@ function List({
   headings?: readonly string[];
   /** The rows a press of the reader's is taking away, as the host names them. */
   leaving?: (id: string) => boolean;
-  /** Whether the anchor alone keeps the box's scroll while a place is kept there. */
-  ownsScrollAnchoring?: boolean;
+  /** What the anchor alone keeps the scroll of while a place is kept there: the box (`true`),
+   *  or, with no box, the window too (`"document"`). */
+  ownsScrollAnchoring?: boolean | "document";
   rows: string[];
   /** When given, the rows scroll in this element instead of the document. */
   scroller?: RefObject<HTMLDivElement | null>;
@@ -3559,4 +3561,457 @@ test("the control row's chips hand-off shows a landing wholly out of sight at it
     ],
     scrolled: 200,
   });
+});
+
+/** A card whose own asynchronous answers grow it without updating its anchor or the list. */
+function GrowingRow({ answers, id }: { answers: readonly Promise<void>[]; id: string }): ReactNode {
+  const [growth, setGrowth] = useState(0);
+  useEffect(() => {
+    let mounted = true;
+    for (const answer of answers) {
+      void answer.then(() => {
+        if (mounted) setGrowth((value) => value + 1);
+      });
+    }
+    return () => {
+      mounted = false;
+    };
+  }, [answers]);
+  return (
+    <div data-group="one" data-growth={growth} data-row={id}>
+      <button type="button">{id}</button>
+    </div>
+  );
+}
+
+/** The existing list geometry and resize seam, with child-only answers rather than a parent
+ *  rerender. The document element supplies the scroll extent, never the viewport rectangle. */
+function drawGrowingDocument({
+  enabled,
+  growing = "r1",
+  ownsScrollAnchoring = "document",
+  point = "button",
+}: {
+  enabled?: () => boolean;
+  growing?: string;
+  ownsScrollAnchoring?: boolean | "document";
+  point?: "button" | "textbox";
+} = {}) {
+  const sizes = installResizeObserver();
+  const answers = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const promises = answers.map(({ promise }) => promise);
+  heights = {
+    get [growing]() {
+      return ROW_HEIGHT + Number(rowOf(growing).getAttribute("data-growth")) * 300;
+    },
+  };
+  const page = document.documentElement;
+  const extent = Object.getOwnPropertyDescriptor(page, "scrollHeight");
+  Object.defineProperty(page, "scrollHeight", {
+    configurable: true,
+    get: () => listTop + listHeight(),
+  });
+  const rules = [page, document.body].map((box) => ({
+    box,
+    priority: box.style.getPropertyPriority("overflow-anchor"),
+    value: box.style.getPropertyValue("overflow-anchor"),
+  }));
+  const view = render(
+    <ViewportAnchor
+      enabled={enabled}
+      group="data-group"
+      item="data-row"
+      ownsScrollAnchoring={ownsScrollAnchoring}
+      ref={anchor}
+    >
+      {ids(30).map((id) =>
+        id === growing ? (
+          <GrowingRow answers={promises} id={id} key={id} />
+        ) : (
+          <div data-group="one" data-row={id} key={id}>
+            {point === "textbox" ? (
+              <textarea aria-label={id} />
+            ) : (
+              <button type="button">{id}</button>
+            )}
+          </div>
+        )
+      )}
+    </ViewportAnchor>
+  );
+  const control = (id: string): HTMLElement => {
+    const found = rowOf(id).querySelector<HTMLElement>(point === "textbox" ? "textarea" : "button");
+    if (found === null) throw new Error(`${id} control missing`);
+    return found;
+  };
+  return {
+    control,
+    grow: async () => {
+      const answer = answers.shift();
+      if (answer === undefined) throw new Error("no child answer left");
+      await act(async () => {
+        answer.resolve();
+        await answer.promise;
+      });
+      // A real ResizeObserver reports the changed root before paint, after the child's commit.
+      sizes.resize(view.container.firstElementChild ?? undefined);
+    },
+    rules,
+    sizes,
+    unmount: () => {
+      try {
+        view.unmount();
+        expect(sizes.live()).toBe(0);
+        for (const { box, priority, value } of rules) {
+          expect(box.style.getPropertyValue("overflow-anchor")).toBe(value);
+          expect(box.style.getPropertyPriority("overflow-anchor")).toBe(priority);
+        }
+      } finally {
+        sizes.restore();
+        if (extent === undefined) Reflect.deleteProperty(page, "scrollHeight");
+        else Object.defineProperty(page, "scrollHeight", extent);
+      }
+    },
+  };
+}
+
+for (const point of ["button", "textbox"] as const) {
+  for (const growing of ["r1", "r2"]) {
+    test(`a document-scrolled focused ${point} stays at its reading point through child-only growth of the ${growing === "r1" ? "first" : "second"} card and after scrolling on`, async () => {
+      const list = drawGrowingDocument({ growing, point });
+      try {
+        setScrollY(300);
+        const focused = list.control("r10");
+        focused.focus({ preventScroll: true });
+        const top = focused.getBoundingClientRect().top;
+        expect(top).toBe(280);
+        const watched = list.sizes.observed().length;
+        expect(watched).toBeLessThan(2 * ids(30).length);
+        for (const { box } of list.rules) {
+          expect(box.style.getPropertyValue("overflow-anchor")).toBe("none");
+        }
+
+        await list.grow();
+        expect(rowOf(growing).getBoundingClientRect().height).toBe(ROW_HEIGHT + 300);
+        expect(focused.getBoundingClientRect().top).toBe(top);
+        expect(focused).toHaveFocus();
+        expect(window.scrollY).toBe(600);
+        // Another observation and the correction's own scroll event cannot compensate twice.
+        list.sizes.resize();
+        fireEvent.scroll(document);
+        expect(window.scrollY).toBe(600);
+        expect(list.sizes.observed()).toHaveLength(watched);
+
+        // The reader scrolls before its event is delivered. An observation must not undo it.
+        fireEvent.wheel(document, { deltaY: 500 });
+        setScrollY(1100);
+        list.sizes.resize();
+        expect(window.scrollY).toBe(1100);
+        fireEvent.scroll(document);
+        const next = list.control("r20");
+        next.focus({ preventScroll: true });
+        expect(next.getBoundingClientRect().top).toBe(280);
+
+        await list.grow();
+        expect(next.getBoundingClientRect().top).toBe(280);
+        expect(next).toHaveFocus();
+        expect(window.scrollY).toBe(1400);
+      } finally {
+        list.unmount();
+      }
+    });
+  }
+}
+
+// Without the document mode, a host keeps no place outside its commits where the window carries
+// the rows, whether it takes nothing over or only a box it names: Details' history passes `true`
+// and leaves the document to the browser where no box of its own scrolls it.
+for (const owns of [false, true] as const) {
+  test(`document-scrolled rows keep native anchoring for asynchronous growth where the host takes ${owns ? "only a named box" : "nothing"} over`, async () => {
+    const list = drawGrowingDocument({ ownsScrollAnchoring: owns });
+    try {
+      setScrollY(300);
+      const control = list.control("r10");
+      control.focus({ preventScroll: true });
+      const top = control.getBoundingClientRect().top;
+      await list.grow();
+      // happy-dom performs no native anchoring. This route is deliberately left to the browser,
+      // as it was before document ownership; only the root itself is observed.
+      expect(window.scrollY).toBe(300);
+      expect(control.getBoundingClientRect().top).toBe(top + 300);
+      expect(list.sizes.observed()).toHaveLength(1);
+      for (const { box, value } of list.rules) {
+        expect(box.style.getPropertyValue("overflow-anchor")).toBe(value);
+      }
+    } finally {
+      list.unmount();
+    }
+  });
+}
+
+test("disabling for follow-latest releases a document reading point, and scrolling away starts a fresh hold", async () => {
+  let enabled = true;
+  const list = drawGrowingDocument({ enabled: () => enabled });
+  try {
+    setScrollY(300);
+    const control = list.control("r10");
+    control.focus({ preventScroll: true });
+    enabled = false;
+    await list.grow();
+    expect(window.scrollY).toBe(300);
+    expect(control.getBoundingClientRect().top).toBe(580);
+    for (const { box, value } of list.rules) {
+      expect(box.style.getPropertyValue("overflow-anchor")).toBe(value);
+    }
+    // Re-enabling after a deliberate scroll records the point now seen, not the old hold.
+    enabled = true;
+    fireEvent.wheel(document, { deltaY: 300 });
+    setScrollY(600);
+    fireEvent.scroll(document);
+    expect(control.getBoundingClientRect().top).toBe(280);
+    await list.grow();
+    expect(control.getBoundingClientRect().top).toBe(280);
+    expect(window.scrollY).toBe(900);
+  } finally {
+    list.unmount();
+  }
+});
+
+test("another keeper's document claim releases ownership until the reader focuses a row again", async () => {
+  const list = drawGrowingDocument();
+  let ended = 0;
+  const release = claimBox(document.documentElement, () => {
+    ended += 1;
+  });
+  try {
+    setScrollY(300);
+    // This focus is the reader's next act, so it takes the claim back.
+    list.control("r10").focus({ preventScroll: true });
+    expect(ended).toBe(1);
+    const claimed = claimBox(document.documentElement, () => {
+      ended += 1;
+    });
+    try {
+      await list.grow();
+      expect(window.scrollY).toBe(300);
+      for (const { box, value } of list.rules) {
+        expect(box.style.getPropertyValue("overflow-anchor")).toBe(value);
+      }
+      list.control("r9").focus({ preventScroll: true });
+      expect(ended).toBe(2);
+      const top = list.control("r9").getBoundingClientRect().top;
+      await list.grow();
+      expect(list.control("r9").getBoundingClientRect().top).toBe(top);
+      expect(window.scrollY).toBe(600);
+    } finally {
+      claimed();
+    }
+  } finally {
+    release();
+    list.unmount();
+  }
+});
+
+test("an initially disabled document owner neither holds a focused place nor takes another keeper's claim", async () => {
+  let enabled = false;
+  let ended = 0;
+  const list = drawGrowingDocument({ enabled: () => enabled });
+  const release = claimBox(document.documentElement, () => {
+    ended += 1;
+  });
+  try {
+    setScrollY(300);
+    list.control("r10").focus({ preventScroll: true });
+    await list.grow();
+    expect(ended).toBe(0);
+    expect(window.scrollY).toBe(300);
+    expect(list.sizes.observed()).toHaveLength(1);
+    for (const { box, value } of list.rules) {
+      expect(box.style.getPropertyValue("overflow-anchor")).toBe(value);
+    }
+
+    enabled = true;
+    list.control("r9").focus({ preventScroll: true });
+    expect(ended).toBe(1);
+    const top = list.control("r9").getBoundingClientRect().top;
+    await list.grow();
+    expect(list.control("r9").getBoundingClientRect().top).toBe(top);
+    expect(window.scrollY).toBe(600);
+  } finally {
+    release();
+    list.unmount();
+  }
+});
+
+test("document ownership keeps press-driven removals and insertions through resize, and restores native rules on unmount", () => {
+  const sizes = installResizeObserver();
+  const rules = [document.documentElement, document.body].map((box) => ({
+    box,
+    priority: box.style.getPropertyPriority("overflow-anchor"),
+    value: box.style.getPropertyValue("overflow-anchor"),
+  }));
+  const going = (id: string) => id === "r3" || id === "r4";
+  const kept = ids(12).filter((id) => !going(id));
+  const view = render(<List leaving={going} ownsScrollAnchoring="document" rows={ids(12)} />);
+  try {
+    setScrollY(100);
+    controlOf("r6").focus({ preventScroll: true });
+    const top = viewportTop("r6") ?? 0;
+    view.rerender(<List leaving={going} ownsScrollAnchoring="document" rows={kept} />);
+    sizes.resize();
+    expect(viewportTop("r6")).toBe(top - 2 * ROW_HEIGHT);
+    expect(window.scrollY).toBe(100);
+
+    view.rerender(
+      <List
+        arriving={(id) => id.startsWith("new-")}
+        ownsScrollAnchoring="document"
+        rows={["new-a", "new-b", ...kept]}
+      />
+    );
+    sizes.resize();
+    expect(viewportTop("r6")).toBe(top);
+    expect(window.scrollY).toBe(100);
+    for (const { box } of rules) {
+      expect(box.style.getPropertyValue("overflow-anchor")).toBe("none");
+    }
+  } finally {
+    view.unmount();
+    sizes.restore();
+  }
+  for (const { box, priority, value } of rules) {
+    expect(box.style.getPropertyValue("overflow-anchor")).toBe(value);
+    expect(box.style.getPropertyPriority("overflow-anchor")).toBe(priority);
+  }
+});
+
+/** Ten rows, r1 a `GrowingRow` that `answers` grow, in a column VIEWPORT_HEIGHT tall whose
+ *  `scrollTop` stays between its top and its end, and which carries the rows only while they
+ *  overflow it, as the Conversation names its box (`carrier`, `whatScrolls`); the window carries
+ *  them otherwise. The column's own box is where the fixed geometry draws the scroller. */
+function drawInColumn(
+  ownsScrollAnchoring: boolean | "document",
+  answers: readonly Promise<void>[] = []
+) {
+  const listRoot = createRef<HTMLElement>();
+  const carrier: RefObject<HTMLElement | null> = {
+    get current() {
+      return listRoot.current === null ? null : whatScrolls(listRoot.current);
+    },
+  };
+  const view = render(
+    <div data-scroller="" ref={scrollerRef} style={{ overflowY: "auto" }}>
+      <ViewportAnchor
+        group="data-group"
+        item="data-row"
+        ownsScrollAnchoring={ownsScrollAnchoring}
+        ref={anchor}
+        rootRef={listRoot}
+        scroller={carrier}
+      >
+        {ids(10).map((id) =>
+          id === "r1" ? (
+            <GrowingRow answers={answers} id={id} key={id} />
+          ) : (
+            <div data-group="one" data-row={id} key={id}>
+              <button type="button">{id}</button>
+            </div>
+          )
+        )}
+      </ViewportAnchor>
+    </div>
+  );
+  const column = scrollerRef.current;
+  if (column === null) throw new Error("column missing");
+  let offset = 0;
+  Object.defineProperty(column, "clientHeight", { configurable: true, value: VIEWPORT_HEIGHT });
+  Object.defineProperty(column, "scrollHeight", {
+    configurable: true,
+    get: () => listTop + listHeight(),
+  });
+  Object.defineProperty(column, "scrollTop", {
+    configurable: true,
+    get: () => offset,
+    set: (next: number) => {
+      offset = Math.max(0, Math.min(next, column.scrollHeight - column.clientHeight));
+    },
+  });
+  return { carrier, column, listRoot, unmount: () => view.unmount() };
+}
+
+// A reading column carries its rows only once they overflow it (`whatScrolls`, as the
+// Conversation names its box); until then the window does, and the focused control's place is
+// kept against the window. A row above it grows in a commit of its own, which makes the column
+// overflow: the place is carried to the column at the viewport top it was kept at, and the
+// column scrolls, not the window.
+test("a place kept while the window carried the rows is carried to the column they come to overflow, and the window does not move", async () => {
+  const sizes = installResizeObserver();
+  const answer = Promise.withResolvers<void>();
+  heights = {
+    get r1() {
+      return ROW_HEIGHT + Number(rowOf("r1").getAttribute("data-growth")) * 300;
+    },
+  };
+  const { carrier, column, listRoot, unmount } = drawInColumn("document", [answer.promise]);
+  try {
+    // The rows fill the column exactly: 100 px above them, and ten rows of 50 px.
+    expect(carrier.current).toBeNull();
+    const control = controlOf("r10");
+    control.focus({ preventScroll: true });
+    expect(control.getBoundingClientRect().top).toBe(580);
+    expect(document.documentElement.style.getPropertyValue("overflow-anchor")).toBe("none");
+
+    // r1 grows by 300 px in a commit of its own, and the column overflows.
+    await act(async () => {
+      answer.resolve();
+      await answer.promise;
+    });
+    expect(carrier.current).toBe(column);
+    sizes.resize(listRoot.current ?? undefined);
+    expect(control.getBoundingClientRect().top).toBe(580);
+    expect(control).toHaveFocus();
+    expect(column.scrollTop).toBe(300);
+    expect(window.scrollY).toBe(0);
+    expect(column.style.getPropertyValue("overflow-anchor")).toBe("none");
+    expect(document.documentElement.style.getPropertyValue("overflow-anchor")).toBe("");
+  } finally {
+    unmount();
+    sizes.restore();
+  }
+});
+
+// A host that takes only its box over (`true`, as Details' history does) keeps a place in the
+// column while the column carries the rows. Content above them then shrinks until they fit the
+// column, which no longer scrolls them: the window carries them, which this host does not take
+// over, so the place goes and the document's own scroll anchoring is left on.
+test("a host that takes only its box over lets its place go when the window comes to carry the rows, and never takes the document over", () => {
+  const sizes = installResizeObserver();
+  // 400 px above the rows: with them, 900 px of content in the 600 px column.
+  listTop = 400;
+  const { carrier, column, listRoot, unmount } = drawInColumn(true);
+  try {
+    expect(carrier.current).toBe(column);
+    column.scrollTop = 300;
+    // The reader's scroll, reported by the column's own scroll event, which user-event has no
+    // form for.
+    fireEvent.scroll(column);
+    const control = controlOf("r10");
+    control.focus({ preventScroll: true });
+    expect(control.getBoundingClientRect().top).toBe(580);
+    expect(column.style.getPropertyValue("overflow-anchor")).toBe("none");
+
+    // The content above the rows shrinks by 300 px, the rows fit the column, and the browser
+    // pulls the column back to its top.
+    listTop = 100;
+    column.scrollTop = 0;
+    expect(carrier.current).toBeNull();
+    sizes.resize(listRoot.current ?? undefined);
+    expect(window.scrollY).toBe(0);
+    expect(column.style.getPropertyValue("overflow-anchor")).toBe("");
+    expect(document.documentElement.style.getPropertyValue("overflow-anchor")).toBe("");
+    expect(document.body.style.getPropertyValue("overflow-anchor")).toBe("");
+  } finally {
+    unmount();
+    sizes.restore();
+  }
 });
