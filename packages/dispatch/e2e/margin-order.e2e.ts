@@ -1,3 +1,4 @@
+/** @stack real the margin sits on the live document room */
 import {
   createArtifactComment,
   createComment,

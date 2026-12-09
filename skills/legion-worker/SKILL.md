@@ -37,8 +37,6 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 
   - a reviewer on a half of the round that has no review, on a required check with no run at the head, or on the architect's rewrite of a check whose `run` is a whole test suite;
 
-  - retro on the architect's answer to a defect it reported;
-
   - a pushing role whose second push still did not carry the pull request onto its commit.
 
 - Send any other decision someone else owns (product, scope, design, lifecycle, another phase's) to the owning architect with what you observed, what you tried and the decision needed, then go on.
@@ -52,7 +50,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 - No surface reaches the changed path: report it to the architect, never complete (`skill://legion-worker/references/results.md`).
 
 - A released pod is not a stop.
-  Your session, phase and task are kept, and the next pod restores your unpushed tracked work; nothing else of the disk survives but a volume the deployment keeps.
+  Your session, phase and task are kept, but only what you pushed, or a volume the deployment keeps, is sure to reach the next pod.
 
 - When another role's topic answers 404, read its handoff with `dispatch handoff-read`.
 
@@ -81,10 +79,10 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
   So is any clear fix in a file it touches: a later round costs a CI pass and a review, if any.
   `Fast-follow:` reads `none` or names cleanup in files the pull request does not touch.
 
-- The merge gate follows the task's `Steps:` line: each named step runs in order, then retro and the merger.
+- The merge gate follows the task's `Steps:` line: each named step runs in order, then the merger with the retro beside it (before it, on a run that started before this release).
   The default task has tester evidence, reviewer approval and architect acceptance.
   With no tester step, the implementer's evidence serves;
-  with no reviewer step, no Legion approval is awaited; without `acceptance:owner`, the last step starts retro.
+  with no reviewer step, no Legion approval is awaited; without `acceptance:owner`, the last step starts both.
   Only the merger runs `gh pr merge`; nobody turns auto-merge on.
 
 - End every pull-request comment you post with `<!-- legion: {"session":"<session-id>","phase":"<phase>"} -->`, and no Dispatch comment or message:
@@ -95,9 +93,11 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 They override this skill, except: no deferrals;
 the base merged forward only as `skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base` allows;
 the implementer's own result for every `before_merge` check with no `ci_check` (`skill://legion-worker/references/results.md#what-a-result-is`);
-and the production check after the close.
+and the production check after the merge.
 
 ## References
+
+- A repository's guides for each kind of change, its agent files and its review checks, at the first step of every phase: `skill://legion-worker/references/repository-guides.md`.
 
 - The PR body, its `Thermo` line, the simplify pass: `skill://legion-worker/references/pr-body.md`.
 

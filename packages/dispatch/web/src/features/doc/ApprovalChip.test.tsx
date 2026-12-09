@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -25,7 +26,11 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-function artifact(approval: ArtifactApproval | undefined): Artifact {
+/** An approval as a case writes it for `artifact`, which gives it `carries_version` null: the
+ *  latest review of no document these cases draw is a carry. */
+type UncarriedApproval = Omit<ArtifactApproval, "carries_version">;
+
+function artifact(approval: UncarriedApproval | undefined): Artifact {
   return {
     created_at: "2026-09-09T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
@@ -39,7 +44,7 @@ function artifact(approval: ArtifactApproval | undefined): Artifact {
     session_id: null,
     slug: "design-notes",
     versions: [],
-    ...(approval === undefined ? {} : { approval }),
+    ...(approval === undefined ? {} : { approval: { ...approval, carries_version: null } }),
   };
 }
 
@@ -85,7 +90,7 @@ test("renders nothing for a draft document in every variant", () => {
 });
 
 test("renders each approval state's label", () => {
-  const cases: Array<[ArtifactApproval, string]> = [
+  const cases: Array<[UncarriedApproval, string]> = [
     [{ latest_version: 3, state: "awaiting" }, "Awaiting approval"],
     [{ latest_version: 3, state: "approved", version: 3 }, "Approved v3"],
     [{ latest_version: 3, state: "changes_requested", version: 2 }, "Changes requested"],
@@ -197,6 +202,7 @@ test("clicking Approve posts an approved review and refreshes the issue and inbo
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-1",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -218,6 +224,51 @@ test("clicking Approve posts an approved review and refreshes the issue and inbo
   } finally {
     createArtifactReview.mockRestore();
     view.unmount();
+  }
+});
+
+// While a review the reader sent is out, the controls that would send another are held
+// (`held-press.ts`), never `disabled`, on every surface: a `disabled` control drops the focus the
+// reader's press left on it to the page's body, and the Inbox's reading column then loses the
+// place it hands that focus on from. Approve keeps the focus and sends nothing more, and Request
+// changes is held beside it. In the Request changes dialog, the reason box, Cancel and the
+// dialog's own Request changes are held while the change request is out.
+test("while its review is out, Approve, Request changes and the change request dialog's controls are held, never disabled", async () => {
+  const user = userEvent.setup();
+  const written = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
+    () => written.promise
+  );
+  const approving = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+  try {
+    const approve = screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement;
+    await pressHeld(user, approve, {
+      name: "Approve",
+      sent: () => createArtifactReview.mock.calls.length,
+    });
+    const requestChanges = screen.getByRole("button", { name: "Request changes" });
+    expect(heldNotDisabled(requestChanges as HTMLButtonElement, "Request changes")).toBe(true);
+  } finally {
+    approving.unmount();
+  }
+  const changing = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+  try {
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
+    const box = dialog.getByLabelText("Reason") as HTMLTextAreaElement;
+    await user.click(box);
+    await user.paste("Needs another pass");
+    await pressHeld(user, dialog.getByRole("button", { name: "Request changes" }), {
+      name: "the dialog's Request changes",
+      sent: () => createArtifactReview.mock.calls.length - 1,
+    });
+    expect(heldNotDisabled(box, "the reason box")).toBe(true);
+    const cancel = dialog.getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
+    expect(heldNotDisabled(cancel, "Cancel")).toBe(true);
+  } finally {
+    written.reject(new Error("the connection dropped"));
+    createArtifactReview.mockRestore();
+    changing.unmount();
   }
 });
 
@@ -258,6 +309,7 @@ test("approving again after a stopped approval and a change request goes under i
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-11T00:00:00Z",
@@ -343,6 +395,7 @@ test("Request changes requires a reason before it can submit, then posts it", as
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-1",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -387,6 +440,7 @@ test("Request changes refused by an empty reason keeps focus, sends nothing and 
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-1",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -650,6 +704,7 @@ test("a request for changes the server records takes the form refusal away", asy
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-11T00:00:00Z",
@@ -782,6 +837,7 @@ test("clicking the chip opens a popover listing every review", async () => {
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-10T00:00:00Z",
@@ -795,6 +851,7 @@ test("clicking the chip opens a popover listing every review", async () => {
       actor: { id: "bob", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-11T00:00:00Z",
@@ -834,6 +891,7 @@ test("a review the server records tells the host, once, that the document was re
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-1",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -942,6 +1000,7 @@ test("a change request refused on one document posts none of its reason on the d
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-2",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-11T00:00:00Z",

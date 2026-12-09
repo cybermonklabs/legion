@@ -345,26 +345,17 @@ const PAGE_SIZE = 2;
 
 interface StandIn {
   readonly url: string;
-  /** Every request it took, and its Dispatch-Trees header. */
   readonly requests: { path: string; trees: string | null }[];
 }
 
 interface StandInOptions {
   readonly issues: Record<string, Fixture>;
-  /** Answers the list to order=activity, as a build before the pages does. */
   readonly bareList?: boolean;
-  /** The first read of a comment list leaves out this comment, as a list read before it landed. */
   readonly firstCommentListLacks?: string;
-  /** Each page holds a member beside threads, before and remaining. */
   readonly extraMember?: boolean;
-  /** The comment page's rows carry another body than the list's. */
   readonly rowDiffers?: boolean;
-  /** The Agents page of this issue answers 250 ms late from its `from`-th read on. */
   readonly slowAgents?: { issue: string; from: number };
-  /** A reply's read-back holds no quote, as a build that drops the fields answers. */
   readonly quoteDropped?: boolean;
-  /** The comment page read with `before` at this thread counts one thread more in `remaining`
-   *  than follows it. */
   readonly overcountAfter?: string;
 }
 
@@ -376,15 +367,12 @@ function occurrences(text: string, word: string): number {
   return count;
 }
 
-/** The number a line of the probe holds at `member`, where it holds one. */
 function numberAt(line: unknown, member: string): number | undefined {
   if (typeof line !== "object" || line === null) return undefined;
   const value: unknown = Reflect.get(line, member);
   return typeof value === "number" ? value : undefined;
 }
 
-/** A Dispatch that answers an issue's lists from its fixture and its pages from the fixture's
- *  truth, and keeps the comments and messages written to it. */
 function standIn(options: StandInOptions): StandIn {
   const requests: StandIn["requests"] = [];
   const written = { comments: [] as CommentWithTrees[], messages: [] as MessageWithTrees[] };
@@ -436,7 +424,6 @@ function standIn(options: StandInOptions): StandIn {
       }
       if (owner !== "issues") return refusal(404, "NOT_FOUND");
       if (request.method === "POST" && route === "comments") {
-        // The probe under test writes its body to the generated input type.
         const input = (await request.json()) as CreateCommentInput;
         const parent = written.comments.find((each) => each.id === input.reply_to);
         if (typeof input.quote === "string" && parent !== undefined) {
@@ -466,7 +453,6 @@ function standIn(options: StandInOptions): StandIn {
         return Response.json(made, { status: 201 });
       }
       if (request.method === "POST" && route === "messages") {
-        // The probe under test writes its body to the generated input type.
         const input = (await request.json()) as CreateMessageInput;
         const parent = written.messages.find((each) => each.id === input.in_reply_to);
         if (typeof input.quote === "string" && parent !== undefined) {
@@ -573,7 +559,6 @@ const REQUIRED = [
   "time-asks",
 ] as const;
 
-/** The probe's flags against `dispatch`: every issue the fixture's, but where `flags` names one. */
 function flagsFor(
   dispatch: StandIn,
   flags: Partial<Record<(typeof REQUIRED)[number], string>> = {}
@@ -698,21 +683,16 @@ test("the probe passes on a Dispatch whose pages hold the threads and rows its l
   ];
   const scratchPath = `/api/v1/issues/${SCRATCH}`;
   expect(dispatch.requests).toEqual([
-    // The walk reads its lists and its 9 pages with no display trees.
     ...lists(null),
     ...walked.map((query) => read(query, null)),
     ...lists(null),
-    // The weigh reads its lists, All's 3 first pages and the issue's other first-load reads with
-    // them, as R7 weighs the pages.
     ...lists("1"),
     ...[comments, messagesIn, asks].map((query) => read(query, "1")),
     ...lists("1"),
     { path: `/api/v1/issues/${ISSUE}`, trees: "1" },
     read("events?order=desc&limit=200", "1"),
-    // Mine's logins, from each route's list, then the 7 reads of R7, 35 each, with display trees.
     ...lists(null),
     ...timedPages.flatMap((query) => Array.from({ length: 35 }, () => read(query, "1"))),
-    // The quote step's comment, reply, message and reply, then the two read-backs.
     { path: `${scratchPath}/comments`, trees: null },
     { path: `${scratchPath}/comments`, trees: null },
     { path: `${scratchPath}/messages`, trees: null },

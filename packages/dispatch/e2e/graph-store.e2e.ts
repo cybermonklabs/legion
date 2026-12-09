@@ -5,6 +5,11 @@
  * Both rows read the store through the server's own reads. What the store holds is written
  * through the real API wherever this harness can reach it, and in SQL exactly where it cannot -
  * each such place is named where it is written, with what writes it in a deployment.
+ *
+ * @stack real both rows read the node and tuple store back through the server's own reads over a
+ * real database: one applies a supertag migration under an open editor and reads the version the
+ * live document room admits after it, and the other reads one person's page, whose rows are the
+ * authored_by and delivered_to tuples the server wrote as those comments were posted and delivered
  */
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -107,8 +112,8 @@ async function newestStoredMarkdown(artifact: string): Promise<string> {
 /** The schema each document socket the page opens for `artifact` presented, in the order the page
  *  opened them: the version and the highest version that reads what the page creates, which the
  *  tab names in the socket's own URL (`schema_version` and `schema_creatable`, which
- *  `web/src/features/doc/connection.ts` hands the provider). A page presents what its own build
- *  compiled (`features/doc/schema.ts`), never what a server answers, and the server's admission
+ *  `packages/proof-editor/src/transport.ts`'s `createDocumentConnection` hands the provider). A
+ *  page presents what its own build compiled (`features/doc/schema.ts`), never what a server answers, and the server's admission
  *  decides on it. The list's length is the sockets opened. */
 function presentedSchemas(page: Page, artifact: string): string[] {
   const presented: string[] = [];
@@ -306,9 +311,10 @@ test("a supertag change leaves an open editor writing", async ({ browser }, test
  *     and presents a DPoP proof on every request - and no browser can present one, which is why
  *     `e2e/acceptance/graph-store.sh` carries that row to a Go test as well.
  *
- * The fifth comment is written author-private the same way: no route offers that visibility yet,
- * so the node is stored as such a write would store it, and it is delivered to the same session,
- * so only the predicate keeps it off the page.
+ * The fifth comment is made author-private the same way, in the store: the comment route takes
+ * `visibility` and refuses `author` with 400 VISIBILITY_NOT_ADMITTED, since not every read of a
+ * comment binds the visibility predicate, so its node is set as an author-only node is stored. It
+ * is delivered to the same session, so only the predicate keeps it off the page.
  */
 async function seedThePersonPage(): Promise<{
   authored: string;
@@ -398,8 +404,9 @@ async function seedThePersonPage(): Promise<{
     `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
      values ('session', '${SESSION}', 'alias_of', 'person', 'alice', now(),
        '{"kind": "session", "id": "${SESSION}"}'::jsonb, 0, null, true)`,
-    // The fifth comment as an author-private write stores it: the node reserved for its author,
-    // and the base attribute that node row projects.
+    // The fifth comment's node as an author-only node is stored: reserved for its author, with
+    // the base attribute that node row projects. The comment route refuses `author`, so no write
+    // through it stores this.
     `update graph_nodes set visibility = 'author' where kind = 'comment' and id = '${unseen.id}'`,
     `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
      select 'comment', '${unseen.id}', 'visibility', 'value', 'author', now(), made_by, 0, null, true

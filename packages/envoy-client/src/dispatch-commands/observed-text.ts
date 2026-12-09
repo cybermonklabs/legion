@@ -7,7 +7,7 @@ import {
 
 /** The UTF-16 length of the first `count` characters (code points) of `text`, or undefined when
  *  `text` holds no more than `count` characters. */
-function lengthOfFirst(text: string, count: number): number | undefined {
+export function lengthOfFirst(text: string, count: number): number | undefined {
   let at = 0;
   for (let seen = 0; seen < count && at < text.length; seen += 1) {
     at += (text.codePointAt(at) ?? 0) > 0xffff ? 2 : 1;

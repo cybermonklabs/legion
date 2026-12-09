@@ -215,7 +215,9 @@ removal_act() {
 # runs, read 2 is empty, or no deletion can be judged yet; 1 when deletions were judged, none has
 # a canceller run and none is pending (the delete trigger starts no run); 2 when a judged branch
 # is not acted or missing, a non-queue deletion's run did not conclude `skipped`, or a row says
-# NO CAUSE; 0 otherwise.
+# NO CAUSE; 0 otherwise. A webhook cancel that ends a removed group's run before its canceller acts
+# leaves that canceller nothing to cancel, so the report can say `UNKNOWN: no removal since <since>
+# cancelled a run` because such cancels acted first.
 
 # utc <epoch>: that second as an RFC3339 UTC time.
 utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
@@ -393,8 +395,6 @@ def concluded: .status == "completed";
   }
 JQ
 
-# report_read3: read 3, its last window ending now, and the summary of reads 1 to 3. It sets read3
-# and summary in report's scope.
 report_read3() {
   read3=$(date -u +%s)
   windows[${#windows[@]} - 1]=${windows[-1]%..*}..$(utc "$read3")
@@ -528,9 +528,6 @@ report() {
   exit "$exit"
 }
 
-# -------------------------------------------------------------------------------------------------
-# Which program runs: the report for `report <since>`, else the removal act when REMOVED_REF is
-# set, else the started act.
 if [ "${1:-}" = report ]; then
   report "${2:-}"
 elif [ -n "${REMOVED_REF:-}" ]; then

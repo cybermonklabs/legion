@@ -39,12 +39,9 @@ import type { ReplayedDocument } from "./replay";
  * `GET /api/v1/schema/blocks` declares those four attributes, with `answer`, as server-written.
  */
 
-/** A rendered case still carries the answer the judge is being asked for. */
 export class LeakError extends CannotRunError {
   override readonly name = "LeakError";
-  /** The case whose rendering broke a rule. */
   readonly caseId: string;
-  /** The text that broke it, as it stands in the rendering. */
   readonly offending: string;
 
   constructor(caseId: string, offending: string, why: string) {
@@ -54,9 +51,7 @@ export class LeakError extends CannotRunError {
   }
 }
 
-/** What the rendering is told beside the case itself. */
 export interface RenderOptions {
-  /** The issue's title, which `issueTitleOf` reads. Absent, the rendering says it is unknown. */
   issueTitle?: string | null;
 }
 
@@ -67,22 +62,17 @@ export interface RenderOptions {
  */
 const ANSWER_ATTRIBUTES = /\s*(?:answered_by|answered_at|selected|answer)="[^"]*"/g;
 
-/** The `answered_at` attribute of one fence, read on its own. */
 const ANSWERED_AT_ATTRIBUTE = /answered_at="([^"]*)"/;
 
-/** The `state` attribute of one fence, which a stripped answer is reopened by. */
 const STATE_ATTRIBUTE = /\sstate="[^"]*"/;
 
-/** A line opening an ask block: `:::ask{` its attributes `}`. */
 const ASK_FENCE = /^:::ask\{(.*)\}[ \t]*$/;
 
 /** What Dispatch prints under a document, which says how that document's approval went. */
 const TRAILER = /^(Approval:|Document token:)/;
 
-/** An `answered_at` attribute, as a fence writes it. */
 const ANSWERED_AT = /answered_at="([^"]*)"/g;
 
-/** The approval of a version, as Dispatch's own trailer names it. */
 const APPROVED_VERSION = /Approval: approved v(\d+)/g;
 
 /**
@@ -92,7 +82,6 @@ const APPROVED_VERSION = /Approval: approved v(\d+)/g;
  */
 const DOCUMENT_HEADING = "## Document ";
 
-/** The time of an ISO 8601 stamp, or null when it is no time. */
 function timeOf(at: string | null | undefined): number | null {
   if (at === null || at === undefined) return null;
   const time = Date.parse(at);
@@ -116,10 +105,6 @@ function fenceWithoutLaterAnswer(attributes: string, answeredBefore: number): st
   return kept;
 }
 
-/**
- * One document as the judge is shown it: the markdown at the version the request named, with
- * Dispatch's trailer lines stripped and every ask block's later answer taken out of it.
- */
 export function renderDocument(markdown: string, answeredAt: string): string {
   const answeredBefore = timeOf(answeredAt) ?? Number.NEGATIVE_INFINITY;
   const lines = markdown.split("\n");
@@ -412,12 +397,9 @@ export function assertNoLeak(row: CaseRow, text: string): void {
   }
 }
 
-/** Whether a caller wants its rendering held to `assertNoLeak` before it is used. */
 export type RenderGuard = "assert-no-leak" | "none";
 
-/** A rendered case and what was done to that text. */
 export interface CheckedRendering {
-  /** The evidence, as `renderCase` wrote it. */
   text: string;
   /**
    * What was done to it, as a sentence a record can carry. It is written by the branch that
@@ -426,11 +408,6 @@ export interface CheckedRendering {
   check: string;
 }
 
-/**
- * What is said of a text `assertNoLeak` returned over, which is what both of that guard's
- * rules prove and no more: each reads one machine-written form and nothing else, and the
- * date rule runs only where the case's own answer carries a readable date.
- */
 const HELD_TO_GUARD =
   "The text was held to `assertNoLeak`, which reads the two forms Dispatch " +
   "writes and no other wording: no `answered_at` attribute standing in it carries a readable " +
@@ -438,10 +415,6 @@ const HELD_TO_GUARD =
   "rule ran at all, and no `Approval: approved v<n>` line names a version at or above the one " +
   "the stretch of the rendering it stands in was asked about.";
 
-/**
- * What is said of a text no guard was run over, with the reason for each of the two rules
- * `assertNoLeak` holds a text to.
- */
 const NOT_HELD_TO_GUARD =
   "The text put to the rule was not held to `assertNoLeak`, as the text put to a judge of the " +
   "person's own decision is. Neither of that guard's two rules bears on what this rule is " +
@@ -451,16 +424,6 @@ const NOT_HELD_TO_GUARD =
   "and an answer dated at or after the case's own answer carries what the person decided of " +
   "the ask, which this rule is not asked and reads nothing off.";
 
-/**
- * One case rendered, held to `assertNoLeak` where the caller asks for that, and said of: the
- * text and a sentence stating what was done to it.
- *
- * The two sentences are written here, each in the branch that does the thing it states, and a
- * caller records what it is handed rather than a statement of its own. The guarded branch
- * reaches its sentence only where `assertNoLeak` returned, and that guard throws over a text
- * breaking either of its rules, so a record saying a text was held to the guard cannot be had
- * for a text no guard ran over.
- */
 export function renderChecked(
   row: CaseRow,
   documents: readonly ReplayedDocument[],
@@ -473,7 +436,6 @@ export function renderChecked(
   return { text, check: HELD_TO_GUARD };
 }
 
-/** The title of one issue, which the rendering heads a case with. Null when it cannot be read. */
 export async function issueTitleOf(
   issueKey: string,
   config?: DispatchConfig

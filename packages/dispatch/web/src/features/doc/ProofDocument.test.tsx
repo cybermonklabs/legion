@@ -1,10 +1,8 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import type { EditorView } from "@milkdown/kit/prose/view";
+import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
-import * as Y from "yjs";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
@@ -403,6 +401,19 @@ test("ProofDocument highlights a routed search term again after route and docume
       expect(highlight?.ranges.map((range) => range.toString())).toEqual(["astrolabe"]);
     });
 
+    rerender({ highlightTerm: "astrolabe reads" });
+    const tokenized = document.createElement("template");
+    tokenized.innerHTML =
+      "<p>The <span>astro</span><span>labe</span> reads altitude.</p>" +
+      "<p>The astro<br>labe reads altitude.</p>" +
+      "<p>The astro</p><p>labe reads altitude.</p>";
+    act(() => editors[0]?.root.replaceChildren(tokenized.content));
+    await waitFor(() => {
+      const highlight = highlights.get("dispatch-search");
+      expect(highlight?.ranges.map((range) => range.toString())).toEqual(["astrolabe reads"]);
+      expect(highlight?.ranges[0]?.startContainer.isConnected).toBe(true);
+    });
+
     editors[0]?.root.replaceChildren(document.createTextNode("The sextant reads altitude."));
     rerender({ highlightTerm: "sextant" });
     await waitFor(() => {
@@ -740,6 +751,54 @@ test("ProofDocument compares a selected version with the current settled text wh
     });
   } finally {
     view.unmount();
+  }
+});
+
+// A version the read answers with a stored file's bytes rather than text, a version a document
+// keeps from the file it was before a Markdown upload made it one, with the change view asked for:
+// that read is done, so the page draws `VersionView`'s failure for the version, never "Loading
+// version…" for good and never a change view against no text.
+test("ProofDocument shows the version failure, not a diff, when showDiff is true and the version is a stored file", async () => {
+  const document = {
+    ...artifact,
+    versions: [
+      {
+        authors: [{ id: "alice", kind: "user" as const }],
+        created_at: "2026-09-09T00:00:00Z",
+        named: false,
+        number: 1,
+        summary: null,
+      },
+    ],
+  };
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["artifact", artifact.id, "text"], {
+    markdown: "Use Postgres",
+    version: 2,
+    unsettled: false,
+  });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+    blob: new Blob(['{"markdown":"","number":1,"version":{"number":1},"blocks":[]}'], {
+      type: "application/json",
+    }),
+    mime: "application/json",
+    version: 1,
+  });
+  const { sync, view } = renderProofDocument({ document, queryClient, showDiff: true, version: 1 });
+
+  try {
+    await sync();
+    const version = await within(view.container).findByTestId("version-view");
+    expect(
+      await within(version).findByText("Could not load this document version.")
+    ).toBeInTheDocument();
+    expect(within(view.container).queryByText("Loading version…")).not.toBeInTheDocument();
+    expect(within(view.container).queryByTestId("change-view")).not.toBeInTheDocument();
+    expect(getArtifactVersion).toHaveBeenCalledWith(artifact.id, 1);
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
   }
 });
 

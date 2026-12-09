@@ -3,6 +3,7 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -16,13 +17,14 @@ import { registerCopiedReferences } from "../refs/copy-references";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
 import { useLoadedEngine } from "../refs/parsed-references";
-import { isPlainClick } from "../refs/picture-lightbox";
+import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import { useReferenceNames } from "../refs/plain-text";
 import { WordedLinksMarked } from "../refs/RefLink";
 import { useKnownReferences } from "../refs/reference-names";
 import { issueOfRoute, parseNodeReference } from "../refs/routes";
 import type { TextSource } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
+import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
 import { joinSplitLinks } from "./joined-links";
 import { documentWord } from "./node-row-chip";
 import { authorText } from "./page-structure";
@@ -305,8 +307,8 @@ const POST_DELETED = "data-post-deleted";
 
 /** A typed block's source line in a node's words: its opening `:::requirement{#r1}`, or its
  *  closing `:::`. It is markup and no word of the node (part G's R4, the tester's F20): a
- *  decision's text holds the lines of a block its section quotes, and both its stored text and
- *  its reading carry them as they stand. */
+ *  decision's text holds the lines of a typed block inside its own `decision` block, and both
+ *  its stored text and its reading carry them as they stand. */
 const DIRECTIVE_LINE = /^[ \t]*:{3,}(?:[a-z_][^\n]*)?[ \t]*$\n?/gmu;
 
 /** `text` without a typed block's source lines, and with no blank line left where one stood:
@@ -357,20 +359,22 @@ function dropDirectiveLines(root: HTMLElement): void {
 function useFollowInPlace(): (event: MouseEvent<HTMLElement>) => void {
   const navigate = useNavigate();
   const here = useLocation();
+  const workspace = useContext(AgentWorkspaceNavigation);
   const current = `${here.pathname}${here.search}${here.hash}`;
   return useCallback(
     (event: MouseEvent<HTMLElement>) => {
       if (event.defaultPrevented || !isPlainClick(event.nativeEvent)) return;
       const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
       if (!(anchor instanceof HTMLAnchorElement) || !event.currentTarget.contains(anchor)) return;
-      if (anchor.hasAttribute("download") || anchor.getAttribute("target") !== null) return;
+      if (!opensInThisTab(anchor)) return;
       const url = new URL(anchor.href, window.location.href);
       if (!dispatchOrigins().includes(url.origin) || SERVER_ROOT.test(url.pathname)) return;
       event.preventDefault();
+      if (openStandaloneAgentPath(workspace, anchor, url.pathname, url.search, url.hash)) return;
       const path = `${url.pathname}${url.search}${url.hash}`;
       navigate(path, { replace: path === current });
     },
-    [current, navigate]
+    [current, navigate, workspace]
   );
 }
 
@@ -614,6 +618,7 @@ function DrawnText({
             A link whose words its author wrote keeps those words alone, with no status mark. */}
         <WordedLinksMarked.Provider value={false}>
           <MarkdownBody
+            elementTiming="issue-page-row"
             markdown={markdown}
             onRendered={link}
             referenceText=""

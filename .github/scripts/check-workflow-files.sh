@@ -49,15 +49,13 @@
 #      action of .github/actions, at the checkout's root or under another checkout (`./base/`),
 #      whose steps' `run:` does. A path named in a comment or echoed is no reach.
 #   7. a Postgres service (a `services:` entry whose key, or whose `image:`, holds `postgres` or
-#      `pgvector`) whose `command:` is not the line `.github/scripts/postgres-service-settings.sh
-#      --command` prints, the words compared as written, or whose job has no step whose `run:`
-#      runs .github/scripts/postgres-service-settings.sh, in a place COMMAND_PLACE below counts as
-#      a run, with that service's container id (`${{ job.services.<service id>.id }}`) as its
-#      first argument on the same line: the id in a comment or another command reads nothing. The
-#      command line is the server's settings (crash safety off, max_connections,
-#      max_prepared_transactions), and the step reads them back from the running server; that
-#      script's header says what each setting costs or buys. A service the check cannot tell is
-#      Postgres by its key or its image is not its business.
+#      `pgvector`) whose `command:` is not `.github/scripts/postgres-service-settings.sh --command`,
+#      whose job has no step running that script with the service's container id
+#      (`${{ job.services.<service id>.id }}`) as its first argument, or whose read-back step does
+#      not set WORKFLOW_REPOSITORY to `${{ job.workflow_repository }}` and WORKFLOW_SHA to
+#      `${{ job.workflow_sha }}` in its own `env:`. The rule is
+#      .github/scripts/postgres_service_steps.py, whose head says what each check is for and why
+#      the revision is in the step's `env:`.
 #   8. a job that calls a reusable workflow of this repository and grants less than it declares:
 #      for each scope that workflow's own `permissions` or any of its jobs' `permissions` names,
 #      the calling job's `permissions` (the caller workflow's where the job sets none) must grant
@@ -129,11 +127,40 @@
 #      a local action's file for the inputs a step passes it, and reports nothing of this. A
 #      refusal names the file, the line of the `${{` and the field's keys.
 #
+# Rules 12 to 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each in full, and
+# whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a change
+# touched. Rules 12, 13, 14, 16 and 17 hold the router: ci.yaml where it holds its `changes` job,
+# and every workflow its jobs call. A ci.yaml without that job (a fixture of another rule) is held
+# to none of them.
+#  12. a job or step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event or on
+#      github.ref being a branch ref: ci.yaml runs on no push; on a pull request and in the queue
+#      github.ref is never the branch a comparison names; and on a dispatch and the daily run, the
+#      changes job's ref step says whether the run is of main;
+#  13. a job of ci.yaml whose `if:` lacks the term that skips it on a re-run attempt of a
+#      merge-group run, and a job named for a required check that carries one;
+#  14. a cache family the fill workflows (ci-caches.yaml, ci-caches-changes.yaml) save under
+#      another key or other paths than its restores name, one nothing in ci.yaml's run restores
+#      (a composite action's restore counts), a restore of a family no save writes, a fill's
+#      own restore of the wrong shape, and a path under runner.temp, github.workspace or ~ of a
+#      family a bare job saves and a `container:` job restores, which the container sees elsewhere;
+#  15. a workflow other than ci.yaml that runs on merge_group;
+#  16. the job shapes ci-ok's accounting reads: no job ci-ok-classes.jq leaves unclassified, no
+#      old class list in the env, the report step last in every job but `changes` and the
+#      CI_OK_EXEMPT ones, the required checks' names and `if:`s, the reconcile step's `if:`,
+#      `ref_is_main` and its ref step, and ci-ok's `needs:`;
+#  17. ci-caches.yaml's browser-binaries fill and dispatch-browser.yaml's binaries job running
+#      the texts of the table BINARIES_FILLS, in its directory, on the same Go;
+#  18. a job that runs ./.github/actions/dispatch-results running go test other than as a line of
+#      REPORT_FORMS;
+#  19. ci-results.yaml and ci-results-push.yaml, and the program checks of .dispatch/spec, off the
+#      shape Dispatch takes a run of, letter by letter.
+#
 # A file that is not valid YAML is still measured for its bytes, and cannot be read for the other
-# faults.
+# faults; rules 12 to 19 pass over a tree that holds one.
 #
 # Scope: every file whose parent directory is .github/workflows and whose suffix is .yaml or .yml,
-# and, for rule 11 alone, every action file under .github/actions. Any other file of those
+# and, for rule 11 alone, every action file under .github/actions; rule 14 reads the composite
+# actions' cache steps too, and rule 19 the spec files of .dispatch/spec. Any other file of those
 # directories is passed over. Files are discovered by listing the directories, not by asking git,
 # so an unsnapshotted change cannot read green locally.
 #
@@ -142,13 +169,13 @@
 # in ci.yaml's test job.
 set -euo pipefail
 
-# The repeated-key test is workflow_paths.repeated_keys, the same one the loader every filter
-# check reads the changes job's filters and the workflows with runs, imported from beside this script's own file: a
-# test fixture links only this script in, and the link leads back to the module CI runs. Rule 7's
-# command line is read the same way, from the postgres-service-settings.sh beside this file, and
-# rule 10 is bun_test_steps.py, imported from there the same way. Resolved before the cd, which
-# would leave a relative $0 naming nothing. PYTHONDONTWRITEBYTECODE keeps the import from leaving a
-# __pycache__ in the tree.
+# The repeated-key test is workflow_paths.repeated_keys, the same one every workflow check reads
+# the workflows with, imported from beside this script's own file: a test fixture links only this
+# script in, and the link leads back to the module CI runs. Rule 7 is postgres_service_steps.py,
+# rule 10 is bun_test_steps.py and rules 12 to 19 are ci_workflow_rules.py, all imported from there
+# the same way, and rule 7 reads its command line from the postgres-service-settings.sh beside
+# this file. Resolved before the cd, which would leave a relative $0 naming nothing.
+# PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree.
 scripts=$(dirname "$(readlink -f "$0")")
 
 cd "$(dirname "$0")/../.."
@@ -157,12 +184,13 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$scripts" WORKFLOW_CHECK_SCRIPTS="$scripts
 import copy
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 import yaml
+import ci_workflow_rules
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
+from postgres_service_steps import SETTINGS, check_postgres_services, service_command
 from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, events, mapping_get,
                             one_line, repeated_keys, scalar)
 
@@ -193,21 +221,19 @@ documents: dict[Path, object] = {}
 
 
 def escape_message(value: str) -> str:
-    """A workflow command's message, escaped as ci_filter_coverage.py's escape_annotation_message
-    does: `%`, CR and LF, and the legacy `##[` command, which the runner recognises anywhere in a
-    line. A message can hold YAML text (a repeated key, a `uses:` value), and the runner reads
-    each line of a step's output as a command of its own, so a key holding a newline would start
-    one. This is a copy rather than an import because this check runs when ci.yaml cannot, and
-    importing the filter engine would tie it to the files the filter checks read."""
+    """A workflow command's message, escaped: `%`, CR and LF, and the legacy `##[` command, which
+    the runner recognises anywhere in a line. A message can hold YAML text (a repeated key, a
+    `uses:` value), and the runner reads each line of a step's output as a command of its own, so
+    a key holding a newline would start one. Rules 12 to 19's refusals are printed through it
+    too."""
     return (
         value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace("##[", "%23%23%5B")
     )
 
 
 def escape_property(value: str) -> str:
-    """A property's value, escaped as ci_filter_coverage.py's escape_property does: the message
-    escape above, then `:` and `,`, since the runner ends the properties at `::` and splits them
-    on `,`."""
+    """A property's value, escaped: the message escape above, then `:` and `,`, since the runner
+    ends the properties at `::` and splits them on `,`."""
     return escape_message(value).replace(":", "%3A").replace(",", "%2C")
 
 
@@ -254,10 +280,12 @@ def loaded(path: Path) -> object:
     return documents[path]
 
 
-def check_folded_keys(path: Path, root: object) -> None:
+def check_folded_keys(path: Path, root: object) -> bool:
     """Every mapping reachable from the document, sequences included: two keys equal after
     upper-casing are two keys GitHub's parser reads as one, and it refuses the file. Each node is
-    visited once, so a mapping an alias repeats is reported once and a recursive alias ends."""
+    visited once, so a mapping an alias repeats is reported once and a recursive alias ends.
+    Returns True when any repeated key was found."""
+    found = False
     stack = [root]
     seen: set[int] = set()
     while stack:
@@ -267,6 +295,7 @@ def check_folded_keys(path: Path, root: object) -> None:
         seen.add(id(node))
         if isinstance(node, yaml.MappingNode):
             for first, name in repeated_keys(node, lambda key: key.value.upper()):
+                found = True
                 line = name.start_mark.line + 1
                 problem(
                     path,
@@ -283,7 +312,7 @@ def check_folded_keys(path: Path, root: object) -> None:
                 stack.append(value)
         elif isinstance(node, yaml.SequenceNode):
             stack.extend(node.value)
-
+    return found
 
 def local_callee(uses: str) -> Path | None:
     """A call this repository holds the file for, which is followed; anything else (an
@@ -692,90 +721,6 @@ def check_timeout_variables(path: Path, root: object, reachers: tuple[set[str], 
                        f"its timeout-minutes is {scalar(own)} (line {own.start_mark.line + 1})")
 
 
-SETTINGS = "postgres-service-settings.sh"
-POSTGRES_WORDS = ("postgres", "pgvector")
-
-
-def service_command() -> str | None:
-    """The command line every Postgres service starts with, as SETTINGS --command prints it from
-    beside this file, its words joined by one space. None, with a problem saying why, when it
-    cannot be read: rule 7 then holds each job to its read-back step alone."""
-    script = Path(os.environ["WORKFLOW_CHECK_SCRIPTS"]) / SETTINGS
-    try:
-        done = subprocess.run(["bash", str(script), "--command"], capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        why = one_line(error)
-    else:
-        line = " ".join(done.stdout.split())
-        if done.returncode == 0 and line:
-            return line
-        why = f"it exited {done.returncode} and printed '{one_line(done.stdout + done.stderr)}'"
-    problem(
-        Path(".github/scripts") / SETTINGS,
-        f"`.github/scripts/{SETTINGS} --command` gives no command line ({why}), so no Postgres "
-        f"service's command: line can be held to it.",
-    )
-    return None
-
-
-def reads_back(run: str, container: str) -> bool:
-    """Whether a line of `run` outside a comment runs SETTINGS, in a place runs_any counts, with
-    `${{ <container> }}` as the script's first argument. The container's id elsewhere in the step (a
-    comment, an echo, another command) is no read-back, and neither is the `--command` form."""
-    argument = re.compile(
-        re.escape(SETTINGS) + r"[\"']?\s+[\"']?\$\{\{\s*" + re.escape(container) + r"\s*\}\}[\"']?(?=\s|$)"
-    )
-    return any(runs_any(line, {SETTINGS}) and argument.search(line) for line in run.splitlines())
-
-
-def check_postgres_services(path: Path, root: object, command: str | None) -> None:
-    """Rule 7 of the header: each Postgres service starts on `command`, and its job reads the
-    settings back with SETTINGS and the service's container id."""
-    jobs = mapping_get(root, "jobs")
-    if not isinstance(jobs, yaml.MappingNode):
-        return
-    for job_name, job in jobs.value:
-        services = mapping_get(job, "services")
-        if not isinstance(services, yaml.MappingNode):
-            continue
-        postgres = [
-            (name, service) for name, service in services.value
-            if any(word in (scalar(name) or "").lower() or word in (scalar(mapping_get(service, "image")) or "").lower()
-                   for word in POSTGRES_WORDS)
-        ]
-        if not postgres:
-            continue
-        steps = mapping_get(job, "steps")
-        runs = [scalar(mapping_get(step, "run")) or "" for step in steps.value] if isinstance(steps, yaml.SequenceNode) else []
-        for name, service in postgres:
-            service_id = scalar(name)
-            line = name.start_mark.line + 1
-            where = f"{path}:{line}: job {scalar(job_name)} runs the Postgres service '{service_id}'"
-            given = mapping_get(service, "command")
-            words = None if given is None else " ".join((scalar(given) or "").split())
-            if command is not None and words != command:
-                problem(
-                    path,
-                    f"{where} " + ("with no command: line" if given is None else f"on the command: line '{words}'")
-                    + f", not the one `.github/scripts/{SETTINGS} --command` prints, so its server starts "
-                    f"without the settings the tests here are written for (crash safety off, the "
-                    f"connections and the prepared transactions they open; that script's header says "
-                    f"what each buys). Write `command: {command}`.",
-                    line=line,
-                )
-            container = f"job.services.{service_id}.id"
-            if not any(reads_back(run, container) for run in runs):
-                problem(
-                    path,
-                    f"{where} and no step of it runs .github/scripts/{SETTINGS} with that service's "
-                    f"container id, so nothing reads its settings back from the running server, and a "
-                    f"command: line the runner did not pass would leave the tests on the image's "
-                    f"defaults with nothing that names the cause. Add the step every such job has, "
-                    f"before its tests: `run: .github/scripts/{SETTINGS} \"${{{{ {container} }}}}\" {service_id}`.",
-                    line=line,
-                )
-
-
 # Rule 11 of the header. The directory every action of this repository is under, the names the
 # runner reads an action's metadata from, and the start of an expression.
 ACTIONS = Path(".github/actions")
@@ -853,7 +798,7 @@ def check_action(path: Path) -> None:
 
 
 REACHERS = helper_reachers()
-COMMAND = service_command()
+COMMAND = service_command(Path(os.environ["WORKFLOW_CHECK_SCRIPTS"]), problem)
 # Rule 10 of the header (.github/scripts/bun_test_steps.py) reads ci.yaml and every workflow of
 # this repository it reaches through its calls, or nothing when the directory holds no ci.yaml.
 ROUTER = WORKFLOWS / "ci.yaml"
@@ -861,7 +806,7 @@ SCOPE = ({ROUTER} | {Path(called) for called in unique_callees(ROUTER) if Path(c
          if ROUTER.is_file() else set())
 census = Census()
 
-
+bad_workflow_yaml = False
 for path in targets:
     size = path.stat().st_size
     if size > GITHUB_CAP:
@@ -886,6 +831,7 @@ for path in targets:
 
     node, error = composed(path)
     if error is not None:
+        bad_workflow_yaml = True
         if isinstance(error, yaml.YAMLError):
             problem(
                 path,
@@ -899,9 +845,10 @@ for path in targets:
     if node is None:
         continue
 
-    check_folded_keys(path, node)
+    if check_folded_keys(path, node):
+        bad_workflow_yaml = True
     check_timeout_variables(path, node, REACHERS)
-    check_postgres_services(path, node, COMMAND)
+    check_postgres_services(path, node, COMMAND, problem, runs_any)
     if path in SCOPE:
         check_bun_test_steps(path, node, problem, census)
 
@@ -917,6 +864,8 @@ for path in targets:
     # Rules 8 and 9 read the file's jobs as values, loaded once; the file composed above, so a
     # load that still fails (a tag no constructor takes) leaves them nothing to read.
     document = loaded(path)
+    if document is None:
+        bad_workflow_yaml = True
     jobs = document.get("jobs") if isinstance(document, dict) else None
     if isinstance(jobs, dict):
         check_call_permissions(path, document, jobs)
@@ -931,9 +880,26 @@ for path in actions:
 if census.jobs:
     check_upload_action(problem)
 
+# Rules 12 to 19, ci_workflow_rules.py's, over the tree at the working directory: each refusal
+# names the file it is about, as every refusal above does. Reuse the already-parsed workflow
+# documents when every workflow file parsed cleanly with no repeated keys.
+preloaded = (
+    {path.as_posix(): documents.get(path) for path in targets}
+    if not bad_workflow_yaml
+    and WORKFLOWS.is_dir()
+    and not any(p.is_dir() and p.suffix in SUFFIXES for p in WORKFLOWS.iterdir())
+    else None
+)
+router_problems, router_report = ci_workflow_rules.check(documents=preloaded)
+for annotation in router_problems:
+    location = f" file={escape_property(annotation.file)}" if annotation.file else ""
+    problems.append(f"::{annotation.severity}{location}::{escape_message(annotation.message)}")
+
 if problems:
     for annotation in problems:
         print(annotation)
+    # Keep the stderr summary out of buffered stdout annotation lines.
+    sys.stdout.flush()
     print(
         f"{len(problems)} problem(s) across the {len(targets)} workflow file(s) under {WORKFLOWS}"
         + (f" and the {len(actions)} action file(s) under {ACTIONS}" if actions else ""),
@@ -960,5 +926,13 @@ print(
     f"input's `default` and an output's `value`" if actions else
     f"action files UNKNOWN: there is no file named action.yml or action.yaml under {ACTIONS}, so "
     f"rule 11 read none"
+)
+router = os.path.join(WORKFLOWS, "ci.yaml")
+print(
+    f"{router} and the workflows it calls gate no job or step on a push, skip every job on a "
+    f"re-run attempt of a merge-group run, restore only what a fill saves under the same key and "
+    f"paths, keep the job shapes ci-ok's accounting reads and run the browser-binaries fill's "
+    f"texts; no other workflow runs on a merge group; " + "; ".join(router_report)
+    + "; and the results workflows hold rule 19"
 )
 PY

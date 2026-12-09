@@ -24,6 +24,13 @@ type Leases interface {
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 }
 
+// trackedLeases is implemented by the serving store's lease pool. It may detach a session
+// while the callback runs, when the callback has no access to the connection with its lock.
+type trackedLeases interface {
+	StartLeasePass(context.Context, *pgxpool.Conn) bool
+	FinishLeasePass(*pgxpool.Conn) *pgx.Conn
+}
+
 const leaseNamespace = advisorystore.LeaseNamespace
 
 // LeaseReader is what LeaseHeld reads through: the shared pool, or a transaction its caller
@@ -198,10 +205,12 @@ func periodBoundary(due time.Time, period time.Duration) time.Time {
 const leaseCallTimeout = 5 * time.Second
 
 // LeaseCall is the context of one statement on a session lock's own connection: a lease's, any
-// lock FreeSessionLock gives back, and the rollback a room's batch of browser updates sends on
-// that connection before its unlock (internal/dispatch/docs, appendRoomTx), which must be bounded
-// for the same reason the unlock is (leaseCallTimeout). Three statements outside that set also
-// use it to run detached and bounded by leaseCallTimeout: a CI reconcile pass's start write
+// lock FreeSessionLock gives back, the unlock of the migration key the store's runner sends on a
+// concurrent build's connection before it closes it (internal/dispatch/store, freeKeyThenClose),
+// and the rollback a room's batch of browser updates sends on its lock's connection before its
+// unlock (internal/dispatch/docs, appendRoomTx), which must be bounded for the same reason the
+// unlock is (leaseCallTimeout). Three statements outside that set also use it to run detached and
+// bounded by leaseCallTimeout: a CI reconcile pass's start write
 // (internal/dispatch/cireconcile, beginPass), and its end write and the prune of old rows that
 // follows it on the same context (endPass). None may run on the pass's context, which a shutdown
 // cancels. Its timeout runs on clock.Real().
@@ -303,9 +312,20 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		logTo(logger).Info("dispatch duty: leased pass skipped", "lease", name)
 		return false
 	}
-	// Deferred, so a pass that panics gives its lease back on the way out rather than holding it
-	// for as long as the connection lives.
-	defer freeLeaseOn(c, logger, conn, name)
+	// Panic still gives the lease back. A detached session stays locked until the callback
+	// has returned or unwound; it then closes without touching the former pooled connection.
+	var detached *pgx.Conn
+	defer func() {
+		if detached == nil {
+			freeLeaseOn(c, logger, conn, name)
+			return
+		}
+		closeCtx, cancel := LeaseCallOn(c)
+		defer cancel()
+		if err := detached.Close(closeCtx); err != nil {
+			reportFailure(logger, name, "dispatch duty: close the detached lease session", err)
+		}
+	}()
 	// Shutdown came while the lease was being taken: the period read would only delay giving the
 	// lease back.
 	if ctx.Err() != nil {
@@ -346,8 +366,18 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		logTo(logger).Info("dispatch duty: leased pass skipped", "lease", name, tickDue(due, boundary), servedPeriod(boundary))
 		return false
 	}
-	pass(ctx)
-	if ctx.Err() != nil {
+	if tracked, ok := leases.(trackedLeases); ok && ctx.Done() != nil {
+		if !tracked.StartLeasePass(ctx, conn) {
+			return false
+		}
+		func() {
+			defer func() { detached = tracked.FinishLeasePass(conn) }()
+			pass(ctx)
+		}()
+	} else {
+		pass(ctx)
+	}
+	if detached != nil || ctx.Err() != nil {
 		// Shutdown cut this pass short, so what it did is a part of a pass and not one: the
 		// period is left unserved deliberately, and whichever process is up at the next tick
 		// makes the pass. A record here would be a period served by work that did not finish -

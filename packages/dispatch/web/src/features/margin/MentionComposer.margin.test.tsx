@@ -6,11 +6,16 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
-import type { ComposerAnchor, ComposerKind } from "../conversation/composer-model";
-import { MentionComposer } from "../conversation/MentionComposer";
+import {
+  type ComposerAnchor,
+  type ComposerKind,
+  hasUnsavedInput,
+} from "../conversation/composer-model";
+import { canSubmitComposer, MentionComposer } from "../conversation/MentionComposer";
 import type { RecordMarkPlacement } from "../doc/editor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -85,6 +90,9 @@ test("Composer uploads dropped files and inserts their references", async () => 
       kind: "file",
       name: "notes.md",
       primary: false,
+      project: "CORE",
+      ref_key: "CORE-1/notes-md",
+      session_id: null,
       slug: "notes-md",
       versions: [],
     },
@@ -294,7 +302,7 @@ test("Composer on a closed issue sends a quote anchor by its quote and occurrenc
       </QueryClientProvider>
     );
     expect(screen.queryByRole("button", { name: "Suggest" })).toBeNull();
-    expect(screen.queryByRole("button", { exact: true, name: "Ask" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Ask" })).toBeNull();
     await user.click(screen.getByLabelText("Comment"));
     await user.paste("After the close");
     await user.click(screen.getByRole("button", { name: "Send" }));
@@ -455,6 +463,7 @@ test("Close over a typed margin comment prompts before discarding, as Escape doe
       <Composer
         anchor={{ artifact: "document-1", mark_id: "mark-1", quote: "selected" }}
         owner={{ key: "CORE-1", kind: "issue" }}
+        kind="comment"
         onClose={() => {
           closed += 1;
         }}
@@ -471,7 +480,7 @@ test("Close over a typed margin comment prompts before discarding, as Escape doe
     await waitFor(() => expect(screen.getByText("Discard draft?")).toBeDefined());
     expect(closed).toBe(0);
     expect(field.value).toBe("A note worth keeping");
-    await user.click(screen.getByRole("button", { exact: true, name: "Discard" }));
+    await user.click(screen.getByRole("button", { name: "Discard" }));
     expect(closed).toBe(1);
   } finally {
     view.unmount();
@@ -596,11 +605,11 @@ async function sendMarginAsk(user: UserEvent, question: string): Promise<HTMLEle
 
 test("the margin marks the words again and sends once more, under a key of its own, when the server refuses the anchor", async () => {
   const user = userEvent.setup();
-  const remarked: [string, string, string, RecordMarkPlacement | null][] = [];
+  const remarked: [string, string, string, RecordMarkPlacement | undefined][] = [];
   const bridge = stubDocumentBridge(specArtifact.id, {
     remarkMark(markId, kind, quote, placement) {
       remarked.push([markId, kind, quote, placement]);
-      return { markId: "m-2", placement, quote: MARK_ANCHOR.quote };
+      return { markId: "m-2", placement: placement ?? null, quote: MARK_ANCHOR.quote };
     },
   });
   let attempts = 0;
@@ -677,7 +686,11 @@ test("the composer never shows the server's words between the re-mark and the re
   const sent = Promise.withResolvers<void>();
   let waiting = false;
   const bridge = stubDocumentBridge(specArtifact.id, {
-    remarkMark: (_markId, _kind, quote, placement) => ({ markId: "m-2", placement, quote }),
+    remarkMark: (_markId, _kind, quote, placement) => ({
+      markId: "m-2",
+      placement: placement ?? null,
+      quote,
+    }),
     whenSent: async () => {
       waiting = true;
       return sent.promise;
@@ -1038,7 +1051,7 @@ test("edit Composer PATCHes the author comment body and reads Save", async () =>
   const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
     blocks: [],
     indexed: false,
-    item: { id: "comment-1", issue_key: "CORE-1", kind: "comment" },
+    item: graphNode({ id: "comment-1", issue_key: "CORE-1", kind: "comment" }),
   });
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -1086,7 +1099,7 @@ test("edit Composer saves the text in the field at Save time, not the text of th
   const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
     blocks: [],
     indexed: false,
-    item: { id: "comment-1", issue_key: "CORE-1", kind: "comment" },
+    item: graphNode({ id: "comment-1", issue_key: "CORE-1", kind: "comment" }),
   });
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -1133,7 +1146,11 @@ test("the margin's own re-send carries what the reader typed while it waited", a
   const user = userEvent.setup();
   const sent = Promise.withResolvers<void>();
   const bridge = stubDocumentBridge(specArtifact.id, {
-    remarkMark: (_markId, _kind, quote, placement) => ({ markId: "m-2", placement, quote }),
+    remarkMark: (_markId, _kind, quote, placement) => ({
+      markId: "m-2",
+      placement: placement ?? null,
+      quote,
+    }),
     whenSent: () => sent.promise,
   });
   let attempts = 0;
@@ -1158,4 +1175,24 @@ test("the margin's own re-send carries what the reader typed while it waited", a
     view.unmount();
     createComment.mockRestore();
   }
+});
+
+test("composer holds Save until every image upload settles", () => {
+  // A draft nothing refuses (`draftRefusal` returned no reason) still waits on its upload.
+  expect(canSubmitComposer(undefined, false, 1)).toBe(false);
+  expect(canSubmitComposer(undefined, false, 0)).toBe(true);
+});
+
+test("hasUnsavedInput counts a suggestion's optional reason even with no replacement typed", () => {
+  expect(hasUnsavedInput("because", "")).toBe(true);
+});
+
+test("hasUnsavedInput is false with every field blank", () => {
+  expect(hasUnsavedInput("", "")).toBe(false);
+  expect(hasUnsavedInput("   ", "  ")).toBe(false);
+});
+
+test("hasUnsavedInput counts typed option labels and descriptions", () => {
+  expect(hasUnsavedInput("", "", [{ description: "", label: "Ship" }])).toBe(true);
+  expect(hasUnsavedInput("", "", [{ description: "Explain why", label: "" }])).toBe(true);
 });

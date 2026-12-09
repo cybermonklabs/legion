@@ -100,7 +100,24 @@ func init() {
 	read("/me/marks/{kind}/{id}", "/me/marks/document/$notes", `\bfrom\s+user_document_reads\b`)
 	read("/projects", "/projects?include=default_assignee", `\bfrom\s+projects\b`)
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
+	read("/issues/{key}/role-holder-session-set", "/issues/$issue/role-holder-session-set", `\bleft\s+join\s+issue_role_session_holders\b`)
 	copyRead("/repositories/{owner}/{repo}/app-installation", "/github/app-installation/{owner}/{repo}", "/repositories/acme/widgets/app-installation")
+	// The reads of a person's definitions and of a reader's words are rows served at both versions
+	// by one declaration, so each version's mount takes the same drive.
+	for _, both := range []struct{ pattern, target, sql string }{
+		{"/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`},
+		{"/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`},
+		{"/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`},
+	} {
+		read(both.pattern, both.target, both.sql)
+		readRowDrives["GET /api/v1"+both.pattern] = rowDrive{target: "/api/v1" + both.target, statement: statementOf(both.sql)}
+	}
+	// A deployment reads the map from dashboard_assets through the router's asset store; the
+	// drive's store is a fake that holds its map in memory.
+	readRowDrives["GET /api/v2/source-maps/{file}"] = rowDrive{
+		target:     "/api/v2/source-maps/" + driveSourceMap,
+		fromMemory: "the drive's store of the dashboard builds' files is a fake that holds its one map in memory",
+	}
 
 	for _, pattern := range []string{"/delivery/timeline", "/delivery/measures", "/delivery/pipeline"} {
 		drive := getWriteDrives["GET /api/v1"+pattern]

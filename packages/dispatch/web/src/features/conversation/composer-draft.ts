@@ -173,3 +173,17 @@ export function openingSeeds(
 export function withoutOpeningSeeds(draft: string, seeds: readonly SeededMention[]): string {
   return openingSeeds(draft, seeds).reduce(afterSeed, draft);
 }
+
+/** The one visible address an Inbox issue draft starts with, if the box actually wrote it. */
+export function seedHostedDraft(
+  body: string,
+  mention: { readonly target: string; readonly title: string } | undefined
+): { body: string; seeds: readonly SeededMention[] } {
+  if (mention !== undefined && !draftParties(body).targets.includes(mention.target)) {
+    const text = partyMention(mention.target, mention.title);
+    if (text !== undefined) {
+      return { body: `${text} ${body}`, seeds: [{ target: mention.target, text }] };
+    }
+  }
+  return { body, seeds: [] };
+}

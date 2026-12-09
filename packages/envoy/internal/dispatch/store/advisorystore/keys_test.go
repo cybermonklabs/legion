@@ -91,6 +91,7 @@ type fixture struct {
 	input      map[string]string
 	lock       lockSnapshot
 	capturedAt string
+	keySQL     string // the exact key expression at a later main source, evaluated by Postgres
 }
 
 func readFixture(t *testing.T) map[fixtureKey]fixture {
@@ -133,7 +134,7 @@ func readFixture(t *testing.T) map[fixtureKey]fixture {
 			must(t, err)
 			return uint32(n)
 		}
-		fixtureRows[key] = fixture{input, lockSnapshot{f[4], parse(f[5]), parse(f[6]), parse(f[7]), f[8]}, capturedAt}
+		fixtureRows[key] = fixture{input: input, lock: lockSnapshot{f[4], parse(f[5]), parse(f[6]), parse(f[7]), f[8]}, capturedAt: capturedAt}
 	}
 	must(t, scanner.Err())
 	return fixtureRows
@@ -199,7 +200,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &DashboardAssets:
 		return LockDashboardAssets(mode)
 	case &DeployRepository:
-		return LockDeployRepository(in["repo"])
+		return LockDeployProgram(in["repo"], in["program"])
 	case &DeliverySessionGroups:
 		return LockDeliverySessionGroups()
 	case &ConditionalEditQueue:
@@ -208,6 +209,10 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockProjectCopies(in["project"])
 	case &DecisionStep:
 		return LockDecisionStep(mode)
+	case &DecisionRestore:
+		return LockDecisionRestore(mode)
+	case &LensKind:
+		return LockLensKind(in["kind"])
 	case &ProjectArtifacts:
 		return LockProjectArtifacts(in["project"])
 	case &DocumentRoom:
@@ -261,6 +266,22 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 	t.Parallel()
 	pool := testPool(t, true)
 	fixtures := readFixture(t)
+	// These keys changed or appeared after the original capture. Keep that capture intact and
+	// compare their takes with the exact expressions at main f6e96953 instead of invented
+	// pg_locks output. PostgreSQL evaluates each expression on this test's database.
+	fixtures[fixtureKey{DeployRepository.Name, "exclusive", "transaction"}] = fixture{
+		input: map[string]string{"repo": "example/acme", "program": "dispatch"}, capturedAt: "f6e96953",
+		keySQL: `hashtextextended('deploy:' || 'example/acme' || ':' || 'dispatch', 0)`,
+	}
+	for _, mode := range []string{"exclusive", "tried"} {
+		fixtures[fixtureKey{DecisionRestore.Name, mode, "session"}] = fixture{
+			capturedAt: "f6e96953", keySQL: `0x44524553544F5245::bigint`,
+		}
+	}
+	fixtures[fixtureKey{LensKind.Name, "exclusive", "transaction"}] = fixture{
+		input: map[string]string{"kind": "review"}, capturedAt: "f6e96953",
+		keySQL: `hashtext('lens-kind:' || 'review')::bigint`,
+	}
 	for _, row := range Rows {
 		seen := make(map[fixtureKey]bool)
 		statements := row.Statements
@@ -325,6 +346,11 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		must(t, err)
 		q = tx
 		defer tx.Rollback(context.Background())
+	}
+	if want.keySQL != "" {
+		want.lock = lockSnapshot{Kind: "advisory", Sub: 1, Mode: "ExclusiveLock"}
+		must(t, q.QueryRow(ctx, `select (key >> 32)::bit(32)::bigint, key::bit(32)::bigint from
+			(select `+want.keySQL+` as key) baseline`).Scan(&want.lock.Class, &want.lock.Object))
 	}
 	var take Take
 	switch {

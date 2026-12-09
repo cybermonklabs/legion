@@ -158,7 +158,7 @@ func (r *Runtime) endIssuePod(ctx context.Context, issue, tree string, authorize
 	if _, err := r.suspendOver(ctx, s, pod, daemonEnd{}); err != nil {
 		return false, fmt.Errorf("%s issue %s: %w", act, issue, err)
 	}
-	if _, err := r.awaitPodGone(ctx, s); err != nil {
+	if _, err := r.awaitPodGone(ctx, s, false); err != nil {
 		return false, err
 	}
 	if keep && ownsKeptVolume(s) {

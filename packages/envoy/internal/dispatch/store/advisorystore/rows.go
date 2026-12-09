@@ -86,7 +86,7 @@ type Row struct {
 	Why           string
 	ChanceMeeting string
 	ReachedBy     string
-	KeyCapturedAt string // empty for keys captured at the registry's original base
+	KeyCapturedAt string // baseline commit: a captured key, or a source expression for a later key
 	Statements    []Statement
 	unlockSQL     string
 }
@@ -109,6 +109,7 @@ const (
 	RepoRenameNamespace            int32 = 0x524E414D
 	MergeWindowPostBudgetNamespace int32 = 0x4d575254
 	DecisionStepKey                int64 = 0x4444454349534E53
+	DecisionRestoreKey             int64 = 0x44524553544F5245
 	FilesBackfillKey               int64 = 0x4c45_4749_4f4e_3532
 	ProcessRegistryKey             int64 = 0x4450524F43524547
 	BuildAnnounceKey               int64 = 0x44414E4E4F554E43
@@ -148,7 +149,7 @@ const (
 	testHookSQL              = `select pg_try_advisory_lock($1, $2)`
 	dashboardAssetsShared    = `select pg_advisory_xact_lock_shared(hashtext($1))`
 	dashboardAssetsExclusive = `select pg_advisory_xact_lock(hashtext($1))`
-	deployRepositorySQL      = `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1, 0))`
+	deployRepositorySQL      = `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`
 	deliverySessionGroupsSQL = `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`
 	conditionalEditQueueSQL  = `select pg_advisory_xact_lock($1, hashtext($2))`
 	projectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
@@ -156,6 +157,7 @@ const (
 	decisionStepTry          = `select pg_try_advisory_lock($1)`
 	decisionStepUnlock       = `select pg_advisory_unlock($1)`
 	projectArtifactsSQL      = `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`
+	lensKindSQL              = `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`
 	documentRoomTransaction  = `select pg_advisory_xact_lock(hashtext($1))`
 	documentRoomSession      = `select pg_advisory_lock(hashtext($1))`
 	documentRoomTry          = `select pg_try_advisory_lock(hashtext($1))`
@@ -314,8 +316,9 @@ var (
 	}
 	DeployRepository = Row{
 		Name: "deploy-repository", Key: single(extendedHash("deploy:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards: "Deploy writes and the generation assigned within a repository.", ChanceMeeting: chance64,
-		Statements: []Statement{{Exclusive, Transaction, deployRepositorySQL}},
+		Guards: "Deploy writes and the generation assigned within one program of a repository.", ChanceMeeting: chance64,
+		KeyCapturedAt: "f6e96953",
+		Statements:    []Statement{{Exclusive, Transaction, deployRepositorySQL}},
 	}
 	DeliverySessionGroups = Row{
 		Name: "delivery-session-groups", Key: single(hashName("delivery-session-groups")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
@@ -338,6 +341,19 @@ var (
 		Guards:     "Phases one and two of the decisions data migration.",
 		Why:        "Only one process runs those phases at a time, and phase one must finish before any booting process serves.",
 		Statements: []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
+	}
+	DecisionRestore = Row{
+		Name: "decision-restore", Key: single(literal(DecisionRestoreKey)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "Phase three of the decisions data migration.",
+		Why:           "Only one process restores and converts at once, without holding the key phase one needs before serving.",
+		KeyCapturedAt: "f6e96953",
+		Statements:    []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
+	}
+	LensKind = Row{
+		Name: "lens-kind", Key: single(hashInput("lens-kind:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards: "The unique id of a lens kind while its catalogue nodes are added.", ChanceMeeting: chance32,
+		KeyCapturedAt: "f6e96953",
+		Statements:    []Statement{{Exclusive, Transaction, lensKindSQL}},
 	}
 	ProjectArtifacts = Row{
 		Name: "project-artifacts", Key: single(hashInput("project-artifacts:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -448,7 +464,7 @@ var Rows = []*Row{
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &DependencyLockGate,
 	&ProjectIssueDependencies, &DeploymentIssueDependencies, &DependencyTree, &IssueRank,
 	&SpecTerms, &PersonMarks, &TestHook, &DashboardAssets,
-	&DeployRepository, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep,
+	&DeployRepository, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep, &DecisionRestore, &LensKind,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &RepoRename, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
@@ -463,6 +479,7 @@ var SQLFunctions = map[string][]*Row{
 	"owner_lock_fleet":               {&OwnerLockGate},
 	"owner_lock":                     {&OwnerIssue, &OwnerArtifact, &OwnerProject},
 	"priority_members_lock":          {&PriorityMembers},
+	"priority_members_lock_shared":   {&PriorityMembers},
 
 	"dependency_lock_earlier_arrival":      {&DependencyLockGate},
 	"dependency_lock_earlier_registration": {&DependencyLockGate},

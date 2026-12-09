@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -274,6 +275,10 @@ func markHeadNotStored(err error) error {
 // (ReadThroughCommitPulls). Both statements are `on conflict … do update`, so a write made
 // again writes the same pair and costs nothing.
 //
+// A write with a delivery id in ctx (deliveryIDOf: the intake's) claims its effect (claimEffect,
+// effectPullRequestHead) in the same transaction, so a delivery seen again writes the head, its
+// event and its branch commit no second time.
+//
 // broker is what the attribution's own events are appended through, and it may be nil: a nil
 // broker writes the row and appends nothing, so a caller that holds none hands over nothing
 // else. The two writers that hold one hand it over — the `pull_request` envelope the intake's
@@ -309,6 +314,12 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 		return fmt.Errorf("%w: open the write of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	if claimed, err := claimEffect(ctx, tx, effectPullRequestHead); err != nil || !claimed {
+		if err != nil {
+			return fmt.Errorf("%w: record the delivery of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
+		}
+		return nil
+	}
 	if _, err := advisorystore.LockPullRequestLinkRead(head.Repo, head.Number).Exec(ctx, tx); err != nil {
 		return markHeadNotStored(err)
 	}
@@ -349,6 +360,11 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	var moved []model.Event
 	if applied {
 		recordMove := records && !sameText(left, head.IssueKey)
+		if recordMove {
+			if _, err := claimEffect(ctx, tx, effectAttribution); err != nil {
+				return markHeadNotStored(err)
+			}
+		}
 		if moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove); err != nil {
 			return markHeadNotStored(err)
 		}
@@ -635,8 +651,8 @@ const insertHeadForAttribution = `
 
 // The head write and the park use the same transaction advisory lock even when no head or
 // owed row exists (advisorystore.PullRequestLinkRead: the lowercased repository and number,
-// hashed in a namespace reserved for this lock, as the deploy lock hashes a repository). Read in
-// a statement after taking it.
+// hashed in a namespace reserved for this lock, as lockDeployProgram hashes a repository and
+// program). Read in a statement after taking it.
 
 // A head in either state lets the window settle an owed read.
 const linkReadHeadState = `h.state in ('open', 'merged')`
@@ -772,6 +788,12 @@ type AttributedHead struct {
 	AttributionRule int
 	// NewestMerged is selected by SQL with newestMergeFirst, not a second Go ordering rule.
 	NewestMerged bool
+	// NewestMergedInRepo is NewestMerged among the rows of the row's own repository alone, the
+	// repository's name compared without case: the same SQL merge order (newestMergeFirst), taken
+	// in each repository apart, and not a second Go ordering rule. The results read of a check
+	// that names the repository its CI runs in (`ci_repo`) reads it, so the merged pull request
+	// that merged last there is told from the one that merged last in the whole issue.
+	NewestMergedInRepo bool
 }
 
 // MergeTime is one merged pull request row as a read that orders merged pull requests by when
@@ -1287,7 +1309,9 @@ func (a HeadAnswers) args() []any {
 // issue does not resolve to, which is what the name says.
 var headsAttributedQuery = `
 	select repo, number, head_sha, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule,
-		(not is_open and row_number() over (partition by is_open order by ` + newestMergeFirst + `) = 1) as newest_merged from (
+		(not is_open and row_number() over (partition by is_open order by ` + newestMergeFirst + `) = 1) as newest_merged,
+		(not is_open and row_number() over (partition by is_open, lower(repo) order by ` + newestMergeFirst + `) = 1)
+			as newest_merged_in_repo from (
 		select distinct on (number, head_sha, checked_at, event_at)
 			repo, number, head_sha, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule
 		from (
@@ -1341,7 +1365,7 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q refs.Queryer, issu
 	for rows.Next() {
 		var head AttributedHead
 		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.Open, &head.CheckedAt, &head.EventAt,
-			&head.LinkedRepo, &head.MergedAt, &head.AttributionRule, &head.NewestMerged); err != nil {
+			&head.LinkedRepo, &head.MergedAt, &head.AttributionRule, &head.NewestMerged, &head.NewestMergedInRepo); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}
 		heads = append(heads, head)
@@ -2003,8 +2027,9 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 //
 // Its lines go to logger, the caller's: the intake passes its own (intakeTuning.log), so they
 // reach whoever reads that intake's lines; the readers below, which the reconcile and the results
-// routes call, pass slog.Default(), where those callers write.
-func (a *Attributor) attributeHead(ctx context.Context, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, token func() (string, error), facts attributionFacts, headRepo string, number int) (headAttributionResult, error) {
+// routes call, pass slog.Default(), where those callers write. The commit pages wait between their
+// tries on waits, the caller's clock (readGitHubPage).
+func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, token func() (string, error), facts attributionFacts, headRepo string, number int) (headAttributionResult, error) {
 	attributed, err := a.headAttribution(ctx, logger, pool, facts, headRepo)
 	if err != nil || attributed.named || !attributed.ownHead {
 		return attributed, err
@@ -2013,7 +2038,7 @@ func (a *Attributor) attributeHead(ctx context.Context, logger *slog.Logger, poo
 	if err != nil {
 		return headAttributionResult{source: string(sourceNone)}, err
 	}
-	read, _, readErr := fetchCommitMessagesWithToken(ctx, client, token, owner, repo, number)
+	read, _, readErr := fetchCommitMessagesWithToken(ctx, waits, client, token, owner, repo, number)
 	if readErr != nil {
 		if limited, ok := githubapp.AsRateLimit(readErr); ok {
 			return headAttributionResult{source: string(sourceNone)}, limited
@@ -2071,9 +2096,9 @@ func mergeCommitOf(payload pullRequestPayload) string {
 // payload carries, the head repository it names (headRepositoryOf) and, when those four name no
 // issue at all, its commit messages, read with the caller's installation token. The one place the
 // two GitHub readers below build an attribution from a payload, so a sixth source, or a sixth fact
-// a payload carries, is added in one.
-func (a *Attributor) attributePayload(ctx context.Context, pool *store.Pool, client *githubapp.Client, token, repoFull string, payload pullRequestPayload) (headAttributionResult, error) {
-	return a.attributeHead(ctx, slog.Default(), pool, client, func() (string, error) { return token, nil },
+// a payload carries, is added in one. Its reads wait between their tries on waits.
+func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, token, repoFull string, payload pullRequestPayload) (headAttributionResult, error) {
+	return a.attributeHead(ctx, waits, slog.Default(), pool, client, func() (string, error) { return token, nil },
 		payloadFacts(repoFull, payload), headRepositoryOf(payload), payload.Number)
 }
 
@@ -2111,12 +2136,15 @@ func payloadFacts(repoFull string, payload pullRequestPayload) attributionFacts 
 //
 // Once the row is written, the pull request is judged again from the same read
 // (leaveUnreadIfOvertaken), and the row is left unread where a change in Dispatch, such as a
-// link, overtook the read's attribution, so the next read applies it.
+// link, overtook the read's attribution, so the next read applies it. Its reads wait between
+// their tries on the real clock (readGitHubPage), as the results route that calls it needs; the
+// reconcile's own refresh and the merge window reconcile's head reads wait on that reconcile's
+// clock (refreshPullRequestHead).
 func (a *Attributor) RefreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
 ) error {
-	_, _, err := a.FreshPullRequestHead(ctx, pool, client, broker, repoFull, number, now)
+	_, err := a.refreshPullRequestHead(ctx, clock.Real(), pool, client, broker, repoFull, number, now, false)
 	return err
 }
 
@@ -2136,12 +2164,13 @@ func (h FreshHead) FromFork() bool { return !headInOwnRepository(h.Repo, h.HeadR
 
 // FreshPullRequestHead reads and stores a pull request with the App's read token.
 // If it only stamps an existing row, it returns no head and false.
-// Callers can recognize rate limits with githubapp.AsRateLimit.
+// Callers can recognize rate limits with githubapp.AsRateLimit. Its reads wait between their
+// tries on the real clock, as RefreshPullRequestHead's do.
 func (a *Attributor) FreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
 ) (FreshHead, bool, error) {
-	return a.freshPullRequestHead(ctx, pool, client, broker, repoFull, number, now, false)
+	return a.freshPullRequestHead(ctx, clock.Real(), pool, client, broker, repoFull, number, now, false)
 }
 
 func (a *Attributor) servesWindow(repo string) bool {
@@ -2152,21 +2181,25 @@ func (a *Attributor) servesWindow(repo string) bool {
 // A stamp-only answer or a payload missing a required attribution input does not
 // settle the merge window's pending link read.
 // An owed read keeps the generation it already holds so its refusal can delay it.
+// Its reads wait between their tries on waits, the caller's clock: the reconcile's
+// (Reconcile.clock), the merge window reconcile's (WindowReconcile.clock), or the real clock
+// (clock.Real) RefreshPullRequestHead passes for the results route.
 func (a *Attributor) refreshPullRequestHead(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
+	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time, owedRead bool,
 ) (attributed bool, err error) {
-	head, answered, err := a.freshPullRequestHead(ctx, pool, client, broker, repoFull, number, now, owedRead)
+	head, answered, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, repoFull, number, now, owedRead)
 	return answered && head.AttributionComplete, err
 }
 
 // freshPullRequestHead shares the write and attribution recheck between fresh
 // close-step reads and the window's owed reads, which keep their selected generation.
+// Its reads wait between their tries on waits.
 func (a *Attributor) freshPullRequestHead(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
+	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time, owedRead bool,
 ) (FreshHead, bool, error) {
-	read, stamp, err := a.readPullRequestHead(ctx, pool, client, repoFull, number, now)
+	read, stamp, err := a.readPullRequestHead(ctx, waits, pool, client, repoFull, number, now)
 	if stamp {
 		if !owedRead && len(a.mergeWindow) != 0 {
 			canonical := a.canonical(repoFull)
@@ -2205,10 +2238,11 @@ type headRead struct {
 	baseArchived bool
 }
 
-// readPullRequestHead is the shared GitHub read of a refresh. stamp means that the caller
-// must mark the existing row checked, without replacing it or recording its merge again.
+// readPullRequestHead is the shared GitHub read of a refresh, whose reads wait between their
+// tries on waits. stamp means that the caller must mark the existing row checked, without
+// replacing it or recording its merge again.
 func (a *Attributor) readPullRequestHead(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client,
+	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client,
 	repoFull string, number int, now time.Time,
 ) (headRead, bool, error) {
 	canonical := a.canonical(repoFull)
@@ -2223,14 +2257,14 @@ func (a *Attributor) readPullRequestHead(
 		}
 		return headRead{}, false, fmt.Errorf("mint installation token for %s PR #%d: %w", canonical, number, err)
 	}
-	payload, err := fetchPullRequestPayload(ctx, client, token, owner, repo, number)
+	payload, err := fetchPullRequestPayload(ctx, waits, client, token, owner, repo, number)
 	if err != nil {
 		if errors.Is(err, ErrPullRequestNotFound) || RepositoryUnreadable(err) {
 			return headRead{}, true, nil
 		}
 		return headRead{}, false, err
 	}
-	attributed, err := a.attributePayload(ctx, pool, client, token, canonical, payload)
+	attributed, err := a.attributePayload(ctx, waits, pool, client, token, canonical, payload)
 	if err != nil {
 		return headRead{}, false, err
 	}
@@ -2246,12 +2280,13 @@ func (a *Attributor) readPullRequestHead(
 }
 
 // ReadPullRequestHead reads exactly what RefreshPullRequestHead reads, but writes nothing.
-// Its caller adds the answer to its request's HeadAnswers instead of the shared store.
+// Its caller adds the answer to its request's HeadAnswers instead of the shared store. Its reads
+// wait between their tries on the real clock, as RefreshPullRequestHead's do.
 func (a *Attributor) ReadPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client,
 	repoFull string, number int, now time.Time, answers HeadAnswers,
 ) (CommitPulls, error) {
-	read, stamp, err := a.readPullRequestHead(ctx, pool, client, repoFull, number, now)
+	read, stamp, err := a.readPullRequestHead(ctx, clock.Real(), pool, client, repoFull, number, now)
 	if !stamp {
 		if err != nil {
 			return CommitPulls{}, err
@@ -2367,7 +2402,9 @@ type CommitPulls struct {
 // (api/issue_repo.go, server.checkIssueRepository); the rule reaches the canonical name in one
 // step, so this read changes nothing for either. It is here because this function's key is its
 // argument's, not its caller's, and a caller that hands over a name it has not canonicalised
-// must still have no row keyed under a name a repository was renamed away from.
+// must still have no row keyed under a name a repository was renamed away from. Its reads wait
+// between their tries on the real clock (readGitHubPage): the results routes, its callers, pass
+// none.
 func (a *Attributor) ReadCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, sha string, now time.Time,
 ) (CommitPulls, error) {
@@ -2376,7 +2413,7 @@ func (a *Attributor) ReadCommitPulls(
 	if err != nil {
 		return CommitPulls{}, err
 	}
-	payloads, err := fetchCommitPullPayloads(ctx, client, token, owner, repo, sha)
+	payloads, err := fetchCommitPullPayloads(ctx, clock.Real(), client, token, owner, repo, sha)
 	if err != nil {
 		return CommitPulls{}, err
 	}
@@ -2385,7 +2422,7 @@ func (a *Attributor) ReadCommitPulls(
 		if payload.Head.SHA == sha {
 			pulls.AtHead = true
 		}
-		attributed, err := a.attributePayload(ctx, pool, client, token, canonical, payload)
+		attributed, err := a.attributePayload(ctx, clock.Real(), pool, client, token, canonical, payload)
 		if err != nil {
 			return pulls, err
 		}
@@ -2496,7 +2533,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	}
 	attributed := headAttributionResult{source: string(sourceNone)}
 	if payload["body_truncated"] != "true" {
-		attributed, err = in.attributor.attributeHead(ctx, in.tuning.log, in.pool, in.github,
+		attributed, err = in.attributor.attributeHead(ctx, in.clock, in.tuning.log, in.pool, in.github,
 			func() (string, error) { return in.github.RepositoryToken(ctx, owner, repo) },
 			facts, payload["head_repo"], number)
 		if limited, ok := githubapp.AsRateLimit(err); ok {

@@ -312,7 +312,7 @@ func (w addressingWrites) answerNamingRole(t *testing.T, key, role string, by mo
 		return model.Event{
 			IssueKey: new(key), Type: "ask.answered", Actor: by,
 			Payload: model.AskAnsweredEventPayload{
-				AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}),
+				AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""),
 				NamedTargets:    []string{"role:" + role},
 			},
 		}, nil

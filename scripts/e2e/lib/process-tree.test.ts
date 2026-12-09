@@ -166,7 +166,6 @@ found=$(launched "$top" "$program")
       expect(r.err).toBe("");
       const found = /^found the program (\d+)$/.exec(r.out.trim());
       expect(found).not.toBeNull();
-      // The row's own end stops the whole line: the program two levels below what it started too.
       await untilGone(Number(found?.[1]), "the program below the line", waits.end());
     },
     slow

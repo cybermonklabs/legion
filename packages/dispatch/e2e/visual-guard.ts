@@ -34,11 +34,10 @@
 
 import { readFileSync } from "node:fs";
 
+import { changesOnlyDerived, Y } from "@legion/proof-editor/sync-wire";
 import type { Page } from "@playwright/test";
 import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
-import * as Y from "yjs";
 
-import { changesOnlyDerived } from "../web/src/features/doc/derived-attributes";
 import type { SeededReadMarks } from "./review-routes";
 
 /** The methods that write (`WRITE_METHODS` in `web/src/api/client.ts`). */
@@ -158,7 +157,7 @@ export function followServer(frame: Uint8Array, shadow: Y.Doc): void {
  *  - nothing else: a repeat, of what the server sent or of a stamp the guard dropped. It is dropped
  *    as `"derived"`, since forwarding a dropped stamp's repeat would write that stamp.
  *  - only attributes the editor derives on every load (a heading's id, an ordered list item's
- *    label; `changesOnlyDerived`, web/src/features/doc/derived-attributes.ts): the server settles
+ *    label; `changesOnlyDerived`, `@legion/proof-editor/sync-wire`): the server settles
  *    those without a version, no rendering carries them, and the next load derives them again. It
  *    is dropped as `"derived"`, not named.
  *  - anything else, a deletion included, or a change the shadow cannot place: a write.

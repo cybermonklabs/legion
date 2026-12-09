@@ -255,8 +255,9 @@ type Minter func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, 
 // secret name and then handed to nobody (secrets.GitHubApp.GiveBack): a release that failed after
 // the mint, or a session's release of a name the airlock holds back, which mints the value only to
 // learn its slots. form is the value form of the GitHub profile the name is served as, which
-// says what the value holds (releasedName.gitHubValue: githubname.ValueInstallations or
-// githubname.ValueToken), and "" for a name of any other type. It runs to a bound of its own
+// says what the value holds (releasedName.gitHubValue: githubname.ValueInstallations,
+// githubname.ValueToken or githubname.ValueApp, a JSON Web Token nothing revokes), and "" for a
+// name of any other type. It runs to a bound of its own
 // whatever ctx does, logs what the upstream did not confirm, and answers nothing, since nothing
 // the release answers depends on it.
 type GiveBack func(ctx context.Context, name, value, form string)
@@ -2541,7 +2542,14 @@ func (d decider) maySettle(policyApprover, recordApprover string, groups record.
 // TestTheLapsedRowGrantRuleAnswersWhatTheEndThatFollowsDoes, which runs this rule and
 // enroll.Service.EndLapsed over every shape of row and compares their two answers, the way
 // enroll's own serving_test.go pins its copy of a SQL rule against the rule itself.
-const enrollmentHoldsForItsSession = `exists (select 1 from grants g where g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > now()))
+//
+// The grant's expiry is written as enroll's is, coalesce(g.expires_at,
+// 'infinity'::timestamptz) > now(), the expression grants_enrollment_live_expiry
+// (store/migrations/0056_grants_live_expiry.up.sql) keys: grantUnexpiredIndexed's text, written
+// out as enroll, which cannot import this package's helper, writes it. The probe so reads the
+// enrollment's unexpired grants as one range of that index and passes over none of its expired
+// grants.
+const enrollmentHoldsForItsSession = `exists (select 1 from grants g where g.enrollment_id=e.id and g.revoked_at is null and coalesce(g.expires_at, 'infinity'::timestamptz) > now())
 				or exists (select 1 from requests r where r.enrollment_id=e.id and r.state='pending')`
 
 // enrollmentWouldGoDormant is "an end of this box, written now, would leave enrollment e dormant

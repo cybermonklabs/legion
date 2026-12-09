@@ -1,0 +1,28 @@
+kind: Changed
+body: |-
+  Worker images use Oh My Pi `v18.18.6-sami.20261205-220237` (`df8c25ea`) of cybermonklabs/oh-my-pi,
+  which `.omp-pin` names, in place of `v18.18.6-sami.20261204-164134`. The releases since the
+  previous pin carry these member changes:
+
+  - `20261205-003722`: adds `fix/hindsight-retain-position-in-session` (`25dec4b6`, INFRA-5387):
+    Hindsight retain keeps its position in the session, and its append mode.
+  - `20261205-033618`: adds `INFRA-7825/rpc-settle-after-pre-dispatch-drop` (`b76737a6`): RPC
+    closes each busy report with `session_settled`, also when no run starts, and reports each
+    owed `prompt_result` with its own outcome while input stays queued.
+  - `20261205-080250`: adds `legion/INFRA-7923` (`80998ecc`): a start or resume finds a whole
+    session id by its file name and reads no other session.
+  - `20261205-084352`: drops the write-tag member (`5fce8613`, INFRA-3907): a write's tag again
+    carries no seen-line restriction, as at upstream main.
+  - `20261205-220237`: adds the second LINUX-2309 member (`67900036`). A usage-check refusal of a
+    caller's turn under the `fail-closed` reserve policy gives one `no_route` result: the run
+    starts and ends with the stop, so an RPC prompt's `prompt_result` has `agentInvoked: true`
+    and `code: "no_route"` where it had `agentInvoked: false` and no code. It also carries
+    LINUX-2296's R10: a discovery refit keeps a session's upstream restriction, a fallback
+    receipt is bound to the run that produced the answer, and a scoped `@upstream` start runs on
+    the role's resolved model.
+
+  The SQL session store's files are unchanged from the previous pin, so a deployment already on
+  `18.18.6-sami.20261204-164134` needs no owner run before this one.
+time: 2026-12-05T22:18:43Z
+custom:
+  Issue: LINUX-2309

@@ -33,7 +33,7 @@ func reviewHashFixture(t *testing.T) (*store.Store, model.Artifact) {
 	if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, $2, '[]')`, id, changedUTF8); err != nil {
 		t.Fatal(err)
 	}
-	artifact, err := reviewedArtifact(ctx, database.Pool, id)
+	artifact, _, err := reviewedArtifact(ctx, database.Pool, id)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -67,6 +67,24 @@ type legionHandoff struct {
 	sessions *session.SessionRegistry
 	agents   *legionAgentRegistry
 	logger   *logging.Logger
+	// clock is what the hand-off's own read bounds are measured on: the contexts of its read of
+	// the session from the bucket stream's leader (roleHolderReadTimeout, handOffToLegion) and of
+	// its reads of the Legion agent registry (legionagents.ReadTimeout, answeringAgent). The
+	// registry store's own waits inside those reads are not on it: its handle's JetStream MaxWait
+	// and a listing's scan idle bound take the store's options (legionagents.WithReadWait,
+	// legionagents.WithScanClock), which a test sets too. It is nil in main.go and in every test
+	// that does not drive those, and clk reads it as clock.Real then. A test sets a clocktest.Fake
+	// here that it never moves, so none of those contexts ends however long its read takes.
+	clock clock.Clock
+}
+
+// clk is the clock h's own read bounds are measured on: the one a test set, and clock.Real for a
+// hand-off built without one, which main.go's and every test's that does not drive time is.
+func (h *legionHandoff) clk() clock.Clock {
+	if h.clock == nil {
+		return clock.Real()
+	}
+	return h.clock
 }
 
 // legionHandedOff is a hand-off handOffToLegion published: the body, the subject it was published
@@ -157,7 +175,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	// bucket leader's, as every read that takes something from a session on a miss is
 	// (liveSessionEntry): a copy that has not applied a registration made a moment ago would hand a
 	// live session's message to its daemon.
-	_, _, err = liveSessionEntry(ctx, clock.Real(), h.sessions, agent.SessionID, roleHolderReadTimeout, notGone, h.sessions.RefreshFromLeader)
+	_, _, err = liveSessionEntry(ctx, h.clk(), h.sessions, agent.SessionID, roleHolderReadBound(), notGone, h.sessions.RefreshFromLeader)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 	case err != nil:
@@ -175,6 +193,8 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		Envelope:      target.envelope,
 	}}
 	if target.stampSender {
+		// legionHandoff holds no clock of its own, so this read is bounded on the real clock, as
+		// its session read and its publish are.
 		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession)
 	}
 	data, err := json.Marshal(handoff.LegionHandoff)
@@ -216,11 +236,12 @@ func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 // untouched when nothing was handed off, and duplicate as answerHandedOff answers it. The error is
 // a hand-off whose publish failed, or whose copy could not be read back: each caller refuses on it
 // as it refuses a publish of its own that failed, and otherwise builds its own answer. A hand-off
-// the bus refused before it sent anything, because the deployed stream, as the bus client last
-// read its subjects, does not capture its subject (bus.ErrSubjectNotDeployed), as while a hub
-// move's quiesce narrows the stream, is such an error: its publish costs the sender nothing
-// (senderCharge.published), and each route answers it the not-sent 503 recorded
-// subject_not_deployed (writeBusUnavailable, notSent), as it answers its own publish refused so.
+// the bus refused before it sent anything, because the deployed stream does not capture its
+// subject (bus.ErrSubjectNotDeployed), as while a hub move's quiesce narrows the stream, as a read
+// of its subjects made for the hand-off's publish confirms (bus.Client.PublishRetained), is such
+// an error: its publish costs the sender nothing (senderCharge.published), and each route answers
+// it the not-sent 503 recorded subject_not_deployed (writeBusUnavailable, notSent), as it answers
+// its own publish refused so.
 func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHandoffTarget, record *requestRecord, sender requestSender, item *contracts.Envelope) (handed *legionHandedOff, duplicate bool, err error) {
 	target.envelope = *item
 	handed, err = h.handOffToLegion(ctx, target)
@@ -357,7 +378,7 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 	}
 	if target.roleToken != "" {
 		project, _ := legionagents.RoleTokenParts(target.roleToken)
-		readCtx, cancel := context.WithTimeout(ctx, legionagents.ReadTimeout)
+		readCtx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 		answers, err := legionProjectAnswers(readCtx, agents, project)
 		cancel()
 		if err != nil || !answers {
@@ -366,7 +387,7 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 		if target.confirmMiss != nil && !target.confirmMiss() {
 			return nil, nil
 		}
-		readCtx, cancel = context.WithTimeout(ctx, legionagents.ReadTimeout)
+		readCtx, cancel = clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 		defer cancel()
 		held, err := agents.ByRoleToken(readCtx, target.roleToken)
 		if err != nil || len(held) == 0 {
@@ -381,7 +402,7 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 		}
 		return &held[0].LegionAgentEntry, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, legionagents.ReadTimeout)
+	ctx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 	defer cancel()
 	agent, err := agents.Get(ctx, target.session)
 	if errors.Is(err, legionagents.ErrNotFound) || errors.Is(err, legionagents.ErrInvalid) {
@@ -396,13 +417,30 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 	return &agent.LegionAgentEntry, nil
 }
 
+// legionRegistryReadBound bounds each read of the Legion agent registry a hand-off makes
+// (answeringAgent): legionagents.ReadTimeout, or storeRequestWait in a test build that set
+// storeRequestWaitBuild (storeRequestWaitOr), the wait that build gives the registry's own reads.
+func legionRegistryReadBound() time.Duration {
+	return storeRequestWaitOr(legionagents.ReadTimeout)
+}
+
 // legionHandoffGiveUpWindow is the bound main.go gives one hand-off the agent-subject delivery's
-// decision makes (listenerDeliveryHandlerConfig.handoffGiveUpWindow): its registry reads and its
-// publish, retries of an id still in process included. A publish takes milliseconds and each send
-// is bounded by the bus's own publish bound, so a window well inside the consumer's ack wait
-// (consumerAckWait) leaves the NAK room to ask for the redelivery before the server would send the
-// message again by itself.
+// decision makes (listenerDeliveryHandlerConfig.handoffGiveUpWindow, legionHandoffWindow): its
+// registry reads and its publish, retries of an id still in process included. A publish takes
+// milliseconds and each send is bounded by the bus's own publish bound, so a window well inside the
+// consumer's ack wait (consumerAckWait) leaves the NAK room to ask for the redelivery before the
+// server would send the message again by itself.
 const legionHandoffGiveUpWindow = 10 * time.Second
+
+// legionHandoffWindow is the hand-off's window this binary runs with: legionHandoffGiveUpWindow,
+// or at least publishAckWait in a test build that set publishAckWaitBuild, whose stored publishes
+// wait that long for their acknowledgement, so the window still covers its publish. The alone rigs
+// set an hour (aloneProcessWindow), past every guard that runs their rows, envoy-go-race's
+// 30-minute -timeout for cmd/listener, and inside their durable's two-hour ack wait
+// (consumerAckWaitBuild), as the window must stay inside the ack wait.
+func legionHandoffWindow() time.Duration {
+	return max(legionHandoffGiveUpWindow, publishAckWait())
+}
 
 // legionHandedOffDeliveryStatus is the delivery_status of a message handed to a stopped Legion
 // agent's daemon instead of delivered: the label the agent subject's hand-off counts under
@@ -432,9 +470,9 @@ const legionHandedOffDeliveryStatus = "handed_off"
 //     from being swallowed as an attempt-dedupe skip before the handler runs again. At the stream's
 //     last delivery the NAK gets no redelivery, and a core delivery is never sent again
 //     (deliveryMessage.finalize does nothing to one), so there the message ends with the ERROR
-//     line alone. A hand-off the bus refused because the deployed stream, as the bus client last
-//     read its subjects, does not capture its subject (bus.ErrSubjectNotDeployed) is such a
-//     failure.
+//     line alone. A hand-off the bus refused because the deployed stream does not capture its
+//     subject, as a read of its subjects made for the hand-off's publish confirms
+//     (bus.ErrSubjectNotDeployed), is such a failure.
 //
 // It answers false when nothing was handed off - no registry entry for the session, a project
 // that does not answer, a session that is not gone, a message that opted out, a registry that

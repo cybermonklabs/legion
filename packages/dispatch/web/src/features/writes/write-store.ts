@@ -12,6 +12,7 @@ import {
 } from "../../api/client";
 import { askSignInAgain } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
+import { endNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
 import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
@@ -157,6 +158,9 @@ export interface WriteKind<D, K = D> {
    *  last went out as; left out, that request verbatim. `undefined` has nothing to make, and the
    *  write is let go. */
   readonly resume?: (detail: D, request: WriteRequest | null) => Attempt<unknown> | undefined;
+  /** This write's composer cannot be remounted after a reload. The shell then owns its Retry
+   *  and offers its draft to copy on any refusal. */
+  readonly recoverInIndicator?: (detail: D) => boolean;
   /** The write to make in place of one of this kind Dispatch refused `refusal`, from its record
    *  (`detail`): its record and the request it makes, the same change put the way a build of
    *  Dispatch that cannot read the refused request takes it. The store asks before it reads the
@@ -182,7 +186,7 @@ export interface WriteKind<D, K = D> {
     write: Write<D>,
     answer: unknown,
     awaited: boolean
-  ) => void;
+  ) => Promise<void> | void;
   /** What a write of this kind undoes once it is refused, discarded or dropped. */
   readonly undone?: (client: QueryClient, write: Write<D>) => void;
   /** Whether a surface takes `refusal`, a conflict only the reader can settle (`isConflict`), to
@@ -193,8 +197,7 @@ export interface WriteKind<D, K = D> {
    *  still undoes it, and its outcome is still told. A reload's kept one is asked again: no
    *  claim outlives the page. Left out, none is. */
   readonly claims?: (client: QueryClient, write: Write<D>, refusal: ApiError) => boolean;
-  /** The reader's own text the write carried, which the shell's line offers to copy while its
-   *  refusal is a conflict; left out, or `undefined`, it carried none. */
+  /** The reader's own text, if any, to offer to copy on a conflict or in the shell's recovery. */
   readonly draft?: (write: Write<D>) => string | undefined;
   /** Whether `refused`, a write of this kind that went out and a conflict refused, carries what
    *  `unsent` does: a write of this kind claimed with none of it sent (`Writes.claimUnsent`). The
@@ -252,9 +255,14 @@ export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | un
   return write.kind === kind.name ? (write as Write<D>) : undefined;
 }
 
-/** The reader's own text `write` carried, as its kind reads it (`WriteKind.draft`). */
+/** The reader's own text to copy from a refused write in the pending indicator. */
 export function writeDraft(write: Write): string | undefined {
-  return kinds.get(write.kind)?.draft?.(write);
+  if (write.status !== "refused") return undefined;
+  const kind = kinds.get(write.kind);
+  if (!isConflict(write.refusal) && kind?.recoverInIndicator?.(write.detail) !== true) {
+    return undefined;
+  }
+  return kind?.draft?.(write);
 }
 
 /** The kind of every write that has no record of its own: a status, a priority, an answer, a read
@@ -305,6 +313,8 @@ interface WriteSpecBase<D, K> {
    *  refusal, or return `"claim"` to keep it for reload but leave it to the press's surface
    *  until it settles or unclaims it. A Retry from the shell has no press to claim this way. */
   readonly inline?: InlineRefusal;
+  /** The press handles a landing with no response by refreshing its own queries in onSuccess. */
+  readonly refreshesUnanswered?: boolean;
   /** Writes to one target go out in press order: a later one waits while an earlier one is still
    *  being tried. A write of a kind that is made again from its request (no `resume`) is made
    *  from its `request` alone when it names a target. */
@@ -340,7 +350,12 @@ export interface UnsentClaimSpec<D, K>
 /** What became of a write: it landed (with Dispatch's answer, `null` for none), was refused, or
  *  the reader discarded its refusal. */
 export type WriteOutcome =
-  | { readonly kind: "landed"; readonly write: Write; readonly answer: unknown }
+  | {
+      readonly kind: "landed";
+      readonly write: Write;
+      readonly answer: unknown;
+      readonly readBack?: Promise<void>;
+    }
   | { readonly kind: "refused"; readonly write: Write; readonly refusal: Error }
   | { readonly kind: "discarded"; readonly write: Write };
 
@@ -403,6 +418,7 @@ interface Entry {
   readonly file: File | undefined;
   /** The press waiting for it, until it settles; none for a Retry or a reload. */
   press: Settlement | undefined;
+  readonly refreshesUnanswered?: boolean;
   /** How it starts once its turn comes; none while it is out. */
   turn: Turn | undefined;
   /** Ends a quiet write left unconfirmed five minutes after its press. */
@@ -622,6 +638,7 @@ export class Writes {
       out: false,
       outdated: false,
       press,
+      refreshesUnanswered: spec.refreshesUnanswered,
       request: request ?? null,
       stop: new AbortController(),
       turn: undefined,
@@ -878,6 +895,17 @@ export class Writes {
     if (entry?.write.status !== "refused" || !entry.write.claimed) return;
     this.#show(entry, { ...entry.write, claimed: false });
     this.#supersedeUnsent("unclaimed");
+  }
+
+  /** Releases a composer's write to its recovery surface without changing its request or turn. */
+  releaseComposer<D, K>(id: number, kind: WriteKind<D, K>, detail: D): void {
+    const entry = this.#entries.get(id);
+    const write = entry === undefined ? undefined : ofKind(entry.write, kind);
+    if (entry === undefined || write?.presentation !== "composer" || write.status === "made")
+      return;
+    const presentation = kind.recoverInIndicator?.(detail) === true ? "indicator" : "composer";
+    const released: Write<D> = { ...write, detail, presentation };
+    this.#update(entry, released.status === "refused" ? { ...released, claimed: false } : released);
   }
 
   /** Lets the claimed write `id` go when the surface that showed it no longer needs to report
@@ -1146,7 +1174,7 @@ export class Writes {
         kind: kept.kind,
         label: kept.label,
         login: kept.login,
-        presentation: kept.presentation,
+        presentation: kind.recoverInIndicator?.(detail) === true ? "indicator" : kept.presentation,
         pressedAt: kept.pressedAt,
         pressedKey: kept.key,
         retried: false,
@@ -1303,7 +1331,9 @@ export class Writes {
           if (uploaded !== entry.write.uploaded) this.#show(entry, { ...entry.write, uploaded });
         },
         failed: () => {
-          if (current()) this.#show(entry, { ...entry.write, retried: true, uploaded: undefined });
+          if (current() && (!entry.write.retried || entry.write.uploaded !== undefined)) {
+            this.#show(entry, { ...entry.write, retried: true, uploaded: undefined });
+          }
         },
         signal: stop.signal,
         // The person's session may have lapsed under the write: the page reads who is signed in
@@ -1427,9 +1457,11 @@ export class Writes {
       this.#remove(entry);
     }
     this.#outdate(entry.write);
-    const refreshedAll = kind?.landed === undefined && (!awaited || answer === null);
-    if (kind?.landed !== undefined) kind.landed(this.#client, entry.write, answer, awaited);
-    this.#emit({ answer, kind: "landed", write: entry.write });
+    const refreshedAll =
+      kind?.landed === undefined && (!awaited || (answer === null && !entry.refreshesUnanswered));
+    const readBack = kind?.landed?.(this.#client, entry.write, answer, awaited);
+    const landed = { answer, kind: "landed", write: entry.write } as const;
+    this.#emit(readBack === undefined ? landed : { ...landed, readBack });
     if (refreshedAll) void this.#client.invalidateQueries();
     this.#settleOut(entry, "landed", refreshedAll);
     this.#advance(entry.write.target);
@@ -1557,6 +1589,7 @@ export class Writes {
       entry.turn = undefined;
       this.#forget(entry);
       kinds.get(entry.write.kind)?.undone?.(this.#client, entry.write);
+      endNamedWrite(entry.write.pressedKey);
       this.#settleOut(entry, "discarded");
     }
     if (taken.length > 0) this.#publish();
@@ -1642,7 +1675,11 @@ export class Writes {
     for (const listener of this.#listeners) listener();
   }
 
+  /** Tells every listener how a write ended. A named press still waiting on the write for an
+   *  answer gets none, so its run ends with it (`endNamedWrite`), under the key it was pressed
+   *  under. */
   #emit(outcome: WriteOutcome): void {
+    endNamedWrite(outcome.write.pressedKey);
     for (const listener of this.#outcomes) listener(outcome);
   }
 

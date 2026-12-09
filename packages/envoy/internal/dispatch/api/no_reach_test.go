@@ -1,8 +1,5 @@
 package api
 
-//ci:reads packages/contracts/src/dispatch-api*.ts declaredShapesUnchanged reads each version's module (contractsOf: dispatch-api.ts and dispatch-api-v2.ts), runtime-relative to the repository root (repositoryRoot)
-//ci:reads packages/contracts/schemas/dispatch-openapi*.json committedDocument reads each version's committed OpenAPI document (openAPIDocumentPathOf: dispatch-openapi.json and dispatch-openapi-v2.json), runtime-relative to the repository root (repositoryRoot)
-
 import (
 	"bytes"
 	"cmp"
@@ -30,8 +27,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -425,7 +424,7 @@ func committedDocument(t *testing.T, root string, version apiVersion) committedO
 	t.Helper()
 	documentPath := openAPIDocumentPathOf(version)
 	rendered := renderOpenAPI(t, version)
-	committed, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(documentPath)))
+	committed, err := openapifiles.Read(filepath.Join(root, filepath.FromSlash(documentPath)))
 	if err != nil {
 		t.Fatalf("read the committed /api/v%d OpenAPI document: %v", version, err)
 	}
@@ -463,7 +462,10 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 //
 //   - An unauthorized actor: an anonymous request, which every row but a public one refuses.
 //   - An identifier of another project: a route addressing one project's object under another
-//     project's key, which answers that object to nobody.
+//     project's key, which answers that object to nobody. Each route of cybermonklabs/legion#4193
+//     under /issues/{key} is sent a request it would take whole under the object's own issue
+//     (reasoningCrossProject), so its refusal is the issue comparison's 404; one that names no
+//     object of any project answers under the other issue, naming nothing of this project.
 //   - An undeclared traversal parameter: every word a caller would walk the graph with that the
 //     route does not declare, handed to it at once, at objects the route has a row of. A route
 //     that honoured one would answer something else, so the answer must be the answer it gives
@@ -471,7 +473,9 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 //     decoder reads (decoded), which refuses every query key its row does not declare (R4),
 //     must answer that refusal, 400 QUERY_KEY_UNKNOWN naming one of the words.
 func threeBadRequests(t *testing.T) {
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	// The store of the dashboard builds' files holds one source map, which the traversal probe's
+	// read of GET /api/v2/source-maps/{file} answers (seededProbePath).
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{dashboardAssets: holdingSourceMap(storedSourceMapName)})
 	// The production table: a test hook is mounted only where Deps.TestHooksEnabled is set, and
 	// a route the server does not serve answers 404 to every caller rather than refusing one.
 	rows := routesBeforeThisChild(t, false)
@@ -491,11 +495,19 @@ func threeBadRequests(t *testing.T) {
 	}
 
 	owned := seedTwoProjects(t, handler, database)
+	reasoning := reasoningCrossProject(owned)
 	// The coverage route answers 503 SEARCH_COVERAGE_NOT_FILLED until a fill has ended, as a
 	// server's counts loop fills it after it listens.
 	fillCoverageCounts(t, database)
 	var probed []string
 	for _, route := range rows {
+		name := route.Method + " " + route.Pattern
+		if request, ours := reasoning[name]; ours {
+			delete(reasoning, name)
+			probed = append(probed, name)
+			probeAcrossProjects(t, handler, name, request, owned)
+			continue
+		}
 		target, addressable := crossProjectPath(t, route, owned)
 		if !addressable {
 			continue
@@ -557,6 +569,10 @@ func threeBadRequests(t *testing.T) {
 	}) {
 		t.Errorf("GET /api/v1/projects/TEST/architecture-sources lists %q after the probe, without the source %s it sent under OTH",
 			sourceStrings(sources), owned.architectureSource)
+	}
+	if len(reasoning) > 0 {
+		t.Fatalf("the table holds no row of %v, so the request about another project each was written for went to no route",
+			slices.Sorted(maps.Keys(reasoning)))
 	}
 	// The same for the spec source: its removal under another project's key must leave it listed.
 	if sources := listSpecSources(t, handler, "TEST"); !slices.ContainsFunc(sources, func(source specSourceRead) bool {
@@ -682,12 +698,13 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/going/requests/{id}/stream":                             "a going request's answer run",
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}":                   "a session's own document",
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "a session's own document",
+	"GET /api/v1/agents/{session_id}/stream/history":                     "a live session that answers its cursor through the agent stream relay (NATS)",
 	"GET /api/v1/broadcasts/{id}":                                        "a broadcast",
 	"GET /api/v1/credential-grants":                                      "the agent-secrets broker",
 	"GET /api/v1/machine-logins":                                         "the agent-secrets broker",
 	"GET /api/v1/signins":                                                "the agent-secrets broker",
-	"GET /api/v1/artifacts/{id}/changes":                                 "two stored versions of one document",
-	"GET /api/v1/projects/{key}/results":                                 "a stored result of a spec check, which only a CI run's results token writes, and the commit it is read by (?commit=)",
+	"GET /api/v1/projects/{key}/results":                                 "a stored result of a spec check, which a CI run's results token or Dispatch's read of a CI-results run writes, and the commit it is read by (?commit=)",
+	"GET /api/v1/merge-window/repos/{owner}/{name}/tail":                 "a repository the merge window serves (DISPATCH_MERGE_WINDOW_REPOS)",
 
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "a GitHub App private key",
 	"GET /api/v2/delivery/timeline":                            "delivery settings",
@@ -697,6 +714,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/issues/{key}/subscribers":                     "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/artifacts/{id}/subscribers":                   "an Envoy listener (ENVOY_URL)",
 	"GET /api/v2/agents":                                       "an Envoy listener (ENVOY_URL)",
+	"GET /api/v2/agents/{session_id}/stream/history":           "a live session that answers its cursor through the agent stream relay (NATS)",
 	"GET /api/v2/handoffs/{id}":                                "a handoff",
 	"GET /api/v2/going-requests/{id}/stream":                   "a going request's answer run",
 	"GET /api/v2/broadcasts/{id}":                              "a broadcast",
@@ -705,6 +723,10 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
 	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
 	"GET /api/v2/artifacts/{id}/changes":                       "two stored versions of one document",
+
+	// Served at both versions by one row each.
+	"GET /api/v1/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
+	"GET /api/v2/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
 }
 
 // routeProbeQueries are the queries the reads of each version that require one are sent, each
@@ -717,18 +739,20 @@ func routeProbeQueries(owned crossProject) map[string]string {
 	now := time.Now().UTC()
 	searchedWindow := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
 	return map[string]string{
-		"GET /api/v1/search-records":       searchedWindow,
-		"GET /api/v1/search":               url.Values{"q": {"project"}}.Encode(),
-		"GET /api/v1/search/results":       url.Values{"q": {"project"}}.Encode(),
-		"GET /api/v1/references":           url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v1/reference-targets":    url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v1/references/questions": url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
-		"GET /api/v1/block-links":          url.Values{"from": {spec}, "to": {spec}}.Encode(),
-		"GET /api/v1/issues/resolve":       url.Values{"ref": {owned.issue}}.Encode(),
-		"GET /api/v1/asks/open":            url.Values{"project": {"TEST"}}.Encode(),
-		"GET /api/v1/credential-requests":  url.Values{"approver": {"me"}}.Encode(),
-		"GET /api/v1/near-copy-checks":     url.Values{"project": {"TEST"}}.Encode(),
-		"GET /api/v1/deploys":              url.Values{"repo": {owned.deployRepo}}.Encode(),
+		"GET /api/v1/search-records":         searchedWindow,
+		"GET /api/v1/search":                 url.Values{"q": {"project"}}.Encode(),
+		"GET /api/v1/search/results":         url.Values{"q": {"project"}}.Encode(),
+		"GET /api/v1/references":             url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
+		"GET /api/v1/references/questions":   url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
+		"GET /api/v1/reference-targets":      url.Values{"ref": {"dispatch://" + owned.issue, spec}}.Encode(),
+		"GET /api/v1/block-links":            url.Values{"from": {spec}, "to": {spec}}.Encode(),
+		"GET /api/v1/lenses":                 url.Values{"on": {spec}}.Encode(),
+		"GET /api/v1/issues/resolve":         url.Values{"ref": {owned.issue}}.Encode(),
+		"GET /api/v1/asks/open":              url.Values{"project": {"TEST"}}.Encode(),
+		"GET /api/v1/credential-requests":    url.Values{"approver": {"me"}}.Encode(),
+		"GET /api/v1/near-copy-checks":       url.Values{"project": {"TEST"}}.Encode(),
+		"GET /api/v1/deploys":                url.Values{"repo": {owned.deployRepo}}.Encode(),
+		"GET /api/v1/artifacts/{id}/changes": url.Values{"from": {"1"}, "to": {"2"}}.Encode(),
 		// The session that opened the seeded ask (createIssueAsk writes it as sessionActor): its
 		// ask.opened event and its follow of the ask are records knownSessionsStatement counts.
 		"GET /api/v1/agents/known": url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
@@ -744,6 +768,14 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
 		"GET /api/v2/search-records":    searchedWindow,
+
+		// The probe cursor, beside the session id seededProbePath gives, so each read reaches
+		// the relay, which this server has none of (routesNoSeedAnswers).
+		"GET /api/v1/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
+		"GET /api/v2/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
+		// The reader's words, of both versions: alice reads her own.
+		"GET /api/v1/words": url.Values{"reader": {"alice"}}.Encode(),
+		"GET /api/v2/words": url.Values{"reader": {"alice"}}.Encode(),
 	}
 }
 
@@ -804,7 +836,8 @@ func eventLogBound(answered []byte) (string, bool) {
 // wildcard no seeded object fills takes routeProbePath's placeholder. A route under
 // /artifacts/{id} reads the project's own document, which every such route answers for; one of an
 // issue's documents is read through the issue's routes, which is where those send a reader. The
-// /api/v2 read of one mark reads the caller's mark of the project's own issue.
+// /api/v2 read of one mark reads the caller's mark of the project's own issue, and the read of a
+// source map the one map threeBadRequests' store of the dashboard builds' files holds.
 func seededProbePath(pattern string, owned crossProject) string {
 	path := pattern
 	for _, replacement := range []struct{ from, to string }{
@@ -821,6 +854,8 @@ func seededProbePath(pattern string, owned crossProject) string {
 		{"/near-copy-checks/{id}", "/near-copy-checks/" + owned.nearCopyCheck},
 		{"{block_id}", owned.documentBlock},
 		{"/me/marks/{kind}/{id}", "/me/marks/issue/" + owned.issue},
+		{"/source-maps/{file}", "/source-maps/" + storedSourceMapName},
+		{"/agents/{session_id}/stream/history", "/agents/" + plannerSessionID + "/stream/history"},
 	} {
 		path = strings.ReplaceAll(path, replacement.from, replacement.to)
 	}
@@ -914,19 +949,32 @@ type crossProject struct {
 	// deployRepo is the repository, owner/repo, of the one deploy seedTwoProjects records: the
 	// repository the read of deploys is sent, so that read answers a row.
 	deployRepo string
+	// The nodes of the reasoning kinds under the project's issue, each by its
+	// dispatch:// address and its store id: a trade-off analysis on the spec, at proposed; a
+	// pre-mortem on the spec; and a constraint under the issue.
+	tradeoff, premortem, constraint lensOrConstraint
+}
+
+// lensOrConstraint is one node a reasoning route wrote: its dispatch:// address and its id.
+type lensOrConstraint struct{ address, id string }
+
+// storeAddress is the node's store address, as a /nodes/{id} route takes one: `<kind>/<id>`.
+func (node lensOrConstraint) storeAddress() string {
+	return strings.TrimPrefix(node.address, "dispatch://")
 }
 
 // seedTwoProjects writes one project with an issue, a document of the issue (design.md), a
 // comment, an ask, a message, a run of a step of the issue and a run of its retro, a project
-// document and a block of each document, an architecture source, a spec source, and the Legion
-// daemon it names with a read of it; a second project with an issue, which the cross-project probe
-// addresses them under; one priority, which belongs to neither project and is read at its own id;
-// and one deploy of a repository, which belongs to no project and is read by its repository. Under
-// the second project's key the probe sends each route the object of the first its path names
+// document at two versions and a block of each document, a lens of each of two kinds and a
+// constraint, an architecture source, a spec source, and the Legion daemon it names with a read of
+// it; a second project with an issue, which the cross-project probe addresses them under; one
+// priority, which belongs to neither project and is read at its own id; and one deploy of a
+// repository, which belongs to no project and is read by its repository. Under the second
+// project's key the probe sends each route the object of the first its path names
 // (crossProjectPath): design.md to a route of an issue document, the project document to a route
-// of a project document, the message to the message read, the run of a step to the step write,
-// the retro's run to the rating write, the architecture source's repository to the source's
-// removal and its sync, and the spec source's repository to its removal.
+// of a project document, the message to the message read, the run of a step to the step write, the
+// retro's run to the rating write, the architecture source's repository to the source's removal
+// and its sync, and the spec source's repository to its removal.
 func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) crossProject {
 	t.Helper()
 	createDuplicateTestProject(t, handler, "OTH")
@@ -979,6 +1027,14 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 	putPlanRecordOK(t, handler, issue.Key, owned.plan, defaultPlanBody(daemonSessionOf("TEST"), 1))
 	document := createProjectDocument(t, handler, "TEST", "Notes", "# Notes\n\nA passage of the project's own document.\n")
 	owned.document, owned.documentSlug = document.ID, document.Slug
+	// A second version of the project document: what changed between two of its versions is a
+	// read of its own (GET /api/v1/artifacts/{id}/changes, from=1&to=2 in routeProbeQueries), which
+	// answers no row for a document holding one version alone. It is written before the block is
+	// read, so the block is one the latest version holds.
+	if revised := uploadDocument(t, handler, "/api/v1/projects/TEST", "Notes",
+		"# Notes\n\nA passage of the project's own document, revised.\n"); revised.Version.Number != 2 {
+		t.Fatalf("the project document's second upload = version %d, want 2", revised.Version.Number)
+	}
 	owned.documentBlock = firstBlockOf(t, handler, document.ID)
 	// An architecture source, written into its table as the other tests of this package seed one
 	// (node_facts_test.go): the route that adds one first proves the GitHub App can read the
@@ -1017,6 +1073,30 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 		t.Fatalf("the project's creates left no near-copy check record, so its read by id has no row to answer")
 	}
 	owned.nearCopyCheck = checks.Checks[0].ID
+	// The nodes of the reasoning kinds, which their routes name by their address in the
+	// path or in the body: a trade-off analysis on the spec, proposed so that a settle has a
+	// proposal to settle, a pre-mortem a risk may stand under, and a constraint of the issue.
+	reasoned := func(path string, body map[string]any) lensOrConstraint {
+		t.Helper()
+		written := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+path, body, "alice")
+		if written.Code != http.StatusCreated {
+			t.Fatalf("seed %s: status=%d body=%s", path, written.Code, written.Body.String())
+		}
+		node := decodeBody[struct {
+			Address string `json:"address"`
+			ID      string `json:"id"`
+		}](t, written)
+		return lensOrConstraint{address: node.Address, id: node.ID}
+	}
+	spec := "dispatch://" + issue.Key + "/spec"
+	owned.tradeoff = reasoned("/lenses", map[string]any{"on": spec, "kind": "trade-off"})
+	owned.premortem = reasoned("/lenses", map[string]any{"on": spec, "kind": graphstore.LensKindPreMortem})
+	owned.constraint = reasoned("/constraints", map[string]any{"standard": "A standard of this project", "reference": "Its own notes"})
+	if proposed := dispatchRequest(t, handler, http.MethodPost,
+		"/api/v1/issues/"+issue.Key+nodePath(owned.tradeoff.storeAddress(), "state"),
+		map[string]any{"state": graphstore.StateProposed}, "alice"); proposed.Code != http.StatusOK {
+		t.Fatalf("seed the proposed trade-off analysis: status=%d body=%s", proposed.Code, proposed.Body.String())
+	}
 	// The Legion board answers 404 LEGION_NOT_CONFIGURED for a project that names no Legion
 	// daemon, and its cards are what the sampler recorded of the daemon a project names. So the
 	// project names one, and a good read of it recorded the project's issue in a phase, written as
@@ -1128,6 +1208,97 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 		return "", false
 	}
 	return pattern, true
+}
+
+// reasoningProbe is one request a route of cybermonklabs/legion#4193 is sent under another
+// project's issue: its target and its body, and what it must answer.
+type reasoningProbe struct {
+	target string
+	body   map[string]any
+	// refused is the code of the 404 the route must refuse the request with, where the request
+	// names a node or a document of this project: the answer of the comparison of that object's
+	// issue with the issue the path names, since the request is one the route takes whole under
+	// the object's own issue. Empty for a route whose request names no object of any project,
+	// which answers under the other project's issue as it answers under its own, and must answer
+	// nothing of this project (ownedNamed).
+	refused string
+}
+
+// reasoningCrossProject is the request each route of cybermonklabs/legion#4193 under /issues/{key}
+// is sent under the other project's issue, about owned's objects. Every route
+// that pull request adds gets one, so each gets all three of threeBadRequests' requests
+// (Verification's c-no-reach): crossProjectPath answers none of the routes that take only {key}
+// and gives a /nodes/{id} route a bare uuid, which decodeNodeAddress refuses before any issue is
+// compared. Each request here is well formed and names a node or a document that exists - a node
+// by its store address, as /nodes/{id} takes one, or by its dispatch:// address in a body - so
+// the only thing wrong with it is the issue.
+func reasoningCrossProject(owned crossProject) map[string]reasoningProbe {
+	under := "/api/v1/issues/" + owned.otherIssue
+	node := func(of lensOrConstraint, route string) string { return under + nodePath(of.storeAddress(), route) }
+	return map[string]reasoningProbe{
+		"POST /api/v1/issues/{key}/lenses": {target: under + "/lenses", refused: "NOT_FOUND",
+			body: map[string]any{"on": "dispatch://" + owned.issue + "/spec", "kind": "trade-off"}},
+		"POST /api/v1/issues/{key}/risks": {target: under + "/risks", refused: "NOT_FOUND", body: map[string]any{
+			"lens": owned.premortem.address, "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.",
+		}},
+		"POST /api/v1/issues/{key}/nodes/{id}/findings": {target: node(owned.tradeoff, "findings"), refused: "NOT_FOUND",
+			body: map[string]any{"text": "A finding written under another project's issue."}},
+		"POST /api/v1/issues/{key}/nodes/{id}/pointers": {target: node(owned.tradeoff, "pointers"), refused: "NOT_FOUND",
+			body: map[string]any{"kind": graphstore.TupleHasKind, "action": "retarget", "from": "trade-off", "to": "botec"}},
+		"POST /api/v1/issues/{key}/nodes/{id}/state": {target: node(owned.premortem, "state"), refused: "NOT_FOUND",
+			body: map[string]any{"state": graphstore.StateOvertaken}},
+		"POST /api/v1/issues/{key}/nodes/{id}/settle": {target: node(owned.tradeoff, "settle"), refused: "NOT_FOUND",
+			body: map[string]any{}},
+		"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": {
+			target: under + "/artifacts/" + owned.slug + "/premortem-convert", refused: "ARTIFACT_NOT_FOUND",
+			body: map[string]any{"prevented_by": []any{}, "dry_run": true},
+		},
+		"POST /api/v1/issues/{key}/constraints": {target: under + "/constraints",
+			body: map[string]any{"standard": "A standard of the other project", "reference": "Its notes"}},
+		"GET /api/v1/issues/{key}/constraints": {target: under + "/constraints"},
+		"GET /api/v1/issues/{key}/proposed":    {target: under + "/proposed"},
+	}
+}
+
+// probeAcrossProjects sends route its request under the other project's issue as alice, who may
+// read and write both projects, and holds the answer to what the request says it must be.
+func probeAcrossProjects(t *testing.T, handler http.Handler, route string, request reasoningProbe, owned crossProject) {
+	t.Helper()
+	method, _, _ := strings.Cut(route, " ")
+	var body any
+	if request.body != nil {
+		body = request.body
+	}
+	response := dispatchRequest(t, handler, method, request.target, body, "alice")
+	t.Logf("%s at %s: status=%d body=%s", route, request.target, response.Code, firstLine(response.Body.String()))
+	if request.refused == "" {
+		if response.Code >= 400 {
+			t.Errorf("%s answers %d at %s, under another project's issue: %s; want what it answers under its own",
+				route, response.Code, request.target, firstLine(response.Body.String()))
+		} else if named := ownedNamed(response.Body.String(), owned); named != "" {
+			t.Errorf("%s answers %s under another project's issue, naming %s of this project", route, firstLine(response.Body.String()), named)
+		}
+		return
+	}
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+	if response.Code != http.StatusNotFound || refusal.Code != request.refused {
+		t.Errorf("%s answers %d %s at %s, for an object of another project, want 404 %s",
+			route, response.Code, firstLine(response.Body.String()), request.target, request.refused)
+	}
+}
+
+// ownedNamed is the first thing of owned's project an answer names - its issue, or one of its
+// nodes of the reasoning kinds - and empty where it names none of them.
+func ownedNamed(answer string, owned crossProject) string {
+	for _, named := range []string{owned.issue, owned.tradeoff.id, owned.premortem.id, owned.constraint.id} {
+		if strings.Contains(answer, named) {
+			return named
+		}
+	}
+	return ""
 }
 
 // crossProjectRequest sends one route its cross-project path (crossProjectPath) as a caller the
@@ -1289,10 +1460,12 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // readRelations are the tables each of the two reads touches, which is its plan as this test
 // holds it: a read that gained a join, lost an index or started reading the store would name a
 // different set. They are pinned rather than derived, because a derivation from the same
-// statement would move with it.
+// statement would move with it. One table is not the fork point's: artifact_retirements, which the
+// block read's read of its document (docs.ArtifactColumns) probes by its primary key, the
+// retirement read of this child (migration 20261117002045_artifact_retirements).
 var readRelations = map[string][]string{
 	"GET /api/v1/comments/{id}":         {"comment_deliveries", "comment_mentions", "comments", "doc_updates"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifacts", "asks", "comments", "doc_updates", "embeddings"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged

@@ -1,8 +1,6 @@
 // packages/envoy/internal/cipher/config/config_test.go
 package config
 
-//ci:reads packages/envoy/docker/rds-global-bundle.pem TestLoadSignsInByIAMOnlyForAPasswordlessRDSURL and TestLoadLeavesAPasswordLibpqSuppliesToSignIn Load the URL whose sslrootcert is this bundle (rdsBundle), which pgx reads to build the root pool
-
 import (
 	"fmt"
 	"maps"
@@ -160,6 +158,39 @@ func TestTheDispatchSignInSwitchIsOnOrOff(t *testing.T) {
 	}
 }
 
+// TestTheUppercaseNamesSwitchIsOnOrOff: BROKER_UPPERCASE_NAMES unset, empty or on leaves the
+// uppercase names served, and off turns them off; any other value, a word a person would read as
+// on or off and a padded off included, refuses the start with exactly the setting, the three
+// things it takes and the value, so a misspelled off never leaves the uppercase names served.
+func TestTheUppercaseNamesSwitchIsOnOrOff(t *testing.T) {
+	for _, row := range []struct {
+		value string
+		set   bool
+		off   bool
+	}{
+		{set: false, off: false},
+		{value: "", set: true, off: false},
+		{value: "on", set: true, off: false},
+		{value: "off", set: true, off: true},
+	} {
+		e := validEnv()
+		if row.set {
+			e["BROKER_UPPERCASE_NAMES"] = row.value
+		}
+		if cfg, err := Load(env(e)); err != nil || cfg.UppercaseNamesOff != row.off {
+			t.Errorf("Load(BROKER_UPPERCASE_NAMES=%q, set %t) = (uppercase names off %t, %v), want off %t", row.value, row.set, cfg.UppercaseNamesOff, err, row.off)
+		}
+	}
+	for _, bad := range []string{"yes", "ON", " off", "false"} {
+		e := validEnv()
+		e["BROKER_UPPERCASE_NAMES"] = bad
+		want := "BROKER_UPPERCASE_NAMES must be on, off or unset, got " + strconv.Quote(bad)
+		if _, err := Load(env(e)); err == nil || err.Error() != want {
+			t.Errorf("Load(BROKER_UPPERCASE_NAMES=%q) = %v, want %q", bad, err, want)
+		}
+	}
+}
+
 func TestLoadKeepsTheAzureProjectedTokenPathForEachRelease(t *testing.T) {
 	for _, row := range []struct{ configured, want string }{
 		{"", "/var/run/secrets/azure/tokens/azure-identity-token"},
@@ -178,7 +209,7 @@ func TestLoadKeepsTheAzureProjectedTokenPathForEachRelease(t *testing.T) {
 }
 
 func TestLoadLimitsAzureLoginToOneNamedSecret(t *testing.T) {
-	for _, name := range []string{"", "AZURE_LOGIN"} {
+	for _, name := range []string{"", "AZURE_LOGIN", "azure.acme.login"} {
 		e := validEnv()
 		e["BROKER_AZURE_LOGIN_SECRET"] = name
 		cfg, err := Load(env(e))
@@ -186,7 +217,7 @@ func TestLoadLimitsAzureLoginToOneNamedSecret(t *testing.T) {
 			t.Fatalf("Load AzureLoginSecret = %q, %v, want %q", cfg.AzureLoginSecret, err, name)
 		}
 	}
-	for _, name := range []string{"azure-login", "AZURE__LOGIN", " AZURE_LOGIN", "AZURE_LOGIN OTHER_LOGIN"} {
+	for _, name := range []string{"azure-login", "AZURE__LOGIN", " AZURE_LOGIN", "AZURE_LOGIN OTHER_LOGIN", "azure.ac_me.login", "azure"} {
 		e := validEnv()
 		e["BROKER_AZURE_LOGIN_SECRET"] = name
 		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_AZURE_LOGIN_SECRET") {
@@ -215,12 +246,12 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	}
 
 	e := validEnv()
-	e["BROKER_SERVICE_ACCOUNT_SECRETS"] = " DEV_PERSON=" + dev + "\tGCP_ADMIN=" + admin + "\n"
+	e["BROKER_SERVICE_ACCOUNT_SECRETS"] = " DEV_PERSON=" + dev + "\tGCP_ADMIN=" + admin + "\ngcp.acme.admin=" + admin + "\n"
 	cfg, err = Load(env(e))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]string{"DEV_PERSON": dev, "GCP_ADMIN": admin}; !maps.Equal(cfg.ServiceAccountSecrets, want) {
+	if want := map[string]string{"DEV_PERSON": dev, "GCP_ADMIN": admin, "gcp.acme.admin": admin}; !maps.Equal(cfg.ServiceAccountSecrets, want) {
 		t.Fatalf("ServiceAccountSecrets = %v, want %v", cfg.ServiceAccountSecrets, want)
 	}
 
@@ -239,6 +270,7 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	for _, row := range []struct{ entry, want string }{
 		{"DEV_PERSON", "must be <SECRET NAME>=<account email> entries"},
 		{"dev-aditya=" + dev, "not an agent secret name"},
+		{"gcp.ac_me.admin=" + admin, "not an agent secret name"},
 		{"DEV_PERSON=aditya@example.com", "user-managed Google service account"},
 		{"DEV_PERSON=service-123456789012@gcp-sa-example.iam.gserviceaccount.com", "Google-managed service agent"},
 		{"DEV_PERSON=" + admin, "names the secret DEV_PERSON twice"},
@@ -424,29 +456,137 @@ func TestLoadRefusesALeaseAnOutageCanRunOut(t *testing.T) {
 	}
 }
 
-// TestLoadReadsTheLeaseTestSeconds pins BROKER_LEASE_TEST_SECONDS: unset it is 0, and
-// BROKER_LEASE_SECONDS holds; a whole number of seconds from 1 to 3600 is read, a lease the floor
-// refuses as BROKER_LEASE_SECONDS at the same sweep among them; anything else refuses the start
-// naming the variable.
-func TestLoadReadsTheLeaseTestSeconds(t *testing.T) {
-	if cfg, err := Load(env(validEnv())); err != nil || cfg.LeaseTestSeconds != 0 || cfg.LeaseSeconds != 900 {
-		t.Fatalf("Load with BROKER_LEASE_TEST_SECONDS unset = (test %d, lease %d, %v), want 0 and the default 900", cfg.LeaseTestSeconds, cfg.LeaseSeconds, err)
+// TestLoadReadsTheTestSecond pins BROKER_TEST_SECOND and the removal of BROKER_LEASE_TEST_SECONDS:
+// unset, TestSecond is 0, TimeUnit() is 1s, and production's lease floor holds (30/1 refused naming
+// 91 s); set in [1ms, 1s] outside a cluster, TestSecond and TimeUnit() hold the parsed duration,
+// 30/1 is accepted, and 3/1 is refused naming BROKER_LEASE_SECONDS and BROKER_SWEEP_SECONDS;
+// out-of-range, invalid or whitespace-only values are refused naming BROKER_TEST_SECOND and the
+// range; in a cluster (KUBERNETES_SERVICE_HOST set), both test and default (1s) values are refused
+// naming both variables; and the removed BROKER_LEASE_TEST_SECONDS is refused.
+func TestLoadReadsTheTestSecond(t *testing.T) {
+	if cfg, err := Load(env(validEnv())); err != nil || cfg.TestSecond != 0 || cfg.TimeUnit() != time.Second || cfg.LeaseSeconds != 900 {
+		t.Fatalf("Load with BROKER_TEST_SECOND unset = (TestSecond %v, TimeUnit %v, LeaseSeconds %d, %v), want 0, 1s, 900, nil",
+			cfg.TestSecond, cfg.TimeUnit(), cfg.LeaseSeconds, err)
 	}
+
 	e := validEnv()
 	e["BROKER_LEASE_SECONDS"], e["BROKER_SWEEP_SECONDS"] = "30", "1"
-	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_LEASE_SECONDS (30) is too short") {
-		t.Fatalf("Load(BROKER_LEASE_SECONDS=30, BROKER_SWEEP_SECONDS=1) = %v, want the floor's refusal", err)
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_LEASE_SECONDS (30) is too short") || !strings.Contains(err.Error(), "91 s") {
+		t.Fatalf("Load(BROKER_LEASE_SECONDS=30, BROKER_SWEEP_SECONDS=1) = %v, want production floor refusal naming 91 s", err)
 	}
+
 	e = validEnv()
-	e["BROKER_LEASE_TEST_SECONDS"], e["BROKER_SWEEP_SECONDS"] = "30", "1"
-	if cfg, err := Load(env(e)); err != nil || cfg.LeaseTestSeconds != 30 || cfg.LeaseSeconds != 900 {
-		t.Fatalf("Load(BROKER_LEASE_TEST_SECONDS=30, BROKER_SWEEP_SECONDS=1) = (test %d, lease %d, %v), want 30 read beside the default lease", cfg.LeaseTestSeconds, cfg.LeaseSeconds, err)
+	e["BROKER_TEST_SECOND"] = "50ms"
+	e["BROKER_LEASE_SECONDS"], e["BROKER_SWEEP_SECONDS"] = "30", "1"
+	if cfg, err := Load(env(e)); err != nil || cfg.TestSecond != 50*time.Millisecond || cfg.TimeUnit() != 50*time.Millisecond || cfg.LeaseSeconds != 30 || cfg.SweepSeconds != 1 {
+		t.Fatalf("Load(BROKER_TEST_SECOND=50ms, 30/1) = (TestSecond %v, TimeUnit %v, lease %d, sweep %d, %v), want 50ms, 50ms, 30, 1, nil",
+			cfg.TestSecond, cfg.TimeUnit(), cfg.LeaseSeconds, cfg.SweepSeconds, err)
 	}
-	for _, bad := range []string{"0", "3601", "thirty", "-1", "2.5"} {
+
+	e = validEnv()
+	e["BROKER_TEST_SECOND"] = "50ms"
+	e["BROKER_LEASE_SECONDS"], e["BROKER_SWEEP_SECONDS"] = "3", "1"
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_LEASE_SECONDS") || !strings.Contains(err.Error(), "BROKER_SWEEP_SECONDS") {
+		t.Fatalf("Load(BROKER_TEST_SECOND=50ms, 3/1) = %v, want refusal naming BROKER_LEASE_SECONDS and BROKER_SWEEP_SECONDS", err)
+	}
+
+	for _, tc := range []struct {
+		raw  string
+		want time.Duration
+	}{
+		{"1ms", time.Millisecond},
+		{"50ms", 50 * time.Millisecond},
+		{"1s", time.Second},
+		{" 50ms ", 50 * time.Millisecond},
+	} {
 		e := validEnv()
-		e["BROKER_LEASE_TEST_SECONDS"] = bad
-		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_LEASE_TEST_SECONDS") {
-			t.Errorf("BROKER_LEASE_TEST_SECONDS = %q: err = %v, want a refusal naming the variable", bad, err)
+		e["BROKER_TEST_SECOND"] = tc.raw
+		cfg, err := Load(env(e))
+		if err != nil || cfg.TestSecond != tc.want || cfg.TimeUnit() != tc.want {
+			t.Errorf("BROKER_TEST_SECOND=%q: got (TestSecond %v, TimeUnit %v, %v), want (%v, %v, nil)",
+				tc.raw, cfg.TestSecond, cfg.TimeUnit(), err, tc.want, tc.want)
+		}
+	}
+
+	for _, bad := range []string{" ", "\t", "0s", "999us", "1001ms", "2s", "-50ms", "fifty"} {
+		e := validEnv()
+		e["BROKER_TEST_SECOND"] = bad
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_TEST_SECOND") || !strings.Contains(err.Error(), "1ms") || !strings.Contains(err.Error(), "1s") {
+			t.Errorf("BROKER_TEST_SECOND=%q: err = %v, want refusal naming BROKER_TEST_SECOND, 1ms and 1s", bad, err)
+		}
+	}
+
+	for _, val := range []string{"50ms", "1s"} {
+		e := validEnv()
+		e["KUBERNETES_SERVICE_HOST"] = "34.118.224.1"
+		e["BROKER_TEST_SECOND"] = val
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_TEST_SECOND") || !strings.Contains(err.Error(), "KUBERNETES_SERVICE_HOST") {
+			t.Errorf("BROKER_TEST_SECOND=%q in cluster: err = %v, want refusal naming BROKER_TEST_SECOND and KUBERNETES_SERVICE_HOST", val, err)
+		}
+	}
+
+	e = validEnv()
+	e["BROKER_LEASE_TEST_SECONDS"] = "30"
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_LEASE_TEST_SECONDS") || !strings.Contains(err.Error(), "removed") || !strings.Contains(err.Error(), "BROKER_TEST_SECOND") {
+		t.Fatalf("Load(BROKER_LEASE_TEST_SECONDS=30) = %v, want removed refusal naming BROKER_LEASE_TEST_SECONDS and BROKER_TEST_SECOND", err)
+	}
+}
+
+// TestLoadReadsTheProjectAccessTestFailureTTL pins BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL: unset,
+// it is 0; set in [1ms, 2s] beside BROKER_PROJECT_ACCESS_URL outside a cluster, it holds the parsed
+// duration; without BROKER_PROJECT_ACCESS_URL it is refused naming both; out-of-range, invalid or
+// whitespace-only values are refused naming it and the range; and in a cluster both test and
+// default (2s) values are refused naming both variables.
+func TestLoadReadsTheProjectAccessTestFailureTTL(t *testing.T) {
+	withProjectAccess := func() map[string]string {
+		e := validEnv()
+		e["BROKER_PROJECT_ACCESS_URL"] = "http://127.0.0.1:18084"
+		e["BROKER_PROJECT_ACCESS_TOKEN_FILE"] = "/run/stack/token"
+		return e
+	}
+
+	if cfg, err := Load(env(validEnv())); err != nil || cfg.ProjectAccessTestFailureTTL != 0 {
+		t.Fatalf("Load with BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL unset = (%v, %v), want 0, nil", cfg.ProjectAccessTestFailureTTL, err)
+	}
+
+	for _, tc := range []struct {
+		raw  string
+		want time.Duration
+	}{
+		{"1ms", time.Millisecond},
+		{"50ms", 50 * time.Millisecond},
+		{"2s", 2 * time.Second},
+		{" 50ms ", 50 * time.Millisecond},
+	} {
+		e := withProjectAccess()
+		e["BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL"] = tc.raw
+		cfg, err := Load(env(e))
+		if err != nil || cfg.ProjectAccessTestFailureTTL != tc.want {
+			t.Errorf("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=%q: got (%v, %v), want (%v, nil)",
+				tc.raw, cfg.ProjectAccessTestFailureTTL, err, tc.want)
+		}
+	}
+
+	for _, bad := range []string{" ", "\t", "0s", "999us", "2001ms", "3s", "-50ms", "fifty"} {
+		e := withProjectAccess()
+		e["BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL"] = bad
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL") || !strings.Contains(err.Error(), "1ms") || !strings.Contains(err.Error(), "2s") {
+			t.Errorf("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=%q: err = %v, want refusal naming BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL, 1ms and 2s", bad, err)
+		}
+	}
+
+	e := validEnv()
+	e["BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL"] = "50ms"
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL") || !strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_URL") {
+		t.Fatalf("Load(BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms without URL) = %v, want refusal naming both variables", err)
+	}
+
+	for _, val := range []string{"50ms", "2s"} {
+		e := withProjectAccess()
+		e["KUBERNETES_SERVICE_HOST"] = "34.118.224.1"
+		e["BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL"] = val
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL") || !strings.Contains(err.Error(), "KUBERNETES_SERVICE_HOST") {
+			t.Errorf("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=%q in cluster: err = %v, want refusal naming both variables", val, err)
 		}
 	}
 }
@@ -1950,6 +2090,88 @@ func TestThePodTokenAudienceSettingIsAList(t *testing.T) {
 	}
 }
 
+// TestLoadRefusesTheIssuerAsAudience pins the refusal of an audience of the cluster issuer's
+// tokens equal to BROKER_K8S_OIDC_ISSUER, naming its setting and BROKER_K8S_OIDC_ISSUER, for each
+// setting that names one: an audience BROKER_K8S_OIDC_AUDIENCE lists beside another,
+// BROKER_EXCHANGE_K8S_AUDIENCE, BROKER_NATS_K8S_AUDIENCE and BROKER_POD_REGISTRATION_AUDIENCE. A
+// trailing / on either side does not make the two differ. Every audience set to a value of its
+// own that begins with the issuer's URL loads: a shared prefix is no refusal.
+func TestLoadRefusesTheIssuerAsAudience(t *testing.T) {
+	user, account, curve, _ := natsSeeds(t)
+	// issuer is the cluster issuer withK8sIssuer sets.
+	issuer := withK8sIssuer()["BROKER_K8S_OIDC_ISSUER"]
+	// own is withK8sIssuer with each of the four audiences set to a value of its own that begins
+	// with the issuer's URL, the NATS auth service on with its hub and its three seeds, and set
+	// over them. So a row is refused for the one audience it makes the issuer and nothing else.
+	own := func(set map[string]string) map[string]string {
+		e := withK8sIssuer()
+		e["BROKER_K8S_OIDC_AUDIENCE"] = "agent-secrets " + issuer + "/broker"
+		e["BROKER_EXCHANGE_K8S_AUDIENCE"] = issuer + "/exchange"
+		e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+		e["BROKER_NATS_SEED_FILE"], e["BROKER_NATS_ISSUER_SEED_FILE"], e["BROKER_NATS_XKEY_SEED_FILE"] = user, account, curve
+		e["BROKER_NATS_K8S_AUDIENCE"] = issuer + "/nats"
+		e["BROKER_POD_REGISTRATION_AUDIENCE"] = issuer + "/registration"
+		maps.Copy(e, set)
+		return e
+	}
+	for _, row := range []struct {
+		name string
+		env  map[string]string
+		// refused is the setting the refusal names beside BROKER_K8S_OIDC_ISSUER; none for the
+		// environment that loads.
+		refused string
+	}{
+		{
+			name: "a listed audience beside another", env: own(map[string]string{"BROKER_K8S_OIDC_AUDIENCE": "agent-secrets " + issuer}),
+			refused: "BROKER_K8S_OIDC_AUDIENCE",
+		},
+		{
+			name: "the token exchange's audience", env: own(map[string]string{"BROKER_EXCHANGE_K8S_AUDIENCE": issuer}),
+			refused: "BROKER_EXCHANGE_K8S_AUDIENCE",
+		},
+		{
+			name: "the NATS auth service's audience", env: own(map[string]string{"BROKER_NATS_K8S_AUDIENCE": issuer}),
+			refused: "BROKER_NATS_K8S_AUDIENCE",
+		},
+		{
+			name: "the registration audience", env: own(map[string]string{"BROKER_POD_REGISTRATION_AUDIENCE": issuer}),
+			refused: "BROKER_POD_REGISTRATION_AUDIENCE",
+		},
+		{
+			name: "the NATS auth service's audience with a trailing /", env: own(map[string]string{"BROKER_NATS_K8S_AUDIENCE": issuer + "/"}),
+			refused: "BROKER_NATS_K8S_AUDIENCE",
+		},
+		{
+			name:    "the issuer with a trailing / and the token exchange's audience without",
+			env:     own(map[string]string{"BROKER_K8S_OIDC_ISSUER": issuer + "/", "BROKER_EXCHANGE_K8S_AUDIENCE": issuer}),
+			refused: "BROKER_EXCHANGE_K8S_AUDIENCE",
+		},
+		{name: "every audience its own, each beginning with the issuer's URL", env: own(nil)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cfg, err := Load(env(row.env))
+			if row.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), row.refused) || !strings.Contains(err.Error(), "BROKER_K8S_OIDC_ISSUER") {
+					t.Fatalf("Load = %v, want a refusal naming %s and BROKER_K8S_OIDC_ISSUER", err, row.refused)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load = %v, want no refusal", err)
+			}
+			// Every audience of the cluster's tokens is the kubernetes provider's own setting,
+			// read through boot.ConfigOf, since the broker's own Config holds none of them.
+			pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind)
+			listed := []string{"agent-secrets", issuer + "/broker"}
+			if !slices.Equal(pods.Audiences, listed) || pods.ExchangeAudience != issuer+"/exchange" ||
+				pods.NATSAudience != issuer+"/nats" || pods.PodRegistrationAudience != issuer+"/registration" {
+				t.Fatalf("Load read the listed audiences %q, the exchange audience %q, the NATS audience %q and the registration audience %q, want %q and the issuer's URL with /exchange, /nats and /registration",
+					pods.Audiences, pods.ExchangeAudience, pods.NATSAudience, pods.PodRegistrationAudience, listed)
+			}
+		})
+	}
+}
+
 // The accounts the session account pair tests pair: the shared account a deployment's pods ran
 // as, the project's own account it moves them to, and a third. Each pair below is written with
 // its later account first in sorted order, so a reader that sorted a pair would be caught.
@@ -3330,14 +3552,15 @@ func TestLoadRefusesAnySignInSwitchButOff(t *testing.T) {
 	}
 }
 
-// TestLoadReadsTheAirlocksTestOnlySettings pins each of the eleven settings the broker's local
-// stack configures with: the airlock's ten — the four minter stand-ins (GitHub's and Google's
+// TestLoadReadsTheAirlocksTestOnlySettings pins each of the twelve settings the broker's local
+// stack configures with: the airlock's eleven — the four minter stand-ins (GitHub's and Google's
 // bases, Anthropic's token exchange and IAM's generateIdToken, where an anthropic-federation
 // secret's identity token is read), the addresses the proxy may dial although they are loopback,
 // the extra upstream roots, where a name resolves to, the token authority the azure exchange is
-// held to, and its two negative-control switches — and the judge's one, the switch that turns its
-// checks before the model off. Each is read as it is given and is empty or off when unset. The
-// refusal of each on a production start is cmd/cipherd's, which has its own rows.
+// held to, the GitHub API host the App's JSON Web Token is held to, and its two negative-control
+// switches — and the judge's one, the switch that turns its checks before the model off. Each is
+// read as it is given and is empty or off when unset. The refusal of each on a production start is
+// cmd/cipherd's, which has its own rows.
 func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	cfg, err := Load(env(validEnv()))
 	if err != nil {
@@ -3346,7 +3569,7 @@ func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	if cfg.AirlockTestGitHubAPIBase != "" || cfg.AirlockTestGoogleTokenURL != "" || cfg.AirlockTestUpstreamCAFile != "" ||
 		cfg.AirlockTestAnthropicTokenURL != "" || cfg.AirlockTestIAMCredentialsURL != "" ||
 		len(cfg.AirlockTestDialAllow) != 0 || len(cfg.AirlockTestResolve) != 0 || cfg.AirlockTestKeepValues || cfg.AirlockTestNoKind ||
-		cfg.AirlockTestAzureAuthority != "" ||
+		cfg.AirlockTestAzureAuthority != "" || cfg.AirlockTestGitHubAPIHost != "" ||
 		cfg.JudgeTestSkipChecks {
 		t.Fatalf("with none of them set the local stack's test settings read %+v; want every one empty or off", cfg)
 	}
@@ -3362,6 +3585,7 @@ func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	e["BROKER_AIRLOCK_TEST_KEEP_VALUES"] = "true"
 	e["BROKER_AIRLOCK_TEST_NO_KIND"] = "1"
 	e["BROKER_AIRLOCK_TEST_AZURE_AUTHORITY"] = " microsoft.airlock.test "
+	e["BROKER_AIRLOCK_TEST_GITHUB_API_HOST"] = " api.github.test "
 	e["BROKER_JUDGE_TEST_SKIP_CHECKS"] = "true"
 	cfg, err = Load(env(e))
 	if err != nil {
@@ -3389,6 +3613,9 @@ func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	if cfg.AirlockTestAzureAuthority != "microsoft.airlock.test" {
 		t.Errorf("the azure token authority reads %q; want microsoft.airlock.test, the host the environment named", cfg.AirlockTestAzureAuthority)
 	}
+	if cfg.AirlockTestGitHubAPIHost != "api.github.test" {
+		t.Errorf("the GitHub API host reads %q; want api.github.test, the host the environment named", cfg.AirlockTestGitHubAPIHost)
+	}
 	if !cfg.AirlockTestKeepValues || !cfg.AirlockTestNoKind || !cfg.JudgeTestSkipChecks {
 		t.Errorf("the three switches read %v, %v and %v; want all three on", cfg.AirlockTestKeepValues, cfg.AirlockTestNoKind, cfg.JudgeTestSkipChecks)
 	}
@@ -3397,8 +3624,8 @@ func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 // TestLoadRefusesAnAirlockTestSettingItCannotActOn pins that a value the proxy or the judge
 // could not act on refuses the start naming the setting, rather than being read as none: an
 // address with no port, an entry that is no IP address, a host resolved twice, a token authority
-// that is no lower-case host name a rules entry can bind, and a switch that is neither true nor
-// false.
+// or a GitHub API host that is no lower-case host name a rules entry can bind, and a switch that is
+// neither true nor false.
 func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 	for _, c := range []struct{ setting, value, want string }{
 		{"BROKER_AIRLOCK_TEST_DIAL_ALLOW", "s.airlock.test", "must be <host>:<port>"},
@@ -3420,6 +3647,8 @@ func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 		// grammar's reason: config reads the authority by the grammar the rules file is read by.
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", "microsoft.airlock.0x1f", "ends in a number"},
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", "ab--cd.airlock.test", "third and fourth characters"},
+		{"BROKER_AIRLOCK_TEST_GITHUB_API_HOST", "Api.GitHub.Test", "must be a host name"},
+		{"BROKER_AIRLOCK_TEST_GITHUB_API_HOST", "api.github.test:443", "must be a host name"},
 		{"BROKER_JUDGE_TEST_SKIP_CHECKS", "skip", "must be true or false"},
 	} {
 		e := validEnv()

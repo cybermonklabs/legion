@@ -1,18 +1,17 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type JSHandle, type Locator, type Page, test } from "@playwright/test";
 
-import type { IssueDecisions } from "../web/src/api/types";
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import {
-  baseUrl,
   createAsk,
   createIssue,
   createIssueArtifact,
   createProject,
   getIssue,
   patchIssue,
-  userHeaders,
 } from "./api";
+import { listTrigger } from "./filters";
+import { functionInPage } from "./function-in-page";
 import { filterRow } from "./issue-page";
 import { assertWhole } from "./unclipped";
 
@@ -44,8 +43,9 @@ declare global {
  *   `[data-identity-block]`, with `data-condensed` on the header once the page has scrolled more
  *   than 40 px (`IssueHeader.tsx`).
  * - **The properties line** `[data-testid="issue-state-actions"]`: the status
- *   (`select[aria-label="Status"]`), the priority and the assignee (each a `select` named
- *   `Priority of <key>` and `Assignee of <key>`, drawn over an `aria-hidden` badge), the
+ *   (`select[aria-label="Status"]`), the priority and the assignee (each the shared list's single
+ *   pick: a button named `Priority of <key>` or `Assignee of <key>` and then the value it draws,
+ *   `priorityTrigger` and `assigneeTrigger`), the
  *   children's progress `[data-testid="issue-progress-children"]` and
  *   `[data-testid="issue-progress-subtree"]`, the count `[data-testid="issue-whose-turn"]`, the
  *   approval control, the route's marker `[data-testid="issue-route-unreachable"]`, the labels
@@ -89,7 +89,7 @@ export const TWENTY_LABELS = [
   "presets",
   "contents",
   "composer",
-  "decisions",
+  "revisions",
   "verification",
   "plan",
   "children",
@@ -328,18 +328,6 @@ export function waitingCount(page: Page): Locator {
   return issueHeader(page).getByTestId("issue-whose-turn");
 }
 
-/** The issue's decisions as the server reads them for alice, each with `waiting_review`
- *  (`GET /api/v1/issues/{key}/decisions`). `e2e/api.ts` wraps no read of the route, so this is a
- *  plain fetch with her sign-in, as `e2e/bare-references.e2e.ts` reads an issue. */
-export async function issueDecisions(key: string): Promise<IssueDecisions> {
-  const path = `/api/v1/issues/${encodeURIComponent(key)}/decisions`;
-  const response = await fetch(new URL(path, baseUrl), { headers: await userHeaders("alice") });
-  if (!response.ok) {
-    throw new Error(`GET ${path} failed: ${response.status} ${await response.text()}`);
-  }
-  return (await response.json()) as IssueDecisions;
-}
-
 /** Details, the drawer over the right of the page. */
 export function details(page: Page): Locator {
   return page.locator("aside[data-details]");
@@ -369,13 +357,18 @@ function cssValue(value: string): string {
   return value;
 }
 
-/** The value a badge-and-select control shows a reader: the badge drawn under the `select`
- *  named `label` (`web/src/features/issue/badge-select.ts`). The badge is hidden from assistive
- *  technology, because the select carries the name. */
-export function badgeValue(page: Page, label: string): Locator {
-  return issueHeader(page).locator(
-    `:has(> select[aria-label="${cssValue(label)}"]) > [aria-hidden="true"]`
-  );
+/** The header's priority: the trigger of the shared list's single pick (`MultiSelect`), named
+ *  `Priority of <key>` and then the priority it draws, and drawing that priority's words as the
+ *  value a reader reads (`listTrigger`). */
+export function priorityTrigger(page: Page, key: string): Locator {
+  return listTrigger(issueHeader(page), `Priority of ${key}`);
+}
+
+/** The header's assignee: the trigger of the shared list's single pick (`MultiSelect`), named
+ *  `Assignee of <key>` and then the person it draws, and drawing that person's words as the
+ *  value a reader reads (`listTrigger`). */
+export function assigneeTrigger(page: Page, key: string): Locator {
+  return listTrigger(issueHeader(page), `Assignee of ${key}`);
 }
 
 /** The header's approval chip of the document `artifactId`: the issue's own chip, or the chip of
@@ -452,7 +445,9 @@ export async function holdReviewReads(
 /**
  * Every element the header draws that a reader reads or presses, by what it is: its test id, or
  * its tag with the name a reader hears; and every run of words drawn outside those, as
- * `text <its words>`. Words count as drawn outside them where an element holds a text of its own
+ * `text <its words>`. The name is the element's `aria-label`, else the words of the elements its
+ * `aria-labelledby` names, as the shared list's single pick is named (`Assignee of <key> alice`),
+ * else its own words. Words count as drawn outside them where an element holds a text of its own
  * and no part that holds no other part - a control, the title, a test id around words alone -
  * holds that element: the project, the key and a pill are text in a span, and a property added
  * that way is named too. A part that holds others, as the properties line does, names nothing
@@ -460,6 +455,20 @@ export async function holdReviewReads(
  */
 export function headerParts(page: Page): Promise<string[]> {
   return issueHeader(page).evaluate((header) => {
+    const wordsOf = (element: Element | null) =>
+      (element?.textContent ?? "").replace(/\s+/g, " ").trim();
+    const nameOf = (part: Element) => {
+      const labelledBy = part.getAttribute("aria-labelledby");
+      return (
+        part.getAttribute("aria-label") ??
+        (labelledBy === null
+          ? wordsOf(part)
+          : labelledBy
+              .split(/\s+/)
+              .map((id) => wordsOf(document.getElementById(id)))
+              .join(" "))
+      );
+    };
     const all = [...header.querySelectorAll("a, button, select, h1, textarea, [data-testid]")];
     const leaves = all.filter(
       (part) => !all.some((other) => other !== part && part.contains(other))
@@ -468,8 +477,7 @@ export function headerParts(page: Page): Promise<string[]> {
       .filter((part) => part.checkVisibility())
       .map(
         (part) =>
-          part.getAttribute("data-testid") ??
-          `${part.tagName.toLowerCase()} ${part.getAttribute("aria-label") ?? (part.textContent ?? "").replace(/\s+/g, " ").trim()}`
+          part.getAttribute("data-testid") ?? `${part.tagName.toLowerCase()} ${nameOf(part)}`
       );
     const texts = [...header.querySelectorAll("*")].filter(
       (element) =>
@@ -483,7 +491,7 @@ export function headerParts(page: Page): Promise<string[]> {
     // their own - a number in a sentence - are one run and not two.
     const words = texts
       .filter((element) => !texts.some((other) => other !== element && other.contains(element)))
-      .map((element) => `text ${(element.textContent ?? "").replace(/\s+/g, " ").trim()}`);
+      .map((element) => `text ${wordsOf(element)}`);
     return [...parts, ...words];
   });
 }
@@ -516,20 +524,28 @@ export function undersizedTargets(page: Page): Promise<string[]> {
   });
 }
 
-/** The controls the header holds to 24 px tall at every width: the status, the priority, the
- *  assignee, the count, Approve (`Approve v3` on a stale approval), Request changes, the labels'
- *  count and the control that copies the key, 24 by 24 px as row one's other controls are, each
- *  as `<name>: <height>` where it is drawn shorter. The two actions are the buttons whose words
- *  are an action's (`ACTION_WORDS`), the patterns the header itself finds them by. */
+/** The controls the header holds to 24 px tall at every width: the status, the priority's and
+ *  the assignee's triggers, the count, Approve (`Approve v3` on a stale approval), Request
+ *  changes, the labels' count and the control that copies the key, 24 by 24 px as row one's
+ *  other controls are, each as `<name>: <height>` where it is drawn shorter. The two actions are
+ *  the buttons whose words are an action's (`ACTION_WORDS`), the patterns the header itself
+ *  finds them by. A list's trigger is the button whose `aria-labelledby` names first the hidden
+ *  element that holds `Priority of <key>` or `Assignee of <key>` (`MultiSelect`). */
 export function shortControls(page: Page, key: string): Promise<string[]> {
   const actionWords = Object.values(ACTION_WORDS).map((pattern) => pattern.source);
   return issueHeader(page).evaluate(
     (header, { actionWords, key }) => {
       const actions = actionWords.map((source) => new RegExp(source));
+      const trigger = (name: string) =>
+        [...header.querySelectorAll("button[aria-labelledby]")].find(
+          (button) =>
+            document.getElementById(button.getAttribute("aria-labelledby")?.split(" ")[0] ?? "")
+              ?.textContent === name
+        ) ?? null;
       const named: [string, Element | null][] = [
         ["the status", header.querySelector('select[aria-label="Status"]')],
-        ["the priority", header.querySelector(`select[aria-label="Priority of ${key}"]`)],
-        ["the assignee", header.querySelector(`select[aria-label="Assignee of ${key}"]`)],
+        ["the priority", trigger(`Priority of ${key}`)],
+        ["the assignee", trigger(`Assignee of ${key}`)],
         ["the count", header.querySelector('button[data-testid="issue-whose-turn"]')],
         ["the labels' count", header.querySelector('[data-testid="issue-labels-left"]')],
         ["Copy issue key", header.querySelector('button[aria-label^="Copy issue key "]')],
@@ -661,8 +677,8 @@ function headerReading(page: Page): Promise<HeaderReading | null> {
 
 /**
  * The header's height limit at `width`: at 1440 px 3 lines and 130 px, and 4 lines and 130 px
- * where the issue's project gates two or three steps, since the header then draws one approval
- * entry for each (R3, decision 213); at 390 px, on the 20-label seed and the measured title,
+ * where the issue's project gates two steps, since the header then draws one approval entry for
+ * each (R3, decision 213); at 390 px, on the 20-label seed and the measured title,
  * 8 lines and 250 px while no approval request waits on the reader and 9 lines and 280 px while
  * one does. No other width has a limit.
  */
@@ -809,7 +825,7 @@ export interface LabelsAgainstTheCount {
 
 /** Reads `LabelsAgainstTheCount` off the header's properties line `line`, inside the page.
  *  Playwright sends the page a page function's own source and nothing it closes over, so this
- *  closes over nothing, and a page function builds it there from `LABELS_READING`. */
+ *  closes over nothing, and a page function takes it as a handle (`labelsReading`) and calls it. */
 function readLabelsAgainstTheCount(line: Element): LabelsAgainstTheCount {
   const box = line.querySelector('[data-testid="issue-header-labels"]');
   if (box === null) throw new Error("the header draws no labels' box");
@@ -838,11 +854,14 @@ function readLabelsAgainstTheCount(line: Element): LabelsAgainstTheCount {
   return { cut, left: Number(/\d+/.exec(count?.textContent ?? "")?.[0] ?? "0"), whole };
 }
 
-/** The source of `readLabelsAgainstTheCount`, which a page function turns back into the reading
- *  with `new Function`, as `labelsAgainstTheCount` does. A row whose one page function reads the
- *  line at many widths reads with it too, so the two read a chip the same way. Dispatch sends no
- *  Content-Security-Policy, so the page may build a function from a string. */
-export const LABELS_READING = String(readLabelsAgainstTheCount);
+/** `readLabelsAgainstTheCount` in `page`, as a handle a page function takes in its argument and
+ *  calls (`functionInPage`), as `labelsAgainstTheCount` does. A row whose one page function reads
+ *  the line at many widths takes the same handle, so the two read a chip the same way. */
+export function labelsReading(
+  page: Page
+): Promise<JSHandle<(line: Element) => LabelsAgainstTheCount>> {
+  return functionInPage(page, readLabelsAgainstTheCount);
+}
 
 /**
  * Reads `LabelsAgainstTheCount` on the header's properties line. With `narrowBy`, it reads the
@@ -851,19 +870,19 @@ export const LABELS_READING = String(readLabelsAgainstTheCount);
  * much under its width and the chips are then read. The line keeps the inline width; the row
  * takes it off.
  */
-export function labelsAgainstTheCount(
+export async function labelsAgainstTheCount(
   page: Page,
   narrowBy?: number
 ): Promise<LabelsAgainstTheCount> {
+  const read = await labelsReading(page);
   return propertiesLine(page).evaluate(
-    (line, { narrowBy, reading }) => {
+    (line, { narrowBy, read }) => {
       if (narrowBy !== undefined) {
         line.style.maxWidth = `${line.getBoundingClientRect().width - narrowBy}px`;
       }
-      const read = new Function(`return ${reading}`)() as (line: Element) => LabelsAgainstTheCount;
       return read(line);
     },
-    { narrowBy, reading: LABELS_READING }
+    { narrowBy, read }
   );
 }
 

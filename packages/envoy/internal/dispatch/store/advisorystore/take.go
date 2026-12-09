@@ -146,8 +146,8 @@ func LockDashboardAssets(mode Mode) Take {
 	return take(&DashboardAssets, mode, Transaction, "", DashboardAssetsName)
 }
 
-func LockDeployRepository(repo string) Take {
-	return take(&DeployRepository, Exclusive, Transaction, repo, repo)
+func LockDeployProgram(repo, program string) Take {
+	return take(&DeployRepository, Exclusive, Transaction, repo+":"+program, repo, program)
 }
 
 func LockDeliverySessionGroups() Take {
@@ -162,6 +162,14 @@ func DrainDeliveryChanges(ctx context.Context, q RowQuerier, limit int64) (int64
 	var moved int64
 	err := q.QueryRow(ctx, deliveryChangesDrainSQL, limit).Scan(&moved)
 	return moved, err
+}
+
+// DeliveryChangeLogCall is a call of delivery_change_log, which takes the change log's lock in
+// SQL, untimed, as DrainDeliveryChanges' call does, and logs one delivery change. Each argument is an SQL
+// expression for the function's parameter in that position. A statement embeds the call to log a change
+// as a write of the changed row would log it.
+func DeliveryChangeLogCall(kind, runKind, repo, ref, before, after string) string {
+	return "delivery_change_log(" + strings.Join([]string{kind, runKind, repo, ref, before, after}, ", ") + ")"
 }
 
 func LockLegionObservations() Take {
@@ -180,6 +188,14 @@ func LockProjectCopies(project string) Take {
 
 func LockDecisionStep(mode Mode) Take {
 	return take(&DecisionStep, mode, Session, "", DecisionStepKey)
+}
+
+func LockDecisionRestore(mode Mode) Take {
+	return take(&DecisionRestore, mode, Session, "", DecisionRestoreKey)
+}
+
+func LockLensKind(kind string) Take {
+	return take(&LensKind, Exclusive, Transaction, kind, kind)
 }
 
 func LockProjectArtifacts(project string) Take {
@@ -208,7 +224,11 @@ func TryBuildAnnounce() Take { return take(&BuildAnnounce, Tried, Transaction, "
 
 func LockRepoRename() Take { return take(&RepoRename, Exclusive, Transaction, "", RepoRenameNamespace) }
 
-func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
+func LockMigration() Take {
+	// The try also runs on unprepared migration connections. Keep it out of every statement
+	// cache, and retain this argument slice for an uncached unlock on a connection being closed.
+	return take(&Migration, Tried, Session, "", pgx.QueryExecModeExec, MigrationKey)
+}
 
 // LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head
 // write does before it reads the head's row.
@@ -286,16 +306,21 @@ func (t Take) Query(ctx context.Context, q Querier) (pgx.Rows, error) {
 // Unlock is the inverse of a session take. Run it before returning the connection to the pool.
 // If the unlock fails, close the connection instead and call ReportClosed after closing it.
 type Unlock struct {
-	row  *Row
-	key  string
-	args []any
+	row      *Row
+	key      string
+	args     []any
+	uncached []any
 }
 
 func (t Take) Unlock() Unlock {
 	if t.statement.Scope != Session || t.row.unlockSQL == "" {
 		panic("advisorystore: no session unlock for " + t.row.Name)
 	}
-	return Unlock{row: t.row, key: t.key, args: t.args}
+	u := Unlock{row: t.row, key: t.key, args: t.args}
+	if t.row == &Migration {
+		u.args, u.uncached = t.args[1:], t.args
+	}
+	return u
 }
 
 func (u Unlock) SQL() (string, []any) { return u.row.unlockSQL, u.args }
@@ -309,6 +334,16 @@ func (u Unlock) Try(ctx context.Context, q RowQuerier) (bool, error) {
 	ctx = context.WithValue(ctx, unlockKey{}, unlockResult{unlock: u, freed: &freed})
 	err := q.QueryRow(ctx, sql, args...).Scan(&freed)
 	return freed, err
+}
+
+// TryUncached releases a migration connection's key without preparing a statement on a
+// connection the runner closes next. Pooled unlocks keep their ordinary cached mode (Try).
+func (u Unlock) TryUncached(ctx context.Context, q RowQuerier) (bool, error) {
+	if u.row != &Migration {
+		panic("advisorystore: uncached unlock is only used for migration connections")
+	}
+	u.args = u.uncached
+	return u.Try(ctx, q)
 }
 
 type unlockKey struct{}

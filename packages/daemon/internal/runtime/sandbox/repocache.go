@@ -487,11 +487,12 @@ func (r *Runtime) cacheURL(name string) string {
 // it would replace while that pod still runs waits until the cache serves no stream
 // (cacheStreams), whichever of those replaces it: replacing it ends every tar it is sending, which
 // fails each fetch reading one and has the daemon make its issue pod again, so the replacement is
-// left to a later sweep while a tar is sent or queued. It then suspends s when it is not already,
-// waits the old pod out (awaitPodGone), and sets the pod template, on the runtime's image,
-// reservation, placement, bucket and account, and Running in one patch, as relaunch does. The
-// Sandbox and its volume are kept through every replacement: a drifted pod costs a new pod, not a
-// new clone. A Running Sandbox whose template reserves, binds and places as the configuration
+// left to a later sweep while a tar is sent or queued. It suspends s if needed, waits for the
+// controller to confirm suspension and checks that the pod is gone (awaitPodGone). It then sets
+// the pod template with the current image, reservation, placement, bucket and account, and sets
+// the Sandbox Running in the same patch, as relaunch does. The Sandbox and its volume are kept
+// through every replacement: a drifted pod costs a new pod, not a new clone. A Running Sandbox
+// whose template reserves, binds and places as the configuration
 // does, and whose pod is live on the right image under the right account or not made yet — the
 // controller makes one — is left alone, so the pod a replacement makes is accepted by the next
 // ensure.
@@ -513,11 +514,13 @@ func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo
 		}
 	}
 	if s.mode() != modeSuspended {
-		if err := r.suspend(ctx, s); err != nil {
+		suspended, err := r.suspend(ctx, s)
+		if err != nil {
 			return fmt.Errorf("suspend sandbox %s: %w", s.Name, err)
 		}
+		s = suspended
 	}
-	if _, err := r.awaitPodGone(ctx, s); err != nil {
+	if _, err := r.awaitPodGone(ctx, s, true); err != nil {
 		return fmt.Errorf("wait out sandbox %s's pod: %w", s.Name, err)
 	}
 	if _, err := r.patch(ctx, s,

@@ -14,8 +14,8 @@ name: PR Title
 # header says what a check run POSTed with `POST /repos/.../check-runs` does instead, and why
 # neither required check is posted any more. What keeps the triggers below out of this file is
 # therefore what each would cost, not the suite a pull request's head carries anyway:
-#   * no merge_group. `.github/workflows/ci.yaml#pr-title` job runs on the group, checks the queued pull request's
-#     text there (it finds the pull request the group's branch names with find-pr-payload.sh) and
+#   * no merge_group. `.github/workflows/ci.yaml#pr-title` job runs on the group, checks the text
+#     of every pull request the group lands there (find-pr-payload.sh finds them) and
 #     carries `pr-title` on the group's commit as its own check run. The queue needs that report:
 #     a required check that does not
 #     report on the merge group fails the group ("The merge will fail as the required status check

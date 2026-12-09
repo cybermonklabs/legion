@@ -11,10 +11,9 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/crafted"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -46,12 +45,12 @@ func appendStringEmbed(ctx context.Context, database *store.Store, artifactID st
 	})
 }
 
-// appendDeepChain persists, as the document's first block, the chain docstest.WriteDeepChain
+// appendDeepChain persists, as the document's first block, the chain crafted.WriteDeepChain
 // writes with its text textLevel levels below the document.
 func appendDeepChain(textLevel int) func(context.Context, *store.Store, string) error {
 	return func(ctx context.Context, database *store.Store, artifactID string) error {
 		return docs.AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
-			docstest.WriteDeepChain(transaction, fragment, textLevel, "deep")
+			crafted.WriteDeepChain(transaction, fragment, textLevel, "deep")
 			return nil
 		})
 	}
@@ -74,8 +73,8 @@ func storedBlockID(t *testing.T, database *store.Store, artifactID string) strin
 
 // outsideSchemaCorruptions are the stored trees docs.OutsideSchemaCorruptionsForTest lists and the
 // two past the depth bound pmdoc's own tests refuse: a tree one level past the bound, and a tree at
-// the bound whose text carries a mark past its nesting bound. Their chain is docstest's, which the
-// server's test hooks cannot link.
+// the bound whose text carries a mark past its nesting bound. Their chain is the one
+// crafted.WriteDeepChain writes.
 var outsideSchemaCorruptions = slices.Concat(docs.OutsideSchemaCorruptionsForTest, []docs.OutsideSchemaCorruptionForTest{
 	{Name: "a tree one level past the depth bound", Corrupt: appendDeepChain(pmdoc.MaxTreeDepth + 1),
 		Refusal: "a node 1001 levels deep; a document nests at most 1000 levels"},
@@ -139,15 +138,17 @@ func createAnchoredComment(t *testing.T, handler http.Handler, issueKey, artifac
 }
 
 // A stored tree outside the schema is the document's own state, so every route that starts from
-// it answers alike - the reads, the path of one of its blocks, an edit (what `dispatch doc-edit`
-// calls), a named version, and the comment routes that rewrite an anchored thread's margin record
-// (a reply, a resolve, a reopen and an edit of the comment) - with 409 DOC_SCHEMA and the one
-// message that names what is wrong and the repair, whatever each route wraps the failure in. The
-// margin record lives beside the document text, so a route that writes only the margin could be
-// tempted to skip reading the tree; for a tree only the renderer refuses, the render is the one
-// thing that finds the corruption, so the comment routes must still refuse it as /text does. The
-// block path of that tree is read off the tree, which renders nothing, so it answers the block's
-// path. The threads are anchored before the corruption, as a document that came to hold such a
+// it answers alike - the reads, the path of one of its blocks, a named version, the comment routes
+// that rewrite an anchored thread's margin record (a reply, a resolve, a reopen and an edit of the
+// comment) and an edit (what `dispatch doc-edit` calls) - with 409 DOC_SCHEMA and the one message
+// that names what is wrong and the repair, whatever each route wraps the failure in. The margin
+// record lives beside the document text, so a route that writes only the margin could be tempted
+// to skip reading the tree; for a tree only the renderer refuses, the render is the one thing that
+// finds the corruption, so the comment routes must still refuse it as /text does. The block path
+// of that tree is read off the tree, which renders nothing, so it answers the block's path, and an
+// edit, which gives every block of the tree it writes the id it lacks, writes the one id that
+// tree's typed block lacks and so repairs it: the edit is the last route asked, and /text then
+// reads. The threads are anchored before the corruption, as a document that came to hold such a
 // tree after its review began would have them. A text embed holding a string is text, so a
 // document holding one reads.
 func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
@@ -179,9 +180,6 @@ func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 				{"text", http.MethodGet, base + "/text", nil},
 				{"blocks", http.MethodGet, base + "/blocks", nil},
 				{"block path", http.MethodGet, base + "/blocks/" + blockID, nil},
-				{"edits", http.MethodPost, base + "/edits", map[string]any{
-					"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "More.\n"}},
-				}},
 				{"versions", http.MethodPost, base + "/versions", map[string]string{"summary": "checkpoint"}},
 				{"comment reply", http.MethodPost, "/api/v1/issues/" + issue.Key + "/comments", map[string]any{
 					"body": "a reply", "reply_to": open.ID,
@@ -189,12 +187,24 @@ func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 				{"comment resolve", http.MethodPost, "/api/v1/comments/" + open.ID + "/resolve", nil},
 				{"comment reopen", http.MethodPost, "/api/v1/comments/" + resolved.ID + "/reopen", nil},
 				{"comment edit", http.MethodPatch, "/api/v1/comments/" + open.ID, map[string]string{"body": "edited thread"}},
+				{"edits", http.MethodPost, base + "/edits", map[string]any{
+					"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "More.\n"}},
+				}},
 			} {
 				response := dispatchRequest(t, handler, route.method, route.path, route.body, "alice")
 				if route.name == "block path" && test.RenderOnly {
 					path := decodeBody[model.BlockPath](t, response)
 					if response.Code != http.StatusOK || path.ID != blockID || path.Type != "paragraph" || len(path.Path) != 1 || path.Path[0].ID != blockID || path.Path[0].Type != "paragraph" {
 						t.Fatalf("%s %s: status=%d body=%s, want 200 and the top-level paragraph %s", route.method, route.name, response.Code, response.Body.String(), blockID)
+					}
+					continue
+				}
+				if route.name == "edits" && test.RenderOnly {
+					if response.Code != http.StatusOK {
+						t.Fatalf("%s %s: status=%d body=%s, want 200: the edit writes the block id the typed block lacks", route.method, route.name, response.Code, response.Body.String())
+					}
+					if text := dispatchRequest(t, handler, http.MethodGet, base+"/text", nil, "alice"); text.Code != http.StatusOK {
+						t.Fatalf("GET text after the edit: status=%d body=%s, want 200", text.Code, text.Body.String())
 					}
 					continue
 				}

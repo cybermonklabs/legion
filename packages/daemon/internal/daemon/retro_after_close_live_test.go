@@ -45,7 +45,7 @@
 // row still queued (queuedRetroStarts). So the same file builds and runs on main beside this
 // branch's linger_end_test.go (endLinger) and its change of the Dispatch stand-in
 // (dispatch_board_test.go), which the script's negative control lays over main with it
-// (scripts/e2e/README.md, "retro-after-close.sh").
+// (scripts/e2e/docs/retro-after-close.md).
 //
 // Each step runs on its own and prints `== <step>`, then `ok <step>` or `FAIL <step> at
 // <assertion>`; a step that fails does not stop the next, and the test fails at the end if any
@@ -103,12 +103,12 @@ const (
 )
 
 // The clauses R2 says a retro task after a close holds, in the words the daemon's task gives them
-// (workflow's retroAfterCloseTask and findingsClause): the issue is closed, the retro moves it
+// (workflow's retroAfterCloseTask and findingsClause): the issue is closed (retroClosedClause,
+// retro_task_text_test.go, beside the words of the retro beside the merge), the retro moves it
 // nowhere and the retro skill's steps that move work back do not apply, a requirement the retro
 // finds unmet goes to the tree's root architect, and a requirement another open child of the same
 // parent carries is pending and goes to no one.
 const (
-	retroClosedClause  = "This issue is closed"
 	retroNowhereClause = "the retro moves it nowhere"
 	retroSkillClause   = "steps that move work back do not apply"
 	retroFindingClause = "goes to the tree's root architect"
@@ -453,8 +453,8 @@ func (r *retroLive) backlogThenClosed() {
 	r.completesRetro(c, agent, mark, 4)
 }
 
-// retro-had: a fourth child runs its plan through its retro, which completes; it then closes by its
-// merge, and no task follows that close.
+// retro-had: a fourth child runs its plan through its retro, which completes; it then merges and
+// closes on its checks, which hold none here, and no task follows that close.
 func (r *retroLive) retroHad() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Retro)
@@ -473,7 +473,7 @@ func (r *retroLive) retroHad() {
 	if got := len(r.retroRows(c)); got != rows {
 		r.fail("%s has %d retro rows after its merge, want the %d its own retro wrote", c, got, rows)
 	}
-	r.note("read back: %s's retro passed, it closed by its merge, and over %s no task, row or launch followed", c, liveSettle)
+	r.note("read back: %s's retro passed, it closed on its checks after its merge, and over %s no task, row or launch followed", c, liveSettle)
 }
 
 // never-started: a fifth child, held by a blocked_by link to an open issue, is closed by a person
@@ -564,8 +564,8 @@ func (r *retroLive) closedInRetro() {
 
 // merged-early: a seventh child's pull request merges before its merging phase. Its retro task,
 // while the issue is open, names the test root's architect as where a requirement it finds unmet
-// goes and says that one another open child carries is pending; the retro completes; the child closes
-// by its merge at merging, and no retro task follows that close.
+// goes and says that one another open child carries is pending; the retro completes; the child
+// reaches merging with its merge made, closes on its checks, and no retro task follows that close.
 func (r *retroLive) mergedEarly() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Accepting)
@@ -588,7 +588,7 @@ func (r *retroLive) mergedEarly() {
 	mark := r.markOf(c, claim.RoleImplementer)
 	time.Sleep(liveSettle)
 	r.requireNoRetro(c, mark, "its merge")
-	r.note("read back: the retro passed, %s closed by its merge, and over %s no retro task followed the close", c, liveSettle)
+	r.note("read back: the retro passed, %s closed on its checks after its merge, and over %s no retro task followed the close", c, liveSettle)
 }
 
 // sent-back-then-closed (step 17): another child runs to its retro, which moves the work back; a
@@ -1643,12 +1643,15 @@ func (r *retroLive) releaseBy(by *retroAgent, keys ...string) {
 }
 
 // todoChild is a person's move of a new child under parent to todo, which starts its first phase;
-// it answers the child's key once it is planning.
+// it answers the child's key once it is planning. The proof reads the retro of the line of the
+// release before the retro beside the merge, whose sign-off moves the child into its retro, so the
+// child's run is one of that release (keepTodaysLine).
 func (r *retroLive) todoChild(parent string) string {
 	r.t.Helper()
 	key := r.newKey()
 	r.person(key, "todo", parent, false)
 	r.startsPlanning(key)
+	keepTodaysLine(r.t, r.st, key)
 	return key
 }
 
@@ -1798,7 +1801,7 @@ func (r *retroLive) openPullRequest(key string) {
 // pullRequestOf is the number of key's pull request.
 func (r *retroLive) pullRequestOf(key string) int {
 	r.t.Helper()
-	for place, answer := range r.github.pullRequests() {
+	for place, answer := range r.github.pullRequests(false) {
 		var pull struct {
 			Number int `json:"number"`
 			Head   struct {
@@ -1937,11 +1940,6 @@ func (r *retroLive) retroTasksSince(issue string, role claim.Role, mark taskMark
 		}
 	}
 	return count
-}
-
-// retroTaskText says whether message is a retro's task, and, with closed, one after a close.
-func retroTaskText(message string, closed bool) bool {
-	return strings.Contains(message, "Phase: retro.") && (!closed || strings.Contains(message, retroClosedClause))
 }
 
 // retroTask waits for the retro task the daemon sends issue's implementer after its close, and
