@@ -276,6 +276,7 @@ go_test(
         "claims_to_refresh_test.go",
         "clean_session_stop_test.go",
         "clonecredential_test.go",
+        "close_notice_test.go",
         "close_scratch_dispatch_test.go",
         "commit_outcome_backfill_owner_test.go",
         "commit_outcome_news_owner_test.go",
