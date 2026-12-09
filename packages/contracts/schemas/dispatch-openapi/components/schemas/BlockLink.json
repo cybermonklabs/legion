@@ -1,0 +1,28 @@
+{
+  "properties": {
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "created_version": {
+      "type": "integer"
+    },
+    "from": {
+      "$ref": "#/components/schemas/GraphNodeRead"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "to": {
+      "$ref": "#/components/schemas/GraphNodeRead"
+    }
+  },
+  "required": [
+    "kind",
+    "from",
+    "to",
+    "created_at",
+    "created_version"
+  ],
+  "type": "object"
+}

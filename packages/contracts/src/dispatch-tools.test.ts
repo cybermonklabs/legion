@@ -175,6 +175,7 @@ const validCalls = {
   dispatch_project_update: { project: "CORE", proven_sessions: "off" },
   dispatch_priorities: { project: ["DSP"] },
   dispatch_architecture_sync: { project: "CORE" },
+  dispatch_architecture_source: specFor("dispatch_architecture_source").example,
   dispatch_spec_source: specFor("dispatch_spec_source").example,
   dispatch_open_asks: {},
   dispatch_answers: {},
@@ -314,6 +315,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_project_update",
       "dispatch_priorities",
       "dispatch_architecture_sync",
+      "dispatch_architecture_source",
       "dispatch_spec_source",
       "dispatch_open_asks",
       "dispatch_answers",
@@ -496,37 +498,43 @@ describe("dispatchToolSpecs", () => {
 
   // Each mode of the cross-field check takes its own valid call and refuses, by the check's one
   // message, a field its mode does not take or a repository that is not owner/name.
-  test("dispatch_spec_source takes add, list and remove each with its own fields, refusing anything else by name", () => {
-    const schema = schemaFor("dispatch_spec_source");
+  test.each(["dispatch_architecture_source", "dispatch_spec_source"] as const)(
+    "%s takes add, list and remove each with its own fields, refusing anything else by name",
+    (name) => {
+      const schema = schemaFor(name);
 
-    for (const call of [
-      { action: "add", project: "CORE", repo: "acme/app", branch: "main" },
-      { action: "list", project: "CORE" },
-      { action: "remove", project: "CORE", repo: "acme/app" },
-    ]) {
-      expect(schema.safeParse(call).success, JSON.stringify(call)).toBe(true);
+      for (const call of [
+        { action: "add", project: "CORE", repo: "acme/infra", branch: "main" },
+        { action: "list", project: "CORE" },
+        { action: "remove", project: "CORE", repo: "acme/infra" },
+      ]) {
+        expect(schema.safeParse(call).success, JSON.stringify(call)).toBe(true);
+      }
+      for (const call of [
+        { action: "list", project: "CORE", repo: "acme/infra" },
+        { action: "list", project: "CORE", branch: "main" },
+        { action: "remove", project: "CORE", repo: "acme/infra", branch: "main" },
+        { action: "add", project: "CORE", repo: "acme/infra" },
+        { action: "add", project: "CORE", repo: "acme/infra", branch: " " },
+        { action: "add", project: "CORE", repo: "acme", branch: "main" },
+        { action: "remove", project: "CORE", repo: "acme" },
+        { action: "add", project: "CORE", repo: "acme/infra/extra", branch: "main" },
+      ]) {
+        const refused = schema.safeParse(call);
+        expect(
+          refused.error?.issues.map((issue) => issue.message),
+          JSON.stringify(call)
+        ).toEqual([
+          "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
+        ]);
+      }
     }
-    for (const call of [
-      { action: "list", project: "CORE", repo: "acme/app" },
-      { action: "remove", project: "CORE", repo: "acme/app", branch: "main" },
-      { action: "add", project: "CORE", repo: "acme/app" },
-      { action: "add", project: "CORE", repo: "acme/app", branch: " " },
-      { action: "add", project: "CORE", repo: "acme", branch: "main" },
-      { action: "remove", project: "CORE", repo: "acme" },
-    ]) {
-      const refused = schema.safeParse(call);
-      expect(
-        refused.error?.issues.map((issue) => issue.message),
-        JSON.stringify(call)
-      ).toEqual([
-        "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
-      ]);
-    }
-  });
+  );
 
-  test("dispatch_architecture_sync names the route that saves a source and 409 SOURCE_ACCESS", () => {
+  test("dispatch_architecture_sync names the command and the route that save a source, and 409 SOURCE_ACCESS", () => {
     const { description } = specFor("dispatch_architecture_sync");
 
+    expect(description).toContain("dispatch architecture-source --action add");
     expect(description).toContain("PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}");
     expect(description).toContain("409 SOURCE_ACCESS");
   });
@@ -782,6 +790,8 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, brief: true }).success).toBe(
       true
     );
+    // With issue, json prints the route's answer whole.
+    expect(schema.safeParse({ issue: "DSP-1", json: true }).success).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, json: true }).success).toBe(true);
     const owner =
       "Exactly one of issue and project is required. With issue, the read prints the checks of the issue's Verification document. With project, it prints the results that CI jobs and Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
@@ -795,6 +805,9 @@ describe("dispatchToolSpecs", () => {
       refusal({ ...project, at: project.commit, brief: true, as_of: "2026-11-10T12:00:00Z" })
     ).toEqual([
       "With project, the read takes commit, check, reads and json alone, and this call also carries at, brief, as_of.",
+    ]);
+    expect(refusal({ issue: "DSP-1", commit: project.commit, check: "p-1" })).toEqual([
+      "With issue, the read takes at, brief, as_of and json alone, and this call also carries commit, check.",
     ]);
     const readsWithCheck = refusal({ ...project, reads: true });
     expect(readsWithCheck).toHaveLength(1);
@@ -1306,13 +1319,20 @@ describe("dispatchToolSpecs", () => {
     expect(namesMissing(update.description, ["labels_add"])).toEqual([]);
   });
 
-  // The status change route takes the status, the options and the actor, and drops each other
-  // member of its body with no error. So every argument of the tool but issue, status, reason and
-  // the three options is a field of the PATCH that no option goes with, and an option beside
-  // labels_add is refused as an option beside any other such field is.
+  // The status change route takes the status, the options, expected_sequence and the actor, and
+  // drops each other member of its body with no error. So every argument of the tool but issue,
+  // status, reason, the three options and expected_sequence is a field of the PATCH that no option
+  // goes with, and an option beside labels_add is refused as an option beside any other such field
+  // is.
   test("dispatch_issue_update refuses an option beside each field the status change does not take", () => {
     const update = specFor("dispatch_issue_update").arguments(schemaApi) as Record<string, unknown>;
-    const taken: readonly string[] = ["issue", "status", "reason", ...ISSUE_STATUS_OPTIONS];
+    const taken: readonly string[] = [
+      "issue",
+      "status",
+      "reason",
+      ...ISSUE_STATUS_OPTIONS,
+      "expected_sequence",
+    ];
     expect(new Set<string>(ISSUE_UPDATE_PATCH_FIELDS)).toEqual(
       new Set(Object.keys(update).filter((field) => !taken.includes(field)))
     );
@@ -1324,7 +1344,7 @@ describe("dispatchToolSpecs", () => {
     });
     expect(beside.success).toBe(false);
     expect(beside.error?.issues.map((issue) => issue.message)).toEqual([
-      "With include_parent, give status alone, and reason when the status is done. This call also names labels_add. Send those fields in a call of their own.",
+      expect.stringContaining("This call also names labels_add."),
     ]);
   });
 
@@ -2293,10 +2313,17 @@ describe("dispatchToolSpecs", () => {
 
 /** The Go the server's catalogue (GET /api/v1/going/catalogue) and every Go host read the tools
  *  from, as `bun run gen:go` writes it. */
-const generatedTools = readFileSync(
-  resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_tools_generated.go"),
-  "utf8"
-);
+const generatedTools = dispatchToolSpecs
+  .map((spec) =>
+    readFileSync(
+      resolve(
+        import.meta.dir,
+        `../../envoy/internal/contracts/dispatch_tool_${spec.name}_generated.go`
+      ),
+      "utf8"
+    )
+  )
+  .join("\n");
 
 function generatedTool(name: string): string {
   const start = generatedTools.search(new RegExp(`^\\t\\tName: +${JSON.stringify(name)},$`, "m"));

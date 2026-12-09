@@ -1,0 +1,42 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "dispatchwire",
+    srcs = ["keys.go"],
+    importpath = "github.com/sjawhar/envoy/dispatchwire",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "dispatchwire_test",
+    srcs = [
+        "deps_test.go",
+        "keys_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    # deps_test.go runs the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        ":dispatchwire",
+        "//packages/envoy/testcheckout",
+    ],
+)
+
+# The shared key cases, which every reader of a key is held to: the Go tests of contracts, api,
+# delivery, specform, store, text and the load test, and the load test's cluster harness.
+# keep
+exports_files(
+    ["testdata/cases/keys.json"],
+    visibility = [
+        "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/delivery:__pkg__",
+        "//packages/envoy/internal/dispatch/specform:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+        "//packages/envoy/internal/dispatch/text:__pkg__",
+        "//packages/envoy/loadtest:__pkg__",
+    ],
+)

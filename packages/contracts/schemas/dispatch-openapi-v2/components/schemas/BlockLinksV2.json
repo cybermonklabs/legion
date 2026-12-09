@@ -1,0 +1,38 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "from": {
+      "$ref": "#/components/schemas/GraphNodeRead"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/BlockLink"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "to": {
+      "$ref": "#/components/schemas/GraphNodeRead"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "from",
+    "to",
+    "items",
+    "total",
+    "limit",
+    "offset"
+  ],
+  "type": "object"
+}

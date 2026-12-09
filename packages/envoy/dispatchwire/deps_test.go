@@ -4,6 +4,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // dispatchwire imports the standard library alone, so every package of the module, a client as
@@ -13,7 +15,9 @@ import (
 func TestDispatchwireImportsOnlyTheStandardLibrary(t *testing.T) {
 	t.Parallel()
 	const self = "github.com/sjawhar/envoy/dispatchwire"
-	out, err := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}} {{.Standard}}", ".").Output()
+	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}} {{.Standard}}", ".")
+	list.Dir = testcheckout.Dir(t)
+	out, err := list.Output()
 	if err != nil {
 		t.Fatalf("go list -deps: %v", err)
 	}

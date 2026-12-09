@@ -416,6 +416,8 @@ var DispatchEventTypes = []string{
 	"ask.handed_back",
 	"ask.opened",
 	"ask.resolved",
+	"ask.rewrite_failed",
+	"ask.rewriting",
 	"block.invalid",
 	"block.repaired",
 	"child.added",
@@ -1009,13 +1011,21 @@ func GhostWisprSubject(sessionId string, kind string) string {
 // frame travels over core NATS and the bus retains none of it.
 const AgentStreamSubjectPrefix = "agentstream."
 
+const (
+	AgentStreamProtocol           = 1
+	AgentStreamHistoryCursorBytes = 256
+	AgentStreamHistoryMessages    = 200
+	AgentStreamHistoryBytes       = 524288
+)
+
 // The live stream's stop timeout and limits, shared with the session and the viewer.
 // Turn IDs and reasons are counted as Unicode code points.
 const (
-	AgentStreamInterruptAnswerMS = 5000
-	AgentStreamTurnIDChars       = 200
-	AgentStreamStopReasonChars   = 200
-	AgentStreamWithdrawnMessages = 100
+	AgentStreamInterruptAnswerMS     = 5000
+	AgentStreamInterruptLateAnswerMS = 60000
+	AgentStreamTurnIDChars           = 200
+	AgentStreamStopReasonChars       = 200
+	AgentStreamWithdrawnMessages     = 100
 )
 
 func AgentStreamFramesSubject(sessionID string) string {

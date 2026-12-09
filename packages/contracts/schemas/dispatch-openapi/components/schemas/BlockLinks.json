@@ -1,0 +1,25 @@
+{
+  "properties": {
+    "from": {
+      "$ref": "#/components/schemas/GraphNodeRead"
+    },
+    "links": {
+      "items": {
+        "$ref": "#/components/schemas/BlockLink"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "to": {
+      "$ref": "#/components/schemas/GraphNodeRead"
+    }
+  },
+  "required": [
+    "from",
+    "to",
+    "links"
+  ],
+  "type": "object"
+}

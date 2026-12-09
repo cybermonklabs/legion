@@ -83,7 +83,7 @@ func TestQuestionBlocksAndSearchSnippetsReadTheFenceCases(t *testing.T) {
 			}
 			parsed := false
 			Walk(tree, func(node *Node) bool {
-				parsed = parsed || node.Type == "ask" && node.Attrs[BlockIDAttr] == "q1"
+				parsed = parsed || node.Type == "ask" && node.ID() == "q1"
 				return true
 			})
 			scanned := slices.Contains(QuestionBlocks(c.Text), QuestionBlock{ID: "q1"})

@@ -21,7 +21,7 @@ var kindUnsupportedDirective = ast.NewNodeKind("UnsupportedDirective")
 type typedDirective struct {
 	ast.BaseBlock
 	Name   string
-	Attrs  Attrs
+	Attrs  BlockValues
 	Closed bool
 	// closer is where the line of the fence that closed the typed block starts, once Closed.
 	closer int
@@ -172,7 +172,7 @@ func closingColons(n *Node, column int) int {
 			}
 		case "blockquote", "footnote_definition":
 		case "bullet_list", "ordered_list":
-			start := int(num(node.Attrs["order"], 1))
+			start := IntOr(attrsOf[OrderedListAttrs](node.Attrs.Core).Order, 1)
 			for index, item := range node.Children {
 				marker := 2
 				if node.Type == "ordered_list" {
@@ -223,7 +223,8 @@ func colonLine(line string) int {
 	return len(line)
 }
 
-func colonRun(line []byte) int {
+// colonRun is how many colons open line.
+func colonRun[Line string | []byte](line Line) int {
 	count := 0
 	for count < len(line) && line[count] == ':' {
 		count++
@@ -289,7 +290,7 @@ func (p *unsupportedDirectiveParser) CanAcceptIndentedLine() bool {
 // the parser passes it (typedDirectiveParser.Open), and this is the one reader of the grammar:
 // a caller outside the document parser - QuestionBlocks, which scans a stored version's
 // lines for its question blocks - reads a line with it rather than with a grammar of its own.
-func ParseTypedDirectiveOpen(line string) (string, Attrs, bool) {
+func ParseTypedDirectiveOpen(line string) (string, BlockValues, bool) {
 	return parseTypedDirectiveOpenAt(line, nil)
 }
 
@@ -302,8 +303,8 @@ func ParseTypedDirectiveOpen(line string) (string, Attrs, bool) {
 // the line itself (AnswerAttributeSpans). Each range is written where it is read, so a line this
 // refuses leaves the ranges it read before the refusal: its one caller with a map hands a map of
 // its own to each opener and reads none of a refused line's (blockScan.openDirective).
-func parseTypedDirectiveOpenAt(line string, spans map[string][2]int) (string, Attrs, bool) {
-	colons := colonRun([]byte(line))
+func parseTypedDirectiveOpenAt(line string, spans map[string][2]int) (string, BlockValues, bool) {
+	colons := colonRun(line)
 	if colons < 3 {
 		return "", nil, false
 	}
@@ -334,12 +335,12 @@ var storedOpeningKey = parser.NewContextKey()
 // stored version's own bytes (storedOpeningKey) reads it. Every other line reads as
 // ParseTypedDirectiveOpen reads it, so a bare name the schema does not declare is the malformed
 // directive it is everywhere.
-func parseStoredDirectiveOpen(line string) (string, Attrs, bool) {
+func parseStoredDirectiveOpen(line string) (string, BlockValues, bool) {
 	if name, attrs, ok := ParseTypedDirectiveOpen(line); ok {
 		return name, attrs, true
 	}
 	if name, bare := storedBareOpener(line); bare {
-		return name, Attrs{}, true
+		return name, BlockValues{}, true
 	}
 	return "", nil, false
 }
@@ -349,7 +350,7 @@ func parseStoredDirectiveOpen(line string) (string, Attrs, bool) {
 // (`:::requirement`). The schema declares directive names alone (validateBlockSchema), so a name
 // it declares holds no space or other character a name cannot.
 func storedBareOpener(line string) (string, bool) {
-	colons := colonRun([]byte(line))
+	colons := colonRun(line)
 	name := strings.TrimRight(line[colons:], " \t")
 	return name, colons >= 3 && IsTypedBlock(name)
 }
@@ -358,8 +359,8 @@ func storedBareOpener(line string) (string, bool) {
 // records the byte range of each value it reads in spans, where the caller holds one
 // (parseTypedDirectiveOpenAt). The ranges are into value, moved by at, which is where value
 // stands in the line the caller reads ranges of.
-func parseDirectiveAttributes(value string, spans map[string][2]int, at int) (Attrs, error) {
-	attrs := Attrs{}
+func parseDirectiveAttributes(value string, spans map[string][2]int, at int) (BlockValues, error) {
+	attrs := BlockValues{}
 	for offset := 0; offset < len(value); {
 		for offset < len(value) && unicode.IsSpace(rune(value[offset])) {
 			offset++
