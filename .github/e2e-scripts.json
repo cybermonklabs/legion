@@ -308,6 +308,17 @@
       "jj": true
     },
     {
+      "script": "plan-guidance.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "PLAN_GUIDANCE_EVIDENCE_DIR",
+      "timeout_minutes": 40,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/plan-guidance.sh; CI's pgvector service is the server it needs, its role creates Dispatch's database there, it builds and starts Dispatch, the daemon and the legion binary itself, twice, the control's run first, and it reaches no outside service",
+      "jj": true
+    },
+    {
       "script": "register-gate-basis-across-projects.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -477,6 +488,10 @@
       "needs": "a devbox, from the operator's own session, or a Legion issue pod: tmux, docker (or, with none, legion-testpg, psql and go run's nats-server), Claude Code on PATH (or, with none, npm and the /opt/legion/claude-code pin it installs), Oh My Pi on a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file; in a pod key-file, the gateway's key file and LEGION_E2E_MODEL_BASE_URL the in-cluster model gateway), agent-secrets, and the smoke repository, written as the proof human: the operator's own session's gh, or, in a Legion issue pod, LEGION_E2E_PROOF_HUMAN_SECRET, a broker proxy profile of the proof human's App that the driver's gh alone runs through; with LEGION_E2E_REVIEW_APP_KEY_COMMAND the roles take the key route, two Apps, and without it, as in a pod, the proxy route, both roles the implement App through the secrets broker's airlock proxy (GITHUB_WRITE and GITHUB_READ narrowed to the smoke repository); in a Legion role's process the run first drops the role's own session store, agent directory, App tokens, Envoy and Dispatch from its environment"
     },
     {
+      "script": "claude-bridge-stop.sh",
+      "needs": "a Linux host with go, bun and bunx, the local Git object store with the commit named by --base, writable TMPDIR, and a real model key file (CLAUDE_BRIDGE_STOP_MODEL_KEY_FILE, default /var/run/model-gateway-key/key); optionally ANTHROPIC_BASE_URL for a model gateway. It runs the worker image's pinned Claude Code, two builds of the bridge and no database"
+    },
+    {
       "script": "clean-session-stop-tmux.sh",
       "needs": "a Legion pod: tmux, its own model route for both harnesses (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL_KEY_FILE, LEGION_E2E_MODEL_ID and LEGION_E2E_CLAUDE_MODEL), the worker image's Oh My Pi and Claude Code pin, and a loopback PostgreSQL (CLEAN_SESSION_STOP_PG_DSN); it starts its own NATS, listener and legion daemon"
     },
@@ -506,7 +521,7 @@
     },
     {
       "script": "dispatch-live-stop.sh",
-      "needs": "a full checkout containing the production dashboard commit (LIVE_STOP_OLD_WEB_COMMIT) and pull request base, a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), the pinned Oh My Pi and a Chromium Playwright can drive. It installs a pinned released pi-envoy for the older-client proof and needs no provider key"
+      "needs": "a full checkout containing the production dashboard commit (LIVE_STOP_OLD_WEB_COMMIT) and comparison bases, a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), the pinned Oh My Pi and Chromium. Default checks use a local stand-in model. Explicit claude-* checks also require the pinned real Claude Code through bunx, a real model gateway and mounted key file, and private tmux 3.5a for interactive cases. Compatibility checks require pre-change commit 5b588242a2ecb93bbdec78643e035dfe5dfa0dc0. The launcher selects the newest stable remote claude-envoy-vX.Y.Z tag during setup and uses its published sjawhar-claude-envoy-X.Y.Z.tgz package without an install or rebuild. It records the tag, source commit, download URL and archive SHA-256, and requires the package manifest name and version to match. The tmux proof runs three positive note cases and three separate note-only mutation controls, with five-minute delivery captures."
     },
     {
       "script": "dispatch-session-settings.sh",
@@ -514,7 +529,7 @@
     },
     {
       "script": "envoy-session-delivery.sh",
-      "needs": "an issue pod and a model provider, so it is run by hand and never in CI: a loopback Postgres with pgvector (LEGION_TEST_PG_DSN), the model gateway key file (/var/run/model-gateway-key/key, or SESSION_DELIVERY_MODEL_KEY_FILE), go, bun and the checkout's node_modules, jq, curl, socat 1.8.0 or later, setsid, psql, git, tar, pgrep, mkfifo and python3"
+      "needs": "an issue pod and a model provider, so it is run by hand and never in CI: a loopback Postgres with pgvector (LEGION_TEST_PG_DSN), the model gateway key file (/var/run/model-gateway-key/key, or SESSION_DELIVERY_MODEL_KEY_FILE), go (only to build a Go part that no prebuilt input names), bun and the checkout's node_modules, jq, curl, socat 1.8.0 or later, setsid, psql, git, tar, mkfifo and python3"
     },
     {
       "script": "envoy-session-states.sh",
@@ -526,7 +541,7 @@
     },
     {
       "script": "leak-guard-image-job.sh",
-      "needs": "a pod whose projected Kubernetes credential may create a Job (kubectl -n <namespace> auth can-i create jobs answers yes), the worker image digest to prove (--image, from the Worker Image run's Record digest step) and the deployment's compute class (--node-selector), with main's image of the base the change merges onto, by digest, as the negative control (--control): the image of the newest commit at or below the base that has one, where no commit after it changes a file of the worker_image filter (.github/ci-gates/worker-image.py), whose digest that commit's Release Packages run logs in its worker_image / build job; it starts one Job of that image and nothing of its own"
+      "needs": "a pod whose projected Kubernetes credential may create a Job (kubectl -n <namespace> auth can-i create jobs answers yes), the worker image digest to prove (--image, from the Worker Image run's Record digest step) and the deployment's compute class (--node-selector), with main's image of the base the change merges onto, by digest, as the negative control (--control): the image of the newest commit at or below the base that has one, where no commit after it changes a file the worker image's build reads (its Bazel target's data), whose digest that commit's Release Packages run logs in its worker_image / build job; it starts one Job of that image and nothing of its own"
     },
     {
       "script": "leak-guard-image-probe.sh",
@@ -551,6 +566,10 @@
     {
       "script": "repository-cache-burst-probe.sh",
       "needs": "the worker image and the Job repository-cache-burst-job.sh creates: it is that measurement's probe, not a proof of its own, and the harness writes it and the double's sources into the Job's command because a Job holds no checkout to read them from; it runs the image's own cache and provision against that double in three containers of one pod and judges nothing a runner could give it, bar its self-test, which runs on any Linux host with bash 4 or later, GNU coreutils, jq and awk"
+    },
+    {
+      "script": "role-holders-real-sessions.sh",
+      "needs": "a host with the memory for 59 Oh My Pi processes at once (mode \"\" starts that many real panes): the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL with pgvector whose role creates Dispatch's database (LEGION_TEST_PG_DSN), go, git, jj, awk, tar, python3 and bun with this repository's node_modules; it installs the nats-server it needs with go install and builds Dispatch itself, and each pane's model is an HTTP stand-in of the driver's own, so it needs no model route, no tmux and no container"
     },
     {
       "script": "multi-repo-acceptance.sh",

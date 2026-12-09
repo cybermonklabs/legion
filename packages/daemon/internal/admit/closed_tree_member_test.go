@@ -165,6 +165,7 @@ func seedClosedTreeAndItsTaker(t *testing.T, pool *pgxpool.Pool) string {
 // hand-over made a root of its own stays one, and a member holding an admission slot is work the
 // daemon started. Each refuses the whole wave it stands in, which writes nothing at all.
 func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
+	t.Parallel()
 	t.Run("the release takes the members the architect named", func(t *testing.T) {
 		const plain, blocked, deep, blocker = "LEGION-501", "LEGION-502", "LEGION-503", "LEGION-900"
 		pool := migratedPool(t)

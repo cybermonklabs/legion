@@ -13,8 +13,8 @@ import (
 // searchTextVersionsVersion creates the keyword table and its fill's cursor row's table.
 const searchTextVersionsVersion = 20261120021308
 
-// searchTextVersionsSpecVersion creates the table of the issue versions' spec vector marks,
-// server_processes.keyword_spec_vectors and search_text_versions_fill.token.
+// searchTextVersionsSpecVersion creates the issue versions' spec vector marks and keyword process
+// registration tables, and adds search_text_versions_fill.token.
 const searchTextVersionsSpecVersion = 20261202072449
 
 // textVersionsTestLayout is the layout a cut is written in, to the microsecond in UTC, spelled
@@ -26,19 +26,19 @@ func textVersionsLiteral(cut time.Time) string {
 	return "'" + cut.UTC().Format(textVersionsTestLayout) + "'::timestamptz"
 }
 
-// A foreign key locks the table it names, and every table a keyword version names holds rows, so
-// none of the three tables carries one.
+// A foreign key locks the table it names: every table a keyword version names holds rows, and
+// every page reads server_processes, so none of the three keyword tables nor the keyword
+// registration table carries one.
 func TestTheKeywordTableHasNoForeignKey(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
 	rows, err := store.Pool.Query(ctx, `
 		select conrelid::regclass::text || ' ' || conname from pg_constraint
 		 where contype = 'f'
 		   and conrelid in ('public.search_text_versions'::regclass, 'public.search_text_versions_fill'::regclass,
-		                    'public.search_text_versions_spec'::regclass)`)
+		                    'public.search_text_versions_spec'::regclass,
+		                    'public.server_process_keyword_spec_vectors'::regclass)`)
 	if err != nil {
 		t.Fatalf("read the keyword tables' foreign keys: %v", err)
 	}
@@ -146,12 +146,10 @@ func TestNoMigrationWritesAKeywordVersion(t *testing.T) {
 
 // The relation's columns, their types and their order are what its readers build on.
 func TestTheKeywordRelationAnswersTheContractColumns(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	rows, err := store.Pool.Query(ctx, `select * from `+TextVersions{Cut: time.Now()}.SQL()+` v limit 0`)
+	rows, err := store.Pool.Query(ctx, `select * from `+TextVersions{Cut: time.Date(2026, 11, 19, 21, 0, 0, 0, time.UTC)}.SQL()+` v limit 0`)
 	if err != nil {
 		t.Fatalf("select from the relation: %v", err)
 	}
@@ -204,7 +202,7 @@ func TestTheKeywordRelationAnswersTheContractColumns(t *testing.T) {
 func TestTheKeywordRelationGivesOneVersionPerItemAtEachTime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := migratedEmptyStore(t)
+	store := openMigratedTestStore(t, latestVersion)
 	base := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 	// Starts fall on odd microseconds, so a cut written to the second, or rounded, would read
 	// the microsecond before a start as the start itself.
@@ -294,7 +292,7 @@ func TestTheKeywordRelationGivesOneVersionPerItemAtEachTime(t *testing.T) {
 func TestTheKeywordRelationAnswersEachDeletedPostsDeletedAt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := migratedEmptyStore(t)
+	store := openMigratedTestStore(t, latestVersion)
 	seedCoreWithADefaultAssignee(t, store)
 	deletedAt := time.Date(2026, 11, 1, 10, 30, 0, 123457000, time.UTC)
 	var deletedComment, standingComment, deletedMessage, standingMessage, ask string
@@ -400,7 +398,7 @@ func TestTheKeywordRelationAnswersEachDeletedPostsDeletedAt(t *testing.T) {
 func TestTheKeywordRelationUsesItsIndexes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := migratedEmptyStore(t)
+	store := openMigratedTestStore(t, latestVersion)
 	if _, err := store.Pool.Exec(ctx, `
 		with items as (
 		  select k.kind, n.item,
@@ -456,8 +454,8 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}
 
-	store := migratedEmptyStore(t)
-	reach := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+	store := openMigratedTestStore(t, latestVersion)
+	reach := databaseNow(t, store.Pool).UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	past := reach.Add(time.Microsecond)
 
 	// No cursor row: the fill has reached no time.
@@ -536,7 +534,8 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 		t.Fatalf("TextVersionsAt one microsecond past the stored reach, with nothing left unwritten: %v", err)
 	}
 	computed, reached, err := store.TextVersionsReach(ctx)
-	if err != nil || !reached || !computed.After(past) || !computed.Before(time.Now()) {
+	now := databaseNow(t, store.Pool)
+	if err != nil || !reached || !computed.After(past) || !computed.Before(now) {
 		t.Fatalf("TextVersionsReach with nothing left unwritten = %s, reached %v, %v; want a time after %s and before now",
 			computed, reached, err, past)
 	}
@@ -554,7 +553,7 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 func TestAVersionRowAnswersItsWholeVector(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := migratedEmptyStore(t)
+	store := openMigratedTestStore(t, latestVersion)
 	seedCoreWithADefaultAssignee(t, store)
 	// Four issues, each with its spec, whose title shares words with the spec: a narrowed row
 	// keeps the title's positions of them alone.
