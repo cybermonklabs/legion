@@ -166,7 +166,10 @@
 #      it runs, which GitHub prints in the log where the reading takes it for a record.
 #      .github/scripts/api_caller_steps.py reuses rule 6's shell reachability. Each refusal names
 #      the workflow file, job, step and line; .github/ci-notes/api-record.md describes the routes.
-#      A tree with no .github/api-callers.yaml (a fixture of another rule) is held to none of it.
+#      A tree with neither .github/actions/api-record/action.yml nor the census is outside rule 20;
+#      a tree with that action and no census is refused, naming .github/api-callers.yaml.
+#      A mise caller's forward_routes must equal .github/actions/api-record/forward-routes.json
+#      and contain only GET/HEAD reads. Native tool-fallback jobs name a fixed loopback listener.
 #
 # A file that is not valid YAML is still measured for its bytes, and cannot be read for the other
 # faults; rules 12 to 19 pass over a tree that holds one.

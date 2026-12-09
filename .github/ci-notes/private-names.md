@@ -23,8 +23,8 @@ run the check public-only (PRIVATE_NAME_PUBLIC_ONLY=yes): the rules the script s
 event, with no list.
 
 This workflow is where the list meets a pull request. GitHub takes its file, and every file it
-runs, from main: the trigger is `pull_request_target`, and both scripts come from main's commit.
-The pull request's head is checked out beside them and read as data alone.
+runs, from main: the trigger is `pull_request_target`, and both scripts and the API recorder
+come from main's commit. The pull request's head is checked out beside them and read as data alone.
 
 ## Why pull_request_target, and these types
 
@@ -141,3 +141,14 @@ main's runs read the Environment copies.
 5. Run trusted/'s check-pr-text.sh over the pull request's text, which it reads through GitHub's API and a bare clone of its own, and runs trusted/'s check-private-names.sh over.
 
 No step runs a file of candidate/ or installs a dependency.
+
+## The recorder step, main's copy
+
+The second step loads `./trusted/.github/actions/api-record` immediately after main's checkout.
+It never loads candidate/'s recorder or gives candidate code the private term list.
+Rule 20 of `.github/scripts/check-workflow-files.sh` holds the recorder to that checkout path and order.
+The recorder inputs are the matrix, defining workflow path and job token; the private terms remain in the two checking steps' environments.
+
+`pull_request_target` runs main's workflow, so the pull request that adds this step cannot prove it on its own events.
+The first pull-request runs after the measurement merge prove the trusted recorder from their job logs.
+The later API-free bootstrap must use that same trusted source.

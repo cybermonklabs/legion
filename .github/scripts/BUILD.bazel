@@ -279,6 +279,7 @@ harness_test(
         "check-image-trigger-paths.sh",
         "test-lib.sh",
         "workflow_paths.py",
+        "//.github/actions/api-record:all_files",
         "//bazel:bazel_patterns.py",
     ],
 )
@@ -366,14 +367,16 @@ harness_test(
     ],
 )
 
-# Job test: the tool fallback rig.
+# Job test: the tool fallback rig, the proxy's host:port boundary and the recorded forwarder.
 harness_test(
     name = "ci_tools_proof_test",
     src = "ci-tools-proof.test.sh",
     data = [
+        "ci-fault-proxy.py",
         "ci-tools.sh",
         "ci-tools-proof.sh",
         "test-lib.sh",
+        "//.github/actions/api-record:all_files",
     ],
 )
 
@@ -454,6 +457,7 @@ harness_test(
         "merge-group-entries.sh",
         "pr-title-check.sh",
         "test-lib.sh",
+        "//.github/actions/api-record:all_files",
     ],
 )
 
@@ -600,7 +604,12 @@ harness_test(
         "shell_commands.py",
         "test-lib.sh",
         "workflow_conditions.py",
+        "//:.github/workflows/ci-image-build.yaml",
         "//:.github/workflows/image-candidate.yaml",
+        "//:.github/workflows/release-envoy-infra.yaml",
+        "//:.github/workflows/release-envoy-listener.yaml",
+        "//:.github/workflows/release.yaml",
+        "//:.github/workflows/worker-image.yaml",
     ],
 )
 
@@ -727,6 +736,7 @@ harness_test(
         "gh-read.sh",
         "merge-group-entries.sh",
         "test-lib.sh",
+        "//.github/actions/api-record:all_files",
     ],
 )
 
@@ -743,6 +753,7 @@ harness_test(
         "merge-group-entries.sh",
         "priority-conflicts.sh",
         "test-lib.sh",
+        "//.github/actions/api-record:all_files",
     ],
 )
 

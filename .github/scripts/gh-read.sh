@@ -125,7 +125,7 @@ GH_WAIT_MARGIN=30
 _GH_READ_SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
 
 gh_read_curl() {
-  local header=${1:-} arg record=${RUNNER_TEMP:-}/api-record
+  local header=${1:-} arg record=${RUNNER_TEMP:-}/api-record url host
   local -a auth=()
   [ "$#" -ge 3 ] && [ "$2" = -- ] || {
     printf '%s\n' 'gh_read_curl: expected <header file> -- <curl arguments> <URL>' >&2
@@ -140,12 +140,27 @@ gh_read_curl() {
         ;;
     esac
   done
-  if [ -n "${RUNNER_TEMP:-}" ] && [ -f "$record/ready" ]; then
+  if [ -n "${RUNNER_TEMP:-}" ] && [ -f "$record/ready" ] &&
+    [ -x "$record/node" ] && [ -f "$record/cli.cjs" ]; then
     "$record/node" "$record/cli.cjs" forward --curl --header-file "$header" -- "$@"
-  else
-    [ -z "$header" ] || auth=(-H "@$header")
-    curl "${auth[@]}" "$@"
+    return $?
   fi
+  if [ "${API_ALLOCATION+x}" = x ]; then
+    # The last argument is the URL, as in cli.cjs forward --curl. Only HTTP(S)
+    # requests to the two covered API hosts require a ready recorder.
+    url=${!#}
+    host=${url#*://}
+    host=${host%%[/?#]*}
+    host=${host##*@}
+    host=${host%%:*}
+    if [[ ( ${url,,} == http://* || ${url,,} == https://* ) &&
+          ( ${host,,} == api.github.com || ${host,,} == uploads.github.com ) ]]; then
+      printf '%s\n' 'gh_read_curl: API_ALLOCATION requires a ready API recorder; refusing the request' >&2
+      return 1
+    fi
+  fi
+  [ -z "$header" ] || auth=(-H "@$header")
+  curl "${auth[@]}" "$@"
 }
 
 # Every status is taken with `|| status=$?` and every test sits in an `if`, so a caller under
@@ -306,6 +321,9 @@ _gh_read_gh() {
   if [ -n "${RUNNER_TEMP:-}" ] && [ -x "$RUNNER_TEMP/api-record/bin/gh" ]; then
     export API_RECORD_REAL_GH="$GH_READ_GH"
     gh=$RUNNER_TEMP/api-record/bin/gh
+  elif [ "${API_ALLOCATION+x}" = x ] && { [ -z "${GH_HOST:-}" ] || [ "${GH_HOST,,}" = github.com ]; }; then
+    printf '%s\n' 'gh_read: API_ALLOCATION requires the recorder gh shim; refusing an unrecorded GitHub command' >&2
+    return 1
   fi
   budgets=$(_gh_read_budgets "$@")
   if [ "${1:-}" = api ]; then
@@ -487,6 +505,9 @@ _gh_read_reset() {
     local real=${GH_READ_GH:-}
     [ -n "$real" ] || real=$(type -P gh) || return 1
     gh_command=(env API_RECORD_REAL_GH="$real" "$RUNNER_TEMP/api-record/bin/gh")
+  elif [ "${API_ALLOCATION+x}" = x ] && { [ -z "${GH_HOST:-}" ] || [ "${GH_HOST,,}" = github.com ]; }; then
+    printf '%s\n' 'gh_read: API_ALLOCATION requires the recorder gh shim; refusing the rate_limit request' >&2
+    return 1
   fi
   [ "$#" -gt 0 ] || set -- core graphql
   for budget in "$@"; do

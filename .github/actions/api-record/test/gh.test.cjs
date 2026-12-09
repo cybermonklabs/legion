@@ -234,8 +234,8 @@ test('the upstream connect timeout covers a TLS handshake and the test upstream 
   assert.equal(requests(x, 'response')[0].status, null);
 });
 
-async function child(x, args, input = '') {
-  const processChild = spawn(x.r.file('bin/gh'), args, { env: x.env, stdio: ['pipe', 'pipe', 'pipe'] });
+async function child(x, args, input = '', executable = x.r.file('bin/gh')) {
+  const processChild = spawn(executable, args, { env: x.env, stdio: ['pipe', 'pipe', 'pipe'] });
   let stdout = '', stderr = ''; processChild.stdout.on('data', bytes => { stdout += bytes; }); processChild.stderr.on('data', bytes => { stderr += bytes; }); processChild.stdin.end(input);
   const [code, signal] = await once(processChild, 'close'); return { code, signal, stdout, stderr };
 }
@@ -254,6 +254,93 @@ test('the gh wrapper uses API_RECORD_REAL_GH or real-gh, preserves args and stdi
     if (!Object.hasOwn(more, 'API_RECORD_REAL_GH')) assert.equal(JSON.parse(result.stdout).config, x.env.GH_CONFIG_DIR);
     if (more.ready === false) fs.renameSync(x.r.file('not-ready'), x.r.file('ready'));
     x.env = before;
+  }
+});
+test('the gh shim refuses missing recording pieces under an allocation, including empty, but keeps collection-only and other-host fallbacks', async t => {
+  for (const missing of ['ready', 'node', 'cli.cjs']) {
+    const x = rig(t);
+    delete x.env.API_ALLOCATION;
+    const marker = path.join(x.temp, 'child-starts');
+    fakeGh(x, `require('node:fs').appendFileSync(${JSON.stringify(marker)},'started\\n');console.log('own-output');process.exitCode=23;`);
+    fs.renameSync(x.r.file(missing), x.r.file(`${missing}.unavailable`));
+    const ordinary = await child(x, ['api', 'rate_limit']);
+    assert.equal(ordinary.code, 23, missing);
+    assert.equal(ordinary.stdout, 'own-output\n', missing);
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'started\n', missing);
+    fs.unlinkSync(marker);
+    for (const allocation of ['', '100']) {
+      x.env.API_ALLOCATION = allocation;
+      for (const host of ['', 'github.com', 'GitHub.Com']) {
+        x.env.GH_HOST = host;
+        const refused = await child(x, ['api', 'rate_limit']);
+        assert.notEqual(refused.code, 0, `${missing}, allocation ${JSON.stringify(allocation)}`);
+        assert.equal(fs.existsSync(marker), false, `${missing}: no allocated child starts`);
+        assert.match(refused.stderr, /API_ALLOCATION/, missing);
+      }
+      x.env.GH_HOST = 'github.localhost';
+      const other = await child(x, ['api', 'rate_limit']);
+      assert.equal(other.code, 23, missing);
+      assert.equal(other.stdout, 'own-output\n', missing);
+      assert.equal(fs.readFileSync(marker, 'utf8'), 'started\n', missing);
+      fs.unlinkSync(marker);
+      x.env.GH_HOST = '';
+    }
+  }
+});
+test('the gh shim refuses a proxied GitHub child under an allocation, including empty', async t => {
+  const x = rig(t);
+  const marker = path.join(x.temp, 'child-starts');
+  fakeGh(x, `require('node:fs').appendFileSync(${JSON.stringify(marker)},'started\\n');process.exitCode=23;`);
+  for (const proxy of ['HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy']) {
+    x.env[proxy] = 'http://127.0.0.1:9';
+    for (const allocation of ['', '100']) {
+      x.env.API_ALLOCATION = allocation;
+      const refused = await child(x, ['api', 'rate_limit']);
+      assert.notEqual(refused.code, 0, proxy);
+      assert.equal(fs.existsSync(marker), false, `${proxy}: no allocated child starts`);
+      assert.match(refused.stderr, /API_ALLOCATION/, proxy);
+    }
+    x.env[proxy] = '';
+  }
+});
+test('gh-read refuses a missing recorder shim on traced, unread and rate-limit paths under an allocation, including empty', async t => {
+  const bridge = path.resolve(root, '../../scripts/gh-read.sh');
+  for (const missing of ['absent', 'not-executable', 'runtime-unset', 'ready']) {
+    const x = rig(t);
+    const marker = path.join(x.temp, 'child-starts');
+    const real = fakeGh(x, `require('node:fs').appendFileSync(${JSON.stringify(marker)},'started\\n');console.log('0');`);
+    const bin = path.join(x.temp, 'real-bin');
+    fs.mkdirSync(bin); fs.symlinkSync(real, path.join(bin, 'gh'));
+    x.env.PATH = `${bin}:${x.env.PATH}`;
+    x.env.GH_READ_GH = real;
+    if (missing === 'absent') fs.unlinkSync(x.r.file('bin/gh'));
+    else if (missing === 'not-executable') fs.chmodSync(x.r.file('bin/gh'), 0o600);
+    else if (missing === 'runtime-unset') delete x.env.RUNNER_TEMP;
+    else fs.unlinkSync(x.r.file('ready'));
+    for (const call of ['_gh_read_gh "$2" api rate_limit', '_gh_read_gh "$2" api --paginate rate_limit', '_gh_read_reset core']) {
+      for (const allocation of [undefined, '', '100']) {
+        if (allocation === undefined) delete x.env.API_ALLOCATION;
+        else x.env.API_ALLOCATION = allocation;
+        const result = await child(x, ['--noprofile', '--norc', '-c', `source "$1"; ${call}`, 'gh-read-test', bridge, path.join(x.temp, 'answer')], '', 'bash');
+        if (allocation === undefined) {
+          assert.equal(result.code, 0, `${missing}: ${call}: ${result.stderr}`);
+          assert.equal(result.stdout, '0\n', call);
+          assert.equal(fs.readFileSync(marker, 'utf8'), 'started\n', call);
+          fs.unlinkSync(marker);
+        } else {
+          assert.notEqual(result.code, 0, `${missing}: ${call}`);
+          assert.equal(fs.existsSync(marker), false, `${missing}: ${call}: no allocated child starts`);
+          assert.match(result.stderr, /API_ALLOCATION/, call);
+        }
+      }
+      x.env.API_ALLOCATION = '';
+      x.env.GH_HOST = 'github.localhost';
+      const other = await child(x, ['--noprofile', '--norc', '-c', `source "$1"; ${call}`, 'gh-read-test', bridge, path.join(x.temp, 'answer')], '', 'bash');
+      assert.equal(other.code, 0, `${missing}: ${call}: ${other.stderr}`);
+      assert.equal(fs.readFileSync(marker, 'utf8'), 'started\n', call);
+      fs.unlinkSync(marker);
+      x.env.GH_HOST = '';
+    }
   }
 });
 test('the gh CLI runs with an already cached recorder and preserves the real client NODE_OPTIONS', async t => {
@@ -281,6 +368,21 @@ test('an overlong listen path records collection_error and runs the real gh alon
   fakeGh(x, 'console.log(process.env.GH_CONFIG_DIR);process.exitCode=17;');
   const result = await child(x, ['api']); assert.equal(result.code, 17); assert.equal(result.stdout.trim(), x.env.GH_CONFIG_DIR); assert.match(result.stderr, /forward_listen_failed/);
   assert.equal(requests(x, 'collection_error').at(-1).summary.reason, 'forward_listen_failed'); assert.equal(fs.readdirSync(x.r.dir).some(name => name.startsWith('gh-')), false);
+});
+test('runGh with API_ALLOCATION refuses the child on a failed listen', async t => {
+  const x = rig(t, { API_ALLOCATION: '100' });
+  const long = path.join(x.temp, 'l'.repeat(80));
+  fs.mkdirSync(long); fs.renameSync(x.r.dir, path.join(long, 'api-record'));
+  x.env.RUNNER_TEMP = long; x.r = new api.Recorder({ env: x.env });
+  const marker = path.join(x.temp, 'child-ran');
+  x.env.CHILD_MARKER = marker;
+  fakeGh(x, "require('node:fs').writeFileSync(process.env.CHILD_MARKER,'ran');");
+  const result = await child(x, ['api']);
+  assert.notEqual(result.code, 0); assert.equal(fs.existsSync(marker), false);
+  assert.match(result.stderr, /forward_listen_failed/);
+  assert.equal(requests(x, 'request_start').length, 0);
+  assert.equal(requests(x, 'collection_error').at(-1).summary.reason, 'forward_listen_failed');
+  assert.equal(fs.readdirSync(x.r.dir).some(name => name.startsWith('gh-')), false);
 });
 test('TERM, INT and HUP sent to the recorder gh reach its child and return 128 plus the signal', async t => {
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {

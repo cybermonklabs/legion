@@ -26,6 +26,7 @@ const api = local('../recorder.cjs');
 const { drainedChannel, testChannel, outputRows } = local('./channel.cjs');
 const root = path.resolve(__dirname, '..');
 const preload = path.join(root, 'preload.cjs');
+const witness = path.join(__dirname, 'socket-write-witness.cjs');
 
 const TOKEN = 'synthetic-credential-must-not-escape';
 const REQUEST = 'request-body-must-not-escape';
@@ -152,11 +153,14 @@ test('fetch and node:https are each recorded', { timeout: 30000 }, async t => {
 
 // The test holds the recorder's lock, as a writer of another process holds it, while the child
 // sends a request on the connection its previous request left open. The child's start waits for
-// the lock, and no byte of that request may leave before it is written. A TCP relay in front of the
-// stand-in sees each write of the child's socket as it arrives, apart from any HTTP parser, and the
-// stand-in reads the journal as each request arrives.
+// the lock, and no byte of that request may leave before it is written. The in-process socket
+// write witness reads the journal before forwarding the first bytes of each request. A TCP relay
+// also sees each write independently of the HTTP parser, and the stand-in reads the journal
+// as each request arrives. write() and flushHeaders() send the node:https heads before end(),
+// whose later request.start event could otherwise hide a start made after the first write.
 test('a request on a reused keep-alive connection is started before its bytes leave: node:https, with a header set after construction, and fetch', { timeout: 60000 }, async t => {
   const x = rig(t);
+  const witnessed = path.join(x.temp, 'socket-writes.jsonl');
   const now = () => performance.now();
   const arrivals = [];
   const serverPort = await standIn(t, (req, res) => {
@@ -181,14 +185,14 @@ test('a request on a reused keep-alive connection is started before its bytes le
     // Each answer's end is read, and its response row written, before the child says so.
     const settle = () => new Promise(resolve => setImmediate(resolve));
     const agent = new https.Agent({ keepAlive: true, maxSockets: 1 });
-    const viaHttps = (path, late) => new Promise((resolve, reject) => {
-      const request = https.request(`${base}${path}`, { agent, headers: late ? {} : { authorization: `token ${token}` } }, res => { res.resume(); res.on('end', resolve); });
+    const viaHttps = (path, reused) => new Promise((resolve, reject) => {
+      const request = https.request(`${base}${path}`, { agent, headers: reused ? {} : { authorization: `token ${token}` } }, res => { res.resume(); res.on('end', resolve); });
       request.on('error', reject);
-      // A header a caller sets after construction and before the request is sent.
-      if (late) {
+      if (reused) {
+        // A header a caller sets after construction and before the request is sent.
         request.setHeader('authorization', `token ${token}`);
         if (request.flushHeaders() !== undefined) throw new Error('flushHeaders changed its return value');
-      }
+      } else if (typeof request.write('') !== 'boolean') throw new Error('write changed its return value');
       if (request.end() !== request) throw new Error('end changed its return value');
     });
     const viaFetch = async path => { const answered = await fetch(`${base}${path}`, { headers: { authorization: `Bearer ${token}` } }); await answered.arrayBuffer(); };
@@ -201,7 +205,7 @@ test('a request on a reused keep-alive connection is started before its bytes le
       say(`done ${name}`);
     }
     agent.destroy(); lines.close();
-  }, { stdin: 'pipe' });
+  }, { stdin: 'pipe', env: { NODE_OPTIONS: `--require=${preload} --require=${witness}`, API_RECORD_TEST_WITNESS: witnessed } });
   let stdout = '', stderr = '';
   proc.stdout.on('data', b => { stdout += b; }); proc.stderr.on('data', b => { stderr += b; });
   const closed = once(proc, 'close');
@@ -230,6 +234,10 @@ test('a request on a reused keep-alive connection is started before its bytes le
   const [code] = await closed;
   assert.equal(code, 0, stderr); assert.equal(stderr, '');
   assert.equal(stdout, 'warm https\nsending https\ndone https\nwarm fetch\nsending fetch\ndone fetch\n');
+  const runs = n => `/repos/example/project/actions/runs/${n}`;
+  assert.deepEqual(fs.readFileSync(witnessed, 'utf8').split('\n').filter(Boolean).map(text => JSON.parse(text)), [
+    { request: 1, method: 'GET', path: runs(1), starts: 1 }, { request: 2, method: 'GET', path: runs(2), starts: 2 },
+    { request: 3, method: 'GET', path: runs(1), starts: 3 }, { request: 4, method: 'GET', path: runs(2), starts: 4 }]);
   // Each client's second request went on the connection of its first.
   assert.deepEqual(arrivals.map(a => a.path), ['/repos/example/project/actions/runs/1', '/repos/example/project/actions/runs/2', '/repos/example/project/actions/runs/1', '/repos/example/project/actions/runs/2']);
   assert.equal(arrivals[0].socket, arrivals[1].socket); assert.equal(arrivals[2].socket, arrivals[3].socket); assert.notEqual(arrivals[1].socket, arrivals[2].socket);

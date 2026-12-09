@@ -979,13 +979,31 @@ case "$1 $2" in
       echo "gh: API rate limit already exceeded for installation ID 1." >&2
       exit 1
     else
+      query='' filter=.
+      while [ $# -gt 0 ]; do
+        case $1 in
+          -f) [[ ${2:-} != query=* ]] || query=${2#query=}; shift ;;
+          --jq) filter=${2:-.}; shift ;;
+        esac
+        shift
+      done
       case $GH_TEST_RELEASE in
-        none) echo none ;;
-        draft) echo true ;;
-        published) echo false ;;
-        odd) echo null ;;
+        none) release=null ;;
+        draft) release='{"isDraft": true}' ;;
+        published) release='{"isDraft": false}' ;;
+        odd) release='{"isDraft": null}' ;;
         *) echo "unknown GH_TEST_RELEASE $GH_TEST_RELEASE" >&2; exit 3 ;;
       esac
+      answer() {
+        jq -n --argjson release "$release" --arg query "$query" \
+          '{data: ({repository: {release: $release}}
+            + if $query | test("rateLimit *[{] *cost *[}]") then {rateLimit: {cost: 1}} else {} end)}'
+      }
+      if [ -n "${API_RECORD_GRAPHQL_TEST_DIR:-}" ]; then
+        answer | node "$API_RECORD_GRAPHQL_TEST_HELPER" "$API_RECORD_GRAPHQL_TEST_DIR" "$query" | jq -r "$filter"
+      else
+        answer | jq -r "$filter"
+      fi
     fi ;;
   "release view")
     if [[ " $* " == *" --json name,body "* ]]; then
@@ -1037,7 +1055,7 @@ release_run() {
   calls=$(<"$work/calls")
 }
 argv() { printf '[%s]' "$@"; }
-lookup_query='query($owner: String!, $name: String!, $tag: String!) { repository(owner: $owner, name: $name) { release(tagName: $tag) { isDraft } } }'
+lookup_query='query($owner: String!, $name: String!, $tag: String!) { rateLimit { cost } repository(owner: $owner, name: $name) { release(tagName: $tag) { isDraft } } }'
 lookup_jq='.data.repository.release | if . == null then "none" else .isDraft end'
 rest_view=$(argv api repos/example/repo/releases/tags/pkg-v1.0.1 --jq .draft)
 view=$rest_view$'\n'$(argv api graphql -f "query=$lookup_query" -f owner=example -f name=repo -f tag=pkg-v1.0.1 --jq "$lookup_jq")
@@ -1058,6 +1076,16 @@ release_run none "" pkg-v1.0.1 "Pkg v1.0.1" a.tgz b.tgz
 check "none: exits 0" "$(is "$rc" 0)"
 check "none: creates it from the pushed tag, with generated notes" "$(is "$calls" "$view"$'\n'"$(argv release create pkg-v1.0.1 a.tgz b.tgz --repo example/repo --title "Pkg v1.0.1" --generate-notes --verify-tag)")"
 check "none: the title reaches gh as one argument" "$(contains "$calls" '\[--title\]\[Pkg v1\.0\.1\]\[')"
+echo "Case: the release lookup asks for cost and its record holds graphql_cost"
+export API_RECORD_GRAPHQL_TEST_DIR="$work/graphql-cost"
+export API_RECORD_GRAPHQL_TEST_HELPER="$script_dir/../actions/api-record/test/record-graphql.cjs"
+release_run none "" pkg-v1.0.1 "Pkg v1.0.1" a.tgz b.tgz
+unset API_RECORD_GRAPHQL_TEST_DIR API_RECORD_GRAPHQL_TEST_HELPER
+check "the release still succeeds" "$(is "$rc" 0)"
+check "the query sent to the stand-in asks for cost" \
+  "$(contains "$calls" '^\[api\]\[graphql\]\[-f\]\[query=.*rateLimit *{ *cost *}')"
+check "the response record holds its observed cost" \
+  "$(is "$(jq -r 'select(.kind == "response") | .graphql_cost' "$work/graphql-cost/api-record/journal.jsonl")" 1)"
 # A re-run of a published release while the graphql budget is spent (another job spent it): the
 # REST tag route answers it on the core budget, so the release is reused with no GraphQL call and
 # no rate_limit read. A GraphQL lookup alone was refused there and read the spent budget.
@@ -3303,5 +3331,53 @@ JS
 )"
 out=$(env RUNNER_TEMP="$record_work/absent" "$release_push" api-record-close)
 check "close without an opener is silent" "$(is "$out" '')"
+
+echo "Case: api-record-close keeps failed streaming ids unacknowledged with a writable final pipe"
+stream="$record_work/streaming"
+mkdir -p "$stream/runtime"
+stream_env=("${record_env[@]}" RUNNER_TEMP="$stream/runtime")
+set +e
+( exec "${stream_env[@]}" API_RECORD_TEST_CHANNEL_PID="$BASHPID" "$runner/bin/Runner.Worker" -c '"$@"; exit $?' worker \
+  "$release_push" api-record-open 2> "$stream/open.err" ) | cat > "$stream/open"
+open_rc=${PIPESTATUS[0]}
+( exec "${stream_env[@]}" API_RECORD_TEST_CHANNEL_PID="$BASHPID" "$stream/runtime/api-record/node" \
+  "$stream/runtime/api-record/cli.cjs" start <<< "{\"method\":\"GET\",\"url\":\"https://api.github.com/rate_limit\",\"client\":\"gh\",\"authorization\":\"token $release_credential\"}" ) \
+  > "$stream/redirected" 2> "$stream/start.err"
+start_rc=$?
+read -r mono wall < <("$real_node" -e 'console.log(process.hrtime.bigint().toString(), new Date().toISOString())')
+( exec "${stream_env[@]}" API_RECORD_TEST_CHANNEL_PID="$BASHPID" "$stream/runtime/api-record/node" \
+  "$stream/runtime/api-record/cli.cjs" response --seq 1 --mono-ns "$mono" <<< "{\"status\":200,\"response_at\":\"$wall\",\"headers\":{\"x-ratelimit-resource\":\"core\",\"x-ratelimit-limit\":\"15000\",\"x-ratelimit-remaining\":\"14999\",\"x-ratelimit-used\":\"1\",\"x-ratelimit-reset\":\"1800000000\"}}" \
+  2> "$stream/response.err" ) | cat > "$stream/response"
+response_rc=${PIPESTATUS[0]}
+( exec "${stream_env[@]}" API_RECORD_TEST_CHANNEL_PID="$BASHPID" "$release_push" api-record-close \
+  2> "$stream/close.err" ) | cat > "$stream/close"
+close_rc=${PIPESTATUS[0]}
+set -e
+check "the open, redirected start, piped response and close each exit 0" \
+  "$(is "$open_rc|$start_rc|$response_rc|$close_rc" '0|0|0|0')"
+check "the start's streaming write failed and wrote no record to the redirected file" \
+  "$(is "$(<"$stream/start.err")|$(<"$stream/redirected")" $'::warning::API recorder: channel_write_failed|1')"
+check "the response and close print no diagnostic" \
+  "$(is "$(<"$stream/response.err")|$(<"$stream/close.err")" '|')"
+check "late printing acknowledges nothing, and the digest covers only streaming successes" \
+  "$("$real_node" - "$stream" "$script_dir/../actions/api-record/recorder.cjs" "$release_credential" 2> "$stream/assert.err" <<'JS'
+const fs=require('node:fs'),assert=require('node:assert/strict');
+const [dir,recorder,credential]=process.argv.slice(2),api=require(recorder);
+const read=name=>fs.readFileSync(`${dir}/${name}`,'utf8').split('\n').filter(Boolean).map(line=>{assert.ok(line.startsWith('api-record: '));return JSON.parse(line.slice(12));});
+const journal=fs.readFileSync(`${dir}/runtime/api-record/journal.jsonl`,'utf8').split('\n').filter(Boolean).map(text=>JSON.parse(text));
+assert.deepEqual(journal.map(row=>row.kind),['job_open','request_start','collection_error','response','job_close']);
+const [open,start,error,response,close]=journal;
+assert.deepEqual([error.summary.reason,error.summary.observation_id],['channel_write_failed',start.observation_id]);
+assert.deepEqual(read('open'),[open]);
+assert.deepEqual(read('response'),[response]);
+assert.deepEqual(read('close'),[start,error,close]);
+assert.deepEqual(close.summary.unacknowledged_ids,[start.observation_id,error.observation_id].sort((a,b)=>Buffer.compare(Buffer.from(a),Buffer.from(b))));
+assert.equal(close.summary.observation_digest,api.digest([open,response]));
+assert.deepEqual([close.summary.expected_request_count,close.summary.response_count],['1','1']);
+assert.deepEqual(fs.readFileSync(`${dir}/runtime/api-record/printed.txt`,'utf8').trim().split('\n'),[open.observation_id,response.observation_id,close.observation_id]);
+for(const name of ['open','response','close','redirected']) assert.equal(fs.readFileSync(`${dir}/${name}`,'utf8').includes(credential),false,name);
+console.log('true');
+JS
+)"
 
 summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"

@@ -6,8 +6,9 @@
 // The command line reads descriptors on stdin, never argv: start [--mono-ns E]; response --seq N
 // [--mono-ns E]; error --seq N; gh -- <args>, the real gh with every request through the
 // unix-socket forwarder below (forwardSocket, which each client that can send to a socket
-// reuses); forward --listen-env NAME -- <cmd>, or forward --curl --header-file FILE -- <curl args>
-// <URL>. E is the client's own CLOCK_MONOTONIC reading of the event, in integer nanoseconds.
+// reuses); forward --listen-env NAME -- <cmd>; forward --listen 127.0.0.1:<port> --env NAME --
+// <cmd>; or forward --curl --header-file FILE -- <curl args> <URL>. E is the client's own
+// CLOCK_MONOTONIC reading of the event, in integer nanoseconds.
 'use strict';
 
 const fs = require('node:fs');
@@ -632,13 +633,13 @@ function openJob({ env = process.env, sourceDir = __dirname, runner } = {}) {
   delete env['INPUT_GITHUB-TOKEN'];
   // GH_TOKEN is owned by the calling release script; do not mutate its parent environment.
   if (!fs.existsSync(path.join(dir, 'node'))) fs.symlinkSync(process.execPath, path.join(dir, 'node'));
-  for (const filename of ['recorder.cjs', 'cli.cjs', 'preload.cjs', 'forward.cjs']) {
+  for (const filename of ['recorder.cjs', 'cli.cjs', 'preload.cjs', 'forward.cjs', 'forward-routes.json']) {
     if (fs.existsSync(path.join(sourceDir, filename))) fs.copyFileSync(path.join(sourceDir, filename), path.join(dir, filename));
   }
   // The independent tap shares no parser or module with this recorder.
   const tap = path.resolve(sourceDir, '../../scripts/api-trace-tap.cjs');
   if (fs.existsSync(tap)) fs.copyFileSync(tap, path.join(dir, 'api-trace-tap.cjs'));
-  // The gh every client runs by this path; it runs the real gh as it is until `ready` exists.
+  // The gh every client runs by this path; only collection-only jobs may fall back before ready.
   fs.mkdirSync(path.join(dir, 'bin'), { mode: 0o700 }); fs.copyFileSync(path.join(sourceDir, 'bin', 'gh'), path.join(dir, 'bin', 'gh')); fs.chmodSync(path.join(dir, 'bin', 'gh'), 0o700);
   writeFile(path.join(dir, 'real-gh'), executable('gh', env));
   runner ??= runnerContext({ env });
@@ -699,8 +700,11 @@ async function postJob({ env = process.env, print = writeStdout } = {}) {
 // gone first). Any other host is relayed and never recorded. A first byte 0x16 (a TLS hello sent
 // to the socket) and a head that is no request close the connection with a collection_error and no
 // start.
+// A loopback listener rewrites only its own Host. An optional token is added only to exact
+// GET/HEAD API route pairs in token.routes, and never replaces a client's Authorization.
 const HEAD_LIMIT = 64 * 1024;
 const HOP_HEADERS = new Set(['connection', 'keep-alive', 'proxy-connection']);
+const UPSTREAM_END = 'Connection: close\r\n\r\n';
 function parseHead(text, request) {
   const [first, ...lines] = text.split('\r\n');
   const match = request ? /^([A-Z]+) (\S+) HTTP\/1\.[01]$/.exec(first) : /^HTTP\/\d(?:\.\d)? (\d{3})(?: |$)/.exec(first);
@@ -724,7 +728,7 @@ function parseHead(text, request) {
   if (!target.startsWith('/') || !authority) return null;
   return { method: match[1], path: target, hostname: authority[1].replace(/^\[|\]$/g, '').toLowerCase(),
     port: authority[2] ? Number(authority[2]) : null, authorization: value('authorization') ?? null, chunked,
-    upstreamHead: Buffer.from([first, ...headers.filter(header => !HOP_HEADERS.has(header.name)).map(header => header.line), 'Connection: close', '', ''].join('\r\n'), 'latin1') };
+    upstreamHead: Buffer.from(`${[first, ...headers.filter(header => !HOP_HEADERS.has(header.name)).map(header => header.line)].join('\r\n')}\r\n${UPSTREAM_END}`, 'latin1') };
 }
 function dechunk(bytes) {
   const parts = [];
@@ -740,7 +744,7 @@ function dechunk(bytes) {
     at += size + 2;
   }
 }
-function forwardSocket(recorder, { listen, client, connectTimeoutMs = 300000, apiHost = null }) {
+function forwardSocket(recorder, { listen, client, connectTimeoutMs = 300000, apiHost = null, token = null }) {
   const env = recorder.env;
   let test = null;
   if (env.API_RECORD_TEST === '1' && env.API_RECORD_TEST_UPSTREAM) {
@@ -749,6 +753,7 @@ function forwardSocket(recorder, { listen, client, connectTimeoutMs = 300000, ap
     if (!test) return Promise.reject(new Error('invalid test upstream'));
   }
   const open = new Set();
+  let own = null;
   let idle = null;
   const relay = (socket, done) => {
     let head = Buffer.alloc(0), answer = Buffer.alloc(0), upstream = null, seq = null, graphql = false, finished = false;
@@ -836,11 +841,17 @@ function forwardSocket(recorder, { listen, client, connectTimeoutMs = 300000, ap
       let request = null;
       try { request = parseHead(head.subarray(0, end).toString('latin1'), true); } catch { /* No request. */ }
       if (!request) return refuse('forward_head_refused');
-      if (apiHost) {
-        // A URL-replacement client addresses loopback; only this listener fixes the API host.
+      if (apiHost && request.hostname === own?.address && request.port === own?.port) {
+        // A URL-replacement client addresses this listener; only its own Host is rewritten.
         // Socket clients keep their original Host, including a non-API redirect's host.
         request.hostname = apiHost; request.port = null;
         request.upstreamHead = Buffer.from(request.upstreamHead.toString('latin1').replace(/^Host:[^\r\n]*/im, `Host: ${apiHost}`), 'latin1');
+      }
+      if (token && request.hostname === 'api.github.com' && (request.port === null || request.port === 443)
+          && request.authorization === null && token.routes.has(`${request.method} ${normalizeRoute(request.path)}`)) {
+        request.authorization = `Bearer ${token.value}`;
+        const text = request.upstreamHead.toString('latin1');
+        request.upstreamHead = Buffer.from(`${text.slice(0, -UPSTREAM_END.length)}Authorization: ${request.authorization}\r\n${UPSTREAM_END}`, 'latin1');
       }
       const rest = head.subarray(end + 4);
       head = null;
@@ -872,7 +883,7 @@ function forwardSocket(recorder, { listen, client, connectTimeoutMs = 300000, ap
     // sun_path holds 108 bytes with its terminating zero; never let a longer path be cut short.
     if (typeof listen === 'string' && Buffer.byteLength(listen) > 107) { reject(new Error('socket path over 107 bytes')); return; }
     server.once('error', reject);
-    server.listen(listen, () => { server.off('error', reject); server.on('error', () => {}); resolve({ close, address: server.address() }); });
+    server.listen(listen, () => { server.off('error', reject); server.on('error', () => {}); own = server.address(); resolve({ close, address: own }); });
   });
 }
 
@@ -883,8 +894,8 @@ function forwardSocket(recorder, { listen, client, connectTimeoutMs = 300000, ap
 // one exists. gh sends every request there, REST, GraphQL, uploads and each redirect hop, with
 // `Connection: close`. TERM, INT and HUP are passed on. It exits with gh's status, or 128 plus
 // gh's signal, once the open connections have ended (5 s at most), and removes the directory.
-// Where the recorder cannot open or the socket cannot listen, gh runs alone with the caller's own
-// configuration after a collection_error: the caller is never failed.
+// Where recording cannot start, collection-only gh runs with its original configuration.
+// With API_ALLOCATION set, a failed recorder or socket refuses the child instead.
 // With trace-on, the independent tap is a child between gh and this same forwarder.
 // Its socket bind gates client startup. It is stopped and reaped after gh and the forwarder
 // drain; RUNNER_TEMP/api-trace.tsv is independent evidence, never input to recorder counts. Startup failure
@@ -969,6 +980,13 @@ async function runGh(args, env = process.env) {
     if (recorder) recorder.collectionError('forward_listen_failed'); else warning('recorder_unavailable');
     if (work) fs.rmSync(work, { recursive: true, force: true });
     work = null;
+    if (Object.hasOwn(env, 'API_ALLOCATION')) {
+      if (forwarder) await forwarder.close(0);
+      if (trace) await stopGhTrace(trace);
+      for (const [name, handler] of pass) process.off(name, handler);
+      process.exitCode = 1;
+      return;
+    }
   }
   let code = 127, signal = null;
   if (real) {
@@ -1016,4 +1034,4 @@ async function cli(argv = process.argv.slice(2), env = process.env) {
 
 module.exports = { Recorder, openJob, postJob, cli, canonical, logical, digest, timestamp, utcFromNs, sampleAnchor, anchoredEvent,
   normalizeRoute, isApiHost, processParents, runnerContext, readGraphqlCost, forwardSocket,
-  ANSWER_BODY_LIMIT, ANSWER_HEADERS, RELAYED_SIGNALS };
+  ROUTES, ANSWER_BODY_LIMIT, ANSWER_HEADERS, RELAYED_SIGNALS };

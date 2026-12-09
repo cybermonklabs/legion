@@ -1,3 +1,16 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# The native jj step's current recorder routes; this is not the later no-API jj cut.
+harness_test(
+    name = "install_jj_test",
+    src = "install-jj.test.sh",
+    data = [
+        "action.yml",
+        "//.github/actions/api-record:all_files",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

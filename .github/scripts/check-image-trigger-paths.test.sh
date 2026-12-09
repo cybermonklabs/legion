@@ -1529,17 +1529,10 @@ PYEOF
 run_check "$root"
 check "an action known to build nothing passes" "$(is "$status" 0)"
 
-echo "case: the repository's Node API recorder builds no image"
+echo "case: the repository's Node API recorder builds no image and retains its post callback"
 root=$(fixture uses-api-recorder)
 mkdir -p "$root/.github/actions/api-record"
-cat > "$root/.github/actions/api-record/action.yml" <<'ACTION'
-name: Record GitHub API requests
-runs:
-  using: node24
-  main: main.cjs
-  post: post.cjs
-  post-if: always()
-ACTION
+cp "$script_dir/../actions/api-record/action.yml" "$root/.github/actions/api-record/action.yml"
 python3 - "$root/.github/workflows/image.yaml" <<'PYEOF'
 import sys
 path = sys.argv[1]
@@ -1550,13 +1543,13 @@ open(path, "w").write(text.replace(
 ))
 PYEOF
 run_check "$root"
-check "the named Node recorder is admitted" "$(is "$status" 0)"
+check "the exact normal recorder path is admitted" "$(is "$status" 0)"
 check "the image build is still read" "$(contains "$out" '(1 image build(s))')"
 
-echo "case: the trusted-main Node API recorder builds no image"
+echo "case: the trusted-main Node recorder has its own exact non-building classification"
 root=$(fixture uses-trusted-api-recorder)
 mkdir -p "$root/.github/actions/api-record"
-printf 'name: API recorder\nruns:\n  using: node24\n  main: main.cjs\n' > "$root/.github/actions/api-record/action.yml"
+cp "$script_dir/../actions/api-record/action.yml" "$root/.github/actions/api-record/action.yml"
 cat >> "$root/.github/workflows/image.yaml" <<'YAML'
       - uses: actions/checkout@v5
         with:
@@ -1564,7 +1557,7 @@ cat >> "$root/.github/workflows/image.yaml" <<'YAML'
       - uses: ./trusted/.github/actions/api-record
 YAML
 run_check "$root"
-check "the trusted-main Node recorder is admitted without Docker input coverage" "$(is "$status" 0)"
+check "the exact trusted-main recorder path is admitted" "$(is "$status" 0)"
 check "only the original image inputs are checked" "$(contains "$out" 'docker/Dockerfile: checked 5 inputs (7 files)')"
 
 sed -i 's|path: trusted|path: candidate|; s|./trusted/.github/actions/api-record|./candidate/.github/actions/api-record|' \

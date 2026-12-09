@@ -81,11 +81,15 @@ templates:
     <<: *base
     client: mise
     recorder: action
-    route: recorder forward --listen-env API_RECORD_FORWARD_URL; step-local MISE_URL_REPLACEMENTS on mise install and mise x; default api_url retains token and attestation check; release lookup and attestation request both recorded
+    route: recorder forward at API_RECORD_FORWARD_LISTEN in native tool-fallback jobs, otherwise --listen-env API_RECORD_FORWARD_URL; step-local MISE_URL_REPLACEMENTS on mise install and mise x; default api_url retains token and attestation check; release lookup and attestation request both recorded
     evidence: "`.github/actions/install-jj/action.yml#Install the worker image's jj`"
     additional_evidence: "`.github/actions/install-jj/action.yml#mise_api`"
     proof_route: proof_push
     research_rows: [2]
+    # The same exact read set as the forwarder's stdlib-only JSON copy; rule 20 holds them equal.
+    forward_routes:
+      - {method: GET, route: '/repos/{owner}/{repo}/releases/tags/{tag}'}
+      - {method: GET, route: '/repos/{owner}/{repo}/attestations/{subject_digest}'}
   curl: &curl
     <<: *base
     client: curl
@@ -230,7 +234,7 @@ callers:
   - {<<: [*checkout, *w71], job: publish, step: 'uses:actions/checkout#2'}
   - {<<: [*report, *w71], job: publish, step: 'uses:./.github/actions/ci-ok-report#1'}
   - {<<: [*checkout, *w71], job: attest, step: 'uses:actions/checkout#1'}
-  - {<<: [*attest, *w71], job: attest, step: 'uses:actions/attest#1'}
+  - {<<: [*attest, *w71], job: attest, step: 'uses:actions/attest#1', recorder: release-push}
   - &w5 {<<: [*checkout, *base], workflow: .github/workflows/ci-job-broker-client.yaml, events: &ci_events [pull_request, merge_group, workflow_dispatch, schedule, pull_request_review], job: broker-client, step: 'uses:actions/checkout#1'}
   - {<<: [*report, *w5], job: broker-client, step: 'uses:./.github/actions/ci-ok-report#1'}
   - {<<: [*bazel_test, *w5], job: broker-client, step: 'uses:./.github/actions/bazel-test#1'}
@@ -737,6 +741,6 @@ callers:
   - {<<: [*docker_build, *w66], job: build, step: 'id:build'}
   - {<<: [*report, *w66], job: build, step: 'uses:./.github/actions/ci-ok-report#1'}
   - {<<: [*checkout, *w66], job: attest, step: 'uses:actions/checkout#1', events: [workflow_dispatch, push]}
-  - {<<: [*attest, *w66], job: attest, step: 'uses:actions/attest#1', events: [workflow_dispatch, push]}
+  - {<<: [*attest, *w66], job: attest, step: 'uses:actions/attest#1', events: [workflow_dispatch, push], recorder: release-push}
   - {<<: [*bazel_test, *w66], job: build, step: 'uses:./.github/actions/bazel-test#1'}
   - &w67 {<<: [*checkout, *base], workflow: .github/workflows/workflow-files.yaml, events: [pull_request], job: workflow-files, step: 'uses:actions/checkout#1'}

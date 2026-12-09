@@ -231,6 +231,15 @@ if [ "$1 $2" = "api graphql" ]; then
   operation=$(jq -r '.operationName' <<< "$request")
   variables=$(jq -c '.variables' <<< "$request")
   printf 'graphql %s %s\n' "$operation" "$variables" >> "$dir/calls"
+  jq -c '{operation: .operationName, query}' <<< "$request" >> "$dir/queries"
+  cost=$(jq '.query | test("rateLimit *[{] *cost *[}]")' <<< "$request")
+  record_answer() {
+    if [ -n "${API_RECORD_GRAPHQL_TEST_DIR:-}" ]; then
+      node "$API_RECORD_GRAPHQL_TEST_HELPER" "$API_RECORD_GRAPHQL_TEST_DIR" "$(jq -r .query <<< "$request")"
+    else
+      cat
+    fi
+  }
   if [ -e "$dir/graphql-fails" ] && [ "$(grep -c '^graphql ' "$dir/calls")" -eq "$(< "$dir/graphql-fails")" ]; then
     echo '{"data": null, "errors": [{"message": "Something went wrong while executing your query."}]}'
     echo 'gh: Something went wrong while executing your query.' >&2
@@ -269,9 +278,10 @@ if [ "$1 $2" = "api graphql" ]; then
   # find-pr-payload.sh's read of a pull request a merge group lands: its number and the base and
   # head sha of its event.
   if [ "$operation" = QueuedPull ]; then
-    jq -c --argjson number "$number" \
-      '{data: {repository: {pullRequest: {number: $number, baseRefOid: .pull_request.base.sha,
-        headRefOid: .pull_request.head.sha}}}}' "$dir/event.json"
+    jq -c --argjson number "$number" --argjson cost "$cost" \
+      '{data: ({repository: {pullRequest: {number: $number, baseRefOid: .pull_request.base.sha,
+        headRefOid: .pull_request.head.sha}}} + if $cost then {rateLimit: {cost: 1}} else {} end)}' \
+      "$dir/event.json" | record_answer
     exit
   fi
   # The fixtures go to jq as files: a list of 1000 commits is longer than one argument may be.
@@ -323,7 +333,7 @@ if [ "$1 $2" = "api graphql" ]; then
     --slurpfile compare "$answer_dir/compare" --slurpfile history "$answer_dir/history" \
     --slurpfile comments "$answer_dir/comments" --slurpfile reviews "$answer_dir/reviews" \
     --slurpfile threads "$answer_dir/review-comments" --argjson cut "$cuts" \
-    --argjson miscount "$miscounts" \
+    --argjson miscount "$miscounts" --argjson cost "$cost" \
     --argjson first "$(cat "$dir/thread-first" 2> /dev/null || echo 100)" \
     --argjson base_gone "$([ -e "$dir/base-gone" ] && echo true || echo false)" '
     def item: {fullDatabaseId: (.id | if type == "number" then tostring else . end), body,
@@ -392,7 +402,8 @@ if [ "$1 $2" = "api graphql" ]; then
                 total($threads) | miscounted("threads"); .)}
               else {} end)
           )}}}
-      end'
+      end
+    | if $cost then .data.rateLimit = {cost: 1} else . end' | record_answer
   exit
 fi
 printf '%s\n' "$*" >> "$dir/calls"
@@ -458,6 +469,7 @@ write_pr_text() {
 run_pr_text() {
   if [ $# -gt 0 ]; then write_pr_text "$@"; fi
   : > "$work/calls"
+  : > "$work/queries"
   set +e
   out=$(GITHUB_EVENT_PATH="$work/event.json" GITHUB_REPOSITORY=example/repo \
     GITHUB_SERVER_URL="file://$work/remote" PR_TEXT_TEST_DIR="$work" PATH="$work/bin:$PATH" \
@@ -474,6 +486,7 @@ ln -s "$(command -v bash)" "$work/job/Runner.Worker"
 run_pr_text_in_job() {
   local started
   : > "$work/calls"
+  : > "$work/queries"
   started=$(date +%s)
   set +e
   # `; exit $?` keeps the worker from replacing itself with the script, which would take it out

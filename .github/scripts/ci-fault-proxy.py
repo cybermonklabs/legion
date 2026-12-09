@@ -13,6 +13,8 @@ registry, `go mod download` of a module proxy, apt over http. Three modes:
 A host the --hosts list does not name is passed on in every mode, so a step can fault the host
 under test and still reach the rest of the network — the Actions service among it, which a job
 that cannot report is no proof of anything. An empty --hosts faults every host.
+An entry faults its host and subdomains at every port. A host:port entry faults only that
+address, so a recorder's loopback listener can fail while the rig's origin on another port works.
 
     .github/scripts/ci-fault-proxy.py --mode recover --recover-after 60 \\
         --hosts registry.npmjs.org --port 0 --port-file "$RUNNER_TEMP/proxy.port"
@@ -61,9 +63,17 @@ class Fault:
         self.recover_after = recover_after
         self.started = time.monotonic()
 
-    def faults(self, host: str) -> bool:
+    @staticmethod
+    def holds(held: str, host: str, port: int) -> bool:
+        """Match a host:port exactly, or a bare host and its subdomains at every port."""
+        name, colon, number = held.rpartition(":")
+        if colon and number.isdigit() and (name.startswith("[") or ":" not in name):
+            return name.strip("[]") == host and int(number) == port
+        return host == held or host.endswith("." + held)
+
+    def faults(self, host: str, port: int) -> bool:
         host = host.lower()
-        if self.hosts and not any(host == h or host.endswith("." + h) for h in self.hosts):
+        if self.hosts and not any(self.holds(held, host, port) for held in self.hosts):
             return False
         if self.mode == "recover":
             return (time.monotonic() - self.started) < self.recover_after
@@ -150,9 +160,9 @@ class Handler(socketserver.StreamRequestHandler):
         host, _, port = authority.partition(":")
         return host, int(port) if port else default_port
 
-    def injected(self, host: str, label: str, what: str) -> bool:
+    def injected(self, host: str, port: int, label: str, what: str) -> bool:
         """Whether the fault answered this request itself: a stall that held it, or a 504."""
-        if not self.fault.faults(host):
+        if not self.fault.faults(host, port):
             return False
         if self.fault.mode == "stall":
             self.stall(host, label)
@@ -175,7 +185,7 @@ class Handler(socketserver.StreamRequestHandler):
     def do_connect(self, authority: str) -> None:
         host, port = self.split_authority(authority, 443)
         what = f"CONNECT {host}:{port}"
-        if self.injected(host, "CONNECT", what):
+        if self.injected(host, port, "CONNECT", what):
             return
         upstream = self.connect_upstream(host, port, what)
         if upstream is None:
@@ -196,7 +206,7 @@ class Handler(socketserver.StreamRequestHandler):
         path = "/" + path if slash else "/"
         host, port = self.split_authority(authority, 80)
         what = f"{method} http://{authority}{path}"
-        if self.injected(host, method, what):
+        if self.injected(host, port, method, what):
             return
         # The hop-by-hop headers go, and the connection is a single exchange: this proxy keeps no
         # pool, so an origin left holding the connection open would only make pipe() wait for its
@@ -255,7 +265,8 @@ def write_port_file(path: str, port: int) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mode", choices=("fail", "recover", "stall"), required=True)
-    parser.add_argument("--hosts", default="", help="comma-separated hosts to fault; empty faults every host")
+    parser.add_argument("--hosts", default="",
+                        help="comma-separated hosts and subdomains, or exact host:port addresses; empty faults every host")
     parser.add_argument("--recover-after", type=float, default=60.0,
                         help="seconds of 504s before --mode recover passes requests on, counted from the port file")
     parser.add_argument("--stall-seconds", type=float, default=600.0,

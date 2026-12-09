@@ -5,7 +5,13 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 rig="$script_dir/ci-tools-proof.sh"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+pids=()
+cleanup() {
+  local pid
+  for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+  rm -rf "$work"
+}
+trap cleanup EXIT
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
@@ -121,5 +127,108 @@ check "the unrecognised-refusal reading names the host" \
 check "the unrecognised-refusal reading says what it read" \
   "$(contains "$out" "so this job arranged a refusal whose shape the stand-in curl does not recognise")"
 check "no refusal speaks beside those two" "$(is "$(error_count "$out")" 2)"
+
+# All traffic below stays on loopback. The forwarder's stand-in upstream is a dead port.
+wait_for() {
+  local waited=0
+  while [ ! -s "$1" ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+    [ "$waited" -lt 300 ] || { echo "  FAIL: $1 was never written" >&2; exit 1; }
+  done
+}
+listen() {
+  python3 - "$1" "$work" <<'PY' &
+import http.server
+import os
+import sys
+name, work = sys.argv[1], sys.argv[2]
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with open(os.path.join(work, f"{name}.log"), "a", encoding="utf-8") as log:
+            log.write(f"{self.path}\n")
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+    def log_message(self, *args):
+        pass
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+port_file = os.path.join(work, f"{name}.port")
+with open(f"{port_file}.tmp", "w", encoding="utf-8") as handle:
+    handle.write(f"{server.server_address[1]}\n")
+os.replace(f"{port_file}.tmp", port_file)
+server.serve_forever()
+PY
+  pids+=("$!")
+  wait_for "$work/$1.port"
+}
+through() {
+  curl -sS --noproxy '' --proxy "$1" --max-time 15 -o /dev/null -w '%{http_code}' "$2" 2>/dev/null || true
+}
+listen faulted-origin
+listen passed-origin
+faulted_port=$(<"$work/faulted-origin.port")
+passed_port=$(<"$work/passed-origin.port")
+
+echo "case: the fault proxy's host:port entry faults that address alone"
+python3 "$script_dir/ci-fault-proxy.py" --mode fail --hosts "example.invalid,127.0.0.1:$faulted_port" \
+  --port 0 --port-file "$work/proxy.port" 2> "$work/proxy.log" &
+pids+=("$!")
+wait_for "$work/proxy.port"
+proxy="http://127.0.0.1:$(<"$work/proxy.port")"
+check "the named address answers 504" "$(is "$(through "$proxy" "http://127.0.0.1:$faulted_port/repos/example/jj/releases/tags/v1")" 504)"
+check "its listener receives nothing" "$(is "$([ -e "$work/faulted-origin.log" ] && echo read || echo none)" none)"
+check "another port of the host is passed on" "$(is "$(through "$proxy" "http://127.0.0.1:$passed_port/asset")" 200)"
+check "the passed listener receives the request" "$(is "$(<"$work/passed-origin.log")" /asset)"
+check "a bare name still holds its subdomains" "$(is "$(through "$proxy" "http://api.example.invalid/")" 504)"
+
+echo "case: under the fault the forwarder's address answers 504 and the forwarder records nothing"
+step_temp="$work/step-runner-temp"
+rig_temp="$work/rig-runner-temp"
+mkdir -p "$step_temp" "$rig_temp"
+recorder_env=(env -u API_RECORD_TEST_FORWARD -u API_RECORD_FORWARD_LISTEN RUNNER_TEMP="$step_temp" API_RECORD_TEST=1 API_RECORD_TEST_CHANNEL_PID=''
+  API_RECORD_TEST_UPSTREAM=127.0.0.1:1 INPUT_MATRIX='{}' GITHUB_REPOSITORY=example/project GITHUB_REPOSITORY_ID=42
+  GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=1 GITHUB_WORKFLOW_REF=example/project/.github/workflows/test.yaml@main
+  GITHUB_EVENT_NAME=pull_request GITHUB_JOB=test API_RECORD_JOB_WORKFLOW=.github/workflows/test.yaml)
+"${recorder_env[@]}" node "$script_dir/../actions/api-record/main.cjs" > "$work/open.log" 2>&1
+# shellcheck disable=SC2016 # the child expands its own environment
+test_script='RUNNER_TEMP="$1" API_RECORD_FORWARD_LISTEN="${API_RECORD_TEST_FORWARD#http://}" "$2" start-fault > "$3/start-fault.log" 2>&1
+proxy=$(sed -n "s/^proxy=//p" "$1/ci-tools-proof/fault.state")
+printf "%s\n" "$API_RECORD_TEST_FORWARD" > "$3/forwarder"
+curl -sS --noproxy "" --proxy "$proxy" --max-time 15 -o /dev/null -w "%{http_code}" \
+  "$API_RECORD_TEST_FORWARD/repos/example/jj/releases/tags/v1" > "$3/forwarder.status" 2>/dev/null || true
+curl -sS --noproxy "" --proxy "$proxy" --max-time 15 -o /dev/null -w "%{http_code}" \
+  "http://127.0.0.1:$4/asset" > "$3/origin.status" 2>/dev/null || true'
+set +e
+"${recorder_env[@]}" node "$step_temp/api-record/cli.cjs" forward --listen 127.0.0.1:0 --env API_RECORD_TEST_FORWARD -- \
+  bash -c "$test_script" test "$rig_temp" "$rig" "$work" "$passed_port" > "$work/forward.log" 2>&1
+status=$?
+set -e
+# main's rig does not own the proxy lifetime: find its pid from the proxy's own startup line.
+if [ -s "$rig_temp/ci-tools-proof/fault.log" ]; then
+  pid=$(sed -n 's/^ci-fault-proxy: mode=.* pid=\([0-9]*\)$/\1/p' "$rig_temp/ci-tools-proof/fault.log")
+  [ -z "$pid" ] || pids+=("$pid")
+fi
+check "the forwarder and child exit 0" "$(is "$status" 0)"
+forwarder=$(cat "$work/forwarder" 2>/dev/null || true)
+check "the child gets the active forwarder address" "$(contains "$forwarder" '^http://127\.0\.0\.1:[1-9][0-9]*$')"
+check "the proxy faults the exact forwarder address" \
+  "$(contains "$(cat "$work/start-fault.log" 2>/dev/null)" "get.helm.sh,${forwarder#http://} and passing")"
+check "the forwarder address answers 504" "$(is "$(cat "$work/forwarder.status" 2>/dev/null)" 504)"
+check "the origin on another port still answers 200" "$(is "$(cat "$work/origin.status" 2>/dev/null)" 200)"
+check "the forwarder recorded no request" \
+  "$(is "$(grep -c '"kind":"request_start"' "$step_temp/api-record/journal.jsonl" || true)" 0)"
+
+echo "case: start-fault refuses a malformed fixed-listen address"
+set +e
+out=$(RUNNER_TEMP="$work/malformed" API_RECORD_FORWARD_LISTEN=example.invalid:14237 "$rig" start-fault 2>&1)
+status=$?
+set -e
+if [ -s "$work/malformed/ci-tools-proof/fault.log" ]; then
+  pid=$(sed -n 's/^ci-fault-proxy: mode=.* pid=\([0-9]*\)$/\1/p' "$work/malformed/ci-tools-proof/fault.log")
+  [ -z "$pid" ] || pids+=("$pid")
+fi
+check "exits 1" "$(is "$status" 1)"
+check "names the malformed setting" "$(contains "$out" 'API_RECORD_FORWARD_LISTEN.*no 127.0.0.1:<port>')"
 
 summary "ci-tools-proof.sh ladder-report"

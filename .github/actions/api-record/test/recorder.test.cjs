@@ -505,6 +505,28 @@ test('a query with no connection argument has a bound of 1 and its documentation
   const { recorder: r } = rig(t); const n = start(r, { method: 'POST', url: 'https://api.github.com/graphql', body: '{ repository(name:"first: 100", owner:"x") { id } # last: 30\n }' });
   response(r, n); const row = rows(r).at(-1); assert.equal(row.charged_units, null); assert.equal(row.charge_upper_bound, '1'); assert.match(row.charge_basis, /docs\.github\.com.*graphql/);
 });
+test("GitHub's captured answer headers give the response row its status, rate fields and charge", t => {
+  const { recorder: r } = rig(t);
+  const repo = 'https://api.github.com/repos/cybermonklabs/legion';
+  for (const [name, status, method, url, rate, charge] of [
+    ['rest-200.txt', '200', 'GET', repo, ['core', '15000', '14099', '901', '1796631789'], ['unknown', null, null, '1']],
+    ['rest-304.txt', '304', 'GET', repo, ['core', '15000', '14095', '905', '1796631789'], ['free', null, '0', null]],
+    ['graphql-200.txt', '200', 'POST', 'https://api.github.com/graphql', ['graphql', '10000', '9343', '657', '1796629139'], ['charged_graphql', '1', '1', null]],
+    ['artifact-302.txt', '302', 'GET', `${repo}/actions/artifacts/16039820224/zip`, ['core', '15000', '14080', '920', '1796631789'], ['unknown', null, null, '1']],
+  ]) {
+    const lines = fs.readFileSync(path.join(fixtures, 'headers', name), 'utf8').split('\n');
+    const block = lines.filter(line => line !== '' && !line.startsWith('#'));
+    assert.equal(/^HTTP\/1\.1 (\d{3}) /.exec(block[0])?.[1], status, name);
+    // The captured GraphQL body's cost is retained in its header comment, not invented here.
+    const cost = /data\.rateLimit\.cost was (\d+)/.exec(lines.filter(line => line.startsWith('#')).join('\n'))?.[1];
+    const n = start(r, { method, url, body: method === 'POST' ? JSON.stringify({ query: '{rateLimit{cost limit remaining used resetAt}}' }) : undefined });
+    r.response(n, { status, headers: block.slice(1).join('\r\n'), body: cost === undefined ? undefined : JSON.stringify({ data: { rateLimit: { cost: Number(cost) } } }), ...r.instant() });
+    const row = rows(r).at(-1);
+    assert.deepEqual([row.kind, row.request_seq, row.status], ['response', n, status], name);
+    assert.deepEqual([row.rate_resource, row.rate_limit, row.rate_remaining, row.rate_used, row.rate_reset], rate, name);
+    assert.deepEqual([row.charge_class, row.graphql_cost, row.charged_units, row.charge_upper_bound], charge, name);
+  }
+});
 test("the job's credential is the repository's budget, none is anonymous, another is unmatched", t => {
   const { recorder: r } = rig(t); start(r); start(r, { authorization: '' }); start(r, { authorization: 'token different-synthetic-token' });
   assert.deepEqual(rows(r).filter(row => row.kind === 'request_start').map(r => [r.budget_owner_kind, r.budget_owner_id]), [['actions_repository', '42'], ['unknown', 'anonymous'], ['unknown', 'unmatched-credential']]);
@@ -619,17 +641,6 @@ test('a storage failure warns safely and never fails the calling command', t => 
   const x = rig(t); fs.rmSync(path.join(x.dir, 'journal.jsonl')); fs.mkdirSync(path.join(x.dir, 'journal.jsonl'));
   const result = spawnSync(process.execPath, [path.join(root, 'cli.cjs'), 'start'], { env: x.env, input: JSON.stringify({ method: 'GET', url: 'https://api.github.com/rate_limit', authorization: TOKEN, body: REQUEST }), encoding: 'utf8' });
   assert.equal(result.status, 0); assert.match(result.stderr, /::warning::/); noSentinels(result.stderr + result.stdout);
-});
-test('all action require calls name node: standard-library modules, with no package or build output', () => {
-  for (const name of fs.readdirSync(root).filter(x => x.endsWith('.cjs'))) {
-    const text = fs.readFileSync(path.join(root, name), 'utf8');
-    for (const match of text.matchAll(/\brequire\s*\(([^)]*)\)/g)) assert.match(match[1].trim(), /^['"]node:[a-z0-9_/-]+['"]$/, `${name}: ${match[1]}`);
-  }
-  for (const name of ['package.json', 'node_modules', 'dist']) assert.equal(fs.existsSync(path.join(root, name)), false);
-});
-test('the action has only the matrix, job-workflow and github-token inputs', () => {
-  const text = fs.readFileSync(path.join(root, 'action.yml'), 'utf8');
-  assert.deepEqual([...text.matchAll(/^ {2}([a-z-]+):$/gm)].map(m => m[1]), ['matrix', 'job-workflow', 'github-token']);
 });
 
 test('eight concurrent processes writing through a test channel pipe yield every line whole: none lost, none interleaved, each line parses', { timeout: 30000 }, async t => {

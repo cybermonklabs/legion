@@ -33,6 +33,9 @@ from shell_commands import command_lines
 from workflow_paths import mapping_get, scalar
 
 CENSUS = Path('.github/api-callers.yaml')
+RECORDER_ACTION = Path('.github/actions/api-record/action.yml')
+FORWARD_ROUTES = Path('.github/actions/api-record/forward-routes.json')
+FIXED_LISTEN = re.compile(r'127\.0\.0\.1:([0-9]{1,5})')
 TOKEN = re.compile(r"github\s*(?:\.\s*token|\[\s*['\"]token['\"]\s*\])|secrets\s*(?:\.\s*GITHUB_TOKEN|\[\s*['\"]GITHUB_TOKEN['\"]\s*\])", re.I)
 DEFAULT_ACTIONS = {
     'actions/checkout', 'actions/setup-go', 'actions/setup-node', 'oven-sh/setup-bun',
@@ -60,6 +63,8 @@ CLIENTS = {'gh', 'curl', 'node', 'go', 'mise', 'none'}
 # The jobs that check a pull request's head out first and the run's own commit after it, under
 # the condition of their ci-ok report: their recorder follows that checkout, with its condition.
 HEAD_FIRST = {('.github/workflows/ci-image-build.yaml', job) for job in ('prepare', 'build', 'publish')}
+# These non-release image attest jobs use the same approved trusted helper open/close route.
+HELPER_JOBS = {('.github/workflows/ci-image-build.yaml', 'attest'), ('.github/workflows/worker-image.yaml', 'attest')}
 # A named, temporary exception, not a directory-wide exception for proof workflows.
 PROOF_EXCLUSION = {
     'name': 'temporary-api-record-proofs',
@@ -253,6 +258,8 @@ class ApiCallerCheck:
         self.recorded = set()
         self.callers = 0
         if not CENSUS.is_file():
+            if RECORDER_ACTION.is_file():
+                problem(CENSUS, f'API census (c): {CENSUS} is required when {RECORDER_ACTION} exists.', line=1)
             return
         try:
             doc = yaml.safe_load(CENSUS.read_text())
@@ -292,8 +299,8 @@ class ApiCallerCheck:
                      + f': API census ({case}): {message}', line=line)
 
     def check(self, path, root, document):
-        # A tree with no census (a fixture of another rule) is held to none of this rule, as a
-        # ci.yaml without its changes job is held to none of rules 12 to 19.
+        # Other-rule fixtures have neither the action nor the census. A missing census in a
+        # recorder tree is already refused by __init__, rather than silently disabling the rule.
         if str(path) in self.exclusions or not CENSUS.is_file():
             return
         jobs_node = mapping_get(root, 'jobs')
@@ -344,8 +351,9 @@ class ApiCallerCheck:
             self.recorded.add((str(path), job_id))
             self.callers += len(active)
             self.check_markers(path, job_id, steps, steps_node)
+            helper = is_credentialed(path, document, job) or (str(path), job_id) in HELPER_JOBS
             expected_route = ('inline' if path.name == 'image-candidate.yaml' and job_id == 'listener'
-                              else 'release-push' if is_credentialed(path, document, job) else 'action')
+                              else 'release-push' if helper else 'action')
             for index, row in active:
                 if row['recorder'] != expected_route:
                     refuse(index, f'the census recorder route must be {expected_route} for this job class.', 'c')
@@ -353,10 +361,17 @@ class ApiCallerCheck:
                     run = str(steps[index].get('run', '')).strip()
                     if run != 'gh --version':
                         refuse(index, 'the gh caller reaches no gh-read.sh bridge or approved recorder wrapper.', 'c')
+                if row['client'] == 'mise':
+                    self.check_forwarder_routes(row, lambda message, index=index: refuse(index, message, 'g'))
+                    if path.name in {'ci-job-tool-fallback.yaml', 'ci-job-tool-fallback-arm.yaml'}:
+                        address = FIXED_LISTEN.fullmatch(str(env.get('API_RECORD_FORWARD_LISTEN', '')))
+                        if address is None or not 1 <= int(address[1]) <= 65535:
+                            refuse(index, 'a native tool-fallback mise caller needs API_RECORD_FORWARD_LISTEN '
+                                   'in the job env, a fixed 127.0.0.1:<port> from 1 to 65535.', 'g')
             if path.name == 'image-candidate.yaml' and job_id == 'listener':
                 self.check_inline(job, steps, refuse, first)
                 continue
-            if is_credentialed(path, document, job):
+            if helper:
                 self.check_release(path, steps, refuse, first)
                 own = next((s for s in steps if self.own_checkout(s, env)), {})
                 self.check_node_steps(job, steps, active, str((own.get('with') or {}).get('path', '')).strip('/'), refuse)
@@ -476,6 +491,36 @@ class ApiCallerCheck:
             refuse(closing, 'api-record-close must be last, with if: ${{ always() }} and no continue-on-error.', 'e')
         if first <= opening:
             refuse(first, 'the release API caller precedes api-record-open.', 'e')
+
+    @staticmethod
+    def check_forwarder_routes(row, refuse):
+        """Hold the real mise caller's route set to the forwarder's stdlib-only JSON copy."""
+        def pairs(entries):
+            if not isinstance(entries, list) or not all(
+                    isinstance(entry, dict) and set(entry) == {'method', 'route'}
+                    and all(isinstance(value, str) for value in entry.values()) for entry in entries):
+                return None
+            return list(dict.fromkeys((entry['method'], entry['route']) for entry in entries))
+        routes = pairs(row.get('forward_routes'))
+        if routes is None:
+            refuse('a mise caller needs forward_routes: [{method: <GET or HEAD>, route: <route template>}, ...].')
+            return
+        try:
+            listed = pairs(json.loads(FORWARD_ROUTES.read_text()))
+        except (OSError, ValueError):
+            listed = None
+        if listed is None:
+            refuse(f'{FORWARD_ROUTES} is no JSON list of {{"method", "route"}} objects.')
+            return
+        for method, route in dict.fromkeys(routes + listed):
+            if method not in ('GET', 'HEAD'):
+                refuse(f'the forwarder route {method} {route} is no GET or HEAD: tokens are added to reads alone.')
+        for method, route in listed:
+            if (method, route) not in routes:
+                refuse(f'{FORWARD_ROUTES} names {method} {route}, which no mise caller row of this step names in forward_routes.')
+        for method, route in routes:
+            if (method, route) not in listed:
+                refuse(f'the mise caller row names {method} {route} in forward_routes, which {FORWARD_ROUTES} lacks.')
 
     def check_markers(self, path, job_id, steps, steps_node):
         """Case g: no run text of a recorded job, or of a composite action it runs, holds a marker."""

@@ -99,6 +99,8 @@ jobs:
     timeout-minutes: 45
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # The same fixed listener and fault boundary as the native x64 proof.
+      API_RECORD_FORWARD_LISTEN: 127.0.0.1:14237
       # The proof's one target is its step files' own, so ci.yaml's first job starts this job when
       # a change reaches them. No step runs that target: the proof runs actions, and the target
       # checks only that their files parse, which the steps prove by running.

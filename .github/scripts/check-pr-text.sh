@@ -118,11 +118,13 @@ cutoff_file=.github/issue-key-cutoff
 # answer, which gh fails on, so it is refused as the read is. Each commit's date is GitHub's
 # committedDate, which is in UTC as the REST route's is: its committer { date } keeps the
 # committer's own offset, and THE ISSUE-KEY RULE compares the date as text with a cutoff in UTC.
+# Both queries ask for their cost so the API recorder can observe the actual GraphQL charge.
 read -r -d '' pr_query << 'GRAPHQL' || true
 query PrText($owner: String!, $repo: String!, $number: Int!, $head: String!, $marker: String!,
   $full: Boolean!, $commits: Boolean!, $commitsAfter: String, $history: Boolean!,
   $historyAfter: String, $comments: Boolean!, $commentsAfter: String, $reviews: Boolean!,
   $reviewsAfter: String, $threads: Boolean!, $threadsAfter: String) {
+  rateLimit { cost }
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
       title @include(if: $full)
@@ -184,6 +186,7 @@ query PrText($owner: String!, $repo: String!, $number: Int!, $head: String!, $ma
 GRAPHQL
 read -r -d '' thread_query << 'GRAPHQL' || true
 query ThreadComments($thread: ID!, $after: String) {
+  rateLimit { cost }
   node(id: $thread) {
     ... on PullRequestReviewThread {
       comments(first: 100, after: $after) {

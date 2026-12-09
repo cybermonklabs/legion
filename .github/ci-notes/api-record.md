@@ -25,6 +25,11 @@ Records hold the method, normalized route without query values, timestamps and o
 A record line carries no `written_at`: the job log is the only transport, and GitHub's own log-line timestamp and prefix are transport metadata, never logical content.
 A missing header stays null.
 A GraphQL cost is recorded when available; a documented upper bound or an unknown charge remains separate from an observed cost.
+The queries in check-pr-text.sh (PrText and ThreadComments), find-pr-payload.sh (QueuedPull), priority-conflicts.sh (PriorityPulls) and release-push.sh (the release lookup) request `rateLimit { cost }`.
+Each script's harness checks the actual query seen by its stand-in and passes that answer through the real recorder, then asserts the response record's `graphql_cost`.
+The scripts continue to read only their original result fields.
+The captured REST 200, REST 304, GraphQL 200 and artifact 302 response headers are in `.github/actions/api-record/testdata/headers/`, with the capture command in each file's header.
+The uploads.github.com 201 and runner curl-wire captures still require real proof runs; `.github/actions/api-record/testdata/curl-wire/` states that boundary and contains no invented bytes.
 No token, request body, response body or arbitrary header belongs in a row or a log line.
 The recorder reads neither the run attempt's creation time nor the job's start time through GitHub.
 The reading can fill unknown times from its independent inventory and states that source.
@@ -58,6 +63,8 @@ A record is acknowledged only when the channel took its whole line as the record
 A channel write that fails or finds no pipe leaves its record unacknowledged.
 The job's first such failure writes one `collection_error` with reason `channel_write_failed` and the record's `observation_id`, and one `::warning::` line; later failures add no row, which bounds them.
 The post part prints each unacknowledged record before the close, as raw evidence for the reading, but that late print acknowledges nothing: the close lists every such id in `unacknowledged_ids` and its digest covers the acknowledged records alone, so the job reads incomplete.
+The release harness case "api-record-close keeps failed streaming ids unacknowledged with a writable final pipe" exercises a redirected start followed by a piped response and the real release close.
+The close's digest includes only successful streaming writes, not the failed start or its collection error.
 A close never excuses an earlier failed write.
 Printing a job's records only at its end is a normal route only where an approved departure names the job.
 
@@ -133,7 +140,8 @@ The e2e reachability walk includes only the `hosted` entries in `.github/e2e-scr
 | Container | `.github/workflows/dispatch-browser.yaml#shard` and `.github/workflows/dispatch-browser.yaml#alone` | The same action; the channel's container route, its real-run probe pending; no anchor, null offsets and a null job start |
 | Pull-request head checked out first | `.github/workflows/ci-image-build.yaml#prepare`, `.github/workflows/ci-image-build.yaml#build` and `.github/workflows/ci-image-build.yaml#publish` | After the own-commit `.github` checkout, with exactly its condition, before `ci-ok-report` |
 | `pull_request_target` | `.github/workflows/private-names.yaml#private-names` | The recorder from `./trusted/.github/actions/api-record`, never the candidate head's code |
-| No checkout at present, outside release credential rules | `.github/workflows/docs-pages.yaml#deploy`; `.github/workflows/ci-image-build.yaml#attest` and `.github/workflows/worker-image.yaml#attest` | A sparse own-commit checkout of the recorder, then the action |
+| No checkout at present, outside release credential rules | `.github/workflows/docs-pages.yaml#deploy` | A sparse own-commit checkout of the recorder, then the action |
+| Standalone image attestation | `.github/workflows/ci-image-build.yaml#attest` and `.github/workflows/worker-image.yaml#attest` | Sparse own-commit checkout of recorder and trusted helpers; `release-push.sh api-record-open` before attesting and `api-record-close` last |
 | Credentialed release | Release `publish` and `worker_image_release`; release-envoy-listener `release_publish`, `attest` and `merge_window_attest`; release-envoy-infra `publish`; dispatch-grant-backfill `upload` | `release-push.sh api-record-open` after checkout and `api-record-close` last |
 | Isolated image candidate | `.github/workflows/image-candidate.yaml#listener` | Inline calls and their own close; no checkout, recorder action or changed permission |
 | Release builds and listener image push/index | Jobs with only `none` rows today | No recorder until they send an API request; build restrictions still forbid new grants |
@@ -147,12 +155,18 @@ Each delete/caller step keeps its original condition: a leg with no replacement 
 `.github/workflows/cache-upload.yaml#upload` likewise checks out before its writer's names decide the upload, so a run with no writer opens and closes with no request.
 The extra checkout is instrumentation/setup overhead, explicitly unobserved before the recorder, not zero traffic.
 The census refuses a guarded checkout or recorder outside that image exception, including a matching pair that would omit zero-call jobs from coverage.
+The private-name recorder follows main's checkout at trusted/, before candidate/ is checked out.
+Its inputs contain no private term list; [the trusted-recorder note](private-names.md#the-recorder-step-mains-copy) describes its first postmerge proof.
 A checkout whose `ref` is `${{ env.<name> }}` counts as the run's own commit only where the step's, job's or workflow's `env` sets that name to `${{ github.sha }}`.
 `.github/workflows/worker-image.yaml#build` checks out `BUILT_SHA`, which its job sets to `github.sha`, so its recorder follows that first checkout unconditionally.
 A YAML alias of a file's anchored recorder step is allowed.
 A Node action that makes API calls gets the preload in that step's own `NODE_OPTIONS`, preserving its other options.
 The attest composite, `actions/attest-build-provenance`, sets its child step's `NODE_OPTIONS`, which replaces any the outer step sets.
 Each attest step therefore runs that child, `actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d`, directly with the composite's inputs, and keeps `--max-http-header-size=32768` beside the preload.
+All seven attestation calls use the trusted helper open/close pair, including the standalone CI-image and worker-image attest jobs.
+Their eleven effective inputs and four output names remain those of the pinned composite; the direct step keeps any outer id and condition.
+`.github/scripts/check-action-pins.sh#check_attest` refuses a different full inner SHA as well as the ordinary refusal of floating refs.
+The release-credential harness compares all seven actual calls with its source-equivalence fixture, including the helper pair, preload and header-size option.
 A container Node caller is refused until its census row supplies the container's preload path, not the host workspace path.
 
 CodeQL's init, analyze and four SARIF upload steps also load `.github/scripts/api-trace-preload.cjs` through its absolute workspace path beside the recorder preload.
@@ -163,11 +177,11 @@ This comparison uses neither `GH_DEBUG` nor an extra upload.
 
 Each workflow defines the recorder's action and inputs once, with `github-token: ${{ github.token }}`.
 Jobs that share the whole step use `*api-record`; matrix expressions are evaluated for the job using the alias.
-The image workflows anchor their build's `uses` and `with` values instead, so attest jobs reuse them without a build step's checkout condition.
+The image workflows anchor their build's recorder action and inputs; their attest jobs use the trusted helper route instead.
 The CI cancel job reuses the action and inputs the same way to add its own trace environment without changing other jobs.
 CodeQL's `gomod-superseded` job reuses the analyze job's action and inputs the same way, without the analyze job's trace environment.
 These forms use YAML aliases, not merge keys, which GitHub Actions does not support.
-Those attest jobs check out `.github/actions/api-record/` alone, with sparse cone mode disabled.
+Those attest jobs sparsely check out the recorder, release-push.sh, gh-read.sh and the independent gh tap, with cone mode disabled.
 The image-trigger check lists this Node action as non-building because it records requests and builds no image.
 
 CodeQL's analyze job and the two cancel jobs, `.github/workflows/ci.yaml#cancel-started` and `.github/workflows/merge-group-removed.yaml#cancel-removed-group`, set `API_RECORD_TRACE: '1'` on their recorder step.
@@ -226,9 +240,11 @@ It reads the final Authorization header then, including a header the caller set 
 An `Expect: 100-continue` head already queued by the constructor is recorded at `created`, before the socket can flush that queue.
 Array-form headers are read from the stored head because `getHeader` does not expose them.
 The later `http.client.request.start` event does not allocate another sequence for a request already started.
-The keep-alive boundary test holds and releases the recorder's sequence lock while a child sends on a reused connection.
-An independent TCP relay sees no client bytes while the start is blocked, and the TLS stand-in reads the start from the journal when the request arrives.
-The same test fails when the pre-send hook is removed and recording waits for `http.client.request.start`.
+The keep-alive boundary test loads `.github/actions/api-record/test/socket-write-witness.cjs` after the preload in its child, never in a workflow.
+At each request's first `net.Socket.write`, the witness reads the journal and requires that request's start already to exist.
+The test sends the node:https heads with `write()` and `flushHeaders()` before `end()`, whose later diagnostics event could otherwise hide a late start.
+It also holds the sequence lock while a reused connection sends: an independent TCP relay must see no bytes until the lock is released, and the TLS peer must find the start on arrival.
+A copy that removes the pre-send hook and waits for `http.client.request.start` fails at that in-process witness.
 Starts and responses share the request's sequence number; pages, retries and API redirect hops get separate numbers.
 Only the two API hosts are recorded; a blob-storage or other non-API host passes through unrecorded.
 Authorization is passed only to the recorder's in-memory credential hash.
@@ -255,22 +271,26 @@ The test channel names its own pipe-owning process and never walks up to CI's re
 
 The action copies `bin/gh` and saves the executable on its current `PATH` in `real-gh`.
 `gh-read.sh` supplies its own real executable through `API_RECORD_REAL_GH`, so a test's stand-in stays the executable that runs.
-The wrapper execs that executable unchanged before `ready` exists, for a non-`github.com` `GH_HOST`, or when an upper- or lower-case `HTTP_PROXY` or `HTTPS_PROXY` is nonempty.
-Those stand-ins and proxied requests are not recorded as this job's GitHub budget.
-Otherwise it runs `cli.cjs gh -- <args>` with the action's saved Node.
+For a non-`github.com` `GH_HOST`, the wrapper execs that executable unchanged.
+For `github.com`, a missing `ready`, saved Node or CLI, or a nonempty upper- or lower-case `HTTP_PROXY` or `HTTPS_PROXY`, permits that fallback only when `API_ALLOCATION` is unset.
+If `API_ALLOCATION` is set, including the empty string, the wrapper refuses the unrecorded GitHub command before its child starts.
+Collection-only fallbacks and non-API hosts are not recorded as this job's GitHub budget.
+Otherwise the wrapper runs `cli.cjs gh -- <args>` with the action's saved Node.
 `cli.cjs` explicitly calls the recorder module, even when an inherited `NODE_OPTIONS` preload has already cached that module.
 The same entry point serves Go observers, curl and mise; it does not remove or rewrite the real client's `NODE_OPTIONS`.
 The helper's free `GET /rate_limit` probe takes this route too, still bounded by `timeout 30`.
+The bridge also refuses an allocated GitHub command or `rate_limit` probe if the recorder's gh shim is missing or not executable.
 
 Each gh command gets a mode-0700 directory containing its socket, a one-line `http_unix_socket` config and a mode-0600 copy of the caller's `hosts.yml`, when present.
 The config source is `GH_CONFIG_DIR`, then `XDG_CONFIG_HOME/gh`, then `~/.config/gh`.
 The real gh inherits its arguments and standard input, output and error; only its config directory and `GH_TELEMETRY=false` change.
 TERM, INT and HUP reach the child.
 After gh exits, the forwarder drains connections for at most five seconds, removes the directory and returns gh's status, or 128 plus its signal.
-A listen failure writes a `forward_listen_failed` collection error and runs gh with its original configuration.
+A listen failure writes a `forward_listen_failed` collection error.
+Without `API_ALLOCATION`, gh runs with its original configuration; with that variable set, the child is refused and the step fails.
 
-`forwardSocket(recorder, { listen, client, connectTimeoutMs, apiHost })` is the one forwarder reused by socket clients and the mise command.
-`listen` is a Unix socket path, or `{host: '127.0.0.1', port: 0}` for a command-local loopback listener.
+`forwardSocket(recorder, { listen, client, connectTimeoutMs, apiHost, token })` is the one forwarder reused by socket clients and the mise command.
+`listen` is a Unix socket path or `{host: '127.0.0.1', port}`: port 0 for a command-local listener, or the native tool-fallback job's fixed port.
 It returns `{close, address}`; `close` retains its five-second drain default.
 Only the mise listener sets `apiHost: 'api.github.com'`, replacing its loopback Host before connecting and recording.
 Its connect timeout defaults to 300 seconds and covers TLS setup.
@@ -301,7 +321,9 @@ The Actions run at the final tested head remains the evidence for the runner's g
 ## curl, native Go and mise clients
 
 `gh_read_curl <header file> -- <curl arguments> <URL>` adds `-H @<header file>`; an empty file name adds no credential.
-Without `$RUNNER_TEMP/api-record/ready` it runs curl alone.
+Without a ready recorder, saved Node or CLI, it runs curl alone only when `API_ALLOCATION` is unset or the URL is outside the two covered HTTP(S) API hosts.
+A set allocation, including the empty string, refuses an unrecorded request to `api.github.com` or `uploads.github.com` before curl starts.
+Other hosts retain their arguments, header-file argument, standard input, output, error and exit status.
 An API URL uses the shared Unix-socket forwarder with `https://` rewritten to `http://`, retaining curl's own arguments and retry loop.
 The upstream connect uses curl's `--connect-timeout`, including TLS setup.
 Refused, reset and timed-out connects produce a start and a null-status error response for every attempt.
@@ -334,9 +356,33 @@ The existing module is `tools/go.mod`, the module `github.com/sjawhar/legion/too
 The jj step's own `env:` holds `MISE_GITHUB_TOKEN` and the template `MISE_URL_REPLACEMENTS='{"https://api.github.com":"${API_RECORD_FORWARD_URL}"}'`.
 The forward command expands that one template using its runtime URL only in the child environment, never in job env or `$GITHUB_ENV`.
 Both `mise install "$jj_tool"` and `mise x "$jj_tool" -- …` take this route.
-Without ready the template is removed for the child, so mise uses its normal URLs.
+Without ready and with `API_ALLOCATION` unset, the template is removed for the child, so mise uses its normal URLs.
+If that variable is set, including the empty string, the missing-ready branch refuses mise before it starts.
 `JJ_TOOL`, the default `api_url`, the job token, attestation verification and `ci_tools_verify` stay unchanged.
 Only `https://api.github.com` is replaced; assets on other hosts go directly to those hosts.
+
+### Native tool-fallback forwarding
+
+The native jobs in `.github/workflows/ci-job-tool-fallback.yaml` and `.github/workflows/ci-job-tool-fallback-arm.yaml` set `API_RECORD_FORWARD_LISTEN: 127.0.0.1:14237`.
+For their mise commands, install-jj uses `cli.cjs forward --listen <that address> --env API_RECORD_FORWARD_URL -- <command>`.
+Each command gets the URL only while its listener is active; the job-level setting is the listen address, not an active URL.
+Other install-jj callers retain their command-local listener and their intended credential context.
+`ci-tools-proof.sh start-fault` adds only that exact host:port to the fault proxy, so the API forwarder cannot bypass the fault and the origin on another loopback port still works.
+
+The fixed-address mode can take a token through `API_RECORD_TEST_FORWARD_TOKEN`.
+It removes that variable from the child's environment and adds Authorization only to a GET/HEAD api.github.com route listed in `.github/actions/api-record/forward-routes.json`, never over a caller's own Authorization.
+Other hosts, methods and routes receive no added token.
+The forwarder reads that JSON through `node:fs`, with no package dependency or YAML reader.
+Rule 20 holds the JSON set equal to the real mise caller rows' `forward_routes` in the census.
+Today's native install retains its own `MISE_GITHUB_TOKEN`, so its existing Authorization passes unchanged.
+
+An occupied port or failed listen writes a collection error.
+Without `API_ALLOCATION` the child runs without the forward URL or optional token; with it set the child is refused.
+The Node forwarder tests cover both outcomes, the active listener's lifetime, Authorization preservation and credential exclusion from records, logs and child environment.
+`.github/actions/install-jj/install-jj.test.sh` runs the actual jj step shell for x64 and arm with a stand-in mise and independent loopback peer, uncached then cached.
+The native test job runs that harness through the existing harness pool.
+It proves today's routing, not the later direct-download/no-API jj cut.
+That cut must repeat the native uncached/cached capture, remove unused census/allowlist routes and retain the no-API/no-MISE_GITHUB_TOKEN assertions.
 
 ### mise URL-replacement capture
 
@@ -376,6 +422,9 @@ The transport is `tools/internal/apirecord`, so every program of the tools modul
 `TestHTTP1ReusedConnectionReplayRecordsEachWireAttempt` and `TestHTTP2RefusedStreamReplayRecordsEachWireAttempt` compare two caller write witnesses with two independent peer requests, and require each start before the peer receives its attempt.
 Their first attempts fail without answers, so the first terminal record must retain an unknown charge.
 The bazel-cache upload and the sweep record through the same transport: `tools/bazelci/github`'s `NewClient` builds its client on it.
+`TestEachAPIRequestOfTheClientIsRecordedAndTheBlobHopIsNot` in tools/bazelci/github compares each recorded start and response with an independent HTTP peer's request heads.
+It covers the run, attempt, artifact-list page and archive 302, with no record for the following blob hop.
+The bare-transport negative control must fail that comparison.
 The test job runs the curl harness through the harness pool; text-checks runs the tools module's tests through Bazel (`//tools/...`), whose apirecord and busy targets hold the recorder action in their data.
 
 ## The independent trace's events mode
@@ -402,6 +451,7 @@ Until those runs pass, a row whose proof route is `proof_push` is not a measured
 The research's 49 endpoint groups expand to workflow-step rows, so the two row counts are not comparable.
 At `dd5508d2` the API callers covered 93 job definitions: 45 with normal callers and 48 whose only caller is `ci-ok-report`.
 Install-jj sends its API requests from the step `.github/actions/install-jj/action.yml#Install the worker image's jj`, by its `mise install` of the jj tool and by the `mise x` after it; the research's line citation for the install points elsewhere and does not count the `mise x`.
+The public CI text-check caller is `.github/workflows/ci.yaml#pr-title`.
 The image build's attest job, `.github/workflows/ci-image-build.yaml#attest`, can run on a pull request when its build publishes.
 Setup-go is a `none` row because the enforced custom Go download base and empty token avoid the manifest API.
 The tree has ten docker/login-action grants after aliases expand, not the seven in the research's first table.
@@ -434,4 +484,6 @@ For a new default-token action, update `.github/scripts/api_caller_steps.py#DEFA
 When a workflow or step moves, migrate its rows rather than leaving aliases for the old path.
 Run `bash .github/scripts/check-workflow-files.test.sh` and `bash .github/scripts/check-workflow-files.sh`.
 The rule's fixtures cover the action, release and isolated inline routes, missing rows and refusals (a), (b), (c), (e) and (f).
+A tree containing `.github/actions/api-record/action.yml` must also contain `.github/api-callers.yaml`; deleting the census is a refusal, not a way to disable rule 20.
+Fixtures of other rules that contain neither file remain outside that rule.
 A source-check pass does not replace the row's real-run proof or turn unobserved setup into measured requests.

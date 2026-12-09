@@ -101,8 +101,8 @@ jobs:
           # This job never pushes with git.
           persist-credentials: false
       # why: .github/ci-notes/api-record.md#job-classes-and-routes
-      - uses: &api-record ./.github/actions/api-record
-        with: &api-record-inputs
+      - uses: ./.github/actions/api-record
+        with:
           matrix: ${{ toJSON(matrix) }}
           job-workflow: .github/workflows/worker-image.yaml
           github-token: ${{ github.token }}
@@ -286,9 +286,17 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout-cone-mode: false
-          sparse-checkout: .github/actions/api-record/
-      - uses: *api-record
-        with: *api-record-inputs
+          sparse-checkout: |
+            .github/actions/api-record/
+            .github/scripts/release-push.sh
+            .github/scripts/gh-read.sh
+            .github/scripts/api-trace-tap.cjs
+      - name: Open API recorder
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API_RECORD_MATRIX: ${{ toJSON(matrix) }}
+          API_RECORD_JOB_WORKFLOW: .github/workflows/worker-image.yaml
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-open'
       - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
         env:
           NODE_OPTIONS: "--max-http-header-size=32768 --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs"
@@ -299,3 +307,6 @@ jobs:
           create-storage-record: true
           show-summary: true
           github-token: ${{ github.token }}
+      - name: Close API recorder
+        if: ${{ always() }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-close'

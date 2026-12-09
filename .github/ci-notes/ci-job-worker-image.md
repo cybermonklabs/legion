@@ -218,7 +218,8 @@ The build tags that image and pushes it on every run but a merge group's.
 The `attest` job attests its digest.
 
 The build job derives the name, not the `attest` job, which holds `id-token` and `attestations: write`.
-That job's sparse checkout holds only the request recorder it loads, and it derives no image name under those grants.
+That job's sparse checkout holds the request recorder, release-push.sh, gh-read.sh and the independent gh tap.
+It opens through the trusted helper before attesting and closes through that helper last, without deriving an image name under those grants.
 It reads the repository from the build's `image` output, or from the caller's `image` input when the build job skipped.
 `$GITHUB_ENV` gives later build steps the same `${IMAGE}` they always read.
 

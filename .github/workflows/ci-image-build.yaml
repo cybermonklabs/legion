@@ -390,14 +390,22 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      # The recorder action alone, which this job's own commit holds.
+      # The approved helper route opens before the pinned inner attestation and closes last.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout-cone-mode: false
-          sparse-checkout: .github/actions/api-record/
-      - uses: *api-record
-        with: *api-record-inputs
+          sparse-checkout: |
+            .github/actions/api-record/
+            .github/scripts/release-push.sh
+            .github/scripts/gh-read.sh
+            .github/scripts/api-trace-tap.cjs
+      - name: Open API recorder
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API_RECORD_MATRIX: ${{ toJSON(matrix) }}
+          API_RECORD_JOB_WORKFLOW: .github/workflows/ci-image-build.yaml
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-open'
       - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
         env:
           NODE_OPTIONS: "--max-http-header-size=32768 --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs"
@@ -408,3 +416,6 @@ jobs:
           create-storage-record: true
           show-summary: true
           github-token: ${{ github.token }}
+      - name: Close API recorder
+        if: ${{ always() }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-close'

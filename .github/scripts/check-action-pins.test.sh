@@ -89,6 +89,35 @@ run_check "$root"
 check "a floating actions/attest tag is refused" "$(is "$status" 1)"
 check "the refusal names its ref" "$(contains "$out" "'actions/attest@v4' is pinned to 'v4'")"
 
+echo "case: a different full actions/attest SHA is not the reviewed inner executable"
+for place in workflow composite; do
+  root=$(fixture "attest-wrong-inner-$place")
+  if [ "$place" = workflow ]; then
+    cat > "$root/.github/workflows/ci.yaml" <<YAML
+name: Attest
+on: push
+jobs:
+  attest:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/attest@$SHA
+YAML
+  else
+    mkdir -p "$root/.github/actions/attest"
+    cat > "$root/.github/actions/attest/action.yml" <<YAML
+name: Attest wrapper
+runs:
+  using: composite
+  steps:
+    - uses: Actions/Attest@$SHA
+YAML
+  fi
+  run_check "$root"
+  check "$place: a different 40-character SHA is refused" "$(is "$status" 1)"
+  check "$place: the refusal names the approved inner SHA" \
+    "$(contains "$out" 'actions/attest.*must use the reviewed inner SHA 508db95dd578ae2727ebd6217d5ba78e4fbda05d')"
+done
+
 echo "case: a floating tag fails"
 root=$(fixture tag)
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'

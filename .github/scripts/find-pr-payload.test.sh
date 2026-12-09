@@ -92,7 +92,17 @@ set -euo pipefail
 [ "\$1 \$2 \$3" = "api graphql --input" ] && [ \$# -eq 4 ] || { echo "unexpected gh \$*" >&2; exit 2; }
 request=\$(cat "\$4")
 echo "graphql \$(jq -r '.operationName' <<< "\$request") \$(jq -c '.variables' <<< "\$request")" >> "$work/gh-calls"
-cat "$work/pull-\$(jq -r '.variables.number' <<< "\$request").answer"
+jq -r '.query' <<< "\$request" >> "$work/gh-queries"
+answer() {
+  jq --argjson cost "\$(jq '.query | test("rateLimit *[{] *cost *[}]")' <<< "\$request")" \
+    'if \$cost then .data.rateLimit = {cost: 1} else . end' \
+    "$work/pull-\$(jq -r '.variables.number' <<< "\$request").answer"
+}
+if [ -n "\${API_RECORD_GRAPHQL_TEST_DIR:-}" ]; then
+  answer | node "\$API_RECORD_GRAPHQL_TEST_HELPER" "\$API_RECORD_GRAPHQL_TEST_DIR" "\$(jq -r .query <<< "\$request")"
+else
+  answer
+fi
 GH
 chmod +x "$work/bin/gh"
 
@@ -118,7 +128,7 @@ merge_group_event() {
 # hanging the job.
 find_payload() {
   local dir=$work
-  rm -f "$work/gh-calls" "$work/temp"/*
+  rm -f "$work/gh-calls" "$work/gh-queries" "$work/temp"/*
   [ $# -lt 2 ] || dir=$(checkout "$2")
   set +e
   out=$(cd "$dir" && PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r RUNNER_TEMP="$work/temp" \
@@ -162,6 +172,20 @@ merge_group_event "gh-readonly-queue/main/pr-2847-$main" "$alone"
 find_payload merge_group "$alone"
 check "a branch name without the refs/heads/ prefix is the same ref" "$(is "$status" 0)"
 check "it reads the same pull request" "$(is "$(gh_calls)" "$(read_of 2847)")"
+
+echo "case: QueuedPull asks for cost and its record holds graphql_cost"
+merge_group_event "refs/heads/gh-readonly-queue/main/pr-2847-$main" "$alone"
+export API_RECORD_GRAPHQL_TEST_DIR="$work/graphql-cost"
+export API_RECORD_GRAPHQL_TEST_HELPER="$script_dir/../actions/api-record/test/record-graphql.cjs"
+find_payload merge_group "$alone"
+unset API_RECORD_GRAPHQL_TEST_DIR API_RECORD_GRAPHQL_TEST_HELPER
+check "the lookup succeeds" "$(is "$status" 0)"
+check "the sent query asks for cost" "$(contains "$(<"$work/gh-queries")" 'rateLimit *{ *cost *}')"
+check "the response record holds its observed cost" \
+  "$(is "$(jq -r 'select(.kind == "response") | .graphql_cost' "$work/graphql-cost/api-record/journal.jsonl")" 1)"
+check "the payload keeps only its own fields" \
+  "$(is "$(jq -c . "$work/temp/pull-request-event-2847.json")" \
+    "{\"pull_request\":{\"number\":2847,\"base\":{\"sha\":\"$pull_base\"},\"head\":{\"sha\":\"365e2766d4bd1f3a2e9c0b7a84f15d6c3e9a2847\"}},\"number\":2847}")"
 
 # The queue builds #2847's group on #2846's head, which lands with it when it passes. #2846's
 # title is no conventional commit subject; check-pr-text.sh refuses it once it is handed #2846.

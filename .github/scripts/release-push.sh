@@ -1319,7 +1319,7 @@ case "$command" in
     [ "$viewed" -ne 75 ] || exit 1
     if [ "$viewed" -ne 0 ]; then
       is_draft=$(gh_wait_reset --stderr /dev/null gh api graphql \
-        -f query='query($owner: String!, $name: String!, $tag: String!) { repository(owner: $owner, name: $name) { release(tagName: $tag) { isDraft } } }' \
+        -f query='query($owner: String!, $name: String!, $tag: String!) { rateLimit { cost } repository(owner: $owner, name: $name) { release(tagName: $tag) { isDraft } } }' \
         -f owner="${repo%%/*}" -f name="${repo#*/}" -f tag="$tag" \
         --jq '.data.repository.release | if . == null then "none" else .isDraft end') && viewed=0 || viewed=$?
       [ "$viewed" -ne 75 ] || exit 1

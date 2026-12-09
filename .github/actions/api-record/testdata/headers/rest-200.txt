@@ -1,0 +1,32 @@
+# GitHub's answer headers to a REST read: 200, on the core budget.
+# Captured on 2026-12-07 at 07:34:00Z (its Date header) from a Legion issue pod, by
+#   gh api -i repos/cybermonklabs/legion
+# The header block alone: the answer's body is dropped. gh printed the status line with LF and each
+# header line with CRLF; every line here ends in LF. No line holds a credential.
+# test/recorder.test.cjs reads it: the response row's status and five x-ratelimit-* fields.
+HTTP/1.1 200 OK
+Access-Control-Allow-Origin: *
+Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning
+Cache-Control: private, max-age=60, s-maxage=60
+Content-Security-Policy: default-src 'none'
+Content-Type: application/json; charset=utf-8
+Date: Mon, 07 Dec 2026 07:34:00 GMT
+Etag: W/"5835977adbd07716820822f5745978787ff1930550d7f0d1e6f8b772b76bb91a"
+Last-Modified: Fri, 20 Nov 2026 17:24:24 GMT
+Referrer-Policy: origin-when-cross-origin, strict-origin-when-cross-origin
+Server: github.com
+Strict-Transport-Security: max-age=31536000; includeSubdomains; preload
+Vary: Accept, Authorization, Cookie, X-GitHub-OTP,Accept-Encoding, Accept, X-Requested-With
+X-Accepted-Github-Permissions: metadata=read
+X-Content-Type-Options: nosniff
+X-Frame-Options: deny
+X-Github-Api-Version-Selected: 2022-11-28
+X-Github-Edge-Region: westus2
+X-Github-Media-Type: github.v3; format=json
+X-Github-Request-Id: 4200:281F79:F695A8:194AB37:6B166168
+X-Ratelimit-Limit: 15000
+X-Ratelimit-Remaining: 14099
+X-Ratelimit-Reset: 1796631789
+X-Ratelimit-Resource: core
+X-Ratelimit-Used: 901
+X-Xss-Protection: 0

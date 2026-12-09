@@ -684,9 +684,9 @@ for fault in repeated-key aliased-merge-key; do
     "$(contains "$out" '^::error file=.github/actions/broken/action.yml::')"
 done
 
-# A tree with no census, as each fixture of another rule is, is held to none of rule 20, and the
-# pass line says so; with a census, the same unrecorded grant is refused.
-echo "case: a tree with no census is held to none of rule 20"
+# Fixtures of other rules have neither a census nor the recorder action. Removing the census
+# from a real recorder tree must not disable rule 20.
+echo "case: a tree with neither census nor recorder action is outside rule 20"
 root=$(fixture api-no-census)
 cat > "$root/.github/workflows/api.yaml" <<'YAML'
 name: API
@@ -703,6 +703,12 @@ YAML
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says the census is UNKNOWN" "$(contains "$out" '^API census UNKNOWN: there is no .github/api-callers.yaml, so rule 20 read no workflow$')"
+mkdir -p "$root/.github/actions/api-record"
+printf 'name: API recorder\nruns: {using: node24, main: main.cjs}\n' > "$root/.github/actions/api-record/action.yml"
+run_check "$root"
+check "a recorder tree without its census exits 1" "$(is "$status" 1)"
+check "the refusal names the missing census" \
+  "$(contains "$out" 'API census (c): .github/api-callers.yaml is required when .github/actions/api-record/action.yml exists')"
 printf 'version: 1\ncallers: []\n' > "$root/.github/api-callers.yaml"
 run_check "$root"
 check "with an empty census, the grant is refused (c)" \
@@ -744,7 +750,13 @@ api_action_fixture() {
       ;;
     curl) client=curl; caller='run: gh_read_curl "$headers" -- curl "$url"' ;;
     go) client=go; caller='run: quality report' ;;
-    mise) client=mise; caller='run: mise install "$tool"' ;;
+    mise)
+      client=mise; caller='run: mise install "$tool"'
+      row_extra=", forward_routes: [{method: GET, route: '/repos/{owner}/{repo}/releases/tags/{tag}'}]"
+      mkdir -p "$root/.github/actions/api-record"
+      printf '[{"method":"GET","route":"/repos/{owner}/{repo}/releases/tags/{tag}"}]\n' \
+        > "$root/.github/actions/api-record/forward-routes.json"
+      ;;
   esac
   case "$variant" in
     wrong-matrix) matrix='${{ matrix }}' ;;
@@ -1117,6 +1129,40 @@ run_check "$root"
 check "the release route passes" "$(is "$status" 0)"
 check "the real bridge's own gh fallback is not a bare production caller" "$(is "$(contains "$out" 'bare gh')" false)"
 
+echo "case: both standalone image attest jobs use the approved helper route"
+for file in ci-image-build.yaml worker-image.yaml; do
+  root=$(fixture "api-native-attest-${file%.yaml}")
+  cat > "$root/.github/workflows/$file" <<YAML
+name: Native attest fixture
+on: push
+jobs:
+  attest:
+    runs-on: ubuntu-latest
+    permissions: {id-token: write, attestations: write}
+    steps:
+      - id: checkout
+        uses: actions/checkout@pin
+      - env:
+          GH_TOKEN: \${{ github.token }}
+          API_RECORD_MATRIX: \${{ toJSON(matrix) }}
+          API_RECORD_JOB_WORKFLOW: .github/workflows/$file
+        run: '"\$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-open'
+      - id: caller
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d
+        env:
+          NODE_OPTIONS: '--max-http-header-size=32768 --require=\${{ github.workspace }}/.github/actions/api-record/preload.cjs'
+      - if: \${{ always() }}
+        run: '"\$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-close'
+YAML
+  api_manifest "$root" "$file" attest node release-push
+  run_check "$root"
+  check "$file helper route passes" "$(is "$status" 0)"
+  sed -i 's/api-record-open/not-open/' "$root/.github/workflows/$file"
+  run_check "$root"
+  check "$file without its real opener is refused" "$(is "$status" 1)"
+  check "$file names the helper-route refusal" "$(contains "$out" 'API census (e):')"
+done
+
 for fault in raw-gh extra-token default-action open-extra-token; do
   echo "case: the trusted release opener and bridge do not hide $fault"
   root=$(fixture "api-release-negative-$fault")
@@ -1248,6 +1294,42 @@ root=$(fixture api-g-log)
 api_action_fixture "$root" marker
 run_check "$root"
 check "a log-mode caller's literal api-record marker is refused too" "$(contains "$out" 'job build, step 3 (caller): API census (g): .*holds the literal .api-record:.')"
+
+# These are native mise caller rows, not shard-target rows: main runs install-jj as action steps.
+api_mise_routes_fixture() {
+  local root=$1 variant=$2 tag='/repos/{owner}/{repo}/releases/tags/{tag}'
+  local attest='/repos/{owner}/{repo}/attestations/{subject_digest}' method=GET
+  local census file
+  api_action_fixture "$root" mise
+  [ "$variant" != post ] || method=POST
+  census="{method: $method, route: '$tag'}"
+  file="{\"method\":\"$method\",\"route\":\"$tag\"}"
+  case "$variant" in
+    json-extra) file+=",{\"method\":\"GET\",\"route\":\"$attest\"}" ;;
+    census-extra) census+=",{method: GET, route: '$attest'}" ;;
+  esac
+  mkdir -p "$root/.github/actions/api-record"
+  printf '[%s]\n' "$file" > "$root/.github/actions/api-record/forward-routes.json"
+  api_manifest "$root" api.yaml build mise action ", forward_routes: [$census]"
+}
+echo "case: the mise census and JSON forwarder route sets agree"
+root=$(fixture api-forwarder-routes)
+api_mise_routes_fixture "$root" good
+run_check "$root"
+check "matching allowlists pass" "$(is "$status" 0)"
+for fault in post json-extra census-extra; do
+  echo "case: forwarder allowlist $fault is refused"
+  root=$(fixture "api-forwarder-$fault")
+  api_mise_routes_fixture "$root" "$fault"
+  run_check "$root"
+  check "exits 1" "$(is "$status" 1)"
+  case "$fault" in
+    post) expected='is no GET or HEAD' ;;
+    json-extra) expected='which no mise caller row of this step names in forward_routes' ;;
+    census-extra) expected='which .github/actions/api-record/forward-routes.json lacks' ;;
+  esac
+  check "the allowlist refusal says why" "$(contains "$out" "API census (g):.*$expected")"
+done
 
 echo "case: only the named temporary proof workflows are excluded"
 root=$(fixture api-probe-exclusion)

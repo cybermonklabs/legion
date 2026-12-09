@@ -4,6 +4,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const fs = require('node:fs');
+const crypto = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
@@ -185,6 +186,48 @@ test('curl sends a non-API host unrecorded and runs alone without ready', { time
   assert.deepEqual(trace, [['/asset', undefined], ['/asset', undefined]]); assert.equal(rows(x, 'request_start').length, 0);
 });
 
+test('curl refuses an unrecorded covered child under an allocation, including empty, but preserves other URLs and collection-only stdio', { timeout: 30000 }, async t => {
+  for (const missing of ['ready', 'node', 'cli.cjs', 'runtime-unset']) {
+    const x = rig(t);
+    if (missing === 'ready') fs.unlinkSync(x.r.file('ready'));
+    else if (missing === 'runtime-unset') delete x.env.RUNNER_TEMP;
+    else fs.renameSync(x.r.file(missing), x.r.file(`${missing}.unavailable`));
+    const marker = path.join(x.temp, 'curl-child');
+    const bin = path.join(x.temp, 'real-bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'curl'), `#!${process.execPath}\nlet input='';process.stdin.on('data',b=>input+=b);process.stdin.on('end',()=>{require('node:fs').writeFileSync(${JSON.stringify(marker)},JSON.stringify({args:process.argv.slice(2),input}));console.log('curl-output');console.error('curl-stderr');process.exitCode=23;});\n`, { mode: 0o700 });
+    x.env.PATH = `${bin}:${x.env.PATH}`;
+    for (const allocation of [undefined, '', '100']) {
+      if (allocation === undefined) delete x.env.API_ALLOCATION;
+      else x.env.API_ALLOCATION = allocation;
+      for (const [url, covered] of [
+        ['https://api.github.com/rate_limit', true],
+        ['http://uploads.github.com/repos/o/r/releases/1/assets', true],
+        ['HTTPS://API.GITHUB.COM:443/rate_limit', true],
+        ['https://user@uploads.github.com:443/repos/o/r/releases/1/assets', true],
+        ['https://github.com/asset', false],
+        ['http://127.0.0.1:9/asset', false],
+        ['https://api.github.com.example.invalid/asset', false],
+        ['ftp://api.github.com/asset', false],
+      ]) {
+        const args = ['-sS', '--data-binary', '@-', '--max-time', '2', url];
+        const result = await curl(t, x, args, 'caller-input');
+        if (covered && allocation !== undefined) {
+          assert.notEqual(result.code, 0, `${missing}: ${url}`);
+          assert.equal(fs.existsSync(marker), false, `${missing}: ${url}: no allocated child starts`);
+          assert.match(result.stderr, /API_ALLOCATION/, url);
+        } else {
+          assert.equal(result.code, 23, `${missing}: ${url}: ${result.stderr}`);
+          assert.equal(result.stdout, 'curl-output\n', url);
+          assert.equal(result.stderr, 'curl-stderr\n', url);
+          assert.deepEqual(JSON.parse(fs.readFileSync(marker, 'utf8')), { args: ['-H', `@${x.header}`, ...args], input: 'caller-input' }, url);
+          fs.unlinkSync(marker);
+        }
+      }
+    }
+  }
+});
+
 test('curl refuses --location and -L before any request, including without ready', { timeout: 15000 }, async t => {
   const x = rig(t); let count = 0;
   const address = await upstream(t, (_req, res) => { count++; res.end('wrong'); });
@@ -193,4 +236,108 @@ test('curl refuses --location and -L before any request, including without ready
   }
   fs.unlinkSync(x.r.file('ready'));
   const result = await curl(t, x, ['--location', `http://${address}/asset`]); assert.equal(result.code, 2); assert.equal(count, 0); assert.equal(rows(x, 'request_start').length, 0);
+});
+
+const FORWARD_ENV = 'API_RECORD_TEST_FORWARD';
+const TOKEN_ENV = 'API_RECORD_TEST_FORWARD_TOKEN';
+const TAG = '/repos/acme/jj/releases/tags/v1';
+const ATTESTATION = '/repos/acme/jj/attestations/sha256:abc';
+const CLIENT = `const http=require('node:http'),fs=require('node:fs');
+const requests=JSON.parse(process.argv[1]),out=process.argv[2],named=process.env.${FORWARD_ENV};
+const send=r=>new Promise((resolve,reject)=>{
+  const base=new URL(named),q=http.request({host:base.hostname,port:base.port,method:r.method,path:r.path,
+    headers:{...(r.host?{Host:r.host}:{}),...(r.authorization?{Authorization:r.authorization}:{})}},
+    res=>{res.resume();res.on('end',()=>resolve(res.statusCode));});
+  q.on('error',reject);q.end();});
+(async()=>{const statuses=[];if(named)for(const r of requests){
+  if(r.wait)await new Promise(s=>setTimeout(s,r.wait));statuses.push(await send(r));}
+  fs.writeFileSync(out,JSON.stringify({env:process.env,statuses}));})().catch(()=>{process.exitCode=91;});`;
+async function forwarded(t, x, requests, { listen = '127.0.0.1:0' } = {}) {
+  x.env[TOKEN_ENV] = TOKEN;
+  const out = path.join(x.temp, `client-${crypto.randomUUID()}.json`);
+  const result = await child(t, x, process.execPath, [x.r.file('cli.cjs'), 'forward',
+    '--listen', listen, '--env', FORWARD_ENV, '--', process.execPath, '-e', CLIENT, JSON.stringify(requests), out]);
+  return { ...result, client: fs.existsSync(out) ? JSON.parse(fs.readFileSync(out, 'utf8')) : null };
+}
+async function seen(t, x) {
+  const trace = [];
+  x.env.API_RECORD_TEST_UPSTREAM = await upstream(t, (req, res) => {
+    trace.push({ method: req.method, path: req.url, host: req.headers.host, authorization: req.headers.authorization });
+    res.writeHead(200, RATE); res.end(SENTINEL);
+  });
+  return trace;
+}
+
+test('a fixed listen address serves the whole command and sets the variable only while it listens', { timeout: 30000 }, async t => {
+  const x = rig(t), trace = await seen(t, x);
+  x.env[FORWARD_ENV] = 'http://127.0.0.1:1';
+  const result = await forwarded(t, x, [{ method: 'GET', path: TAG }, { method: 'GET', path: ATTESTATION, wait: 300 }]);
+  assert.equal(result.code, 0, result.stderr); assert.equal(result.stdout, '');
+  const named = result.client.env[FORWARD_ENV];
+  assert.match(named, /^http:\/\/127\.0\.0\.1:[1-9][0-9]*$/);
+  assert.deepEqual(result.client.statuses, [200, 200]);
+  assert.deepEqual(trace.map(r => [r.path, r.host]), [[TAG, 'api.github.com'], [ATTESTATION, 'api.github.com']]);
+  assert.deepEqual(rows(x, 'response').map(r => [r.route, r.client]),
+    [['/repos/{owner}/{repo}/releases/tags/{tag}', 'mise'], ['/repos/{owner}/{repo}/attestations/{subject_digest}', 'mise']]);
+  const socket = net.connect(Number(new URL(named).port), '127.0.0.1');
+  const [error] = await once(socket, 'error'); assert.equal(error.code, 'ECONNREFUSED');
+  assert.equal(rows(x, 'collection_error').length, 0); clean(x);
+});
+
+test('a port that already answers writes a collection_error and runs the child without the variable', { timeout: 30000 }, async t => {
+  const x = rig(t), trace = await seen(t, x);
+  const held = net.createServer(socket => socket.destroy());
+  held.listen(0, '127.0.0.1'); await once(held, 'listening'); t.after(() => held.close());
+  x.env[FORWARD_ENV] = 'http://127.0.0.1:1';
+  const result = await forwarded(t, x, [{ method: 'GET', path: TAG }], { listen: `127.0.0.1:${held.address().port}` });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(FORWARD_ENV in result.client.env, false); assert.equal(TOKEN_ENV in result.client.env, false);
+  assert.deepEqual(result.client.statuses, []); assert.deepEqual(trace, []);
+  assert.deepEqual(rows(x, 'collection_error').map(r => r.summary.reason), ['forward_listen_failed']);
+  assert.equal(rows(x, 'request_start').length, 0); clean(x);
+});
+
+test('with API_ALLOCATION set, a failed listen refuses the child', { timeout: 30000 }, async t => {
+  for (const ready of [true, false]) {
+    const x = rig(t), trace = await seen(t, x);
+    const held = net.createServer(socket => socket.destroy());
+    held.listen(0, '127.0.0.1'); await once(held, 'listening'); t.after(() => held.close());
+    x.env.API_ALLOCATION = '100';
+    if (!ready) fs.unlinkSync(x.r.file('ready'));
+    const result = await forwarded(t, x, [{ method: 'GET', path: TAG }], { listen: `127.0.0.1:${held.address().port}` });
+    assert.notEqual(result.code, 0); assert.equal(result.client, null); assert.deepEqual(trace, []);
+    assert.match(result.stderr, ready ? /forward_listen_failed/ : /recorder_unavailable/);
+    assert.equal(rows(x, 'request_start').length, 0);
+  }
+});
+
+test('a request that carries its own Authorization header is forwarded unchanged', async t => {
+  const x = rig(t), trace = await seen(t, x);
+  const result = await forwarded(t, x, [{ method: 'GET', path: TAG, authorization: 'Bearer its-own-credential' }]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(trace[0].authorization, 'Bearer its-own-credential');
+  assert.equal(rows(x, 'request_start')[0].budget_owner_id, 'unmatched-credential'); clean(x);
+});
+
+test('other hosts, POST, HEAD and unlisted same-host routes receive no added token', async t => {
+  const x = rig(t), trace = await seen(t, x);
+  const result = await forwarded(t, x, [
+    { method: 'GET', path: TAG, host: 'uploads.github.com' },
+    { method: 'GET', path: TAG, host: 'example.invalid' },
+    { method: 'POST', path: TAG }, { method: 'HEAD', path: ATTESTATION },
+    { method: 'GET', path: '/repos/acme/jj/collaborators' }, { method: 'GET', path: TAG }]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(trace.map(r => r.authorization), [undefined, undefined, undefined, undefined, undefined, `Bearer ${TOKEN}`]);
+  assert.equal(rows(x, 'request_start').length, 5); clean(x);
+});
+
+test('the token appears in no record, no log line and no environment of the child', async t => {
+  const x = rig(t), trace = await seen(t, x);
+  const result = await forwarded(t, x, [{ method: 'GET', path: TAG }, { method: 'GET', path: ATTESTATION }]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(trace.map(r => r.authorization), [`Bearer ${TOKEN}`, `Bearer ${TOKEN}`]);
+  assert.equal(TOKEN_ENV in result.client.env, false);
+  for (const text of [JSON.stringify(result.client.env), result.stdout, result.stderr, fs.readFileSync(x.r.file('journal.jsonl'), 'utf8')]) assert.equal(text.includes(TOKEN), false);
+  assert.deepEqual(rows(x, 'request_start').map(r => [r.budget_owner_kind, r.budget_owner_id]),
+    [['actions_repository', '42'], ['actions_repository', '42']]); clean(x);
 });

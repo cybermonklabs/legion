@@ -569,6 +569,84 @@ add_publish_step "$root" $'      - uses: actions/attest@508db95dd578ae2727ebd621
 run_check "$root"
 check "actions/attest passes the existing credential rules" "$(is "$status" 0)"
 
+echo "case: all seven direct attest calls preserve the pinned composite's effective inputs and recorder helpers"
+equivalence_status=0
+python3 - "$script_dir/../workflows" <<'PY' || equivalence_status=$?
+from pathlib import Path
+import sys
+import yaml
+
+root = Path(sys.argv[1])
+# The eleven inputs forwarded by the pinned provenance composite. Its seven unset string
+# inputs are empty, and its four declared defaults are the values below.
+defaults = dict.fromkeys(("subject-path", "subject-digest", "subject-name", "subject-checksums",
+                          "predicate-type", "predicate", "predicate-path"), "")
+defaults.update({"push-to-registry": False, "create-storage-record": True,
+                 "show-summary": True, "github-token": "${{ github.token }}"})
+expected = {
+    ("ci-image-build.yaml", "attest"): {
+        "subject-name": "${{ needs.prepare.outputs.registry }}",
+        "subject-digest": "${{ needs.publish.outputs.digest }}"},
+    ("release-envoy-infra.yaml", "publish"): {
+        "subject-path": "${{ steps.assets.outputs.subjects }}"},
+    ("release-envoy-listener.yaml", "attest"): {
+        "subject-name": "${{ needs.targets.outputs.envoy_image }}",
+        "subject-digest": "${{ needs.image_index.outputs.digest }}"},
+    ("release-envoy-listener.yaml", "merge_window_attest"): {
+        "subject-name": "${{ needs.targets.outputs.envoy_image }}-merge-window",
+        "subject-digest": "${{ needs.merge_window_index.outputs.digest }}"},
+    ("release-envoy-listener.yaml", "release_publish"): {
+        "subject-path": "${{ steps.assets.outputs.subjects }}"},
+    ("release.yaml", "publish"): {
+        "subject-path": "${{ steps.legion_assets.outputs.subjects }}"},
+    ("worker-image.yaml", "attest"): {
+        "subject-name": "${{ inputs.image || needs.build.outputs.image }}",
+        "subject-digest": "${{ inputs.attest_digest || needs.build.outputs.digest }}"},
+}
+conditions = {
+    ("release.yaml", "publish"): "${{ !cancelled() && steps.legion_tag.outcome == 'success' }}",
+    ("release-envoy-listener.yaml", "release_publish"): "steps.confirm.outputs.release == 'true'",
+}
+pin = "actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d"
+preload = "--max-http-header-size=32768 --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs"
+opening = '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-open'
+closing = '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-close'
+seen = set()
+for filename in sorted({key[0] for key in expected}):
+    document = yaml.safe_load((root / filename).read_text())
+    for job_name, job in document["jobs"].items():
+        steps = job.get("steps", [])
+        for step in steps:
+            uses = str(step.get("uses", ""))
+            assert not uses.startswith("actions/attest-build-provenance@"), (filename, job_name, "old composite")
+            if not uses.startswith("actions/attest@"):
+                continue
+            key = (filename, job_name)
+            assert key in expected and key not in seen, key
+            seen.add(key)
+            assert uses == pin, (key, "inner SHA")
+            inputs = step.get("with", {})
+            assert set(inputs) <= set(defaults), (key, "extra input")
+            assert {**defaults, **inputs} == {**defaults, **expected[key]}, (key, "effective inputs")
+            assert step.get("env", {}).get("NODE_OPTIONS") == preload, (key, "header option and preload")
+            assert step.get("if") == conditions.get(key), (key, "step condition")
+            # The same inner executable supplies bundle-path, attestation-id, attestation-url
+            # and storage-record-ids. Keep the outer id where their callers can address it.
+            assert step.get("id") == ("legion_attest" if key == ("release.yaml", "publish") else None), (key, "output identity")
+            checkouts = [i for i, item in enumerate(steps) if str(item.get("uses", "")).startswith("actions/checkout@")]
+            opens = [i for i, item in enumerate(steps) if item.get("run") == opening]
+            closes = [i for i, item in enumerate(steps) if item.get("run") == closing]
+            assert checkouts and opens == [checkouts[0] + 1] and opens[0] < steps.index(step), (key, "open helper")
+            assert closes == [len(steps) - 1] and steps[-1].get("if") == "${{ always() }}", (key, "close helper")
+            env = steps[opens[0]].get("env", {})
+            assert env.get("GH_TOKEN") == "${{ github.token }}", (key, "credential expression")
+            assert env.get("API_RECORD_MATRIX") == "${{ toJSON(matrix) }}", (key, "matrix")
+            assert env.get("API_RECORD_JOB_WORKFLOW") == ".github/workflows/" + filename, (key, "workflow identity")
+            print(f"{filename}#{job_name}: eleven inputs, output identity, condition, preload and helper pair match")
+assert seen == set(expected), ("missing callers", set(expected) - seen)
+PY
+check "all seven actual direct calls match the source-equivalence fixture" "$(is "$equivalence_status" 0)"
+
 echo "case: the notes names job runs bun beside the term list"
 root=$(fixture names-job-bun)
 mutate "$root/$RELEASE" $'      - name: Check the entries name nothing private\n' $'      - run: bun install --frozen-lockfile\n      - name: Check the entries name nothing private\n'

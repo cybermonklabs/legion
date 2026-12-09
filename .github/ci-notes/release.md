@@ -620,7 +620,11 @@ JavaScript action in the former pinned composite. Its subject inputs, default to
 registry push, true storage-record setting and true summary setting are unchanged.
 Its step-local `NODE_OPTIONS` retains `--max-http-header-size=32768` and adds the checkout's
 recorder preload. No credential gate, permission, cache rule or deploy-key placement changes.
-The sparse checkouts of the standalone image attest jobs contain the complete recorder action.
+All seven direct calls open the recorder through `release-push.sh api-record-open` and close through `api-record-close` under `always()`.
+This includes `.github/workflows/ci-image-build.yaml#attest`, the worker-image attest job, both standalone listener attest jobs, listener release_publish, infrastructure publish and this workflow's archive attestation.
+Their sparse checkouts include the complete recorder action and the trusted helpers, not candidate code.
+The direct action supplies the same bundle-path, attestation-id, attestation-url and storage-record-ids output names; existing outer step ids and conditions are unchanged.
+The release-credential harness checks all seven calls, and check-action-pins.sh refuses an inner SHA other than the reviewed composite's exact child.
 
 ## Packed manifests
 

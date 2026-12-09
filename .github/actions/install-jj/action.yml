@@ -27,6 +27,8 @@ description: >-
   The jj step alone maps https://api.github.com through the recorder's loopback forwarder.
   mise keeps its default api_url, the job token and its attestation check; release assets keep
   their own hosts. The runtime port replaces the step-local template only in each mise child.
+  Tool-fallback jobs set API_RECORD_FORWARD_LISTEN to one fixed loopback address, which
+  ci-tools-proof.sh faults by host and port without faulting the rig's origin on another port.
 runs:
   using: composite
   steps:
@@ -77,11 +79,24 @@ runs:
           x86_64) jj_row=jj ;;
           *) jj_row=jj-aarch64 ;;
         esac
+        if [ -n "${API_RECORD_FORWARD_LISTEN:-}" ] && [[ ! $API_RECORD_FORWARD_LISTEN =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
+          echo "API_RECORD_FORWARD_LISTEN is no 127.0.0.1:<port> address" >&2
+          exit 1
+        fi
         mise_api() {
           if [ -f "$RUNNER_TEMP/api-record/ready" ]; then
-            "$RUNNER_TEMP/api-record/node" "$RUNNER_TEMP/api-record/cli.cjs" forward \
-              --listen-env API_RECORD_FORWARD_URL -- "$HOME/.local/bin/mise" "$@"
+            if [ -n "${API_RECORD_FORWARD_LISTEN:-}" ]; then
+              "$RUNNER_TEMP/api-record/node" "$RUNNER_TEMP/api-record/cli.cjs" forward \
+                --listen "$API_RECORD_FORWARD_LISTEN" --env API_RECORD_FORWARD_URL -- "$HOME/.local/bin/mise" "$@"
+            else
+              "$RUNNER_TEMP/api-record/node" "$RUNNER_TEMP/api-record/cli.cjs" forward \
+                --listen-env API_RECORD_FORWARD_URL -- "$HOME/.local/bin/mise" "$@"
+            fi
           else
+            if [ "${API_ALLOCATION+x}" = x ]; then
+              echo "mise: API_ALLOCATION requires a ready API recorder; refusing the command" >&2
+              return 1
+            fi
             env -u MISE_URL_REPLACEMENTS "$HOME/.local/bin/mise" "$@"
           fi
         }

@@ -114,6 +114,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/api-record-gh.test.sh .github/scripts/api-record-gh.test.sh
       - name: Test curl request recording through the unix socket
         run: .github/scripts/harness-pool.sh start .github/scripts/api-record-curl.test.sh .github/scripts/api-record-curl.test.sh
+      - name: Test the native jj recorder routes
+        run: .github/scripts/harness-pool.sh start .github/actions/install-jj/install-jj.test.sh .github/actions/install-jj/install-jj.test.sh
       - name: Test the release version bump
         run: .github/scripts/harness-pool.sh start .github/scripts/release-bump.test.sh .github/scripts/release-bump.test.sh
       - name: Test the harness case time reader
