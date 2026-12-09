@@ -301,6 +301,10 @@ An output an event must force is written in `changes`' outputs, as every output'
 is (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job),
 and so is one an event must hold back, as a slow suite's pull-request case is
 (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
+
+Root-package inputs shared by step targets and harnesses are declared once in BUILD.bazel, with explicit visibility for the packages that read them.
+The shared image-context filegroups keep their complete context globs so recipe hashes include every context file.
+
 The ci-filters job's `.github/scripts/check-workflow-files.sh` (rules 12 to 19 in
 `.github/scripts/ci_workflow_rules.py`) refuses a job whose `if:` leaves it in none of ci-ok's
 classes, and holds the report step to every job, the ci-ok job's `needs:` to every job of the file
