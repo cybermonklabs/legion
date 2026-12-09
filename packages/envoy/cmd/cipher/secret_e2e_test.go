@@ -272,12 +272,27 @@ func runE2E(t *testing.T, stores *testStores, args ...string) (stdout, stderr st
 
 // e2eWrite runs the write form args (runE2E) and fails t unless it exits 0 and prints answer, the
 // broker's own answer to the form's signed reread, and no "broker: rereading" line, which a form
-// prints when the broker only accepted its reread and said nothing of what it serves.
+// prints when the broker only accepted its reread and said nothing of what it serves. It logs the
+// answer line it matched (logBrokerAnswer).
 func e2eWrite(t *testing.T, stores *testStores, answer string, args ...string) {
 	t.Helper()
 	stdout, stderr, code := runE2E(t, stores, args...)
 	if code != 0 || !strings.Contains(stdout, answer) || strings.Contains(stdout, "broker: rereading") {
 		t.Fatalf("secret %s: exit %d, stdout %q, stderr %q; want 0 with the broker's answer %q to the signed reread, and no broker: rereading line", strings.Join(args, " "), code, stdout, stderr, answer)
+	}
+	logBrokerAnswer(t, stdout, answer, args...)
+}
+
+// logBrokerAnswer logs the line of stdout that holds answer, the broker's answer to the reread of
+// the write form args ran, naming the form and its secret, so a run's -v output shows each answer
+// a check rests on. A form prints no value or token, so neither line can hold one.
+func logBrokerAnswer(t *testing.T, stdout, answer string, args ...string) {
+	t.Helper()
+	for line := range strings.SplitSeq(stdout, "\n") {
+		if strings.Contains(line, answer) {
+			t.Logf("secret %s %s, the broker's answer: %s", args[0], args[1], line)
+			return
+		}
 	}
 }
 
@@ -335,6 +350,7 @@ func TestSecretE2ECreateIsServedByTheBrokerAtOnce(t *testing.T) {
 		if code != 0 || !strings.Contains(stdout, "broker: serving FRESH_KEY") {
 			t.Fatalf("create: exit %d, stdout %q, stderr %q; want 0 with stdout confirming the broker serves it", code, stdout, stderr)
 		}
+		logBrokerAnswer(t, stdout, "broker: serving FRESH_KEY", "create", "FRESH_KEY")
 	})
 }
 
@@ -370,6 +386,15 @@ func TestSecretE2EDeleteAndRestoreAreServedByTheBrokerAtOnce(t *testing.T) {
 			if code != step.code || !strings.Contains(stdout, step.stdout) || !strings.Contains(stderr, step.stderr) {
 				t.Fatalf("secret %s: exit %d, stdout %q, stderr %q; want %d with stdout %q and stderr %q", strings.Join(step.args, " "), code, stdout, stderr, step.code, step.stdout, step.stderr)
 			}
+			if step.stdout != "" {
+				logBrokerAnswer(t, stdout, step.stdout, step.args...)
+				continue
+			}
+			for line := range strings.SplitSeq(stderr, "\n") {
+				if strings.Contains(line, step.stderr) {
+					t.Logf("secret %s %s, refused with exit %d: %s", step.args[0], step.args[1], code, line)
+				}
+			}
 		}
 		// A secret the store holds with no value is one the broker refuses: the CLI's write stands
 		// and the broker's refusal is reported, exit 1.
@@ -378,6 +403,7 @@ func TestSecretE2EDeleteAndRestoreAreServedByTheBrokerAtOnce(t *testing.T) {
 		if code != 1 || !strings.Contains(stdout, "broker: refusing NO_VALUE_KEY from ") || !strings.Contains(stdout, "(reason=no-current-value)") {
 			t.Fatalf("retag of a secret with no value: exit %d, stdout %q, stderr %q; want 1 with the broker's refusal", code, stdout, stderr)
 		}
+		logBrokerAnswer(t, stdout, "broker: refusing NO_VALUE_KEY from ", "retag", "NO_VALUE_KEY")
 	})
 }
 
@@ -397,12 +423,14 @@ func TestSecretE2EWriteWithNoBrokerIdentityIsStillServedAtOnce(t *testing.T) {
 		if code != 0 || !strings.Contains(stdout, "broker: rereading FRESH_KEY from ") || strings.Contains(stdout, "broker: serving") {
 			t.Fatalf("create with no broker identity: exit %d, stdout %q, stderr %q; want 0 and the reread sent with no proof", code, stdout, stderr)
 		}
+		logBrokerAnswer(t, stdout, "broker: rereading FRESH_KEY from ", "create", "FRESH_KEY")
 		if !testwait.HeldBeforeGiveUp(t, func() bool {
 			_, served := rig.Policy.Get().Secrets["FRESH_KEY"]
 			return served
 		}) {
 			t.Fatalf("the broker did not serve FRESH_KEY after the create's reread, %s before the test binary's deadline; want the reread a call with no proof asked for run after its answer", waitMargin)
 		}
+		t.Logf("the broker serves FRESH_KEY after the create's reread, with no reload")
 	})
 }
 
@@ -434,16 +462,18 @@ func TestSecretE2EFormsAreServedByTheBroker(t *testing.T) {
 		useStdin(t, "forms-v1")
 		e2eWrite(t, stores, served, "create", name, "--owner", rigOperator, "--tier", policy.TierAgent)
 		if value := held.value(name); value != "forms-v1" {
-			t.Fatalf("after create the store holds %q for %s; want forms-v1, the value create was given", value, name)
+			t.Fatalf("after create the store holds another value for %s than forms-v1, the value create was given (what it holds is not printed)", name)
 		}
+		t.Logf("after create the store, read without the CLI, holds the value create was given for %s (the value is not printed)", name)
 		if row, ok := e2eList(t, stores)[name]; !ok || row.Tier != policy.TierAgent || !row.HasValue {
 			t.Fatalf("list after create: %s is %+v (listed %t); want agent tier with a value", name, row, ok)
 		}
 		useStdin(t, "forms-v2")
 		e2eWrite(t, stores, served, "set", name)
 		if value := held.value(name); value != "forms-v2" {
-			t.Fatalf("after set the store holds %q for %s; want forms-v2, the value set was given", value, name)
+			t.Fatalf("after set the store holds another value for %s than forms-v2, the value set was given (what it holds is not printed)", name)
 		}
+		t.Logf("after set the store, read without the CLI, holds the value set was given for %s (the value is not printed)", name)
 		e2eWrite(t, stores, served, "retag", name, "--tier", policy.TierHuman)
 		if view := e2eShow(t, stores, name); view.Tier != policy.TierHuman {
 			t.Fatalf("show after retag: %+v; want human tier", view)
@@ -459,8 +489,14 @@ func TestSecretE2EFormsAreServedByTheBroker(t *testing.T) {
 			}
 			return
 		}
-		if stdout, stderr, code := runE2E(t, stores, "restore", name); code != 1 || !strings.Contains(stderr, "from the 1Password app's Archive") {
+		stdout, stderr, code := runE2E(t, stores, "restore", name)
+		if code != 1 || !strings.Contains(stderr, "from the 1Password app's Archive") {
 			t.Fatalf("restore on a store that cannot restore: exit %d, stdout %q, stderr %q; want 1 naming the 1Password app's Archive", code, stdout, stderr)
+		}
+		for line := range strings.SplitSeq(stderr, "\n") {
+			if strings.Contains(line, "from the 1Password app's Archive") {
+				t.Logf("secret restore %s, refused with exit 1: %s", name, line)
+			}
 		}
 		if view := e2eShow(t, stores, name); view.Deleted == nil {
 			t.Fatalf("show after a refused restore: %+v; want it still deleted", view)
@@ -488,10 +524,15 @@ func TestSecretE2EShowOfASecretDeletedBehindTheBrokerIsNotFound(t *testing.T) {
 		if held.listed("TEST_AUTO_SECRET") {
 			t.Fatal("the store's own List still returns TEST_AUTO_SECRET after it was deleted for good")
 		}
+		t.Logf("TEST_AUTO_SECRET deleted for good behind the broker; the store's own List no longer returns it")
 		stdout, stderr, code := runE2E(t, stores, "show", "TEST_AUTO_SECRET")
 		if code != 1 || !notFound.MatchString(stderr) {
 			t.Fatalf("show after the delete behind the broker: exit %d, stdout %q, stderr %q; want 1 saying not found", code, stdout, stderr)
 		}
-		t.Logf("show after the delete behind the broker: exit 1, stderr %q", stderr)
+		for line := range strings.SplitSeq(stderr, "\n") {
+			if notFound.MatchString(line) {
+				t.Logf("secret show TEST_AUTO_SECRET after the delete behind the broker, exit 1: %s", line)
+			}
+		}
 	})
 }
