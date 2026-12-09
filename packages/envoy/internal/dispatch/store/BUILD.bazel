@@ -157,6 +157,7 @@ go_test(
         "migrate_out_of_order_test.go",
         "migrate_recheck_test.go",
         "migrate_recorded_test.go",
+        "migrate_schema_test.go",
         "migration_20261112004945_test.go",
         "migration_20261119000230_test.go",
         "migration_locks_test.go",

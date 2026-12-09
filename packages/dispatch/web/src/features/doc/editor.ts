@@ -130,11 +130,12 @@ export const createEditor: CreateEditor = async (root, options) => {
     highlightCode: requestCodeHighlighting,
     drawLinkPreview: gitHubSnippetPreviews,
   });
+  // Binding shows the editor from its first batch, before the full build resolves.
+  for (const [name, value] of Object.entries(editorAttributes)) {
+    construction.view.dom.setAttribute(name, value);
+  }
   options.onConstructed?.(construction);
   const handle = await construction.bind();
-  for (const [name, value] of Object.entries(editorAttributes)) {
-    handle.view.dom.setAttribute(name, value);
-  }
   editorHandles.set(handle.view.dom, handle);
   window.__dispatchEditorModel = readEditorModel;
   return handle;

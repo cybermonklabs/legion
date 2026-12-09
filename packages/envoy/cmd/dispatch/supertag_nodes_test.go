@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -121,6 +122,21 @@ func openAtTheBackfill(t *testing.T) *store.Store {
 // storeMigrationsDir holds the migrations this binary embeds (store's migrationFiles), read from
 // disk as typeMigrations are; pgmigratetest.CheckEmbedsEveryFile holds the two to one set.
 const storeMigrationsDir = "../../internal/dispatch/store"
+
+// storeMigrations reads and validates the disk migration set once per test binary.
+// Callers must treat each Migration and its Replaces slice as read-only.
+var storeMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
+	return pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
+})
+
+func loadStoreMigrations(t *testing.T) []pgmigrate.Migration {
+	t.Helper()
+	migrations, err := storeMigrations()
+	if err != nil {
+		t.Fatalf("load the store's migrations: %v", err)
+	}
+	return migrations
+}
 
 // blockSchemaFile is the seed of the typed block types. It is read from disk rather than from
 // pmdoc, so what the store holds is compared with the file itself.
@@ -265,10 +281,7 @@ func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *tes
 	if err := database.MigrateThrough(ctx, releaseBeforePlanRole); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanRole, err)
 	}
-	migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
-	if err != nil {
-		t.Fatalf("load the store's migrations: %v", err)
-	}
+	migrations := loadStoreMigrations(t)
 	over := fmt.Sprintf("the store of the release before, migrated through %d", releaseBeforePlanRole)
 	if judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, versionFifteenTypeMigration); judged != 3 {
 		t.Fatalf("the census judged %d type migrations numbered through %d over %s; want 3, %d, %d and %d, the three type migrations the release before does not hold",
@@ -303,10 +316,7 @@ func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 	if err := database.MigrateThrough(ctx, releaseBeforeAskWaitsOnPerson); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeAskWaitsOnPerson, err)
 	}
-	migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
-	if err != nil {
-		t.Fatalf("load the store's migrations: %v", err)
-	}
+	migrations := loadStoreMigrations(t)
 	judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, askWaitsOnPersonMigration)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply %d and the migrations after it over the release before: %v", askWaitsOnPersonMigration, err)
@@ -427,10 +437,7 @@ func requireTheBackfilledRowsStand(t *testing.T, before, after map[string][]stri
 // census never reads it as pending over the backfilled store.
 func requireTheUnreleasedBelowTheBackfillAreTheFiles(t *testing.T) {
 	t.Helper()
-	migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
-	if err != nil {
-		t.Fatalf("load the store's migrations: %v", err)
-	}
+	migrations := loadStoreMigrations(t)
 	names := map[int]string{}
 	for _, migration := range migrations {
 		names[migration.Version] = migration.Name
@@ -503,10 +510,7 @@ func putVersionsBack(t *testing.T, ctx context.Context, pool *store.Pool, held s
 // judged a type migration, since a run that judged none proved nothing.
 func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store, held string) {
 	t.Helper()
-	migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
-	if err != nil {
-		t.Fatalf("load the store's migrations: %v", err)
-	}
+	migrations := loadStoreMigrations(t)
 	steps := deploySteps(t, ctx, database.Pool, migrations)
 	t.Logf("a deployment meets the migrations pending over the backfilled store in %d step(s), through each of %v", len(steps), steps)
 	judged := 0
@@ -939,10 +943,7 @@ func requireStoreOnlyAttributesMatchTheirMigrations(t *testing.T, file pmdoc.Blo
 		position                        int
 	}
 	declared := map[string]declaration{}
-	migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
-	if err != nil {
-		t.Fatalf("load the store's migrations: %v", err)
-	}
+	migrations := loadStoreMigrations(t)
 	for _, migration := range migrations {
 		for _, match := range storeOnlyAttribute.FindAllStringSubmatch(migration.SQL, -1) {
 			if servedType(file, match[1]) {
