@@ -25,11 +25,10 @@ const callBound = 60 * time.Second
 // on a loaded host.
 const callSlack = 15 * time.Second
 
-// statementBound leaves 0.5 s for rollback before the server pool's coming 4 s
-// transaction_timeout. Each queue write is one implicit transaction and gets this wall-clock
-// work deadline, even when Deps.Clock is a fake. statementInserts keeps the HNSW work below this
-// bound; the deadline also ends a statement waiting on a lock. A commit renews its claim with
-// this need before each statement.
+// statementBound is the wall-clock work deadline of each queue write's implicit transaction,
+// even when Deps.Clock is a fake. statementInserts keeps the HNSW work below this budget; the
+// deadline also ends a statement waiting on a lock. A commit renews its claim with this need
+// before each statement. No server-wide whole-transaction timeout backs this client deadline.
 const statementBound = 3500 * time.Millisecond
 
 // renewClaimInterval is the longest a claimRenewal goes without re-extending its claim on every

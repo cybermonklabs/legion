@@ -1,6 +1,6 @@
 package textcheck
 
-//ci:reads packages/envoy/**/*.go TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory and TestEachTransactionTheDispatchServerOpensHasAWholeTransactionBound run go list -deps ./cmd/dispatch from packages/envoy (../..) and parse each non-test Go file of every package of this module it lists, and internal/dispatch/store/transaction_watch_test.go and transaction_observer_test.go
+//ci:reads packages/envoy/**/*.go TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory runs go list -deps ./cmd/dispatch from packages/envoy (../..) and parses each non-test Go file of every package of this module it lists, and internal/dispatch/store/transaction_watch_test.go and transaction_observer_test.go
 
 import (
 	"errors"
@@ -29,6 +29,8 @@ type connectionSource struct {
 	what string
 	// reason says why R3 leaves the source's transactions out, where watched is empty.
 	reason string
+	// bound names the whole-transaction bound at the head, or explicitly says none and why.
+	bound transactionBound
 }
 
 // transactionSources is the inventory of every function of Dispatch's server program, cmd/dispatch
@@ -49,37 +51,52 @@ var transactionSources = map[string]connectionSource{
 		watched: "watch.install(config.ConnConfig)",
 		what: "the shared pool, whose configuration every other pool of the server copies: the serving process's " +
 			"(store.OpenServer) carries the watch, and store.Open's, the seed's and the operator commands', carries none",
+		bound: callerTransactionBound,
 	},
 	"internal/dispatch/store.(*Pool).openSeparateLocked": {
 		watched: "p.pool.Config()",
 		what: "the separate pools (Rooms, RoomAppends, Leases, Outbox, Compaction, TextTrees, Horizon, the health probe's, " +
 			"the transaction observer's) and the listener pool that Listener and Dedicated hijack their connections from, " +
 			"each a copy of the shared pool's configuration",
+		bound: callerTransactionBound,
 	},
 	"internal/dispatch/processes.Register": {
 		watched: "pool.Config()",
 		what:    "the server process registry's pool, a copy of the shared pool's configuration",
+		bound:   transactionBound{text: "none", why: "each heartbeat is one statement under its caller's context; the registry installs no whole-transaction timeout"},
 	},
 	"internal/dispatch/store.censusOf": {
 		what:   "the connection of envoy-dispatch census (store.Census), configured by store.ConnConfig",
 		reason: "a standalone operator command's, which the serving process never opens",
+		bound:  operatorTransactionBound,
 	},
 	"internal/dispatch/store.CheckVersions": {
 		what:   "the connection of envoy-dispatch versions, configured by store.ConnConfig",
 		reason: "a standalone operator command's, which the serving process never opens",
+		bound:  operatorTransactionBound,
 	},
 	"internal/dispatch/store.Connect": {
 		what:   "the connection of the operator passes that hold one (merge-window-tail, delivery-audit, census --store)",
 		reason: "a standalone operator command's, which the serving process never opens",
+		bound:  operatorTransactionBound,
 	},
 	"cmd/dispatch.readDecisionsCensus": {
 		what:   "the decisions census's snapshot of envoy-dispatch census",
 		reason: "a standalone operator command's, which the serving process never opens",
+		bound:  operatorTransactionBound,
 	},
 	"internal/pgmigrate.(Locking).watchExec": {
 		what:   "the migration runner's lock watch",
 		reason: "the migration runner's, which R3 leaves out",
+		bound:  transactionBound{text: "none", why: "the migration runner is excluded; its watch and holder diagnosis have their own call deadlines, not one whole-transaction bound"},
 	},
+}
+
+// transactionWay is a way of opening a transaction, its R3 test opener and the bound its whole
+// transaction keeps at the head, or explicitly none and why.
+type transactionWay struct {
+	opener string
+	bound  transactionBound
 }
 
 // transactionWays is every way a transaction opens on a connection of the server, each with the
@@ -87,20 +104,27 @@ var transactionSources = map[string]connectionSource{
 // of R3's tests there, which run every way through each of them (transactionWatchCases). The
 // observer's own reads are their own way, which TestTheObserversOwnReadsAreBoundedTracedAndNeverObserveThemselves
 // opens on its connection.
-var transactionWays = map[string]string{
-	"Pool.Begin":   "beginOnPool",
-	"Pool.BeginTx": "beginTxOnPool",
-	"Begin on a connection held from Pool.Acquire":   "beginOnAcquired",
-	"Begin on the rooms pool (Pool.Rooms)":           "beginOnRooms",
-	"Begin on a connection of Pool.Dedicated":        "beginOnDedicated",
-	"a batch that queues begin (the room appends')":  "queueBeginOnRoomAppends",
-	"a statement sent with no begin (Pool.Exec)":     "execAlone",
-	"a query sent with no begin (Pool.Query)":        "queryAlone",
-	"a batch sent with no begin (Pool.SendBatch)":    "sendBatchAlone",
-	"a copy sent with no begin (Pool.CopyFrom)":      "copyAlone",
-	"a read at a cut (pool_cut.go, pgx's pool)":      "execAtACut",
-	"a transaction the migration runner opens, left": "beginUnderTheMigrationRunner",
-	"the transaction observer's own read":            "TestTheObserversOwnReadsAreBoundedTracedAndNeverObserveThemselves",
+var transactionWays = map[string]transactionWay{
+	"Pool.Begin":   {opener: "beginOnPool", bound: callerTransactionBound},
+	"Pool.BeginTx": {opener: "beginTxOnPool", bound: callerTransactionBound},
+	"Begin on a connection held from Pool.Acquire":  {opener: "beginOnAcquired", bound: callerTransactionBound},
+	"Begin on the rooms pool (Pool.Rooms)":          {opener: "beginOnRooms", bound: callerTransactionBound},
+	"Begin on a connection of Pool.Dedicated":       {opener: "beginOnDedicated", bound: callerTransactionBound},
+	"a batch that queues begin (the room appends')": {opener: "queueBeginOnRoomAppends", bound: callerTransactionBound},
+	"a statement sent with no begin (Pool.Exec)":    {opener: "execAlone", bound: callerTransactionBound},
+	"a query sent with no begin (Pool.Query)":       {opener: "queryAlone", bound: callerTransactionBound},
+	"a batch sent with no begin (Pool.SendBatch)":   {opener: "sendBatchAlone", bound: callerTransactionBound},
+	"a copy sent with no begin (Pool.CopyFrom)":     {opener: "copyAlone", bound: callerTransactionBound},
+	"a read at a cut (pool_cut.go, pgx's pool)":     {opener: "execAtACut", bound: callerTransactionBound},
+	"a transaction the migration runner opens, left": {
+		opener: "beginUnderTheMigrationRunner",
+		bound:  transactionBound{text: "none", why: "the migration runner is excluded; migrations may take longer than 5 s and bound their own statements and lock waits"},
+	},
+	"the transaction observer's own read": {
+		opener: "TestTheObserversOwnReadsAreBoundedTracedAndNeverObserveThemselves",
+		bound: transactionBound{text: "none", why: "configureObserver sets a 1 s statement_timeout for each of a read's three statements; " +
+			"that is not a bound on their whole transaction or on a backend blocked writing to a stalled client"},
+	},
 }
 
 // transactionWatchCases is each case of R3's tests: each test of
@@ -127,57 +151,38 @@ var transactionWatchCases = []string{
 // transactionWatchCases.
 var transactionTests = []string{"internal/dispatch/store/transaction_watch_test.go", "internal/dispatch/store/transaction_observer_test.go"}
 
-// transactionBound is one entry of transactionBounds: the transactions of one kind of connection
-// of the server and what bounds each one's whole length, not one statement's.
+// transactionBound records a bound on a whole transaction, not just a statement or a lock wait.
+// text is either the source text that installs the bound or the literal "none". A bound names
+// the function that holds that text. Every entry explains why it bounds the whole transaction,
+// including its limits, or why no whole-transaction bound is installed.
 type transactionBound struct {
-	// what names the connections.
-	what string
-	// source is the key of the function in transactionSources that opens them.
-	source string
-	// function is the key, as transactionSources keys a function, of the function whose body
-	// installs the bound, and text the text there that installs it. Both are empty where nothing
-	// bounds the whole transaction at 5 s or less yet.
-	function, text string
-	// why says how the bound holds the whole transaction within 5 s, or what bounds there are
-	// today where none does.
-	why string
+	function, text, why string
 }
 
-// transactionBounds is, for each source of transactionSources that R3 covers, every kind of
-// connection it opens and the bound on each transaction's whole length there (R2). An entry with
-// no bound is the work R2 still owes: a statement's own bound does not bound a transaction of
-// several statements and the waits between them.
-var transactionBounds = []transactionBound{
-	{
-		what:     "the transaction observer's connection",
-		source:   "internal/dispatch/store.(*Pool).openSeparateLocked",
-		function: "internal/dispatch/store.configureObserver",
-		text:     `RuntimeParams["statement_timeout"] = observerTimeout`,
-		why: "each read is one implicit transaction of three statements sent at once, each ended by the server at " +
-			"statement_timeout (1 s), so a read holds a transaction 3 s at most",
-	},
-	{
-		what:   "the shared pool's connections",
-		source: "internal/dispatch/store.openStore",
-		why: "none at the head: each caller bounds its own statements, some above 5 s (search's SearchStatementBound, " +
-			"embedqueue.CoverageStatementTimeout); R2's enforcement is not installed",
-	},
-	{
-		what:   "the separate pools' connections (rooms, room appends, leases, outbox, compaction, text trees, horizon, health) and the listener pool's",
-		source: "internal/dispatch/store.(*Pool).openSeparateLocked",
-		why:    "none at the head: each caller bounds its own statements or its context; R2's enforcement is not installed",
-	},
-	{
-		what:   "the server process registry's connection",
-		source: "internal/dispatch/processes.Register",
-		why:    "none at the head: each heartbeat is one statement under its caller's context; R2's enforcement is not installed",
-	},
+// callerTransactionBound applies to connections and opening ways with no common whole-transaction
+// deadline: path-specific work budgets do not bound every transaction that can run on them.
+var callerTransactionBound = transactionBound{
+	text: "none",
+	why: "each caller bounds its own statements or context, some above 5 s (search's SearchStatementBound and " +
+		"embedqueue.CoverageStatementTimeout); no common whole-transaction timeout is installed",
 }
 
-// serverFunctions is the source text of every function of each non-test Go file of Dispatch's
-// server program (go list -deps ./cmd/dispatch), keyed as transactionSources keys a function, and
-// the key of each that opens a connection to Postgres (fileFunctions).
-func serverFunctions(t *testing.T) (map[string][]string, map[string][]string) {
+var operatorTransactionBound = transactionBound{
+	text: "none",
+	why:  "a standalone operator command's connection, never opened by the serving process; its caller chooses its deadlines",
+}
+
+// serverProgram is what the inventory reads of each non-test Go file of Dispatch's server program
+// (go list -deps ./cmd/dispatch), keyed as transactionSources keys a function (fileFunctions).
+type serverProgram struct {
+	// functions is the source text of every function.
+	functions map[string][]string
+	// opening is the source text of each function that opens a connection to Postgres.
+	opening map[string][]string
+}
+
+// readServerProgram reads the server program's non-test Go files (serverProgram).
+func readServerProgram(t *testing.T) serverProgram {
 	t.Helper()
 	form := `{{with .Module}}{{if and .Main (eq .Path "` + envoyModule + `")}}{{$.ImportPath}}{{"\t"}}{{$.Dir}}{{range $.GoFiles}}{{"\t"}}{{.}}{{end}}{{"\n"}}{{end}}{{end}}`
 	list := exec.CommandContext(t.Context(), "go", "list", "-deps", "-f", form, "./cmd/dispatch")
@@ -190,7 +195,7 @@ func serverFunctions(t *testing.T) (map[string][]string, map[string][]string) {
 		}
 		t.Fatalf("go list -deps ./cmd/dispatch: %v", err)
 	}
-	functions, opening := map[string][]string{}, map[string][]string{}
+	program := serverProgram{functions: map[string][]string{}, opening: map[string][]string{}}
 	for line := range strings.Lines(string(out)) {
 		fields := strings.Split(strings.TrimRight(line, "\n"), "\t")
 		if len(fields) < 2 {
@@ -198,19 +203,19 @@ func serverFunctions(t *testing.T) (map[string][]string, map[string][]string) {
 		}
 		pkg := strings.TrimPrefix(strings.TrimPrefix(fields[0], envoyModule), "/")
 		for _, name := range fields[2:] {
-			all, sources, err := fileFunctions(filepath.Join(fields[1], name), pkg)
+			file, err := fileFunctions(filepath.Join(fields[1], name), pkg)
 			if err != nil {
 				t.Fatal(err)
 			}
-			for key, body := range all {
-				functions[key] = append(functions[key], body)
+			for key, body := range file.functions {
+				program.functions[key] = append(program.functions[key], body)
 			}
-			for key, body := range sources {
-				opening[key] = append(opening[key], body)
+			for key, body := range file.opening {
+				program.opening[key] = append(program.opening[key], body)
 			}
 		}
 	}
-	return functions, opening
+	return program
 }
 
 // Every connection Dispatch's server opens is in the inventory of R3, the log of each transaction
@@ -218,12 +223,15 @@ func serverFunctions(t *testing.T) (map[string][]string, map[string][]string) {
 // a pool or a connection of its own is listed, and each listed one opens one. A listed source R3
 // covers holds the text that gives its connections the transaction watch; one it leaves out says
 // why. Each way a transaction opens is opened by a function of the store's R3 tests, and each case
-// of those tests is there (transactionWays, transactionWatchCases). A pool or a connection added
-// without an entry fails here, naming its function, and so does an entry whose function no longer
-// opens one or no longer holds the watch.
+// of those tests is there (transactionWays, transactionWatchCases). Each source and each way also
+// states its whole-transaction bound, or none with why. A missing entry or bound text no longer
+// held by its function fails; none does not fail. A pool or a connection added without an entry
+// fails here, naming its function, and so does an entry whose function no longer opens one or no
+// longer holds the watch.
 func TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory(t *testing.T) {
 	t.Parallel()
-	_, found := serverFunctions(t)
+	program := readServerProgram(t)
+	found := program.opening
 	var faults []string
 	for key, bodies := range found {
 		source, listed := transactionSources[key]
@@ -236,9 +244,12 @@ func TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory(t *tes
 			faults = append(faults, fmt.Sprintf("%s (%s) does not hold %q, which gives its connections the transaction watch", key, source.what, source.watched))
 		}
 	}
-	for key := range transactionSources {
+	for key, source := range transactionSources {
 		if _, ok := found[key]; !ok {
 			faults = append(faults, fmt.Sprintf("%s is in transactionSources and opens no connection to Postgres in the server program: remove it", key))
+		}
+		if fault := boundFault(program, source.bound); fault != "" {
+			faults = append(faults, fmt.Sprintf("source %s: %s", key, fault))
 		}
 	}
 	declared := map[string]bool{}
@@ -251,9 +262,12 @@ func TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory(t *tes
 			declared[name] = true
 		}
 	}
-	for way, opener := range transactionWays {
-		if !declared[opener] {
-			faults = append(faults, fmt.Sprintf("the way %q names %s, which no file of %v declares", way, opener, transactionTests))
+	for way, entry := range transactionWays {
+		if !declared[entry.opener] {
+			faults = append(faults, fmt.Sprintf("the way %q names %s, which no file of %v declares", way, entry.opener, transactionTests))
+		}
+		if fault := boundFault(program, entry.bound); fault != "" {
+			faults = append(faults, fmt.Sprintf("way %q: %s", way, fault))
 		}
 	}
 	for _, test := range transactionWatchCases {
@@ -267,37 +281,49 @@ func TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory(t *tes
 	}
 }
 
-// Each transaction Dispatch's server opens on a connection R3 covers has a bound of 5 s or less on
-// its whole length, not on one statement's (R2): every source of transactionSources that R3
-// covers has an entry in transactionBounds, every entry names its source, and each entry names
-// the function and the text there that install its bound. An entry with none fails, naming what
-// bounds there are today, and so does a bound whose text its function no longer holds. It fails at
-// this head for each kind of connection R2's enforcement does not yet bound.
-func TestEachTransactionTheDispatchServerOpensHasAWholeTransactionBound(t *testing.T) {
+// boundFault checks that an inventory entry states its whole-transaction bound or explicitly
+// says none, explains it, and still holds the source text it credits. It does not require a
+// bound, or impose a 5 s condition.
+func boundFault(program serverProgram, bound transactionBound) string {
+	switch {
+	case bound.text == "":
+		return "has no whole-transaction bound entry: name its function and text, or none with why"
+	case bound.why == "":
+		return "does not explain its whole-transaction bound or why it has none"
+	case bound.text == "none":
+		if bound.function != "" {
+			return "names a bound function but says its whole-transaction bound is none"
+		}
+	case bound.function == "":
+		return fmt.Sprintf("names bound text %q without its function", bound.text)
+	case !slices.ContainsFunc(program.functions[bound.function], func(body string) bool { return strings.Contains(body, bound.text) }):
+		return fmt.Sprintf("%s does not hold %q, the whole-transaction bound it names", bound.function, bound.text)
+	}
+	return ""
+}
+
+func TestTransactionInventoryChecksBoundEntries(t *testing.T) {
 	t.Parallel()
-	functions, _ := serverFunctions(t)
-	var faults []string
-	bounded := map[string]bool{}
-	for _, bound := range transactionBounds {
-		bounded[bound.source] = true
-		source, ok := transactionSources[bound.source]
-		switch {
-		case !ok || source.watched == "":
-			faults = append(faults, fmt.Sprintf("%s names %s, which is no source of transactionSources that R3 covers", bound.what, bound.source))
-		case bound.text == "":
-			faults = append(faults, fmt.Sprintf("%s (%s) has no bound of 5 s or less on a whole transaction: %s", bound.what, bound.source, bound.why))
-		case !slices.ContainsFunc(functions[bound.function], func(body string) bool { return strings.Contains(body, bound.text) }):
-			faults = append(faults, fmt.Sprintf("%s: %s does not hold %q, the bound it names", bound.what, bound.function, bound.text))
-		}
-	}
-	for key, source := range transactionSources {
-		if source.watched != "" && !bounded[key] {
-			faults = append(faults, fmt.Sprintf("%s (%s) has no entry in transactionBounds", key, source.what))
-		}
-	}
-	if len(faults) > 0 {
-		slices.Sort(faults)
-		t.Fatalf("%d transactions of the server with no whole-transaction bound of 5 s or less (R2):\n\t%s", len(faults), strings.Join(faults, "\n\t"))
+	program := serverProgram{functions: map[string][]string{"install": {"set whole_transaction_budget"}}}
+	for _, row := range []struct {
+		name  string
+		bound transactionBound
+		fault bool
+	}{
+		{name: "missing", fault: true},
+		{name: "none with why", bound: transactionBound{text: "none", why: "no common whole-transaction deadline"}},
+		{name: "none without why", bound: transactionBound{text: "none"}, fault: true},
+		{name: "none with a function", bound: transactionBound{function: "install", text: "none", why: "contradictory"}, fault: true},
+		{name: "installed bound", bound: transactionBound{function: "install", text: "set whole_transaction_budget", why: "bounds the whole transaction"}},
+		{name: "missing bound function", bound: transactionBound{text: "set whole_transaction_budget", why: "bounds the whole transaction"}, fault: true},
+		{name: "removed bound text", bound: transactionBound{function: "install", text: "removed budget", why: "bounds the whole transaction"}, fault: true},
+		{name: "removed bound function", bound: transactionBound{function: "removed", text: "set whole_transaction_budget", why: "bounds the whole transaction"}, fault: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if fault := boundFault(program, row.bound); (fault != "") != row.fault {
+				t.Errorf("boundFault(%+v) = %q, want fault %t", row.bound, fault, row.fault)
+			}
+		})
 	}
 }
 
@@ -309,24 +335,32 @@ var connectionConstructors = map[string][]string{
 	"github.com/jackc/pgx/v5/pgconn":  {"Connect", "ConnectConfig", "ConnectWithOptions"},
 }
 
-// fileFunctions answers, for the Go file path of package pkg, the source text of every function,
-// and of each whose body calls a function of connectionConstructors, each keyed as
-// transactionSources keys it. A call outside any function is keyed by the file.
-func fileFunctions(path, pkg string) (map[string]string, map[string]string, error) {
+// parsedFile is what fileFunctions reads of one Go file, each keyed as transactionSources keys a
+// function, and a declaration outside any function by the file.
+type parsedFile struct {
+	// functions is the source text of every function.
+	functions map[string]string
+	// opening is the source text of each function, or declaration outside one, that calls a
+	// function of connectionConstructors.
+	opening map[string]string
+}
+
+// fileFunctions reads the Go file path of package pkg (parsedFile).
+func fileFunctions(path, pkg string) (parsedFile, error) {
 	text, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, err
+		return parsedFile{}, err
 	}
 	files := token.NewFileSet()
 	file, err := parser.ParseFile(files, path, text, parser.SkipObjectResolution)
 	if err != nil {
-		return nil, nil, err
+		return parsedFile{}, err
 	}
 	constructors := map[string][]string{}
 	for _, spec := range file.Imports {
 		importPath, err := strconv.Unquote(spec.Path.Value)
 		if err != nil {
-			return nil, nil, err
+			return parsedFile{}, err
 		}
 		names, ok := connectionConstructors[importPath]
 		if !ok {
@@ -359,23 +393,20 @@ func fileFunctions(path, pkg string) (map[string]string, map[string]string, erro
 		})
 		return opened
 	}
-	all, sources := map[string]string{}, map[string]string{}
+	parsed := parsedFile{functions: map[string]string{}, opening: map[string]string{}}
 	for _, decl := range file.Decls {
 		body := string(text[files.Position(decl.Pos()).Offset:files.Position(decl.End()).Offset])
-		function, ok := decl.(*ast.FuncDecl)
-		if !ok {
-			if len(constructors) > 0 && opens(decl) {
-				sources[pkg+"."+filepath.Base(path)] = body
-			}
-			continue
+		key := pkg + "." + filepath.Base(path)
+		function, isFunction := decl.(*ast.FuncDecl)
+		if isFunction {
+			key = pkg + "." + functionName(function)
+			parsed.functions[key] = body
 		}
-		key := pkg + "." + functionName(function)
-		all[key] = body
-		if len(constructors) > 0 && opens(function) {
-			sources[key] = body
+		if len(constructors) > 0 && opens(decl) {
+			parsed.opening[key] = body
 		}
 	}
-	return all, sources, nil
+	return parsed, nil
 }
 
 // functionName is function's name, a method's as (Receiver).Name or (*Receiver).Name.

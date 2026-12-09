@@ -23,8 +23,10 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -93,18 +95,27 @@ type asset struct {
 
 // Publish stores the build at distDir: every file below its assets and source-maps directories
 // under its key (`assets/<relative path>` or `source-maps/<relative path>`), the build's row with
-// commit (the image's stamped commit, or empty), and the build's link to each file, in one
-// transaction that holds lockName shared, so publishes run together and a prune waits for them. A
-// build already stored with all its files only has its last start renewed, and no file of it is
-// read or sent, so a restart writes no bytes. A file another build stored first is linked, not
-// written; one stored with other bytes than this build's is a content-hash collision, logged at
-// ERROR naming its path, and the stored bytes are kept. Two files named for an asset rather than
-// their own bytes are exceptions when that asset is stored with this build's bytes (storeAssets):
-// a compressed copy (routes.CompressedCopyOf), whose bytes differ by compressor, and a source map
-// (sourceMapOf), whose line mappings can differ even when the chunk's code does not; both keep
-// the stored bytes with no log. A file over routes.MaxRetainedAssetSize refuses the whole publish,
-// naming it, since that is the most memory the router reserves for one store read. Every time is
-// the database's clock. A dist with no index.html is ErrNoBuild and stores nothing.
+// commit (the image's stamped commit, or empty), and the build's link to each file. It holds
+// lockName shared for the whole publish (holdLock), so publishes run together and a prune waits
+// for them. A build already stored with all its files only has its last start renewed, and no file
+// of it is read or sent, so a restart writes no bytes. A file another build stored first is
+// linked, not written; one stored with other bytes than this build's is a content-hash collision,
+// logged at ERROR naming its path, and the stored bytes are kept. Two files named for an asset
+// rather than their own bytes are exceptions when that asset is stored with this build's bytes
+// (storeAssets): a compressed copy (routes.CompressedCopyOf), whose bytes differ by compressor,
+// and a source map (sourceMapOf), whose line mappings can differ even when the chunk's code does
+// not; both keep the stored bytes with no log. A file over routes.MaxRetainedAssetSize refuses the
+// whole publish, naming it, since that is the most memory the router reserves for one store read.
+// Every time is the database's clock. A dist with no index.html is ErrNoBuild and stores nothing.
+//
+// No transaction stays open across the publish: the lock is the session's, on the one connection
+// of pool the publish holds, and each file is read and hashed with no transaction open on it. The
+// files no build stored yet are written in transactions of their own of at most assetBatchBytes
+// each (storeAssets), and the build's row and its links to every file go in one last transaction
+// (recordBuild), so a reader finds the build with all its files or not at all. A file a batch
+// stored and no build links yet stays while the lock is held, since a prune deletes only under the
+// lock's exclusive form; a publish that fails before its last transaction leaves such files for
+// the next prune to delete.
 func Publish(ctx context.Context, pool *store.Pool, distDir, commit string) (Published, error) {
 	build, entry, err := BuildID(distDir)
 	if err != nil {
@@ -116,15 +127,12 @@ func Publish(ctx context.Context, pool *store.Pool, distDir, commit string) (Pub
 	}
 	published := Published{Build: build, Entry: entry, Assets: len(assets)}
 
-	tx, err := pool.Begin(ctx)
+	conn, ctx, release, err := holdLock(ctx, pool, lockShared, unlockShared)
 	if err != nil {
-		return Published{}, fmt.Errorf("begin the dashboard publish: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared(hashtext($1))`, lockName); err != nil {
 		return Published{}, fmt.Errorf("lock the dashboard assets: %w", err)
 	}
-	rows, err := tx.Query(ctx, `select path from dashboard_build_assets where build = $1`, build)
+	defer release()
+	rows, err := conn.Query(ctx, `select path from dashboard_build_assets where build = $1`, build)
 	if err != nil {
 		return Published{}, fmt.Errorf("read build %s's assets: %w", build, err)
 	}
@@ -136,14 +144,6 @@ func Publish(ctx context.Context, pool *store.Pool, distDir, commit string) (Pub
 	}); err != nil {
 		return Published{}, fmt.Errorf("read build %s's assets: %w", build, err)
 	}
-	// The row names this build's owner lock protocol, so the insert does not take the owner lock
-	// gate as an earlier build's publish, whose row reads the column's default 0, takes it
-	// (store.OwnerLockProtocol, migration 20261115200014_owner_lock_legacy_gate).
-	if _, err := tx.Exec(ctx, `
-		insert into dashboard_builds (build, entry, commit, owner_lock_protocol) values ($1, $2, $3, $4)
-		on conflict (build) do update set last_started_at = now()`, build, entry, commit, store.OwnerLockProtocol); err != nil {
-		return Published{}, fmt.Errorf("record build %s: %w", build, err)
-	}
 	var missing []asset
 	for _, file := range assets {
 		if !linked[file.key] {
@@ -151,15 +151,95 @@ func Publish(ctx context.Context, pool *store.Pool, distDir, commit string) (Pub
 		}
 	}
 	if len(missing) > 0 {
-		if published.Written, err = storeAssets(ctx, tx, build, missing); err != nil {
+		if published.Written, err = storeAssets(ctx, conn, build, missing); err != nil {
 			return Published{}, err
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return Published{}, fmt.Errorf("commit the dashboard publish: %w", err)
+	if err := recordBuild(ctx, conn, build, entry, commit, missing); err != nil {
+		return Published{}, err
 	}
 	return published, nil
 }
+
+// The forms of lockName a publish and a prune take on their connection's session, and give back.
+// A session-level lock and the transaction-level form of the same key exclude each other, so a
+// publish also waits for a prune of a build that takes the lock inside its transaction
+// (pg_advisory_xact_lock), and a prune for a publish that takes it so (pg_advisory_xact_lock_shared).
+const (
+	lockShared      = `select pg_advisory_lock_shared(hashtext($1))`
+	unlockShared    = `select pg_advisory_unlock_shared(hashtext($1))`
+	lockExclusive   = `select pg_advisory_lock(hashtext($1))`
+	unlockExclusive = `select pg_advisory_unlock(hashtext($1))`
+)
+
+// holdLock takes a connection of pool and lockName on its session in the form lock takes, waiting
+// for it in tries (store.WaitForSessionLock), each its own short implicit transaction. No
+// transaction spans the whole wait. It answers the connection, ctx marked as holding it
+// (store.HoldsConnection), and the release that gives the lock back with unlock and the connection
+// to pool, through duty.FreeSessionLock, which closes the connection out of pool where Postgres
+// does not answer that the unlock freed the lock; a failed release is logged, since the session's
+// end frees what it held. A wait that fails where the session may hold the lock gives it back the
+// same way.
+func holdLock(ctx context.Context, pool *store.Pool, lock, unlock string) (*pgxpool.Conn, context.Context, func(), error) {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, ctx, nil, err
+	}
+	marked, unmark := store.HoldsConnection(ctx)
+	release := func() {
+		defer unmark()
+		if err := duty.FreeSessionLock(conn, unlock, lockName); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+			slog.Error("dispatch: give back the dashboard assets' lock; its connection leaves the pool", "error", err)
+		}
+	}
+	held, err := store.WaitForSessionLock(marked, conn, lock, lockName)
+	if err != nil {
+		if held {
+			release()
+		} else {
+			conn.Release()
+			unmark()
+		}
+		return nil, ctx, nil, err
+	}
+	return conn, marked, release, nil
+}
+
+// recordBuild records build, entry and commit (the build's row, its last start renewed where it is
+// stored) and, where missing names files the build does not link yet, links the build to every
+// one of them, in one transaction on conn, which holds lockName: a reader finds the build linked to
+// all its files or not stored, never to some of them.
+func recordBuild(ctx context.Context, conn *pgxpool.Conn, build, entry, commit string, missing []asset) error {
+	keys := make([]string, len(missing))
+	for i, file := range missing {
+		keys[i] = file.key
+	}
+	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		// The row names this build's owner lock protocol, so the insert does not take the owner lock
+		// gate as an earlier build's publish, whose row reads the column's default 0, takes it
+		// (store.OwnerLockProtocol, migration 20261115200014_owner_lock_legacy_gate).
+		if _, err := tx.Exec(ctx, `
+			insert into dashboard_builds (build, entry, commit, owner_lock_protocol) values ($1, $2, $3, $4)
+			on conflict (build) do update set last_started_at = now()`, build, entry, commit, store.OwnerLockProtocol); err != nil {
+			return fmt.Errorf("record build %s: %w", build, err)
+		}
+		if len(keys) == 0 {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into dashboard_build_assets (build, path) select $1, unnest($2::text[])
+			on conflict do nothing`, build, keys); err != nil {
+			return fmt.Errorf("link build %s to its assets: %w", build, err)
+		}
+		return nil
+	})
+}
+
+// assetBatchBytes bounds the bytes of the files one transaction of storeAssets writes: a
+// mebibyte, keeping a publish from sending the whole build in one transaction. This is a byte
+// limit, not a deadline. A batch holds at least one file, whatever its size, and
+// routes.MaxRetainedAssetSize bounds that.
+const assetBatchBytes = 1 << 20
 
 // listAssets lists every file below distDir's assets and source-maps directories in key order, and
 // refuses one over routes.MaxRetainedAssetSize by its size on disk, before anything is read or
@@ -220,21 +300,29 @@ func sourceMapOf(key string) (asset string, ok bool) {
 	return "assets/" + chunk, true
 }
 
-// storeAssets stores each file of missing whose path no build has stored yet, checks the hash of
-// each one stored before, and links them all to build. It returns how many files it wrote. A file
-// stored with other bytes is logged as a collision, except for two kinds of companion whose asset
-// this call found stored with this build's bytes: a compressed copy (routes.CompressedCopyOf),
-// made from the same asset by another compressor, and a source map (sourceMapOf), whose mappings
-// can change (for instance, from a comment changing line numbers) while the chunk's emitted code
-// and content hash do not. Because missing is in key order, every `assets/<name>` entry is
-// checked before its compressed copies and before `source-maps/<name>.map`.
-func storeAssets(ctx context.Context, tx pgx.Tx, build string, missing []asset) (int, error) {
+// storeAssets stores each file of missing whose path no build has stored yet and checks the hash
+// of each one stored before, on conn, which holds lockName; recordBuild links them to build. It
+// returns how many files it wrote. A file stored with other bytes is logged as a collision, except
+// for two kinds of companion whose asset this call found stored with this build's bytes: a
+// compressed copy (routes.CompressedCopyOf), made from the same asset by another compressor, and a
+// source map (sourceMapOf), whose mappings can change (for instance, from a comment changing line
+// numbers) while the chunk's emitted code and content hash do not. Because missing is in key
+// order, every `assets/<name>` entry is judged before its compressed copies and before
+// `source-maps/<name>.map`.
+//
+// Each file is read and hashed with no transaction open on conn. The files to write go in batches
+// of at most assetBatchBytes, each batch its inserts in one transaction of its own, so none is open
+// across a file's read or another batch: a file that would take a batch past assetBatchBytes
+// starts the next one, and a file larger than assetBatchBytes is a batch alone. A batch is judged
+// once it has committed, in key order, and a file found stored with other bytes is judged only once
+// the batch before it has, since its companion rule reads what was judged of the files before it.
+func storeAssets(ctx context.Context, conn *pgxpool.Conn, build string, missing []asset) (int, error) {
 	keys := make([]string, len(missing))
 	for i, file := range missing {
 		keys[i] = file.key
 	}
 	stored := map[string][]byte{}
-	rows, err := tx.Query(ctx, `select path, sha256 from dashboard_assets where path = any($1)`, keys)
+	rows, err := conn.Query(ctx, `select path, sha256 from dashboard_assets where path = any($1)`, keys)
 	if err != nil {
 		return 0, fmt.Errorf("read the stored dashboard assets: %w", err)
 	}
@@ -250,6 +338,66 @@ func storeAssets(ctx context.Context, tx pgx.Tx, build string, missing []asset) 
 	written := 0
 	// The keys of missing that were stored before with this build's bytes.
 	sameAsStored := map[string]bool{}
+	judge := func(file asset, hash [sha256.Size]byte, storedHash []byte) {
+		if bytes.Equal(storedHash, hash[:]) {
+			sameAsStored[file.key] = true
+			return
+		}
+		if asset, isCopy := routes.CompressedCopyOf(file.key); isCopy && sameAsStored[asset] {
+			return
+		}
+		if asset, isMap := sourceMapOf(file.key); isMap && sameAsStored[asset] {
+			return
+		}
+		slog.Error("dispatch: dashboard asset differs from the one stored under its path; keeping the stored bytes",
+			"path", file.key, "build", build, "sha256", hex.EncodeToString(hash[:]), "stored_sha256", hex.EncodeToString(storedHash))
+	}
+	type pendingAsset struct {
+		file    asset
+		content []byte
+		hash    [sha256.Size]byte
+		// written is whether the insert wrote the row, and stored the hash of the row it found
+		// where another publish stored the path first.
+		written bool
+		stored  []byte
+	}
+	var batch []*pendingAsset
+	batchBytes := 0
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			for _, p := range batch {
+				tag, err := tx.Exec(ctx, `
+					insert into dashboard_assets (path, content, size, sha256) values ($1, $2, $3, $4)
+					on conflict (path) do nothing`, p.file.key, p.content, len(p.content), p.hash[:])
+				if err != nil {
+					return fmt.Errorf("store dashboard asset %s: %w", p.file.key, err)
+				}
+				if p.written = tag.RowsAffected() == 1; p.written {
+					continue
+				}
+				// A publish of another build stored it between the read above and this insert.
+				if err := tx.QueryRow(ctx, `select sha256 from dashboard_assets where path = $1`, p.file.key).Scan(&p.stored); err != nil {
+					return fmt.Errorf("read stored dashboard asset %s: %w", p.file.key, err)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		for _, p := range batch {
+			if p.written {
+				written++
+				continue
+			}
+			judge(p.file, p.hash, p.stored)
+		}
+		batch, batchBytes = nil, 0
+		return nil
+	}
 	for _, file := range missing {
 		content, err := os.ReadFile(file.file)
 		if err != nil {
@@ -259,40 +407,29 @@ func storeAssets(ctx context.Context, tx pgx.Tx, build string, missing []asset) 
 			return 0, fmt.Errorf("dashboard asset %s is %d bytes, over the %d-byte limit the server serves", file.file, len(content), routes.MaxRetainedAssetSize)
 		}
 		hash := sha256.Sum256(content)
-		storedHash, found := stored[file.key]
-		if !found {
-			tag, err := tx.Exec(ctx, `
-				insert into dashboard_assets (path, content, size, sha256) values ($1, $2, $3, $4)
-				on conflict (path) do nothing`, file.key, content, len(content), hash[:])
-			if err != nil {
-				return 0, fmt.Errorf("store dashboard asset %s: %w", file.key, err)
+		if storedHash, found := stored[file.key]; found {
+			if !bytes.Equal(storedHash, hash[:]) {
+				if err := flush(); err != nil {
+					return 0, err
+				}
 			}
-			if tag.RowsAffected() == 1 {
-				written++
-				continue
-			}
-			// A publish of another build stored it between the read above and this insert.
-			if err := tx.QueryRow(ctx, `select sha256 from dashboard_assets where path = $1`, file.key).Scan(&storedHash); err != nil {
-				return 0, fmt.Errorf("read stored dashboard asset %s: %w", file.key, err)
-			}
-		}
-		if bytes.Equal(storedHash, hash[:]) {
-			sameAsStored[file.key] = true
+			judge(file, hash, storedHash)
 			continue
 		}
-		if asset, isCopy := routes.CompressedCopyOf(file.key); isCopy && sameAsStored[asset] {
-			continue
+		if len(batch) > 0 && batchBytes+len(content) > assetBatchBytes {
+			if err := flush(); err != nil {
+				return 0, err
+			}
 		}
-		if asset, isMap := sourceMapOf(file.key); isMap && sameAsStored[asset] {
-			continue
+		batch = append(batch, &pendingAsset{file: file, content: content, hash: hash})
+		if batchBytes += len(content); batchBytes >= assetBatchBytes {
+			if err := flush(); err != nil {
+				return 0, err
+			}
 		}
-		slog.Error("dispatch: dashboard asset differs from the one stored under its path; keeping the stored bytes",
-			"path", file.key, "build", build, "sha256", hex.EncodeToString(hash[:]), "stored_sha256", hex.EncodeToString(storedHash))
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into dashboard_build_assets (build, path) select $1, unnest($2::text[])
-		on conflict do nothing`, build, keys); err != nil {
-		return 0, fmt.Errorf("link build %s to its assets: %w", build, err)
+	if err := flush(); err != nil {
+		return 0, err
 	}
 	return written, nil
 }
@@ -303,41 +440,45 @@ type Pruned struct {
 }
 
 // Prune deletes every build that is not in live and not among the KeepNewest started most
-// recently, and then every asset no build still links, in one transaction holding lockName
+// recently, and then every asset no build still links, in one transaction, holding lockName
 // exclusive, so it waits for every publish in flight and none starts until it ends: an asset is
 // deleted only once no build links it, and a publish that links one after the prune sees it gone
-// and stores it again.
+// and stores it again. The lock is its connection's session's (holdLock), taken before the
+// transaction begins, so the wait for a publish that holds the lock for its whole length is no part
+// of the prune's transaction.
 func Prune(ctx context.Context, pool *store.Pool, live []string) (Pruned, error) {
 	// A nil slice is SQL null, and `<> all(null)` is never true, which would keep every build.
 	if live == nil {
 		live = []string{}
 	}
-	tx, err := pool.Begin(ctx)
+	conn, ctx, release, err := holdLock(ctx, pool, lockExclusive, unlockExclusive)
 	if err != nil {
-		return Pruned{}, fmt.Errorf("begin the dashboard prune: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, lockName); err != nil {
 		return Pruned{}, fmt.Errorf("lock the dashboard assets: %w", err)
 	}
-	builds, err := tx.Exec(ctx, `
-		delete from dashboard_builds
-		where build <> all($1::text[])
-		  and build not in (select build from dashboard_builds order by last_started_at desc, build limit $2)`,
-		live, KeepNewest)
+	defer release()
+	var pruned Pruned
+	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		builds, err := tx.Exec(ctx, `
+			delete from dashboard_builds
+			where build <> all($1::text[])
+			  and build not in (select build from dashboard_builds order by last_started_at desc, build limit $2)`,
+			live, KeepNewest)
+		if err != nil {
+			return fmt.Errorf("prune dashboard builds: %w", err)
+		}
+		assets, err := tx.Exec(ctx, `
+			delete from dashboard_assets a
+			where not exists (select from dashboard_build_assets l where l.path = a.path)`)
+		if err != nil {
+			return fmt.Errorf("prune dashboard assets: %w", err)
+		}
+		pruned = Pruned{Builds: builds.RowsAffected(), Assets: assets.RowsAffected()}
+		return nil
+	})
 	if err != nil {
-		return Pruned{}, fmt.Errorf("prune dashboard builds: %w", err)
+		return Pruned{}, err
 	}
-	assets, err := tx.Exec(ctx, `
-		delete from dashboard_assets a
-		where not exists (select from dashboard_build_assets l where l.path = a.path)`)
-	if err != nil {
-		return Pruned{}, fmt.Errorf("prune dashboard assets: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Pruned{}, fmt.Errorf("commit the dashboard prune: %w", err)
-	}
-	return Pruned{Builds: builds.RowsAffected(), Assets: assets.RowsAffected()}, nil
+	return pruned, nil
 }
 
 // Store is the router's asset store (routes.AssetStore) over the published assets.

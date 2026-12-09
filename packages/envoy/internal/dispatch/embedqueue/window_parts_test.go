@@ -472,8 +472,8 @@ func TestWindowPartPlansKeepTheirPrimaryKeyBounds(t *testing.T) {
 func TestCountsTransactionsBoundTheWholeWorkAndClientStalls(t *testing.T) {
 	// Not parallel: these real-time bounds must not race other tests' load.
 	database := storetest.Open(t)
-	// Match the serving pool: the server's whole-transaction timer is armed at startup, not
-	// through SET LOCAL inside countsTransaction.
+	// Give this test's pool an explicit whole-transaction timer to cover a client that ignores
+	// its context. The serving process does not set one; countsTransaction must not change it.
 	database = &store.Store{Pool: storetest.Traced(t, database.Pool, nil, map[string]string{"transaction_timeout": "4s"})}
 	ctx := context.Background()
 	for _, stall := range []bool{false, true} {

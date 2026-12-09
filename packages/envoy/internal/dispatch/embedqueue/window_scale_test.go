@@ -13,7 +13,8 @@ import (
 )
 
 // A client-side upper bound, from the start of BEGIN through the answer to COMMIT or ROLLBACK.
-// The scale run keeps the server's transaction budget enabled; it never raises a part's bound.
+// The scale run gives its test pool an explicit transaction timeout; it never raises a part's
+// work budget. The serving process does not install that whole-transaction timeout.
 type windowTimedTransaction struct {
 	started time.Time
 	took    time.Duration

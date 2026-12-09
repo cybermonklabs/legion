@@ -33,6 +33,7 @@ go_library(
         "repo_renames.go",
         "request_time.go",
         "search_items.go",
+        "session_lock.go",
         "session_titles_fill.go",
         "sessions.go",
         "statement_timeout.go",

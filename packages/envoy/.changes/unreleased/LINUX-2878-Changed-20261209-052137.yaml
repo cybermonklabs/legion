@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Document snapshot, prune and delete writers, waiting compactions and the decisions step now
+  wait for their session-level advisory locks in tries of at most 2 seconds, each its own
+  implicit transaction, so no transaction spans the whole wait for a long-running holder.
+  The startup announcer publishes `server.started` holding its advisory lock on its connection's
+  session rather than inside a transaction, and records each publish in a statement of its own.
+  The boot's dashboard publish and prune hold the dashboard assets' advisory lock on their
+  connection's session, shared and exclusive; the publish reads each file with no transaction
+  open, writes a first build's files in transactions of at most a mebibyte each (a larger file
+  occupies one transaction alone), and records the build linked to all of its files in one last
+  transaction. The serving process sets no server-wide whole-transaction timeout.
+time: 2026-12-09T05:21:37Z
+custom:
+    Issue: LINUX-2878

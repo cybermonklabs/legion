@@ -706,7 +706,7 @@ func readDocumentWindowSource(ctx context.Context, q refs.Queryer, artifactID st
 // windowPrewriteChunksPerTick is the most prewrite transactions one tick's window arm runs
 // across all its owners: 128 HNSW inserts at most, so an owner with more changed vectors than
 // that stays owed and resumes on a later tick. windowWorkTimeout is each window transaction's
-// whole-work deadline, half a second inside the server's coming four-second transaction_timeout.
+// whole-work deadline. A separate half-second budget is left for rollback.
 const (
 	windowPrewriteChunksPerTick = 32
 	windowWorkTimeout           = 3500 * time.Millisecond
@@ -760,8 +760,9 @@ func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, window
 	})
 }
 
-// windowTransaction bounds lock acquisition, reads, the write and commit together, leaving
-// half a second for rollback before the server's coming four-second transaction_timeout.
+// windowTransaction bounds lock acquisition, reads, the write and commit together, with a
+// separate half-second rollback budget. No server-wide whole-transaction timeout backs these
+// client deadlines.
 // A false answer still commits: CheckItemWindows may have marked an unaligned item owed.
 func (s *Service) windowTransaction(ctx context.Context, write func(context.Context, pgx.Tx) (bool, error)) (bool, error) {
 	started := time.Now()

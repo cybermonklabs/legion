@@ -816,9 +816,9 @@ func claimSome(ctx context.Context, deps Deps, limit int, pending []pendingRow) 
 // at 0.10 to 0.48 s a row under load (24.7 s for 237 rows, 92.4 s for 194 rows of which 88.05 s
 // was I/O read, 127.5 s for 308 rows). Taken at the worst, 0.48 s, as the cost of a single insert,
 // though a row of half the kinds makes two, four inserts cost 1.9 s. That leaves 1.6 s of the
-// 3.5 s a transaction's own work may take before the server pool's 4 s transaction_timeout for the
-// rest of the statement: the row's other index entries and the delta rows and issue state refresh
-// of the coverage triggers (search_coverage_count_embeddings), which run once a statement.
+// 3.5 s work deadline (statementBound) for the rest of the statement: the row's other index entries
+// and the delta rows and issue state refresh of the coverage triggers
+// (search_coverage_count_embeddings), which run once a statement.
 const statementInserts = 4
 
 // ownIndexKinds are the kinds whose vectors an HNSW index of their own holds beside

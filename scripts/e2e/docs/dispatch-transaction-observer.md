@@ -197,9 +197,9 @@ The reader's controls change the captured log, not the code.
 
   copies of completed authenticated fixture results with an opening error, missing identity, early return or wrong deliberate error must fail the fixture-completion guard
 
-The inventory's own negative control at `main` `8684184e` (`TestEachTransactionTheDispatchServerOpensHasAWholeTransactionBound`) is not run here.
+The inventory's own negative control at `main` `8684184e` (`TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory`) is not run here.
 
 ## What it does not prove
 
 It runs on a server without TLS: `TestATLSBufferedQueryKeepsChannelBindingAndLogsNothing` in package store proves the watch under TLS with SCRAM channel binding, given `DISPATCH_TEST_TLS_DATABASE_URL`.
-It proves the bound of production's load in no way: `c-short-transactions-production` reads production's log for that.
+It does not prove production behavior: `c-cause-paths-production` checks the cause paths and moved lock waits against production's log, and records other long transactions for the later whole-server bound work.

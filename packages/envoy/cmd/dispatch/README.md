@@ -2692,6 +2692,14 @@ Two processes at their ceiling hold 248, past a default Postgres's `max_connecti
 Those sizes are every deployment's.
 Only a test process given `DISPATCH_TEST_POOL_BUDGET`, which is refused without `DISPATCH_TEST_HOOKS=1`, runs smaller ones: it opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
 
+**Session-lock tries and boot publishing limit transaction work.**
+Document snapshot, prune and delete writers, waiting compactions and the decisions step wait for their session-level advisory locks in tries of at most 2 seconds (`store.WaitForSessionLock`, `store.SessionLockTry`), each an implicit transaction of its own before the writer begins its work transaction.
+A boot's dashboard publish (`dashboard.Publish`) holds the dashboard assets' advisory lock shared on its connection's session for its whole length, and a prune (`dashboard.Prune`) holds it exclusive the same way, each taken in those tries.
+The publish reads each file with no transaction open and writes a first build's files in transactions of at most a mebibyte each, except that a larger file occupies one transaction of its own.
+It records the build linked to all its files in one last transaction, so no reader finds it linked to some of them.
+The startup announcer holds its publish lock on its connection's session, with no transaction open while it waits for the bus, and records each publish in a statement of its own.
+The serving process sets no server-wide whole-transaction timeout; each path keeps its own work budgets, and the transaction log reports transactions confirmed open longer than 5 seconds (Long transactions, below).
+
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 the server stamps each connection's accept time and answers the first request it reads at that age or later with `Connection: close`, and a request carrying an `Upgrade` header, a websocket handshake, keeps its connection.
 kube-proxy and the front door spread load per connection, not per request, so while callers reuse their keep-alive connections a process that has just rolled in gets little traffic;
@@ -2967,7 +2975,7 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   Model calls keep the embedder's batch size (up to 96 texts), byte budget and token pacing.
   The queue splits only database writes: each commit statement makes at most four HNSW inserts, counting two for an issue, ask window or message window and one for any other vector.
   At the worst measured commit cost, 0.48 s per row, charging that cost to each insert budgets 1.9 s for the four inserts and leaves 1.6 s for the statement's other work within its 3.5 s work deadline.
-  Each statement is an implicit transaction with that wall-clock deadline, leaving 0.5 s for rollback before the coming four-second server transaction timeout.
+  Each statement is an implicit transaction with that wall-clock deadline; no server-wide whole-transaction timeout backs it.
   A committed chunk leaves the claim-renewal set before the next renewal can run; rows whose text raced the commit are skipped as before.
   The two-minute claim is renewed between chunks when due, since the run inventory observed a vector commit open for 65.2 s, longer than the 15 s claim slack a model call may leave.
   Claiming, renewing and scheduling retries also change indexed queue-state columns and can re-insert a stale vector into HNSW, so those statements use the same four-insert limit and deadline.
@@ -6751,7 +6759,7 @@ No serving write writes them: a document's version write and a comment's, a mess
 It computes the windows outside a transaction, then finds the changed windows that already hold a vector with the enqueue function's SQL hash expression.
 Those rows retain their stale vectors, but changing indexed queue columns makes their updates non-HOT and re-inserts the vectors into HNSW.
 The arm prewrites them in owner-locked transactions of at most four HNSW inserts: two per message or ask window, one per document or comment window.
-Every transaction has a 3.5 s whole-work deadline, including lock acquisition and commit, leaving half a second for rollback before the coming four-second server transaction timeout.
+Every transaction has a 3.5 s whole-work deadline, including lock acquisition and commit, and a separate half-second rollback budget; no server-wide whole-transaction timeout backs those client deadlines.
 Each transaction re-checks the document's indexed block version, latest version, their row versions and title, or the item's row version, block-state row version and context.
 A moved input or a removed owner stops the write, leaving it owed.
 A tick prewrites at most 32 chunks across all owners; a larger owner stays owed and resumes on a later tick.
@@ -6821,8 +6829,8 @@ After all 1,024 range transactions commit, one short reconciliation takes the co
 A fold cannot overlap that base replacement, while writers still insert ledger and delta rows together; base plus visible deltas therefore remains exact.
 The reconciliation first takes `ACCESS SHARE` on `embeddings`, so a truncate cannot clear the ledger between its snapshot and its base writes.
 No repair holds the counts lock across a scan of `embeddings`.
-Every counts transaction has a 3.5-second whole-work deadline, including lock acquisition and commit, leaving half a second for rollback before the server pool's four-second startup `transaction_timeout`.
-The counts code does not change `transaction_timeout` inside a transaction.
+Every counts transaction has a 3.5-second whole-work deadline, including lock acquisition and commit, and a separate half-second rollback budget.
+Its local statement timeout ends a running statement, but no server-wide whole-transaction timeout ends a transaction left idle by a stalled client.
 The whole recount has a five-minute deadline (`coverageRecountTimeout`), not a five-minute transaction, and starts six minutes after the preceding start.
 A failed fold is logged at ERROR and runs again at the next period;
 a failed recount is logged at ERROR and runs again after the fill's backoff.
@@ -7691,7 +7699,7 @@ envoy-dispatch long-transactions --from 2026-12-06T12:00:00Z --to 2026-12-06T13:
 
 `scripts/e2e/dispatch-transaction-observer.sh` proves the log and the reader on a real process: it starts `envoy-dispatch` as a login that is no superuser, opens a controlled transaction on every way and every source of connections the transaction inventory names through the test hook `POST /api/v1/transactions/_test/fixture` (below), and reads the process's stderr log and live exports wrapped in captured Cloud Logging transport entries with `envoy-dispatch long-transactions`.
 Separate exact-span checks read the full captured Cloud Logging fixture, including its deliberately unended transaction, without adding that transaction to live exports.
-A fixture held 4 s or more lifts the whole-transaction deadline for its own transaction alone (`store.liftTransactionDeadline`), the one exemption beside the migration runner's.
+A fixture held 4 s or more sets `transaction_timeout` to 0 for its own transaction alone (`store.liftTransactionDeadline`), so an explicit timeout in a test connection's configuration cannot cut its controlled hold short.
 
 ## Reads at a past time
 

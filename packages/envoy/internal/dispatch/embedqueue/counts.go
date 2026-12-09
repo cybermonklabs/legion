@@ -53,9 +53,9 @@ const CoverageFirstBackoff = 10 * time.Second
 // eleven minutes. Scale measurements must check the pass as well as its individual transactions.
 const coverageRecountTimeout = 5 * time.Minute
 
-// countsWorkTimeout leaves half a second for rollback before the server pool's four-second
-// startup transaction_timeout. These wall-clock bounds also apply when a test drives the
-// pass's schedule with a fake clock. No transaction changes transaction_timeout locally.
+// countsWorkTimeout budgets a transaction's whole work, with countsRollbackMargin for rollback:
+// four seconds in all. These wall-clock bounds also apply when a test drives the pass's schedule
+// with a fake clock. No server-wide whole-transaction timeout backs these client deadlines.
 const (
 	countsWorkTimeout    = 3500 * time.Millisecond
 	countsRollbackMargin = 500 * time.Millisecond
@@ -205,7 +205,8 @@ var errFillMadeToFail = errors.New("the search coverage counts fill was made to 
 
 // countsTransaction bounds the whole transaction, not just each statement. Work has at most
 // 3.5 wall-clock seconds from before Begin; rollback has the remaining half-second margin.
-// The server pool's startup transaction_timeout is the backstop for client stalls.
+// The local statement_timeout also ends a running statement, but no server-wide whole-transaction
+// timeout ends a transaction left idle by a stalled client.
 // The pass deadline is supplied separately because a fake clock keeps its deadline to itself.
 // Lock acquisition is a separate statement before fn, so fn's snapshot sees the previous
 // holder's commit. Every setting is local and every advisory lock is transaction-scoped.
@@ -596,8 +597,8 @@ type CountsDeps struct {
 	// Clock is the time the counts loop reads and waits on: its schedule and its one wait
 	// (CountsDeps.wait), the bounds of the fill, the recount and the fold, and the lengths they
 	// log. clock.Real() when nil; a test sets a clocktest.Fake, whose timers fire only where the
-	// test moves it. No deployment sets it. Each transaction also has wall-clock work and
-	// server transaction budgets (countsTransaction), independent of this schedule clock.
+	// test moves it. No deployment sets it. Each transaction also has a wall-clock work budget
+	// and a server-side statement timeout (countsTransaction), independent of this schedule clock.
 	Clock clock.Clock
 	// Logger is where the counts loop and its fill, recount and fold log:
 	// slog.Default() when nil. No deployment sets it, and cmd/dispatch leaves it nil. A test of

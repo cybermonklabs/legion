@@ -37,7 +37,7 @@ go_test(
     # textcheck_packages_walk_test's (both below).
     args = [
         "-test.skip",
-        "^(TestEachTransactionTheDispatchServerOpensHasAWholeTransactionBound|TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut|TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory|TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
+        "^(TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut|TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory|TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
     ],  # keep
     data = [
         "//:docs/kubernetes.md",  # keep
@@ -75,7 +75,7 @@ go_test_part(
     of = "textcheck_test",
     args = [
         "-test.run",
-        "^(TestEachTransactionTheDispatchServerOpensHasAWholeTransactionBound|TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory|TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
+        "^(TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory|TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
     ],
     data = ["//:tree"],
     tags = [

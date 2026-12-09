@@ -928,6 +928,12 @@ type connectionSource interface {
 // CaptureSnapshot, PruneAfter, Delete through withRoomLock, and a compaction's write - take their
 // connection from source; a room's browser updates take the same two locks on a connection of the
 // rooms' own instead (appendRoomTx), and so wait for no request's connection.
+//
+// A writer that waits does so in tries of at most store.SessionLockTry each
+// (store.WaitForSessionLock), each its own implicit transaction ended before fn opens any, so no
+// transaction spans the whole wait for a long-running holder. A wait that fails where the
+// connection may hold the lock gives it back (freeRoomLock), so the connection never returns to
+// its pool holding a lock its caller does not know it took.
 func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, source connectionSource, fn func(*pgxpool.Conn) error) error {
 	conn, ctx, release, err := p.holdRoom(ctx, room, wait, func(ctx context.Context) (*pgxpool.Conn, error) {
 		conn, err := source.Acquire(ctx)
@@ -941,7 +947,10 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 	}
 	defer release()
 	if wait {
-		if _, err := conn.Exec(ctx, `select pg_advisory_lock(hashtext($1))`, room); err != nil {
+		if held, err := store.WaitForSessionLock(ctx, conn, `select pg_advisory_lock(hashtext($1))`, room); err != nil {
+			if held {
+				freeRoomLock(p.logger, conn, room)
+			}
 			return fmt.Errorf("lock document room: %w", err)
 		}
 	} else {

@@ -121,17 +121,16 @@ func (p *Pool) RunTransactionFixture(ctx context.Context, fixture TransactionFix
 }
 
 // fixtureLiftFrom is the hold at and past which a fixture lifts its own transaction's whole-length
-// deadline (liftTransactionDeadline): the server's bound of 4 s on a whole transaction would end it
-// first. A fixture held for less keeps the bound, as every other transaction does.
+// deadline (liftTransactionDeadline). A bounded test store can explicitly set a 4 s timeout on
+// its connections; shorter fixtures keep it and longer fixtures must outlast it.
 const fixtureLiftFrom = 4 * time.Second
 
-// liftTransactionDeadline is the one select item that lifts the server's whole-transaction deadline,
-// transaction_timeout, for the one transaction its statement runs in: set_config with is_local
-// true is SET LOCAL, which the transaction's end undoes, and PostgreSQL stops the transaction's
-// timer when the setting turns 0 inside it. No pool, session or other transaction keeps it. Only
-// the transaction fixtures of the authenticated test hook run it, and only for a hold of
-// fixtureLiftFrom or more: it is the server program's one exemption from the bound beside the
-// migration runner's.
+// liftTransactionDeadline lifts transaction_timeout, if configured, for the one transaction its
+// statement runs in: set_config with is_local true is SET LOCAL, which the transaction's end
+// undoes, and PostgreSQL stops the transaction's timer when the setting turns 0 inside it.
+// No pool, session or other transaction keeps it. Only the transaction fixtures of the
+// authenticated test hook run it, and only for a hold of fixtureLiftFrom or more. The serving
+// process sets no server-wide whole-transaction timeout, but a bounded test store may set one.
 func liftTransactionDeadline() string {
 	return "set_config('transaction_timeout', '0', true)"
 }

@@ -271,12 +271,19 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 // lock takes key, waiting for it where wait and otherwise trying it once, and reports whether the
 // connection holds it. key counts as held from before the statement, so a statement that fails
 // leaves release to unlock it, or to close the connection where Postgres does not answer that the
-// unlock freed it.
+// unlock freed it. A wait runs in tries of at most store.SessionLockTry each
+// (store.WaitForSessionLock), each its own implicit transaction, so a holder that runs phase 2 for
+// minutes does not keep the waiter's transaction open for minutes. A wait that ends between two
+// tries, where nothing was granted, counts nothing as held.
 // kept for one release: decisions-step
 func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error) {
 	c.held = key
 	if wait {
-		if _, err := c.conn.Exec(ctx, `select pg_advisory_lock($1)`, key); err != nil {
+		held, err := store.WaitForSessionLock(ctx, c.conn, `select pg_advisory_lock($1)`, key)
+		if err != nil {
+			if !held {
+				c.held = 0
+			}
 			return false, err
 		}
 		return true, nil

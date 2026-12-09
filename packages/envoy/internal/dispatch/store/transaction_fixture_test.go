@@ -14,10 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/longtx"
 )
 
-// A transaction fixture held past the server's 4 s whole-transaction bound lifts that bound for its
-// own transaction alone: a fixture opened with Pool.Begin, a statement sent alone and a copy each
-// hold 4.5 s on connections whose sessions carry transaction_timeout=4s and commit, while a plain
-// statement of 4.5 s on the same pool is still ended at 4 s and the setting reads 4s after them.
+// A transaction fixture held past a test store's explicit 4 s whole-transaction timeout lifts it
+// for its own transaction alone: a fixture opened with Pool.Begin, a statement sent alone and a
+// copy each hold 4.5 s on connections whose sessions carry transaction_timeout=4s and commit,
+// while a plain statement of 4.5 s on the same pool is still ended at 4 s and the setting reads
+// 4s after them. The serving process does not install this timeout.
 func TestATransactionFixtureLiftsOnlyItsOwnTransactionsDeadline(t *testing.T) {
 	t.Parallel()
 	bounded, err := url.Parse(watchedDatabase(t))
