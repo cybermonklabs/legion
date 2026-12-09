@@ -1577,7 +1577,8 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
       "root=$3 here=$3/packages/pi-legion/scripts/skill-scenarios S=$4/services calls=$4/calls tag=t",
       'mkdir -p "$S"',
       "services_env=$S/env services_postgres=$S/postgres-url",
-      // An earlier services file at 0644 must become owner-only even under umask 022.
+      // The services file names the batch's NATS URL, which can hold a credential: an earlier
+      // batch's at 0644, under umask 022, must end its owner's alone.
       'umask 022 && echo "an earlier batch\'s" >"$services_env" && chmod 0644 "$services_env"',
       'if [ $# -ge 5 ]; then services_up "$5"; else services_up; fi',
       'echo "services mode $(stat -c %a "$services_env")" >>"$calls"',

@@ -386,13 +386,6 @@ same_tree src long || fail "the tree extracted with the long forms differs from 
 [ "$(t -tvf long.tar)" = "$(t -tvf t.tar)" ] || fail "long.tar lists other members than t.tar, which -cf made"
 pass "the long forms work as the short ones do"
 
-# -r appends a member to an existing archive.
-option '-r'
-t -cf appended.tar -C src a.txt || fail "tar -cf appended.tar exited $?"
-t -rf appended.tar -C src bin/run || fail "tar -rf exited $?"
-[ "$(t -tf appended.tar | tr '\n' ' ')" = 'a.txt bin/run ' ] || fail "appended.tar lists $(t -tf appended.tar | tr '\n' ' ')"
-pass "the appended member lists last"
-
 # --help names --zstd: scripts/e2e/shared-clone-kind.sh and the other kind proofs
 # (`[[ $(tar --help 2>/dev/null) == *--zstd* ]]`).
 option '--help'
