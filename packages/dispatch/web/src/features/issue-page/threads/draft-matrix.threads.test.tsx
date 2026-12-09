@@ -17,6 +17,7 @@
  * | The page reloaded, then back                              | -         | typed    | typed |
  * | The thread order turns, then turns back                   | -         | typed    | -     |
  * | The reader goes back to the list, then the record again   | -         | typed    | -     |
+ * | The address focuses an entry of the record, then none     | typed     | typed    | -     |
  *
  * New thread's post box (content NEW-3) keeps its words under its own send name, held by the box
  * itself (`PostBox`'s `hostDraft`), whichever agent the chooser names:
@@ -37,7 +38,7 @@
  */
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, getConfig, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import {
@@ -54,6 +55,7 @@ import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import commentsInBody from "./fixtures/comments-in.json";
 import messageCreatedBody from "./fixtures/message-created.json";
 import messagesInBody from "./fixtures/messages-in.json";
+import type { EntryFocus } from "./thread-address";
 import {
   answerThreads,
   drawThreads,
@@ -394,6 +396,45 @@ test(`${HOST} · the reader goes back to the list, then opens the record again �
     window.restore();
   }
 });
+
+// The address's focus (R12) names an entry of the record that stays drawn and gives that entry the
+// caret (`OpenedRecord`), out of the box the reader typed in: the box stays open with its words,
+// and an address that focuses no entry leaves it so.
+for (const box of ["foot", "reply"] as const) {
+  test(`${HOST} · the address focuses an entry of the record, then none · ${box} · typed`, async () => {
+    const window = stubWindow(1440);
+    answerThreads();
+    const user = userEvent.setup();
+    const drawn = drawThreads(threadsAt(REMARK_ID));
+    // The box at the foot, or the reply box open under the record's root.
+    const which = box === "foot" ? "foot" : REMARK_ID;
+    const record = () => document.querySelector("[data-thread-record]");
+    try {
+      await opened(REMARK_ID);
+      if (box === "reply") await press(user, REMARK_ID, CONTROL_LABELS.reply);
+      await write(user, field(which));
+      const first = record();
+      const state: EntryFocus = { threadEntry: REPLY_ID };
+      // The focus change blurs the typed field. Keep user-event's resulting change in the address
+      // action's event scope.
+      getConfig().eventWrapper(() => {
+        drawn.go(threadsAt(REMARK_ID), { state });
+      });
+      await waitFor(() => expect(document.activeElement).toBe(entry(REPLY_ID)));
+      expect(record(), "the address's focus mounted the record anew").toBe(first);
+      expect(boxOf(which), "the address's focus closed the box").toBeDefined();
+      expect(field(which).value).toBe(BODY);
+      drawn.go(threadsAt(REMARK_ID));
+      expect(entry(REPLY_ID), "the reply kept its focus").not.toHaveAttribute("tabindex");
+      expect(record(), "an address with no focus mounted the record anew").toBe(first);
+      expect(boxOf(which), "an address with no focus closed the box").toBeDefined();
+      expect(field(which).value).toBe(BODY);
+    } finally {
+      drawn.done();
+      window.restore();
+    }
+  });
+}
 
 // --- New thread's post box (content NEW-3) ------------------------------------------------------
 

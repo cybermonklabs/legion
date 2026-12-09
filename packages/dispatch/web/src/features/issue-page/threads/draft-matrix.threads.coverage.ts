@@ -35,6 +35,8 @@ const backToList = cells(
   `${HOST} · the reader goes back to the list, then opens the record again`,
   TYPED
 );
+const focuses = (box: string) =>
+  cells(`${HOST} · the address focuses an entry of the record, then none · ${box}`, TYPED);
 const everyBox = [another("foot"), another("reply"), another("edit")];
 const turns = cells(`${NEW_HOST} · the reader turns to the message, then to the post again`, TYPED);
 const reopens = cells(`${NEW_HOST} · New thread leaves, then opens again`, TYPED);
@@ -165,6 +167,11 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("ThreadsView | OpenedRecord | address prop | issue={issue}", oneIssue),
   ...answers("ThreadsView | OpenedRecord | address prop | record={opened}", ...everyBox),
   ...answers("ThreadsView | OpenedRecord | address prop | marks={lists.marks}", folded),
+  ...answers(
+    "ThreadsView | OpenedRecord | address prop | focus={focus}",
+    focuses("foot"),
+    focuses("reply")
+  ),
   ...answers("ViewThreadsSlot | ThreadsView | address prop | issue={issue}", oneIssue),
   ...answers("ViewThreadsSlot | ThreadsView | address prop | route={route}", ...everyBox),
 
