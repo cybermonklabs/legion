@@ -716,6 +716,9 @@ export async function checkLayout(
   await route.prepare?.(page.context());
   await route.setup?.(page);
   await installLayoutSheet(page);
+  // Keep this before `page.clock.setFixedTime`: the proof and the clock are both context init
+  // scripts, so the proof captures the native requestAnimationFrame before the first clock call
+  // replaces it in every new document, and fails the controlled input otherwise.
   await installBodyProof(page);
   const requests = await trackDocumentRequests(page);
   const { inFlight } = requests;

@@ -14,16 +14,35 @@ interface ProofWindow extends Window {
   __layoutProof?: {
     target: number;
     error?: string;
-    firstPaint?: { body: number; pane: number; column: number };
+    /** Boxes read in the first real pre-paint animation-frame callback after the host mounts,
+     *  before that frame's ResizeObserver delivery and paint. */
+    firstPrePaintFrame?: { body: number; pane: number; column: number };
   };
 }
 
 const inputGeneration = new WeakMap<Page, number>();
 
-/** Installs only a browser fixture host; real frame sources and observers remain untouched. */
+/** Installs only a browser fixture host; real frame sources and observers remain untouched.
+ *  Registered on the context, like the context-scoped clock `page.clock.setFixedTime` installs:
+ *  context scripts run in registration order in every frame session, so registering this before
+ *  the first clock call captures `requestAnimationFrame` before the clock replaces it. */
 export async function installBodyProof(page: Page): Promise<void> {
-  await page.addInitScript(() => {
+  await page.context().addInitScript(() => {
     const win = window as ProofWindow;
+    // Keep the browser's own frame callback before the fake clock can replace it. Check the
+    // unbound function: a bound replacement also prints `[native code]`, but with no name.
+    const rawFrame = window.requestAnimationFrame;
+    const frameSource =
+      typeof rawFrame === "function" ? Function.prototype.toString.call(rawFrame) : String(rawFrame);
+    const nativeFrame = /^function requestAnimationFrame\(\) \{\s*\[native code\]\s*\}$/.test(
+      frameSource
+    )
+      ? rawFrame.bind(window)
+      : undefined;
+    const frameError =
+      nativeFrame === undefined
+        ? `the first pre-paint frame needs the browser's native requestAnimationFrame, but the proof captured ${frameSource.slice(0, 80)}; register installBodyProof before page.clock.setFixedTime`
+        : undefined;
     const mount = () => {
       const target = win.__layoutProofInput?.body;
       const root = document.documentElement;
@@ -35,6 +54,8 @@ export async function installBodyProof(page: Page): Promise<void> {
         return;
       }
       win.__layoutProof ??= { target };
+      // Reapplied on every controlled mount, so a cleared proof never hides the refusal.
+      if (frameError !== undefined) win.__layoutProof.error = frameError;
       if (root.clientWidth !== window.innerWidth) {
         win.__layoutProof.error =
           "controlled B requires clientWidth === innerWidth before measurement";
@@ -71,11 +92,12 @@ export async function installBodyProof(page: Page): Promise<void> {
       allocation.setAttribute("inert", "");
       allocation.style.cssText = `flex:0 0 ${root.clientWidth - target}px;min-width:0;height:1px`;
       row.append(allocation);
-      requestAnimationFrame(() => {
+      // Never a fake clock's frame: with no native callback the error above fails the input.
+      nativeFrame?.(() => {
         const pane = body.querySelector('[data-testid="issue-contents"]');
         const column = body.querySelector("[data-page-column]");
         if (column !== null && win.__layoutProof !== undefined) {
-          win.__layoutProof.firstPaint = {
+          win.__layoutProof.firstPrePaintFrame = {
             body: body.getBoundingClientRect().width,
             pane: pane?.getBoundingClientRect().width ?? 0,
             column: column.getBoundingClientRect().width,
@@ -230,8 +252,8 @@ export async function exerciseSidebar(
   ).toBeLessThanOrEqual(1);
 }
 
-/** Validates proportional fitting on the real pane, including its first drawn frame. */
-export async function expectContentsFit(page: Page, firstPaint = false): Promise<void> {
+/** Validates proportional fitting on the real pane, including its first pre-paint frame. */
+export async function expectContentsFit(page: Page, firstPrePaintFrame = false): Promise<void> {
   const reading = await page.evaluate(measureWidths, { expectColumn: true });
   const frames = reading.frames;
   if (frames === undefined) throw new Error("Contents proof has no real frame");
@@ -265,16 +287,20 @@ export async function expectContentsFit(page: Page, firstPaint = false): Promise
     await expect(pane).toHaveCount(0);
     await expect(outline).toBeVisible();
   }
-  if (firstPaint) {
-    const first = await page.evaluate(() => (window as ProofWindow).__layoutProof?.firstPaint);
-    expect(first, "the controlled real body must have a first-paint reading").toBeDefined();
+  if (firstPrePaintFrame) {
+    const first = await page.evaluate(
+      () => (window as ProofWindow).__layoutProof?.firstPrePaintFrame
+    );
+    expect(first, "the controlled real body must have a first pre-paint frame reading").toBeDefined();
     expect(first?.body).toBe(body);
-    expect(first?.pane, "Contents must fit at first paint, not after a settling correction").toBe(
-      stands ? expected : 0
-    );
-    expect(first?.column, "the first-paint column uses the measured Contents allocation").toBe(
-      body - frames.rail - (stands ? expected : 0)
-    );
+    expect(
+      first?.pane,
+      "Contents must fit in the first pre-paint frame, not after a settling correction"
+    ).toBe(stands ? expected : 0);
+    expect(
+      first?.column,
+      "the first pre-paint frame's column uses the measured Contents allocation"
+    ).toBe(body - frames.rail - (stands ? expected : 0));
   }
 }
 
