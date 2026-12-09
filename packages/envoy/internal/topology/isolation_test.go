@@ -286,13 +286,23 @@ type isolationRequest struct {
 	body          []byte
 }
 
-// revisionsRequests constructs R7's four requests, all answerable once sequence is stored. The
-// consumer create names the existing durable with its declared config, so it is also valid under
-// interest retention, which refuses a second consumer with an overlapping filter.
+// revisionsRequests constructs spec R7's five fixed-mode requests on Dispatch's durable
+// (durableRequests), all answerable once sequence is stored.
 func revisionsRequests(t *testing.T, sequence uint64) []isolationRequest {
 	t.Helper()
-	row := revisionsRow(t)
-	consumer := row.Consumers[0].Config
+	return durableRequests(t, topology.DispatchCIRevisionsDurable, sequence)
+}
+
+// durableRequests constructs five requests on durable, a pull durable of the revisions stream with
+// the declared consumer's config: its create, a pull from it, a direct get and a stored-message get
+// of sequence, and its delete, last, so that a delete served by mistake leaves the requests before
+// it their durable. Each is answerable while durable exists and sequence is stored: the create
+// names the existing durable with its own config, which the server answers as a create that
+// changes nothing.
+func durableRequests(t *testing.T, durable string, sequence uint64) []isolationRequest {
+	t.Helper()
+	consumer := revisionsRow(t).Consumers[0].Config
+	consumer.Durable = durable
 	body, err := json.Marshal(struct {
 		Stream string              `json:"stream_name"`
 		Config nats.ConsumerConfig `json:"config"`
@@ -300,11 +310,35 @@ func revisionsRequests(t *testing.T, sequence uint64) []isolationRequest {
 	require.NoError(t, err)
 	get := fmt.Appendf(nil, `{"seq":%d}`, sequence)
 	return []isolationRequest{
-		{"consumer create", "$JS.API.CONSUMER.CREATE." + topology.CIRevisionsStream + "." + consumer.Durable + "." + consumer.FilterSubject, body},
-		{"durable pull", "$JS.API.CONSUMER.MSG.NEXT." + topology.CIRevisionsStream + "." + topology.DispatchCIRevisionsDurable, []byte(`{"batch":1}`)},
+		{"consumer create", "$JS.API.CONSUMER.CREATE." + topology.CIRevisionsStream + "." + durable + "." + consumer.FilterSubject, body},
+		{"durable pull", "$JS.API.CONSUMER.MSG.NEXT." + topology.CIRevisionsStream + "." + durable, []byte(`{"batch":1}`)},
 		{"direct get", "$JS.API.DIRECT.GET." + topology.CIRevisionsStream, get},
 		{"stored-message get", "$JS.API.STREAM.MSG.GET." + topology.CIRevisionsStream, get},
+		{"consumer delete", "$JS.API.CONSUMER.DELETE." + topology.CIRevisionsStream + "." + durable, nil},
 	}
+}
+
+// requestNamed is the request of requests named name, and fails t when none is.
+func requestNamed(t *testing.T, requests []isolationRequest, name string) isolationRequest {
+	t.Helper()
+	i := slices.IndexFunc(requests, func(request isolationRequest) bool { return request.name == name })
+	require.NotEqual(t, -1, i, "no request named %q", name)
+	return requests[i]
+}
+
+// freshDurableName is a fresh name of Dispatch's durable as the fresh consumer-name mode's creator
+// spells one: topology.DispatchCIRevisionsDurable, "~" and a nuid, here a nats.go inbox's suffix.
+func freshDurableName() string {
+	return topology.DispatchCIRevisionsDurable + "~" + strings.TrimPrefix(nats.NewInbox(), nats.InboxPrefix)
+}
+
+// acknowledgement is the acknowledgement of delivered, a revision that durable delivered: "+ACK"
+// published to the $JS.ACK subject the server delivered it with.
+func acknowledgement(t *testing.T, durable string, delivered *nats.Msg) isolationRequest {
+	t.Helper()
+	prefix := "$JS.ACK." + topology.CIRevisionsStream + "." + durable + "."
+	require.True(t, strings.HasPrefix(delivered.Reply, prefix), "revision delivered with reply %q, want one under %s", delivered.Reply, prefix)
+	return isolationRequest{"acknowledgement", delivered.Reply, []byte("+ACK")}
 }
 
 // requirePublishRefusal accepts only nats-server's permission error for this exact publish.
@@ -350,12 +384,31 @@ func requireIsolationRefusal(t *testing.T, conn *nats.Conn, errs <-chan error, r
 	})
 }
 
-// Every service kind is exercised through calloutd, plus the session and static host grants.
-// The topology kind is excluded because it is R5's provisioning identity, tested above. The
-// held operator is excluded because calloutd reads no hold row and therefore answers its listed
-// operator with the released grant (natsgrant.OperatorPhase), which is exercised here instead.
-// Dispatch has no revisions binding yet: its row must refuse all four requests, including the
-// pull. Adding that binding requires deliberately changing this row, not detecting an exception.
+// Every service kind is exercised through calloutd, plus the session and static host grants, in
+// spec R7's fixed consumer-name mode and then on a fresh name of Dispatch's durable.
+//
+// In the fixed mode every identity is refused five requests: a create of Dispatch's durable, a
+// pull from it, a direct get, a stored-message get and a delete of it. The topology kind, R5's
+// provisioning identity, may create the durable (TestApplyUnderTheTopologyGrantAloneSucceeds), so
+// it is probed for the delete alone, which it is refused. The held operator is excluded because
+// calloutd reads no hold row and therefore answers its listed operator with the released grant
+// (natsgrant.OperatorPhase), which is exercised here instead; the held grant's consumer delete is
+// the one exception kept. Dispatch has no revisions binding yet: its row must refuse all five
+// requests, including the pull. Adding that binding requires deliberately changing this row, not
+// detecting an exception. The admin then shows each request served: the creates and reads first,
+// and once the revision is still stored unacknowledged, the delete, after which the stream drops
+// the pending revision, since interest retention keeps a revision only for a consumer that has yet
+// to acknowledge it.
+//
+// On a fresh name, dispatch-ci-revisions~<nuid>, every identity, the topology and dispatch kinds
+// included, is refused the durable's create, a pull from it, an acknowledgement of a revision it
+// delivered, its delete and both gets (requireFreshNameRefused). Every identity is refused because
+// no grant at this head authorizes a generation of Dispatch's revisions durable: natsgrant.Dispatch
+// names no fresh durable of ENVOY_CI_REVISIONS, and a generic Dispatch generation API alone would
+// not change that. The change that brings that CI-revisions generation grant, if it merges after
+// this test, replaces these rows with the served recorded-generation matrix, run through the
+// production grant: the recorded generation creates, pulls and acknowledges its own fresh durable,
+// and every other identity stays refused.
 func TestNoServingGrantReadsTheRevisionsStream(t *testing.T) {
 	t.Parallel()
 	binary := isolationBinary(t)
@@ -382,68 +435,203 @@ func TestNoServingGrantReadsTheRevisionsStream(t *testing.T) {
 	ack, err := h.admin.Publish(revisionSubject(1), payload, nats.Context(testwait.Context(t)))
 	require.NoError(t, err)
 	requests := revisionsRequests(t, ack.Sequence)
+	consumerDelete := requestNamed(t, requests, "consumer delete")
 
+	t.Log("topology probed for its consumer delete alone: R5 allows its declared consumer create, which TestApplyUnderTheTopologyGrantAloneSucceeds tests")
+	requireRefusedByEach(t, h.cluster.Servers[0].URL(), services, statics, requests,
+		map[config.NATSServiceKind][]isolationRequest{config.NATSTopology: {consumerDelete}})
+	t.Log("held operator omitted: calloutd reads no hold row; the operator row above uses the released grant")
+	t.Run("admin serves all four requests", func(t *testing.T) {
+		for _, request := range requests {
+			if request.name == consumerDelete.name {
+				continue // served below, once the revision is shown still stored unacknowledged
+			}
+			t.Run(request.name, func(t *testing.T) {
+				reply := testwait.Receive(t, "admin's "+request.name+" answer", sendIsolationRequest(t, h.adminConn, request, ""))
+				requireServed(t, request, reply, topology.DispatchCIRevisionsDurable, ack.Sequence, payload)
+			})
+		}
+	})
+	t.Run("admin serves the consumer delete", func(t *testing.T) {
+		state := h.awaitStored(t, 1)
+		require.Equal(t, ack.Sequence, state.FirstSeq, "the known revision stays unacknowledged: no refused request acknowledged or deleted anything")
+		reply := testwait.Receive(t, "admin's consumer delete answer", sendIsolationRequest(t, h.adminConn, consumerDelete, ""))
+		requireServed(t, consumerDelete, reply, topology.DispatchCIRevisionsDurable, ack.Sequence, payload)
+		h.awaitStored(t, 0)
+	})
+	t.Run("fresh durable", func(t *testing.T) { requireFreshNameRefused(t, h, services, statics) })
+}
+
+// requireRefusedByEach runs a subtest for each listed service and then each static user, which
+// connects as that identity and requires each of its requests refused, each in a subtest of its
+// own. An identity's requests are requests, except a listed kind that only names, whose requests
+// are only[kind].
+func requireRefusedByEach(t *testing.T, url string, services []isolationService, statics []isolationStatic, requests []isolationRequest, only map[config.NATSServiceKind][]isolationRequest) {
+	t.Helper()
 	for _, service := range services {
-		if service.entry.Kind == config.NATSTopology {
-			t.Log("topology omitted: R5's provisioning identity is tested by TestApplyUnderTheTopologyGrantAloneSucceeds")
-			continue
+		probes := requests
+		if narrowed, ok := only[service.entry.Kind]; ok {
+			probes = narrowed
 		}
 		t.Run(string(service.entry.Kind), func(t *testing.T) {
-			conn, errs := service.connect(t, h.cluster.Servers[0].URL())
-			for _, request := range requests {
+			conn, errs := service.connect(t, url)
+			for _, request := range probes {
 				t.Run(request.name, func(t *testing.T) { requireIsolationRefusal(t, conn, errs, request, service.reply) })
 			}
 		})
 	}
 	for _, identity := range statics {
 		t.Run(identity.name, func(t *testing.T) {
-			conn, errs := connectIsolationStatic(t, h.cluster.Servers[0].URL(), identity)
+			conn, errs := connectIsolationStatic(t, url, identity)
 			for _, request := range requests {
 				t.Run(request.name, func(t *testing.T) { requireIsolationRefusal(t, conn, errs, request, identity.reply) })
 			}
 		})
 	}
-	t.Log("held operator omitted: calloutd reads no hold row; the operator row above uses the released grant")
-	t.Run("admin serves all four requests", func(t *testing.T) {
-		for _, request := range requests {
-			t.Run(request.name, func(t *testing.T) {
-				reply := testwait.Receive(t, "admin's "+request.name+" answer", sendIsolationRequest(t, h.adminConn, request, ""))
-				require.Empty(t, reply.Header.Get("Status"), "admin request failed: %s", reply.Data)
-				switch request.name {
-				case "consumer create":
-					var answer struct {
-						Error  json.RawMessage     `json:"error"`
-						Config nats.ConsumerConfig `json:"config"`
-					}
-					require.NoError(t, json.Unmarshal(reply.Data, &answer))
-					require.Empty(t, answer.Error, "%s", reply.Data)
-					require.Equal(t, topology.DispatchCIRevisionsDurable, answer.Config.Durable)
-				case "durable pull", "direct get":
-					require.Equal(t, payload, reply.Data)
-				case "stored-message get":
-					var answer struct {
-						Error   json.RawMessage `json:"error"`
-						Message struct {
-							Sequence uint64 `json:"seq"`
-							Data     []byte `json:"data"`
-						} `json:"message"`
-					}
-					require.NoError(t, json.Unmarshal(reply.Data, &answer))
-					require.Empty(t, answer.Error, "%s", reply.Data)
-					require.Equal(t, ack.Sequence, answer.Message.Sequence)
-					require.Equal(t, payload, answer.Message.Data)
-				}
+}
+
+// requireServed requires reply to be the served answer to request: a create's answer with the
+// config of durable, the revision payload that a pull delivers or a direct get returns, the stored
+// message at sequence with payload that a stored-message get returns, an acknowledgement's empty
+// answer, and a delete's success. No answer carries a status or a JetStream error.
+func requireServed(t *testing.T, request isolationRequest, reply *nats.Msg, durable string, sequence uint64, payload []byte) {
+	t.Helper()
+	require.Empty(t, reply.Header.Get("Status"), "admin's %s failed: %s", request.name, reply.Data)
+	switch request.name {
+	case "consumer create":
+		var answer struct {
+			Error  json.RawMessage     `json:"error"`
+			Config nats.ConsumerConfig `json:"config"`
+		}
+		require.NoError(t, json.Unmarshal(reply.Data, &answer))
+		require.Empty(t, answer.Error, "%s", reply.Data)
+		require.Equal(t, durable, answer.Config.Durable)
+	case "durable pull", "direct get":
+		require.Equal(t, payload, reply.Data)
+	case "stored-message get":
+		var answer struct {
+			Error   json.RawMessage `json:"error"`
+			Message struct {
+				Sequence uint64 `json:"seq"`
+				Data     []byte `json:"data"`
+			} `json:"message"`
+		}
+		require.NoError(t, json.Unmarshal(reply.Data, &answer))
+		require.Empty(t, answer.Error, "%s", reply.Data)
+		require.Equal(t, sequence, answer.Message.Sequence)
+		require.Equal(t, payload, answer.Message.Data)
+	case "acknowledgement":
+		require.Empty(t, reply.Data)
+	case "consumer delete":
+		var answer struct {
+			Error   json.RawMessage `json:"error"`
+			Success bool            `json:"success"`
+		}
+		require.NoError(t, json.Unmarshal(reply.Data, &answer))
+		require.Empty(t, answer.Error, "%s", reply.Data)
+		require.True(t, answer.Success, "%s", reply.Data)
+	default:
+		t.Fatalf("no served answer is known for request %q", request.name)
+	}
+}
+
+// requireFreshNameRefused makes a fresh name of Dispatch's durable with the declared consumer's
+// config, publishes three revisions, and requires every listed service and static user refused six
+// requests: the durable's create, a pull from it, an acknowledgement of a revision it delivered,
+// a direct get and a stored-message get of the third revision, and its delete. First the admin
+// shows each request served on the state the refusals then find: the create of the existing
+// durable, a pull of the first revision and that delivery's acknowledgement, which takes it off
+// the durable's unacknowledged deliveries, and both gets. It shows the delete on a spare durable
+// of the same config, since a delete leaves nothing to refuse. The admin's second pull then holds
+// the second revision delivered and unacknowledged, whose acknowledgement the refusals publish,
+// and leaves the third revision undelivered, which a pull served by mistake would deliver.
+func requireFreshNameRefused(t *testing.T, h *isolationHub, services []isolationService, statics []isolationStatic) {
+	t.Helper()
+	fresh, spare := freshDurableName(), freshDurableName()
+	for _, durable := range []string{fresh, spare} {
+		made := revisionsRow(t).Consumers[0].Config
+		made.Durable = durable
+		_, err := h.admin.AddConsumer(topology.CIRevisionsStream, &made, nats.Context(testwait.Context(t)))
+		require.NoError(t, err)
+		testnats.AwaitConsumerCopies(t, h.admin, topology.CIRevisionsStream, durable, made.Replicas)
+	}
+	var payloads [][]byte
+	var sequences []uint64
+	for n := 1; n <= 3; n++ {
+		payload := fmt.Appendf(nil, "a known private revision %d", n)
+		ack, err := h.admin.Publish(revisionSubject(n), payload, nats.Context(testwait.Context(t)))
+		require.NoError(t, err)
+		payloads, sequences = append(payloads, payload), append(sequences, ack.Sequence)
+	}
+	requests := durableRequests(t, fresh, sequences[2])
+	pull := requestNamed(t, requests, "durable pull")
+	admin := func(t *testing.T, request isolationRequest) *nats.Msg {
+		t.Helper()
+		return testwait.Receive(t, "admin's "+request.name+" answer", sendIsolationRequest(t, h.adminConn, request, ""))
+	}
+	if !t.Run("admin serves all six requests", func(t *testing.T) {
+		t.Run("consumer create", func(t *testing.T) {
+			create := requestNamed(t, requests, "consumer create")
+			requireServed(t, create, admin(t, create), fresh, 0, nil)
+		})
+		var delivered *nats.Msg
+		t.Run("durable pull", func(t *testing.T) {
+			delivered = admin(t, pull)
+			requireServed(t, pull, delivered, fresh, sequences[0], payloads[0])
+		})
+		t.Run("acknowledgement", func(t *testing.T) {
+			require.NotNil(t, delivered, "the admin's pull delivered no revision to acknowledge")
+			h.awaitDeliveries(t, fresh, 1, 2)
+			ack := acknowledgement(t, fresh, delivered)
+			requireServed(t, ack, admin(t, ack), fresh, 0, nil)
+			h.awaitDeliveries(t, fresh, 0, 2)
+		})
+		for _, name := range []string{"direct get", "stored-message get"} {
+			t.Run(name, func(t *testing.T) {
+				get := requestNamed(t, requests, name)
+				requireServed(t, get, admin(t, get), fresh, sequences[2], payloads[2])
 			})
 		}
+		t.Run("consumer delete", func(t *testing.T) {
+			remove := requestNamed(t, durableRequests(t, spare, sequences[2]), "consumer delete")
+			requireServed(t, remove, admin(t, remove), spare, 0, nil)
+			_, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, spare, nats.Context(testwait.Context(t)))
+			require.ErrorIs(t, err, nats.ErrConsumerNotFound)
+		})
+	}) {
+		t.Fatal("a request the admin was not served would read as refused below")
+	}
+	held := admin(t, pull)
+	require.Equal(t, payloads[1], held.Data)
+	requests = slices.Insert(requests, len(requests)-1, acknowledgement(t, fresh, held))
+	h.awaitDeliveries(t, fresh, 1, 1)
+
+	requireRefusedByEach(t, h.cluster.Servers[0].URL(), services, statics, requests, nil)
+	info, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, fresh, nats.Context(testwait.Context(t)))
+	require.NoError(t, err, "no refused delete removed the fresh durable")
+	require.Equal(t, 1, info.NumAckPending, "unacknowledged deliveries: an acknowledgement served by mistake leaves none, a pull another")
+	require.EqualValues(t, 1, info.NumPending, "undelivered revisions: a pull served by mistake delivers the third")
+}
+
+// awaitDeliveries waits until durable has unacknowledged deliveries awaiting acknowledgement and
+// undelivered revisions not yet delivered.
+func (h *isolationHub) awaitDeliveries(t *testing.T, durable string, unacknowledged int, undelivered uint64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%s to hold %d unacknowledged deliveries and %d undelivered revisions", durable, unacknowledged, undelivered), func() (string, bool) {
+		info, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, durable, nats.Context(testwait.Context(t)))
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%d unacknowledged, %d undelivered", info.NumAckPending, info.NumPending),
+			info.NumAckPending == unacknowledged && info.NumPending == undelivered
 	})
-	state := h.awaitStored(t, 1)
-	require.Equal(t, ack.Sequence, state.FirstSeq, "the known revision stays unacknowledged")
 }
 
 // declaredServiceKinds reads all NATSServiceKind constants from config's source, including typed
 // constants, literal conversions and constants inferred from a switch or composite literal. Like
-// natscallout's declaredValues, it type-checks source against import export data and refuses a
-// runtime conversion outside the parser, so a new kind cannot silently escape this test.
+// natscallout's declaredValues (internal/cipher/natscallout/publishers_test.go), it type-checks
+// source against import export data and refuses a runtime conversion outside the parser, so a new
+// kind cannot silently escape this test.
 func declaredServiceKinds(t *testing.T) []config.NATSServiceKind {
 	t.Helper()
 	const path = "github.com/sjawhar/envoy/internal/cipher/config"
