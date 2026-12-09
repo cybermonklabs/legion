@@ -213,9 +213,9 @@
 #                   (owner-walk.ts cases), which the run's name carries:
 #                   owner-walk-<case>-<label>-<n>. Scored by ownerWalk, one run at a time
 #                   (`score.ts runs --run`), and counted in cells (`score.ts cells`).
-#   owner-cases     A scored scenario: one fresh owner in a real Legion owner's turn just before it
-#                   wrote its issue's first plan, the turn rebuilt from its staged case by
-#                   rebuild.ts (a case of worlds/owner-cases/cases.json), on one arm's label: h and
+#   owner-cases     A scored scenario: one fresh owner in a real Legion owner's planning turn,
+#                   rebuilt from its staged case by rebuild.ts (worlds/owner-cases/cases.json),
+#                   on one arm's label: h and
 #                   n on `head`, d on `ctl-d`, e on `ctl-e` (owner-cases.ts ARMS), h and d with the
 #                   deployment's plan guidance; h and n then answer owner-cases.ts's question
 #                   (owner-cases.sh run_owner_cases). SKILL_SCENARIOS_OWNER_CASES_CASE names the run case,
