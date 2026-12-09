@@ -108,20 +108,18 @@ go_test(
         "//packages/daemon/cmd/legion:testdata/gh-help/api.txt",  # keep
         "//packages/daemon/cmd/legion:testdata/gh-help/workflow_run.txt",  # keep
         # The push step harness's commits hold the head's bazel/prepush.sh, setup-bazel bootstrap,
-        # tool rows and Bun repository rule. It builds the head's bazel-cache and bazel-shards
-        # from the tools module, and the head's legion from the daemon module, in the go.work
-        # that holds both and envoy (prepush_step_test.go: prepushConsumerFiles,
-        # prepushNativeHeadFiles, prepushTool and buildKit), so each tree is data and a change to
-        # any of them runs this test again.
+        # tool rows and Bun repository rule (prepush_step_test.go: prepushConsumerFiles and
+        # prepushNativeHeadFiles). It builds the head's bazel-cache and bazel-shards from the
+        # tools module (prepushTool) and the head's legion (buildKit) with the go of the Go SDK it
+        # holds, so the sources of each and the workspace's module files are its data
+        # (bazel/go/srcs.bzl).
         "//:.github/ci-tools.yaml",  # keep
+        "//:go_work",  # keep
         "//.github/actions/setup-bazel:all_files",  # keep
         "//.github/scripts:all_files",  # keep
-        "//:go.work",  # keep
-        "//:go.work.sum",  # keep
         "//bazel:all_files",  # keep
         "//bazel/bun:all_files",  # keep
-        "//packages/daemon:tree",  # keep
-        "//packages/envoy:tree",  # keep
+        "//packages/daemon:legion_go_srcs",  # keep
         "//tools:tree",  # keep
     ],
     embed = [":leakguard"],
