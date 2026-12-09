@@ -3,7 +3,6 @@ body: |-
   The listener's lost-acknowledgement sender-limit test suppresses only notification-stream
   acknowledgements, so the connection probe still completes.
   It restores the stream setting and keeps the stored-message and sender-charge checks.
-  The Bazel listener target includes the existing source-refusal tests.
 time: 2026-12-09T00:42:57Z
 custom:
   Issue: pr8279
