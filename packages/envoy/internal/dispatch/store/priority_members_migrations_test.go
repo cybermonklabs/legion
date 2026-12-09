@@ -104,7 +104,7 @@ func TestTheProjectionLockEntryPointsUseTheTreeMarkerBeforeExclusiveMode(t *test
 					if err != nil {
 						t.Fatal(err)
 					}
-					defer tx.Rollback(context.Background())
+					defer func() { _ = tx.Rollback(context.Background()) }()
 					if marker != "unset" {
 						if _, err := tx.Exec(ctx, `select set_config('dispatch.dependency_locks', $1, true)`, marker); err != nil {
 							t.Fatal(err)

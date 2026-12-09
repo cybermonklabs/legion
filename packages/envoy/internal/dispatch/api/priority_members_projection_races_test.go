@@ -284,7 +284,7 @@ func raceProjectionFields(t *testing.T, event, advances bool, lock string) {
 	g := seedDependencyIssue(t, rig, "ALPHA", "G", "", nil)
 	p := seedDependencyIssue(t, rig, "ALPHA", "P", g, nil)
 	d := seedDependencyIssue(t, rig, "ALPHA", "D", p, nil)
-	if !(g < p && p < d) {
+	if g >= p || p >= d {
 		t.Fatalf("fixture keys must satisfy G < P < D: %s %s %s", g, p, d)
 	}
 	priority := createTestPriority(t, rig.handler, map[string]any{"title": "Membership added by recompute"}, "alice").ID
@@ -325,16 +325,17 @@ func raceProjectionFields(t *testing.T, event, advances bool, lock string) {
 		marked.status = http.StatusServiceUnavailable
 	}
 	a := race.start(marked)
-	if lock == "for share nowait" {
+	switch lock {
+	case "for share nowait":
 		wait := awaitDependencyPark(t, race.ctx, rig, a.call, a.barrier, bPID)
 		if wait.pid != 0 {
 			t.Fatalf("marked recompute waited instead of refusing the target writer: %+v", wait)
 		}
 		requireProjectionConflict(t, a.call.answer)
 		requireProjectionState(t, rig.database, g, before)
-	} else if lock == "" {
+	case "":
 		requirePriorityMembersHeldLock(t, rig, race.park(a, bPID), "ShareLock")
-	} else {
+	default:
 		wait := race.wait(a, bPID)
 		if wait.kind != "transactionid" || !slices.Contains(wait.blockers, bPID) {
 			t.Fatalf("waiting recompute did not wait for D's writer: %+v", wait)

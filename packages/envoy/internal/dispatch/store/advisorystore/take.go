@@ -373,7 +373,7 @@ func (r *watchedRows) Next() bool {
 	}
 	if r.a.traced && r.a.take.owners && r.a.take.statement.Mode == Tried {
 		a := r.a
-		key := string(r.Rows.RawValues()[0])
+		key := string(r.RawValues()[0])
 		if a.ownerGrant == "" {
 			a.ownerGrant = key
 		} else {

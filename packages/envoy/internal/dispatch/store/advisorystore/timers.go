@@ -75,7 +75,7 @@ func (a *attempt) context(ctx context.Context) context.Context {
 
 func (a *attempt) untraced() {
 	if !a.traced && a.metrics != nil && !a.started.IsZero() {
-		a.finish(nil, nil, nil, time.Now(), true, false)
+		a.finish(context.Background(), nil, nil, time.Now(), true, false)
 	}
 }
 

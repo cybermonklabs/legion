@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
@@ -318,27 +317,20 @@ func TestTwoBuildsCommitOneOfTwoCrossingReparents(t *testing.T) {
 	})
 }
 
-// Read the previous build's tree, not the lane database: the lane already runs this
-// build's migrations, even when the previous build shipped neither trigger.
+// Probe the schema migrated by the previous binary alone, not the lane database:
+// the lane already runs this build's migrations, even when the previous build
+// shipped neither trigger. The probe needs no checkout or Git metadata.
 func previousHasPriorityMembersTriggers(t *testing.T, build previousBuild) bool {
 	t.Helper()
-	const dir = "packages/envoy/internal/dispatch/store/migrations/"
-	const parent = dir + "20261203101732_priority_members.up.sql"
-	const tuples = dir + "20261203101733_priority_members_tuples.up.sql"
-	cmd := exec.CommandContext(t.Context(), "git", "ls-tree", "--full-tree", "--name-only", build.commit, "--", parent, tuples)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("read priority members migrations at %s: %v: %s", build.commit, err, out)
-	}
-	files := strings.Split(strings.TrimSpace(string(out)), "\n")
+	database := soloDatabase(t, "priority members triggers "+build.dir, build.path("envoy-dispatch"))
 	var hasParent, hasTuples bool
-	for _, file := range files {
-		switch file {
-		case parent:
-			hasParent = true
-		case tuples:
-			hasTuples = true
-		}
+	if err := database.Pool.QueryRow(t.Context(), `
+		select exists (select 1 from pg_catalog.pg_trigger
+			where tgrelid = to_regclass('public.issues') and tgname = 'issues_priority_members_parent'),
+		exists (select 1 from pg_catalog.pg_trigger
+			where tgrelid = to_regclass('public.priority_tuples') and tgname = 'priority_tuples_priority_members')
+	`).Scan(&hasParent, &hasTuples); err != nil {
+		t.Fatalf("read priority members triggers in the previous build's schema at %s: %v", build.commit, err)
 	}
 	return hasParent && hasTuples
 }

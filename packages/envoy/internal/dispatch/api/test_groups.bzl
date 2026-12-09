@@ -2004,7 +2004,7 @@ GROUPS = [
         "TestANewVerificationVersionMovesTheRequestThatNamesBoth",
         "TestAPIWritesStoredTimestampsInUTC",
         "TestAParentIsDoneOnlyWhenEachChildIsDone",
-        "TestAParentWriteTakesTheParentsProjectLock",
+        "TestAParentWriteTakesTheParentsTreeLock",
         "TestAParkedLaneHoldsNoGoroutineAndKeepsTheLanesBounds",
         "TestAPersonPageAnswersOnlyWhereThePersonHoldsANodeTheReaderMaySee",
         "TestAPersonPageMarksAnEditedCommentAndADeletedOne",

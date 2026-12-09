@@ -58,7 +58,7 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 		}
 		tx, err := pool.Begin(t.Context())
 		must(t, err)
-		defer tx.Rollback(context.Background())
+		defer func() { _ = tx.Rollback(context.Background()) }()
 		for _, function := range functions {
 			if _, err := tx.Exec(t.Context(), string(function)); err != nil {
 				t.Fatalf("install %s's projection lock function: %v", name, err)
@@ -94,7 +94,11 @@ func readFixture(t *testing.T) map[fixtureKey]fixture {
 	t.Helper()
 	file, err := os.Open("testdata/keys_at_base.txt")
 	must(t, err)
-	defer file.Close()
+	defer func() {
+		if err := file.Close(); err != nil {
+			t.Errorf("close lock key fixture: %v", err)
+		}
+	}()
 	fixtureRows := make(map[fixtureKey]fixture)
 	scanner := bufio.NewScanner(file)
 	var capturedAt string
@@ -345,7 +349,7 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		tx, err := conn.Begin(ctx)
 		must(t, err)
 		q = tx
-		defer tx.Rollback(context.Background())
+		defer func() { _ = tx.Rollback(context.Background()) }()
 	}
 	if want.keySQL != "" {
 		want.lock = lockSnapshot{Kind: "advisory", Sub: 1, Mode: "ExclusiveLock"}

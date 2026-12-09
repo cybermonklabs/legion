@@ -167,7 +167,7 @@ func (r *priorityMembersRace) rawMove(write priorityMembersWrite, arm int32) err
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(context.WithoutCancel(r.ctx))
+	defer func() { _ = tx.Rollback(context.WithoutCancel(r.ctx)) }()
 	if _, err := tx.Exec(r.ctx, `select set_config('dependency_test.members_arm', $1::int::text, true)`, arm); err != nil {
 		return err
 	}

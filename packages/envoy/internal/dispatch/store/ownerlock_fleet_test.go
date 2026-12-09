@@ -66,19 +66,20 @@ func openFleetStore(t *testing.T) (*Store, fleetOwners) {
 	}
 }
 
-// registerFleetProcess writes a server_processes row as a process of the given owner lock
-// protocol leaves it, with a heartbeat age old, and returns its instance. A protocol of 0 is
-// written by leaving the column out, as a build before the column writes its row, so its insert
-// takes the owner lock gate and stamps the earlier build's mark (owner_lock_legacy_registration).
+// registerFleetProcess writes a server_processes row of the given owner-lock protocol,
+// with a heartbeat age old, and returns its instance. Owner-lock protocol 0 is written
+// by omitting that column, so the insert takes the owner gate and stamps its mark
+// (owner_lock_legacy_registration). The independent dependency-lock protocol is
+// current, so these owner-only fixtures take no dependency gate.
 func registerFleetProcess(t *testing.T, s *Store, protocol int, age time.Duration) string {
 	t.Helper()
 	var instance string
 	var err error
 	if protocol == 0 {
 		err = s.Pool.QueryRow(context.Background(), `
-			insert into server_processes (instance, signing_keys, heartbeat_at)
-			values (gen_random_uuid(), '{fingerprint}', now() - make_interval(secs => $1))
-			returning instance::text`, age.Seconds()).Scan(&instance)
+			insert into server_processes (instance, signing_keys, heartbeat_at, dependency_lock_protocol)
+			values (gen_random_uuid(), '{fingerprint}', now() - make_interval(secs => $1), $2)
+			returning instance::text`, age.Seconds(), DependencyLockProtocol).Scan(&instance)
 	} else {
 		err = s.Pool.QueryRow(context.Background(), `
 			insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol, dependency_lock_protocol)
@@ -123,13 +124,13 @@ func ownerRowHeld(t *testing.T, s *Store, owner Owner) bool {
 	return false
 }
 
-// publishAsAnEarlierBuild writes a dashboard_builds row as an earlier build's boot publishes it,
-// with no owner_lock_protocol, so its insert takes the owner lock gate and stamps the earlier
-// build's mark (owner_lock_legacy_arrival).
+// publishAsAnEarlierBuild omits owner_lock_protocol, so its insert takes the owner
+// gate and stamps its mark (owner_lock_legacy_arrival). It writes the current
+// dependency-lock protocol to isolate the owner protocol.
 func publishAsAnEarlierBuild(t *testing.T, s *Store) {
 	t.Helper()
 	build := fmt.Sprintf("earlier-%d", time.Now().UnixNano())
-	if _, err := s.Pool.Exec(context.Background(), `insert into dashboard_builds (build, entry) values ($1, '')`, build); err != nil {
+	if _, err := s.Pool.Exec(context.Background(), `insert into dashboard_builds (build, entry, dependency_lock_protocol) values ($1, '', $2)`, build, DependencyLockProtocol); err != nil {
 		t.Fatalf("publish as an earlier build: %v", err)
 	}
 	t.Cleanup(func() {
@@ -256,8 +257,12 @@ const (
 	dashboardAssetsLock       = "dispatch-dashboard-assets"
 )
 
-// earlierBuildArrival is one way an earlier build arrives in the fleet, its statements as its boot
-// sends them (legion-envoy-v30.24.0's dashboard.Publish and processes.admit).
+// earlierBuildArrival is one owner-lock arrival, using the boot statements of
+// legion-envoy-v30.24.0 with the independent dependency-lock protocol set to the
+// current value (1). Omitting owner_lock_protocol keeps its default 0 and the real
+// owner-gate triggers, without a dependency gate held by the publish blocking the
+// registration before it reaches the owner gate. dependencylock_test.go separately
+// covers actual dependency-protocol-0 arrivals with owner-lock protocol 1.
 type earlierBuildArrival struct {
 	name string
 	// arrive runs the arrival in tx, which the caller commits, for key: the build's id, or the
@@ -274,8 +279,8 @@ var earlierBuildArrivals = []earlierBuildArrival{
 			return err
 		}
 		_, err := tx.Exec(ctx, `
-			insert into dashboard_builds (build, entry, commit) values ($1, $2, $3)
-			on conflict (build) do update set last_started_at = now()`, build, "/assets/index-earlier.js", "")
+			insert into dashboard_builds (build, entry, commit, dependency_lock_protocol) values ($1, $2, $3, $4)
+			on conflict (build) do update set last_started_at = now()`, build, "/assets/index-earlier.js", "", DependencyLockProtocol)
 		return err
 	}},
 	{"its registration", func(ctx context.Context, tx pgx.Tx, instance string) error {
@@ -288,9 +293,9 @@ var earlierBuildArrivals = []earlierBuildArrival{
 		}
 		_, err := tx.Exec(ctx, `
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
-				schema_version, schema_creatable, embedder_identity, file_store)
-			values ($1, '', '', '{fingerprint}', 1, 1, '', false)
-			on conflict (instance) do update set heartbeat_at = now()`, instance)
+				schema_version, schema_creatable, embedder_identity, file_store, dependency_lock_protocol)
+			values ($1, '', '', '{fingerprint}', 1, 1, '', false, $2)
+			on conflict (instance) do update set heartbeat_at = now()`, instance, DependencyLockProtocol)
 		return err
 	}},
 }

@@ -14,6 +14,9 @@ body: |-
   Three missed tree-lock rounds still return `503 DEPENDENCY_CONTENDED` with
   `Retry-After: 1`. A walk beyond 256 trees is refused with
   "the dependency graph reads more than 256 issue trees".
+  Two-build projection tests probe the schema migrated by the previous binary alone,
+  without Git metadata. Owner-gate fixtures isolate owner-lock protocol 0 from the
+  dependency gate; separate tests retain dependency-protocol-0 arrival coverage.
 time: 2026-12-02T09:11:58Z
 custom:
     Issue: INFRA-7305
