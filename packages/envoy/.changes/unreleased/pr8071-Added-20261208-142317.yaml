@@ -5,6 +5,10 @@ body: |
   changes no audit row or frozen fact. These store operations add no ticker or HTTP policy change.
   Partition-retention proofs compare generation, timestamp and row ID together, so repeated
   numeric IDs cannot hide a missing or changed retained tuple.
+  An internal public-event source selects a bounded time-ordered range or an exact unfinished
+  event once, resolves frozen facts there, and keeps projection and reconstruction in one
+  work-pool SCROLL operation. Native cleanup finishes before the source operation returns.
+  Archive projection v1 remains inline-only, and no new HTTP paging mode is enabled.
 time: 2026-12-08T14:23:17Z
 custom:
   Issue: pr8071

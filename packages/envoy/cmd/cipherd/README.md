@@ -140,6 +140,13 @@ no position verified before its history changed is trusted.
 A sealed generation is held to neither check, since a restored history may no longer hold the row
 its cursor names.
 
+The internal `store.ReadPublicEvents` source reads a bounded time-ordered range or one unfinished event through a single SCROLL portal.
+It resolves frozen facts in that selection and reuses `audit.NewPublicEvent` for projection and reconstruction.
+`Window` and `Rewind` work only within the callback.
+Callers stage output until the read returns successfully, after native cleanup.
+Archive projection v1 still reads inline facts only.
+This source API adds no HTTP paging mode.
+
 New migration files take the UTC time of their creation as a 14-digit `YYYYMMDDHHMMSS` id;
 the 57 numbered files keep their ids, names and identities.
 The runner widens `broker_schema_migrations.version` to `bigint` in the short, boot-compatible

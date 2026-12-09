@@ -566,7 +566,9 @@ var insertIntoAudit = regexp.MustCompile(`(?i)\binsert\s+into\s+(?:\w+\.)?(?:"au
 // (auditexport/export_test.go's copyRows, and store/audit_export_test.go's copyAuditRows, whose
 // transaction ids cross decimal widths for the xid phase's order), the
 // rows the projection source reads of shapes no writer produces, a root string detail, JSON null
-// facts and deep and huge values (store/audit_projection_test.go), the 32-MiB scalar the resumed
+// facts and deep and huge values (store/audit_projection_test.go), explicitly dated public source
+// rows with NULL/empty/JSON-null facts and skewed time order (store/public_event_source_test.go),
+// the 32-MiB scalar the resumed
 // native-FETCH cancellation proof needs to prove cleanup before the Store closes
 // (store/audit_projection_resources_test.go), and the backfill's fixtures: more rows with no
 // facts than one batch reads (store/audit_backfill_test.go), and one id in two generations on the
@@ -585,6 +587,7 @@ var auditTestFixtures = []string{
 	"store/audit_projection_test.go",
 	"store/auditpartitiontest/partition.go",
 	"store/grantlog_test.go",
+	"store/public_event_source_test.go",
 }
 
 // TestOnlyTheAuditWriterInsertsIntoAudit scans every Go file of internal/cipher for an INSERT

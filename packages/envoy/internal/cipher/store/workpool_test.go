@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -347,11 +349,11 @@ func TestWorkPoolConnectionFailureNeverUsesTheRequestPool(t *testing.T) {
 // saturated, fails or is cancelled. The inventory does not by itself classify refusal
 // reconciliation.
 //
-// A member whose acquisition this head has runs on a migrated store of its own. A member whose
-// acquisition is not written yet skips, naming the plan task that writes it and replaces the skip
-// with the member's run: such a skip is no pass of the member.
+// The private bounded-page, classification and exact-event part sources run here without a
+// handler. Their canonical wire/envelope integration remains a separate skipped member until
+// that integration exists; the source runs prove no HTTP response or complete-envelope budget.
 func TestContractAcquisitionsUseTheWorkPool(t *testing.T) {
-	const boundedPages = "bounded-pages (after frozen-reader and wire)"
+	const boundedPages = "bounded-pages canonical wire/envelope integration (after wire)"
 	for _, member := range []struct {
 		name string
 		run  func(t *testing.T)
@@ -360,9 +362,10 @@ func TestContractAcquisitionsUseTheWorkPool(t *testing.T) {
 		{"pruning", markPruningAcquiresOnlyTheWorkPool},
 		{"closure read", periodClosureAcquiresOnlyTheWorkPool},
 		{"legacy page", legacyPageAcquiresOnlyTheWorkPool},
-		{"bounded page", acquisitionNotWritten(boundedPages, "the bounded page (a bounded-v1 page's READ ONLY source transaction)")},
-		{"classification", acquisitionNotWritten(boundedPages, "the classification (an event as ordinary or parts, within the 4-MiB page budget)")},
-		{"part-fill", acquisitionNotWritten(boundedPages, "the part fill (one event part's source operation)")},
+		{"bounded page", publicPageAcquisition.run},
+		{"classification", publicClassificationAcquisition.run},
+		{"part-fill", publicPartAcquisition.run},
+		{"bounded wire/envelope integration", acquisitionNotWritten(boundedPages, "canonical bounded response construction and complete-envelope sizing")},
 	} {
 		t.Run(member.name, member.run)
 	}
@@ -375,6 +378,120 @@ func acquisitionNotWritten(task, acquisition string) func(t *testing.T) {
 	return func(t *testing.T) {
 		t.Skipf("first-written inventory member, not run: %s is not written at this head; plan task %s writes it on Store.WorkPool, with no request-pool fallback, and makes this member run", acquisition, task)
 	}
+}
+
+type publicSourceAcquisition uint8
+
+const (
+	publicPageAcquisition publicSourceAcquisition = iota
+	publicClassificationAcquisition
+	publicPartAcquisition
+)
+
+// run uses the actual public source for an ordinary event, a bounded classification/replay,
+// or an exact unfinished event's reconstruction and partial fill. Each has its own migrated
+// store and a row from the canonical writer, not a fixture INSERT or a fake page source.
+func (mode publicSourceAcquisition) run(t *testing.T) {
+	ctx := testwait.Context(t)
+	s := expandedStore(t)
+	event := loginEvent("workpool-public-source")
+	window := 4096
+	if mode != publicPageAcquisition {
+		event.Service = strings.Repeat("s", 4<<20)
+		window = 2 << 20
+		if mode == publicClassificationAcquisition {
+			window = 4 << 20
+		}
+	}
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := AppendAudit(ctx, tx, event); err != nil {
+		t.Fatalf("write the public source's audit row: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var identity audit.ProjectionIdentity
+	if err := s.Pool.QueryRow(ctx, `select source_generation, at, id from audit where actor = $1`, event.Actor).
+		Scan(&identity.SourceGeneration, &identity.At, &identity.AuditID); err != nil {
+		t.Fatalf("read the written public identity: %v", err)
+	}
+	q := PublicEventQuery{Since: identity.At, Until: identity.At.Add(time.Hour), Limit: 1}
+	if mode == publicPartAcquisition {
+		q.Unfinished, q.Limit = &identity, MaxGrantLogPage
+	}
+	hold := holdContractWorkPool(t, s)
+	called := 0
+	read := func(call context.Context) (int, error) {
+		called = 0
+		return ReadPublicEvents(call, s, q, func(p *PublicEvent) (bool, error) {
+			called++
+			if !sameIdentity(p.Identity(), identity) {
+				t.Fatalf("public work source selected %+v, want full identity %+v", p.Identity(), identity)
+			}
+			if mode == publicPartAcquisition {
+				// Reconstruct a prior output prefix before filling the next partial window.
+				prefix := make([]byte, 1024)
+				n, done, err := p.Window(call, prefix)
+				if err != nil {
+					return false, err
+				}
+				if done || n != len(prefix) {
+					t.Fatalf("exact-event reconstruction: %d bytes, done %t", n, done)
+				}
+			}
+			buf := make([]byte, window)
+			n, done, err := p.Window(call, buf)
+			if err != nil {
+				return false, err
+			}
+			if mode == publicPageAcquisition {
+				var got GrantLogEvent
+				if !done || n == 0 || json.Unmarshal(buf[:n], &got) != nil || got.ID != identity.AuditID ||
+					!got.At.Equal(identity.At) || got.SourceGeneration != audit.SourceGeneration(identity.SourceGeneration).String() ||
+					got.Kind != "launcher_credential.token_login" || got.Actor != event.Actor {
+					t.Fatalf("ordinary public work source returned %d bytes, done %t, event %+v", n, done, got)
+				}
+			} else {
+				if done || n != len(buf) {
+					t.Fatalf("bounded public source fill: %d bytes, done %t; want a full unfinished window", n, done)
+				}
+				if mode == publicClassificationAcquisition {
+					// This is the private codec prefix budget, not an HTTP-envelope claim.
+					if err := p.Rewind(); err != nil {
+						return false, err
+					}
+					part := make([]byte, 2<<20)
+					n, done, err := p.Window(call, part)
+					if err != nil {
+						return false, err
+					}
+					if done || n != len(part) || !bytes.Equal(part, buf[:n]) {
+						t.Fatal("classification and replay did not share the selected public event")
+					}
+				}
+			}
+			hold.requireRequestUntouched("during the native public source fill")
+			return mode == publicPageAcquisition, nil
+		})
+	}
+	call, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	selected, err := read(call)
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) || selected != 0 || called != 0 {
+		t.Fatalf("public source with every work connection held: selected %d, callbacks %d, %v; want the work acquisition's deadline and no output",
+			selected, called, err)
+	}
+	hold.requireBlocked()
+	hold.release()
+	selected, err = read(ctx)
+	if err != nil || selected != 1 || called != 1 {
+		t.Fatalf("public source after work release: selected %d, callbacks %d, %v; want the period's one event", selected, called, err)
+	}
+	hold.requireUsed()
 }
 
 // legacyPageAcquiresOnlyTheWorkPool is the inventory's legacy page, the numeric-cursor page
